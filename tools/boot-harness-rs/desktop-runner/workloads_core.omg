@@ -1,0 +1,824 @@
+// Core F5 desktop workloads for `cathedral_desktop_runner`:
+//   - `default` (replaces `desktop_test.py` ordinary workflow + `multitask_test.py`)
+//   - `service-imports` (replaces `desktop_test.py --service-imports`)
+//   - `storage-capacity` (replaces `storage_capacity_test.py::exercise`)
+//   - `omega-ui` (replaces `tools/omega-ui/test_guest.py::exercise`)
+
+use desktop_common.omg as dc;
+use ppm.omg as ppm;
+use qmp.omg as qmp;
+use session.omg as ses;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/console.omg as console;
+use {system}/network.omg as net;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+// --- 1. `multitask_test.py` + `desktop_test.py` default workload ---
+
+machine measure_input(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    timing_tool: @[u8],
+    latency_path: @[u8],
+    allowed_panic: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let off0: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+    let t0: |time|::Instant = |time|::instant_now();
+    let ok0: bool = blocks? |ses|::key_fast(flow, qb, "x")
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "threex", 1, |qmp|::NOT_FOUND, sbuf);
+    let ms0: u64 = |ses|::duration_tenths_ms(|time|::elapsed_since(t0));
+    blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "type-character", off0, t0, ok0, sbuf);
+
+    let off1: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+    let t1: |time|::Instant = |time|::instant_now();
+    let ok1: bool = ok0 && blocks? |ses|::key_fast(flow, qb, "y")
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "threexy", 1, |qmp|::NOT_FOUND, sbuf);
+    let ms1: u64 = |ses|::duration_tenths_ms(|time|::elapsed_since(t1));
+    blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "type-character", off1, t1, ok1, sbuf);
+
+    let off2: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+    let t2: |time|::Instant = |time|::instant_now();
+    let ok2: bool = ok1 && blocks? |ses|::key_fast(flow, qb, "z")
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "threexyz", 1, |qmp|::NOT_FOUND, sbuf);
+    let ms2: u64 = |ses|::duration_tenths_ms(|time|::elapsed_since(t2));
+    blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "type-character", off2, t2, ok2, sbuf);
+
+    mutable jbuf: |qmp|::SmallBuf;
+    jbuf.len = 0;
+    mutable lp: |qmp|::SmallBuf;
+    let ok_json: bool = ok2
+        && |ses|::join_path(out_dir, "input-latency.json", @mutable lp)
+        && |qmp|::buf_append(@mutable jbuf, "{\n  \"qmp_to_observed_text_ms\": [\n    ")
+        && |qmp|::buf_append_tenths_ms(@mutable jbuf, ms0)
+        && |qmp|::buf_append(@mutable jbuf, ",\n    ")
+        && |qmp|::buf_append_tenths_ms(@mutable jbuf, ms1)
+        && |qmp|::buf_append(@mutable jbuf, ",\n    ")
+        && |qmp|::buf_append_tenths_ms(@mutable jbuf, ms2)
+        && |qmp|::buf_append(@mutable jbuf, "\n  ]\n}")
+        && blocks? |ses|::write_file_bytes(@lp.bytes[0..|qmp|::clamp_u64(lp.len, 1024)], @jbuf.bytes[0..|qmp|::clamp_u64(jbuf.len, 1024)]);
+
+    mutable msg: |qmp|::SmallBuf;
+    msg.len = 0;
+    let ok_m: bool = |qmp|::buf_append(@mutable msg, "Input-to-observed-text upper bounds (QMP + capture included): [")
+        && |qmp|::buf_append_tenths_ms(@mutable msg, ms0)
+        && |qmp|::buf_append(@mutable msg, ", ")
+        && |qmp|::buf_append_tenths_ms(@mutable msg, ms1)
+        && |qmp|::buf_append(@mutable msg, ", ")
+        && |qmp|::buf_append_tenths_ms(@mutable msg, ms2)
+        && |qmp|::buf_append(@mutable msg, "] ms");
+    match ok_m { true -> |console|::Console::write_line(@msg.bytes[0..|qmp|::clamp_u64(msg.len, 1024)]), false -> {} };
+
+    ok_json
+        && blocks? |ses|::key(flow, qb, "backspace")
+        && blocks? |ses|::key(flow, qb, "backspace")
+        && blocks? |ses|::key(flow, qb, "backspace")
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "three", 1, |qmp|::NOT_FOUND, sbuf)
+}
+
+machine run_multitask(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    timing_tool: @[u8],
+    latency_path: @[u8],
+    allowed_panic: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let ok_open: bool = blocks? launch_and_type(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, "one", sbuf)
+        && blocks? launch_and_type(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, "two", sbuf)
+        && blocks? launch_and_type(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, "three", sbuf)
+        && blocks? measure_input(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, sbuf)
+        && blocks? |dc|::click_chrome(flow, qb, st, 1)
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "three", 1, |qmp|::NOT_FOUND, sbuf);
+    let ok_sw: bool = ok_open
+        && blocks? switch_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, 0, "one", sbuf)
+        && blocks? switch_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, 1, "two", sbuf)
+        && blocks? switch_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, 2, "three", sbuf)
+        && blocks? |ses|::click(flow, qb, st, 432, 720)
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "one", 1, 0, sbuf)
+        && blocks? discard_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "one", sbuf)
+        && blocks? discard_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, "two", sbuf)
+        && blocks? discard_tab(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, "three", sbuf)
+        && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+        && blocks? |dc|::click_chrome(flow, qb, st, 1)
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "", 0, |qmp|::NOT_FOUND, sbuf)
+        && blocks? |dc|::app_close(flow, qb, st)
+        && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf);
+    match ok_sw {
+        true -> {
+            |console|::Console::write_line("PASS: three Notes instances, independent drafts, switch, capacity refusal, protected close and slot reuse");
+            true
+        },
+        false -> false
+    }
+
+    machine launch_and_type(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |ses|::QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        timing_tool: @[u8],
+        latency_path: @[u8],
+        allowed_panic: @[u8],
+        word: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        let off: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t0: |time|::Instant = |time|::instant_now();
+        let ok_l: bool = blocks? |dc|::click_chrome(flow, qb, st, 1)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "", 0, |qmp|::NOT_FOUND, sbuf);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "launch-notes", off, t0, ok_l, sbuf);
+        ok_l
+            && blocks? |dc|::focus_app(flow, qb, st)
+            && blocks? |ses|::type_ascii(flow, qb, word)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, word, 1, |qmp|::NOT_FOUND, sbuf)
+    }
+
+    machine switch_tab(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |ses|::QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        timing_tool: @[u8],
+        latency_path: @[u8],
+        allowed_panic: @[u8],
+        idx: u64,
+        word: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires idx <= 2
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        let off: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t0: |time|::Instant = |time|::instant_now();
+        let ok: bool = blocks? |ses|::click(flow, qb, st, 376 + idx * 144, 720)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, word, 1, idx, sbuf);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "switch-notes", off, t0, ok, sbuf);
+        ok
+    }
+
+    machine discard_tab(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |ses|::QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        allowed_panic: @[u8],
+        idx: u64,
+        word: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires idx <= 2
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        blocks? |ses|::click(flow, qb, st, 376 + idx * 144, 720)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, word, 1, idx, sbuf)
+            && blocks? |dc|::app_close(flow, qb, st)
+            && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "UNSAVED NOTE", sbuf)
+            && blocks? |dc|::choose_close(flow, qb, st, 2)
+    }
+}
+
+public machine run_default(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    timing_tool: @[u8],
+    latency_path: @[u8],
+    allowed_panic: @[u8],
+    reboot: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let mt_ok: bool = match !reboot {
+        true -> blocks? run_multitask(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, sbuf),
+        false -> true
+    };
+    let init_txt: @[u8] = match reboot { true -> "hello cathedral", false -> "" };
+    let init_tabs: u64 = match reboot { true -> 2, false -> 0 };
+    let open_ok: bool = mt_ok
+        && blocks? |dc|::click_chrome(flow, qb, st, 1)
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, init_txt, 0, |qmp|::NOT_FOUND, sbuf)
+        && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, init_tabs, 0, sbuf);
+    transition open_ok {
+        true -> match reboot {
+            true -> blocks? |dc|::focus_app(flow, qb, st)
+                && blocks? |ses|::key(flow, qb, "f4")
+                && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral two", 0, |qmp|::NOT_FOUND, sbuf)
+                && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 1, sbuf)
+                && blocks? |dc|::app_close(flow, qb, st)
+                && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                && blocks? |dc|::click_chrome(flow, qb, st, 1)
+                && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
+                && blocks? |dc|::app_close(flow, qb, st)
+                && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf),
+            false -> blocks? drive_boot1(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, latency_path, allowed_panic, sbuf)
+        },
+        false -> false
+    }
+
+    machine drive_boot1(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |ses|::QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        timing_tool: @[u8],
+        latency_path: @[u8],
+        allowed_panic: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        let p1: bool = blocks? |dc|::focus_app(flow, qb, st)
+            && blocks? |ses|::type_ascii(flow, qb, "hello cathedral")
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 1, |qmp|::NOT_FOUND, sbuf)
+            && blocks? |dc|::click_chrome(flow, qb, st, 2)
+            && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 49, 92, 168, "workspace color 315ca8", sbuf)
+            && blocks? |dc|::app_close(flow, qb, st)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 1, |qmp|::NOT_FOUND, sbuf)
+            && blocks? |dc|::app_close(flow, qb, st)
+            && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "UNSAVED NOTE", sbuf)
+            && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, "SAVE", sbuf)
+            && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, "DISCARD", sbuf)
+            && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 3, "CANCEL", sbuf)
+            && blocks? |ses|::key(flow, qb, "x")
+            && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "UNSAVED NOTE", sbuf)
+            && blocks? |dc|::choose_close(flow, qb, st, 3)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 1, |qmp|::NOT_FOUND, sbuf)
+            && blocks? |dc|::app_close(flow, qb, st)
+            && blocks? |dc|::choose_close(flow, qb, st, 1)
+            && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+            && blocks? |dc|::click_chrome(flow, qb, st, 1)
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
+            && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, 0, sbuf)
+            && blocks? |dc|::focus_app(flow, qb, st)
+            && blocks? |ses|::key(flow, qb, "f3")
+            && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 1, sbuf)
+            && blocks? |ses|::type_ascii(flow, qb, " two")
+            && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral two", 1, |qmp|::NOT_FOUND, sbuf)
+            && blocks? |ses|::key(flow, qb, "f3")
+            && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 1, sbuf);
+        transition p1 {
+            true -> {
+                let off_sn: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                let t_sn: |time|::Instant = |time|::instant_now();
+                let ok_sn: bool = blocks? |ses|::key(flow, qb, "f1")
+                    && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral two", 0, |qmp|::NOT_FOUND, sbuf);
+                blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "save-note", off_sn, t_sn, ok_sn, sbuf);
+
+                let ok_sw: bool = ok_sn
+                    && blocks? |ses|::key(flow, qb, "f4")
+                    && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
+                    && blocks? |dc|::app_close(flow, qb, st)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf);
+
+                let off_lc: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                let t_lc: |time|::Instant = |time|::instant_now();
+                let ok_lc: bool = ok_sw
+                    && blocks? |dc|::click_chrome(flow, qb, st, 2)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 49, 92, 168, "workspace color 315ca8", sbuf);
+                blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "launch-colors", off_lc, t_lc, ok_lc, sbuf);
+
+                let ok_fc: bool = ok_lc && blocks? |dc|::focus_app(flow, qb, st);
+                let off_sc: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                let t_sc: |time|::Instant = |time|::instant_now();
+                let ok_sc: bool = ok_fc
+                    && blocks? |ses|::key(flow, qb, "ret")
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 209, 139, 53, "workspace color d18b35", sbuf);
+                blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "save-color", off_sc, t_sc, ok_sc, sbuf);
+
+                let ok_reopen: bool = ok_sc
+                    && blocks? |dc|::app_close(flow, qb, st)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? reopen_cycle(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 3, sbuf);
+
+                mutable nc_p: |qmp|::SmallBuf;
+                let ok_fin: bool = ok_reopen
+                    && blocks? |ses|::click(flow, qb, st, 232, 720)
+                    && blocks? |ses|::key(flow, qb, "up")
+                    && blocks? |ses|::key(flow, qb, "ret")
+                    && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
+                    && blocks? |dc|::focus_app(flow, qb, st)
+                    && blocks? |ses|::key(flow, qb, "x")
+                    && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedralx", 1, |qmp|::NOT_FOUND, sbuf)
+                    && blocks? |dc|::app_close(flow, qb, st)
+                    && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, "DISCARD", sbuf)
+                    && |ses|::join_path(out_dir, "notes-close.png", @mutable nc_p)
+                    && blocks? |ppm|::copy_file_stream(png_s, @nc_p.bytes[0..|qmp|::clamp_u64(nc_p.len, 1024)])
+                    && blocks? |dc|::choose_close(flow, qb, st, 2)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? |dc|::click_chrome(flow, qb, st, 1)
+                    && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
+                    && blocks? |dc|::check_tabs(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 0, sbuf)
+                    && blocks? |dc|::app_close(flow, qb, st)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? |dc|::click_chrome(flow, qb, st, 2)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 209, 139, 53, "workspace color d18b35", sbuf);
+                match ok_fin {
+                    true -> {
+                        |console|::Console::write_line("PASS: user tiles, absolute/relative clicks, app tiles, save/discard/cancel and persistent replacement");
+                        true
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine reopen_cycle(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |ses|::QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        allowed_panic: @[u8],
+        rem: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        transition rem > 0 {
+            true -> {
+                let ok: bool = blocks? |dc|::click_chrome(flow, qb, st, 1)
+                    && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "hello cathedral", 0, |qmp|::NOT_FOUND, sbuf)
+                    && blocks? |dc|::app_close(flow, qb, st)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+                    && blocks? |dc|::click_chrome(flow, qb, st, 2)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 209, 139, 53, "workspace color d18b35", sbuf)
+                    && blocks? |dc|::app_close(flow, qb, st)
+                    && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf);
+                match ok {
+                    true -> blocks? reopen_cycle(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, rem - 1, sbuf),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// --- 2. `--service-imports` workload (`desktop_test.py` lines 311-334) ---
+
+public machine run_service_imports(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    reboot: bool,
+    mode: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let cr: u8 = match reboot { true -> 209, false -> 49 };
+    let cg: u8 = match reboot { true -> 139, false -> 92 };
+    let cb: u8 = match reboot { true -> 53, false -> 168 };
+    let ok1: bool = blocks? |dc|::click_chrome(flow, qb, st, 1)
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "", 2, |qmp|::NOT_FOUND, sbuf)
+        && blocks? |dc|::focus_app(flow, qb, st)
+        && blocks? |ses|::key(flow, qb, "a")
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "a", 1, |qmp|::NOT_FOUND, sbuf)
+        && blocks? |dc|::app_close(flow, qb, st)
+        && blocks? |dc|::check_dialog(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "UNSAVED NOTE", sbuf)
+        && blocks? |dc|::choose_close(flow, qb, st, 2)
+        && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+        && blocks? |dc|::click_chrome(flow, qb, st, 1)
+        && blocks? |dc|::check_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, "", 2, |qmp|::NOT_FOUND, sbuf)
+        && blocks? |dc|::app_close(flow, qb, st)
+        && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 16, 24, 39, "workspace color 101827", sbuf)
+        && blocks? |dc|::click_chrome(flow, qb, st, 2)
+        && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, cr, cg, cb, "Colors initial", sbuf)
+        && match !reboot {
+            true -> blocks? |dc|::focus_app(flow, qb, st)
+                && blocks? |ses|::key(flow, qb, "ret")
+                && blocks? |dc|::check_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 209, 139, 53, "Colors saved", sbuf),
+            false -> true
+        };
+    transition ok1 {
+        true -> {
+            let n: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+            let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+            match |qmp|::count_substr(txt, "Cathedral Notes: temporary; no storage endpoint") >= 2 {
+                true -> {
+                    |console|::Console::write("PASS: ");
+                    |console|::Console::write(mode);
+                    |console|::Console::write_line(" Notes storage stays absent, dirty-close works, Colors retains its own binding");
+                    true
+                },
+                false -> |ses|::fail_msg("expected >= 2 temporary Notes messages")
+            }
+        },
+        false -> false
+    }
+}
+
+// --- 3. `storage_capacity_test.py::exercise` ---
+
+public machine run_storage_capacity(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let ok1: bool = blocks? |ses|::click(flow, qb, st, 40, 720)
+        && blocks? cap_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, false, sbuf)
+        && blocks? |ses|::click(flow, qb, st, 13, 128)
+        && blocks? |ses|::key(flow, qb, "z")
+        && blocks? cap_attempt(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, false, sbuf)
+        && blocks? cap_attempt(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, true, sbuf)
+        && blocks? cap_attempt(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, true, sbuf);
+    mutable q_se: |ppm|::QueryList; |ppm|::q_init(@mutable q_se);
+    mutable q_un: |ppm|::QueryList; |ppm|::q_init(@mutable q_un);
+    mutable q_z: |ppm|::QueryList; |ppm|::q_init(@mutable q_z);
+    let ok2: bool = ok1
+        && |ppm|::q_add_text(@mutable q_se, 18, 28, "SAVE ERROR")
+        && |ppm|::q_add_text(@mutable q_un, 18, 28, "UNSAVED NOTE")
+        && |ppm|::q_add_text(@mutable q_z, 18, 44, "z")
+        && blocks? |ses|::click(flow, qb, st, 1002, 18)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_se, |ses|::SER_NONE, "", 0, 0, "close confirmation", sbuf)
+        && blocks? |ses|::click(flow, qb, st, 48, 52)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_un, |ses|::SER_NONE, "", 0, 0, "reconciled close confirmation", sbuf)
+        && blocks? |ses|::click(flow, qb, st, 48, 52)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_se, |ses|::SER_NONE, "", 0, 0, "failed save stays open", sbuf)
+        && blocks? |ses|::click(flow, qb, st, 48, 84)
+        && blocks? cap_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, true, sbuf)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_z, |ses|::SER_NONE, "", 0, 0, "draft survives failed close-save", sbuf)
+        && blocks? |ses|::click(flow, qb, st, 40, 720)
+        && blocks? cap_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, false, sbuf)
+        && blocks? |ses|::click(flow, qb, st, 1002, 18)
+        && blocks? cap_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, true, sbuf)
+        && blocks? |ses|::click(flow, qb, st, 13, 128)
+        && blocks? |ses|::key(flow, qb, "f2")
+        && blocks? cap_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, false, sbuf);
+    transition ok2 {
+        true -> {
+            let n: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+            let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+            match |qmp|::count_substr(txt, "Cathedral: object storage ready") == 1 {
+                true -> {
+                    |console|::Console::write_line("PASS: repeated full-store save refusal, draft and close protection, sibling reads, explicit reload");
+                    true
+                },
+                false -> |ses|::fail_msg("ordinary quota refusal restarted provider")
+            }
+        },
+        false -> false
+    }
+
+    machine cap_note(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |ses|::QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        allowed_panic: @[u8],
+        err: bool,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        let r: u8 = match err { true -> 153, false -> 39 };
+        let g: u8 = match err { true -> 63, false -> 102 };
+        let b: u8 = match err { true -> 70, false -> 74 };
+        mutable q: |ppm|::QueryList;
+        |ppm|::q_init(@mutable q);
+        |ppm|::q_add_px(@mutable q, 13, 18, r, g, b)
+            && |ppm|::q_add_text(@mutable q, 18, 28, "hello cathedral")
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "saved text with expected save status", sbuf)
+    }
+
+    machine cap_attempt(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |ses|::QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        allowed_panic: @[u8],
+        reconcile: bool,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        let rec_ok: bool = match reconcile {
+            true -> {
+                mutable qr: |ppm|::QueryList;
+                |ppm|::q_init(@mutable qr);
+                |ppm|::q_add_px(@mutable qr, 13, 18, 155, 112, 40)
+                    && blocks? |ses|::key(flow, qb, "f1")
+                    && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qr, |ses|::SER_NONE, "", 0, 0, "reconciled draft", sbuf)
+            },
+            false -> true
+        };
+        mutable qz: |ppm|::QueryList;
+        |ppm|::q_init(@mutable qz);
+        rec_ok
+            && |ppm|::q_add_text(@mutable qz, 18, 44, "z")
+            && blocks? |ses|::key(flow, qb, "f1")
+            && blocks? cap_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, true, sbuf)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qz, |ses|::SER_NONE, "", 0, 0, "unsaved last character preserved", sbuf)
+    }
+}
+
+// --- 4. `tools/omega-ui/test_guest.py::exercise` ---
+
+public machine run_omega_ui(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    reboot: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    // left = (1024 - 16 - 360) // 2 + 8 = 332; top = (768 - 104 - 336) // 2 + 8 = 172.
+    mutable q_e: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q_e);
+    let dark_name: @[u8] = match reboot { true -> "cold-dark.png", false -> "omega-ui-dark.png" };
+    let final_name: @[u8] = match reboot { true -> "cold-ui.png", false -> "omega-ui.png" };
+    mutable dark_p: |qmp|::SmallBuf;
+    mutable final_p: |qmp|::SmallBuf;
+    let init_ok: bool = |ses|::join_path(out_dir, dark_name, @mutable dark_p)
+        && |ses|::join_path(out_dir, final_name, @mutable final_p)
+        && blocks? |ses|::click(flow, qb, st, 256, 720)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Cathedral Omega UI: shared interaction ready", 0, 0, "Omega UI interaction ready", sbuf)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI surface ready", 0, 0, "Omega UI surface ready", sbuf)
+        && blocks? |ses|::point(flow, qb, st, 2, 2)
+        && blocks? |ses|::qmp_screendump(flow, qb, ppm_s)
+        && blocks? |ppm|::copy_file_stream(png_s, @dark_p.bytes[0..|qmp|::clamp_u64(dark_p.len, 1024)]);
+    transition init_ok {
+        true -> {
+            let old_bg: |ppm|::PixelRes = blocks? |ppm|::ppm_read_pixel(ppm_s, 25, 25);
+            mutable q_theme: |ppm|::QueryList;
+            |ppm|::q_init(@mutable q_theme);
+            let ok_theme: bool = old_bg.ok
+                && |ppm|::q_add_nepx(@mutable q_theme, 25, 25, old_bg.r, old_bg.g, old_bg.b)
+                && blocks? |ses|::click(flow, qb, st, 384, 272)
+                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI button applied", 0, 0, "Omega UI button applied", sbuf)
+                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_theme, |ses|::SER_NONE, "", 0, 0, "compiled theme button changed displayed pixels", sbuf);
+            let ok_slider: bool = ok_theme
+                && blocks? |ses|::point(flow, qb, st, 402, 357)
+                && blocks? |ses|::btn(flow, qb, true, 0)
+                && blocks? drag_to(flow, qb, st, 432, 357)
+                && blocks? drag_to(flow, qb, st, 472, 357)
+                && blocks? drag_to(flow, qb, st, 512, 357)
+                && blocks? drag_to(flow, qb, st, 552, 357)
+                && blocks? drag_to(flow, qb, st, 592, 357)
+                && blocks? |ses|::btn(flow, qb, false, 0)
+                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI slider above 65", 0, 0, "Omega UI slider above 65", sbuf)
+                && blocks? |ses|::click(flow, qb, st, 637, 320)
+                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI switch applied", 0, 0, "Omega UI switch applied", sbuf);
+            transition ok_slider {
+                true -> {
+                    let cur_bg: |ppm|::PixelRes = blocks? |ppm|::ppm_read_pixel(ppm_s, 25, 25);
+                    mutable q_gone: |ppm|::QueryList;
+                    |ppm|::q_init(@mutable q_gone);
+                    let ok_hide: bool = cur_bg.ok
+                        && |ppm|::q_add_px(@mutable q_gone, 532, 357, cur_bg.r, cur_bg.g, cur_bg.b)
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_gone, |ses|::SER_NONE, "", 0, 0, "conditional view retired the slider image atomically", sbuf);
+                    let n_sw: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, true);
+                    let sw_cnt: u64 = |qmp|::count_substr(@sbuf.bytes[0..|qmp|::clamp_u64(n_sw, |qmp|::SERIAL_CAP)], "Omega UI switch applied");
+                    let sw_want: u64 = match sw_cnt < 10000 { true -> sw_cnt + 1, false -> 10000 };
+                    let ok_rest: bool = ok_hide
+                        && blocks? |ses|::click(flow, qb, st, 637, 320)
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_COUNT_GE, "Omega UI switch applied", 0, sw_want, "conditional view restored its slider", sbuf)
+                        && blocks? |ses|::click(flow, qb, st, 378, 442)
+                        && blocks? |ses|::type_ascii(flow, qb, "omega")
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI text: omega", 0, 0, "Omega UI text: omega", sbuf)
+                        && blocks? |ses|::key(flow, qb, "left")
+                        && blocks? |ses|::key(flow, qb, "backspace")
+                        && blocks? |ses|::key(flow, qb, "x")
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI text: omexa", 0, 0, "Omega UI text: omexa", sbuf)
+                        && blocks? |ses|::point(flow, qb, st, 2, 2)
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_NONE, "", 0, 0, "final compiled surface", sbuf)
+                        && blocks? |ppm|::copy_file_stream(png_s, @final_p.bytes[0..|qmp|::clamp_u64(final_p.len, 1024)])
+                        && blocks? |ses|::click(flow, qb, st, 612, 272)
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI field cleared", 0, 0, "Omega UI field cleared", sbuf)
+                        && blocks? |ses|::click(flow, qb, st, 511, 272)
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_CONTAINS, "Omega UI controls reset", 0, 0, "Omega UI controls reset", sbuf)
+                        && blocks? |ses|::click(flow, qb, st, 644, 220);
+                    let n_rd: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, true);
+                    let rd_cnt: u64 = |qmp|::count_substr(@sbuf.bytes[0..|qmp|::clamp_u64(n_rd, |qmp|::SERIAL_CAP)], "Omega UI surface ready");
+                    let rd_want: u64 = match rd_cnt < 10000 { true -> rd_cnt + 1, false -> 10000 };
+                    let ok_reopen: bool = ok_rest
+                        && blocks? |ses|::click(flow, qb, st, 256, 720)
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_e, |ses|::SER_COUNT_GE, "Omega UI surface ready", 0, rd_want, "closed native surface reopened through the launcher", sbuf);
+                    match ok_reopen {
+                        true -> {
+                            |console|::Console::write_line("PASS: installed modern native buttons, animated switch, slider, text editing, clear/reset and close/reopen");
+                            true
+                        },
+                        false -> false
+                    }
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+
+    machine drag_to(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, st: @mutable |ses|::DesktopState, x: u64, y: u64) -> bool
+    requires x < 1024 && y < 768
+    blocks?
+    terminates?
+    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition blocks? |ses|::point(flow, qb, st, x, y) {
+            true -> { blocks? |time_host|::TimeHost::sleep(80); true },
+            false -> false
+        }
+    }
+}

@@ -1,0 +1,914 @@
+// QMP transport, input injection (absolute + relative PS/2 + pointer stress),
+// polling scan loop, and step timing recorder for `cathedral_desktop_runner`.
+
+use ppm.omg as ppm;
+use qmp.omg as qmp;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/console.omg as console;
+use {system}/console_process.omg as cp;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/network.omg as net;
+use {system}/stderr.omg as stderr;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+public const QMP_BUF_CAP: u64 = 8192;
+public const LINE_CAP: u64 = 8192;
+public const STEPS_CAP: u64 = 65536;
+
+public const SER_NONE: u8 = 0;
+public const SER_CONTAINS: u8 = 1;
+public const SER_COUNT_GE: u8 = 2;
+public const SER_COUNT_EQ: u8 = 3;
+public const SER_ABSENT: u8 = 4;
+
+public data QmpConnBuf {
+    buf: [u8; 8192];
+    pos: u64;
+    len: u64;
+}
+
+public data LineBuf {
+    bytes: [u8; 8192];
+    len: u64;
+}
+
+public data QmpReadStatus [copy] {
+    case Ok;
+    case Disconnected;
+    case Error;
+}
+
+public data QmpExchangeStatus [copy] {
+    case Ok;
+    case QmpError;
+    case Disconnected;
+    case Error;
+}
+
+public data DesktopState {
+    absolute: bool;
+    pos_x: u64;
+    pos_y: u64;
+    motion_step: u64;
+    pointer_stress: bool;
+    check_frames: bool;
+    passed_checks: u64;
+    deadline_ms: u64;
+    healthy_fc: bool;
+    step_count: u64;
+    steps_len: u64;
+    steps_buf: [u8; 65536];
+}
+
+// --- Pure path, duration, and QMP JSON helpers ---
+
+public machine fail_msg(msg: @[u8]) -> bool
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    false
+}
+
+public machine join_path(dir: @[u8], name: @[u8], out: @mutable |qmp|::SmallBuf) -> bool
+reaches none {
+    out.len = 0;
+    let need_sep: bool = dir.length > 0 && dir[dir.length - 1] != 47 && dir[dir.length - 1] != 92;
+    let ok_d: bool = |qmp|::buf_append(out, dir);
+    let ok_s: bool = match ok_d {
+        true -> match need_sep { true -> |qmp|::buf_push(out, 47), false -> true },
+        false -> false
+    };
+    ok_s && |qmp|::buf_append(out, name)
+}
+
+public machine duration_ms(d: |time|::Duration) -> u64
+reaches none {
+    let sec_ms: u64 = match d.seconds <= 18446744073709551 {
+        true -> d.seconds * 1000,
+        false -> 18446744073709551000
+    };
+    let sub_ms: u64 = (d.subsecond_nanoseconds / 1000000) as u64;
+    match sub_ms <= 18446744073709551615 - sec_ms {
+        true -> sec_ms + sub_ms,
+        false -> 18446744073709551615
+    }
+}
+
+public machine duration_tenths_ms(d: |time|::Duration) -> u64
+reaches none {
+    let sec_t: u64 = match d.seconds <= 1844674407370955 {
+        true -> d.seconds * 10000,
+        false -> 18446744073709550000
+    };
+    let sub_t: u64 = (d.subsecond_nanoseconds / 100000) as u64;
+    match sub_t <= 18446744073709551615 - sec_t {
+        true -> sec_t + sub_t,
+        false -> 18446744073709551615
+    }
+}
+
+public machine write_file_bytes(path: @[u8], data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, data),
+        false -> false
+    }
+    machine do_open(p: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? |ppm|::write_exact(file, data);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+}
+
+public machine read_serial_file(path: @[u8], dst: @mutable |qmp|::SerialBuf, strip_prefix: bool) -> u64
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    dst.len = 0;
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> {
+            let n: u64 = blocks? do_open(path, dst);
+            dst.len = n;
+            match strip_prefix {
+                true -> {
+                    |qmp|::strip_in_place(dst, "Cathedral Rust lab: ");
+                    |qmp|::clamp_u64(dst.len, |qmp|::SERIAL_CAP)
+                },
+                false -> |qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)
+            }
+        },
+        false -> 0
+    }
+    machine do_open(p: @[u8], dst: @mutable |qmp|::SerialBuf) -> u64
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> {
+                let total: u64 = blocks? read_loop(file, dst, 0);
+                _ = blocks? |fs|::Filesystem::close(file);
+                total
+            },
+            |fs|::OpenResult::Error { .. } -> 0
+        }
+    }
+    machine read_loop(f: |fs|::File, dst: @mutable |qmp|::SerialBuf, off: u64) -> u64
+    requires off <= |qmp|::SERIAL_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition off < |qmp|::SERIAL_CAP {
+            true -> match blocks? |fs|::Filesystem::read(f, @mutable dst.bytes[off..|qmp|::SERIAL_CAP], |qmp|::SERIAL_CAP - off) {
+                |fs|::IoResult::Ok { count } -> match count > 0 && count <= |qmp|::SERIAL_CAP - off {
+                    true -> blocks? read_loop(f, dst, off + count),
+                    false -> off
+                },
+                |fs|::IoResult::Error { .. } -> off
+            },
+            false -> off
+        }
+    }
+}
+
+// --- QMP TCP framing ---
+
+public machine qmp_send_all(flow: @|net|::ConnectedFlow, data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend {
+    blocks? loop(flow, data, 0)
+    machine loop(flow: @|net|::ConnectedFlow, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    terminates?
+    reaches |net_auth|::NetworkSend {
+        transition off < data.length {
+            true -> match blocks? |net|::NetworkService::send_flow(flow, @data[off..data.length]) {
+                |net|::TransferOutcome::Ok { count } -> match count > 0 && count <= data.length - off {
+                    true -> blocks? loop(flow, data, off + count),
+                    false -> false
+                },
+                |net|::TransferOutcome::Error { .. } -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine qmp_read_line(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, out: @mutable LineBuf) -> QmpReadStatus
+blocks?
+terminates?
+reaches |net_auth|::NetworkReceive {
+    out.len = 0;
+    blocks? loop(flow, qb, out)
+    machine loop(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, out: @mutable LineBuf) -> QmpReadStatus
+    blocks?
+    terminates?
+    reaches |net_auth|::NetworkReceive {
+        let p: u64 = |qmp|::clamp_u64(qb.pos, QMP_BUF_CAP);
+        let l: u64 = |qmp|::clamp_u64(qb.len, QMP_BUF_CAP);
+        transition p < l {
+            true -> {
+                let b: u8 = qb.buf[p];
+                qb.pos = p + 1;
+                match out.len < LINE_CAP {
+                    true -> {
+                        out.bytes[out.len] = b;
+                        out.len = out.len + 1;
+                        match b == 10 {
+                            true -> QmpReadStatus::Ok,
+                            false -> blocks? loop(flow, qb, out)
+                        }
+                    },
+                    false -> QmpReadStatus::Error
+                }
+            },
+            false -> {
+                qb.pos = 0;
+                qb.len = 0;
+                match blocks? |net|::NetworkService::receive_flow(flow, @mutable qb.buf[..], QMP_BUF_CAP) {
+                    |net|::TransferOutcome::Ok { count } -> match count > 0 {
+                        true -> {
+                            qb.len = |qmp|::clamp_u64(count, QMP_BUF_CAP);
+                            blocks? loop(flow, qb, out)
+                        },
+                        false -> QmpReadStatus::Disconnected
+                    },
+                    |net|::TransferOutcome::Error { kind } -> match kind {
+                        |net|::NetworkErrorKind::Reset -> QmpReadStatus::Disconnected,
+                        |net|::NetworkErrorKind::Closed -> QmpReadStatus::Disconnected,
+                        _ -> QmpReadStatus::Error
+                    }
+                }
+            }
+        }
+    }
+}
+
+public machine qmp_exchange(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, req: @[u8], out: @mutable LineBuf) -> QmpExchangeStatus
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+    transition blocks? qmp_send_all(flow, req) {
+        true -> blocks? await_reply(flow, qb, out),
+        false -> QmpExchangeStatus::Disconnected
+    }
+    machine await_reply(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, out: @mutable LineBuf) -> QmpExchangeStatus
+    blocks?
+    terminates?
+    reaches |net_auth|::NetworkReceive {
+        transition blocks? qmp_read_line(flow, qb, out) {
+            QmpReadStatus::Ok -> {
+                let slice: @[u8] = @out.bytes[0..|qmp|::clamp_u64(out.len, LINE_CAP)];
+                match |qmp|::classify_qmp_line(slice) {
+                    |qmp|::QmpLineKind::Return -> QmpExchangeStatus::Ok,
+                    |qmp|::QmpLineKind::Error -> QmpExchangeStatus::QmpError,
+                    _ -> blocks? await_reply(flow, qb, out)
+                }
+            },
+            QmpReadStatus::Disconnected -> QmpExchangeStatus::Disconnected,
+            QmpReadStatus::Error -> QmpExchangeStatus::Error
+        }
+    }
+}
+
+public machine qmp_cmd_ok(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, cmd: @[u8]) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+    mutable reply: LineBuf;
+    match blocks? qmp_exchange(flow, qb, cmd, @mutable reply) {
+        QmpExchangeStatus::Ok -> true,
+        _ -> false
+    }
+}
+
+public machine qmp_screendump(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, ppm_s: @[u8]) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+    mutable cmd: |qmp|::SmallBuf;
+    cmd.len = 0;
+    let ok_f: bool = |qmp|::buf_append(@mutable cmd, "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"")
+        && |qmp|::buf_append_json_escaped(@mutable cmd, ppm_s)
+        && |qmp|::buf_append(@mutable cmd, "\"}}\n");
+    ok_f && blocks? qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)])
+}
+
+public machine qmp_verify_mice(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, want_abs: bool) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+    mutable reply: LineBuf;
+    match blocks? qmp_exchange(flow, qb, "{\"execute\":\"query-mice\"}\n", @mutable reply) {
+        QmpExchangeStatus::Ok -> |qmp|::query_mice_matches(@reply.bytes[0..|qmp|::clamp_u64(reply.len, LINE_CAP)], want_abs),
+        _ -> false
+    }
+}
+
+// --- Pointer & keyboard input helpers (matching `desktop_test.py`) ---
+
+machine send_abs_raw(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, ax: u64, ay: u64) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+    mutable cmd: |qmp|::SmallBuf;
+    cmd.len = 0;
+    let ok: bool = |qmp|::buf_append(@mutable cmd, "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":")
+        && |qmp|::buf_append_u64(@mutable cmd, ax)
+        && |qmp|::buf_append(@mutable cmd, "}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":")
+        && |qmp|::buf_append_u64(@mutable cmd, ay)
+        && |qmp|::buf_append(@mutable cmd, "}}]}}\n");
+    ok && blocks? qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)])
+}
+
+machine send_rel_raw(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, dx: i64, dy: i64) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+    mutable cmd: |qmp|::SmallBuf;
+    cmd.len = 0;
+    let ok: bool = |qmp|::buf_append(@mutable cmd, "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"rel\",\"data\":{\"axis\":\"x\",\"value\":")
+        && |qmp|::buf_append_i64(@mutable cmd, dx)
+        && |qmp|::buf_append(@mutable cmd, "}},{\"type\":\"rel\",\"data\":{\"axis\":\"y\",\"value\":")
+        && |qmp|::buf_append_i64(@mutable cmd, dy)
+        && |qmp|::buf_append(@mutable cmd, "}}]}}\n");
+    ok && blocks? qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)])
+}
+
+public machine point(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, st: @mutable DesktopState, x: u64, y: u64) -> bool
+requires x < 1024 && y < 768
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    transition st.absolute {
+        true -> {
+            let ax: u64 = (x * 32767 + 511) / 1023;
+            let ay: u64 = (y * 32767 + 383) / 767;
+            let ok: bool = blocks? send_abs_raw(flow, qb, ax, ay);
+            st.pos_x = x;
+            st.pos_y = y;
+            ok
+        },
+        false -> blocks? rel_walk(flow, qb, st, x, y, 64)
+    }
+
+    machine rel_walk(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, st: @mutable DesktopState, tx: u64, ty: u64, fuel: u64) -> bool
+    requires tx < 1024 && ty < 768
+    blocks?
+    terminates?
+    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let cx: u64 = |qmp|::clamp_u64(st.pos_x, 1023);
+        let cy: u64 = |qmp|::clamp_u64(st.pos_y, 767);
+        transition fuel > 0 && (cx != tx || cy != ty) {
+            true -> {
+                let raw_dx: i64 = (tx as i64) - (cx as i64);
+                let raw_dy: i64 = (ty as i64) - (cy as i64);
+                let dx: i64 = match raw_dx > 70 { true -> 70, false -> match raw_dx < -70 { true -> -70, false -> raw_dx } };
+                let dy: i64 = match raw_dy > 70 { true -> 70, false -> match raw_dy < -70 { true -> -70, false -> raw_dy } };
+                match blocks? send_rel_raw(flow, qb, dx, dy) {
+                    true -> {
+                        let nx: i64 = (cx as i64) + dx;
+                        let ny: i64 = (cy as i64) + dy;
+                        st.pos_x = match nx >= 0 && nx < 1024 { true -> nx as u64, false -> cx };
+                        st.pos_y = match ny >= 0 && ny < 768 { true -> ny as u64, false -> cy };
+                        blocks? |time_host|::TimeHost::sleep(40);
+                        blocks? rel_walk(flow, qb, st, tx, ty, fuel - 1)
+                    },
+                    false -> false
+                }
+            },
+            false -> { cx == tx && cy == ty }
+        }
+    }
+}
+
+public machine move_to(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, st: @mutable DesktopState, x: u64, y: u64) -> bool
+requires x < 1024 && y < 768
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    transition blocks? point(flow, qb, st, x, y) {
+        true -> {
+            match st.absolute {
+                true -> { blocks? |time_host|::TimeHost::sleep(50); },
+                false -> {}
+            };
+            true
+        },
+        false -> false
+    }
+}
+
+public machine btn(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, down: bool, delay_ms: u32) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    mutable cmd: |qmp|::SmallBuf;
+    cmd.len = 0;
+    let ds: @[u8] = match down { true -> "true", false -> "false" };
+    let ok_f: bool = |qmp|::buf_append(@mutable cmd, "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"btn\",\"data\":{\"button\":\"left\",\"down\":")
+        && |qmp|::buf_append(@mutable cmd, ds)
+        && |qmp|::buf_append(@mutable cmd, "}}]}}\n");
+    transition ok_f && blocks? qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)]) {
+        true -> {
+            match delay_ms > 0 { true -> { blocks? |time_host|::TimeHost::sleep(delay_ms); }, false -> {} };
+            true
+        },
+        false -> false
+    }
+}
+
+public machine click(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, st: @mutable DesktopState, x: u64, y: u64) -> bool
+requires x < 1024 && y < 768
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    blocks? move_to(flow, qb, st, x, y)
+        && blocks? btn(flow, qb, true, 80)
+        && blocks? btn(flow, qb, false, 80)
+}
+
+public machine key(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, code: @[u8]) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    blocks? send_one(flow, qb, code, true) && blocks? send_one(flow, qb, code, false)
+    machine send_one(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, code: @[u8], down: bool) -> bool
+    blocks?
+    terminates?
+    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        mutable cmd: |qmp|::SmallBuf;
+        cmd.len = 0;
+        let ds: @[u8] = match down { true -> "true", false -> "false" };
+        let ok_f: bool = |qmp|::buf_append(@mutable cmd, "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"key\",\"data\":{\"down\":")
+            && |qmp|::buf_append(@mutable cmd, ds)
+            && |qmp|::buf_append(@mutable cmd, ",\"key\":{\"type\":\"qcode\",\"data\":\"")
+            && |qmp|::buf_append(@mutable cmd, code)
+            && |qmp|::buf_append(@mutable cmd, "\"}}}]}}\n");
+        transition ok_f && blocks? qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)]) {
+            true -> {
+                blocks? |time_host|::TimeHost::sleep(70);
+                true
+            },
+            false -> false
+        }
+    }
+}
+
+// Single QMP event pair (down + up) with zero dwell (used by `measure_input` & `desktop_latency`).
+public machine key_fast(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, code: @[u8]) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive {
+    mutable cmd: |qmp|::SmallBuf;
+    cmd.len = 0;
+    let ok_f: bool = |qmp|::buf_append(@mutable cmd, "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"key\",\"data\":{\"down\":true,\"key\":{\"type\":\"qcode\",\"data\":\"")
+        && |qmp|::buf_append(@mutable cmd, code)
+        && |qmp|::buf_append(@mutable cmd, "\"}}},{\"type\":\"key\",\"data\":{\"down\":false,\"key\":{\"type\":\"qcode\",\"data\":\"")
+        && |qmp|::buf_append(@mutable cmd, code)
+        && |qmp|::buf_append(@mutable cmd, "\"}}}]}}\n");
+    ok_f && blocks? qmp_cmd_ok(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)])
+}
+
+public machine type_ascii(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, text: @[u8]) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    blocks? walk(flow, qb, text, 0)
+    machine walk(flow: @|net|::ConnectedFlow, qb: @mutable QmpConnBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    blocks?
+    terminates?
+    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition i < s.length {
+            true -> {
+                let c: u8 = s[i];
+                let ok: bool = match c == 32 {
+                    true -> blocks? key(flow, qb, "spc"),
+                    false -> blocks? key(flow, qb, @s[i..(i + 1)])
+                };
+                match ok {
+                    true -> blocks? walk(flow, qb, s, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// --- Unified desktop polling scan loop ---
+
+machine save_check_frame(out_dir: @[u8], png_s: @[u8], num: u64, desc: @[u8])
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable name: |qmp|::SmallBuf;
+    name.len = 0;
+    let d1: u8 = (48 + ((num / 100) % 10)) as u8;
+    let d2: u8 = (48 + ((num / 10) % 10)) as u8;
+    let d3: u8 = (48 + (num % 10)) as u8;
+    let ok1: bool = |qmp|::buf_append(@mutable name, "check-")
+        && |qmp|::buf_push(@mutable name, d1)
+        && |qmp|::buf_push(@mutable name, d2)
+        && |qmp|::buf_push(@mutable name, d3)
+        && |qmp|::buf_push(@mutable name, 45);
+    let lim: u64 = |qmp|::clamp_u64(desc.length, 48);
+    let ok2: bool = ok1 && append_sanitized(@mutable name, desc, 0, lim) && |qmp|::buf_append(@mutable name, ".png");
+    mutable dst_p: |qmp|::SmallBuf;
+    match ok2 && join_path(out_dir, @name.bytes[0..|qmp|::clamp_u64(name.len, 1024)], @mutable dst_p) {
+        true -> { _ = blocks? |ppm|::copy_file_stream(png_s, @dst_p.bytes[0..|qmp|::clamp_u64(dst_p.len, 1024)]); },
+        false -> {}
+    };
+
+    machine append_sanitized(dst: @mutable |qmp|::SmallBuf, s: @[u8], i: u64, lim: u64) -> bool
+    requires i <= lim && lim <= s.length
+    terminates by lim - i {
+        transition i < lim {
+            true -> {
+                let c: u8 = s[i];
+                let alnum: bool = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+                let ch: u8 = match alnum { true -> c, false -> 45 };
+                match |qmp|::buf_push(dst, ch) {
+                    true -> append_sanitized(dst, s, i + 1, lim),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine scan_q(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    q: @|ppm|::QueryList,
+    ser_mode: u8,
+    ser_sub: @[u8],
+    ser_off: u64,
+    ser_cnt: u64,
+    desc: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    blocks? poll(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, q, ser_mode, ser_sub, ser_off, ser_cnt, desc, sbuf, |time|::instant_now())
+
+    machine poll(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable QmpConnBuf,
+        font: @|ppm|::FontTable,
+        st: @mutable DesktopState,
+        serial_s: @[u8],
+        ppm_s: @[u8],
+        png_s: @[u8],
+        out_dir: @[u8],
+        allowed_panic: @[u8],
+        q: @|ppm|::QueryList,
+        ser_mode: u8,
+        ser_sub: @[u8],
+        ser_off: u64,
+        ser_cnt: u64,
+        desc: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf,
+        started: |time|::Instant
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        let stress_ok: bool = match st.pointer_stress {
+            true -> {
+                let step: u64 = match st.motion_step < 1000000000 { true -> st.motion_step + 1, false -> 1 };
+                st.motion_step = step;
+                let ax: u64 = 12000 + ((step * 941) % 18000);
+                let ay: u64 = 4000 + ((step * 677) % 24000);
+                blocks? send_abs_raw(flow, qb, ax, ay)
+            },
+            false -> true
+        };
+        let n: u64 = blocks? read_serial_file(serial_s, sbuf, true);
+        let txt: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+        let fatal: bool = !stress_ok
+            || |qmp|::contains(txt, "CATHEDRAL_RS_PANIC")
+            || |qmp|::contains(txt, "initial program stopped")
+            || (st.pointer_stress && |qmp|::contains(txt, "matrix-service-exit"))
+            || (st.healthy_fc && |qmp|::has_failed_children(txt))
+            || !|qmp|::verify_allowed_panics(txt, allowed_panic);
+        transition fatal {
+            true -> {
+                _ = blocks? qmp_screendump(flow, qb, ppm_s);
+                _ = blocks? |ppm|::save_png_from_ppm(ppm_s, png_s);
+                fail_msg(desc)
+            },
+            false -> {
+                let off: u64 = |qmp|::clamp_u64(ser_off, txt.length);
+                let slice: @[u8] = @txt[off..txt.length];
+                let ok_ser: bool = match ser_mode == SER_NONE {
+                    true -> true,
+                    false -> match ser_mode == SER_CONTAINS {
+                        true -> |qmp|::contains(slice, ser_sub),
+                        false -> match ser_mode == SER_COUNT_GE {
+                            true -> |qmp|::count_substr(slice, ser_sub) >= ser_cnt,
+                            false -> match ser_mode == SER_COUNT_EQ {
+                                true -> |qmp|::count_substr(slice, ser_sub) == ser_cnt,
+                                false -> !|qmp|::contains(slice, ser_sub)
+                            }
+                        }
+                    }
+                };
+                transition blocks? qmp_screendump(flow, qb, ppm_s) {
+                    true -> {
+                        let matched: bool = ok_ser && blocks? |ppm|::ppm_check(ppm_s, font, q);
+                        transition matched {
+                            true -> {
+                                _ = blocks? |ppm|::save_png_from_ppm(ppm_s, png_s);
+                                match st.check_frames {
+                                    true -> {
+                                        let next_c: u64 = match st.passed_checks < 999 { true -> st.passed_checks + 1, false -> 999 };
+                                        st.passed_checks = next_c;
+                                        blocks? save_check_frame(out_dir, png_s, next_c, desc);
+                                    },
+                                    false -> {}
+                                };
+                                true
+                            },
+                            false -> match duration_ms(|time|::elapsed_since(started)) >= st.deadline_ms {
+                                true -> {
+                                    _ = blocks? |ppm|::save_png_from_ppm(ppm_s, png_s);
+                                    fail_msg(desc)
+                                },
+                                false -> {
+                                    blocks? |time_host|::TimeHost::sleep(50);
+                                    blocks? poll(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, q, ser_mode, ser_sub, ser_off, ser_cnt, desc, sbuf, started)
+                                }
+                            }
+                        }
+                    },
+                    false -> fail_msg("desktop-runner: screendump failed")
+                }
+            }
+        }
+    }
+}
+
+// --- Step timing recording (`boot-{1,2}-latency.json`, invoking `desktop-timing extract`) ---
+
+machine steps_append(st: @mutable DesktopState, src: @[u8]) -> bool
+reaches none {
+    let cur: u64 = |qmp|::clamp_u64(st.steps_len, STEPS_CAP);
+    transition src.length <= STEPS_CAP - cur {
+        true -> {
+            copy(src, @mutable st.steps_buf, cur, 0, src.length);
+            st.steps_len = cur + src.length;
+            true
+        },
+        false -> false
+    }
+    machine copy(src: @[u8], dst: @mutable [u8; 65536], base: u64, i: u64, n: u64)
+    requires base <= STEPS_CAP && n <= STEPS_CAP - base && n <= src.length && i <= n
+    terminates by n - i {
+        transition i < n {
+            true -> { dst[base + i] = src[i]; copy(src, dst, base, i + 1, n) },
+            false -> {}
+        }
+    }
+}
+
+machine run_timing_extract(
+    timing_tool: @[u8],
+    delta_path: @[u8],
+    out_dir: @[u8],
+    out_buf: @mutable [u8; 8192]
+) -> u64
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@[u8]; 2] = ["extract", delta_path];
+    let empty_env: [@[u8]; 1] = [""];
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Pipe,
+        stderr: |cp|::StreamMode::Null,
+    };
+    transition blocks? |cp|::ConsoleProcessService::spawn(timing_tool, @argv[..], out_dir, @empty_env[0..0], stdio) {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+            let n: u64 = blocks? read_pipe_all(@child.stdout, out_buf, 0);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+            let w: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
+            match w {
+                |cp|::WaitOutcome::Ok { status } -> match status {
+                    |cp|::ExitStatus::Exited { code } -> match code == 0 { true -> n, false -> 0 },
+                    _ -> 0
+                },
+                _ -> 0
+            }
+        },
+        _ -> 0
+    }
+    machine read_pipe_all(pipe: @|cp|::PipeReader, dst: @mutable [u8; 8192], off: u64) -> u64
+    requires off <= 8192
+    blocks?
+    terminates?
+    reaches none {
+        transition off < 8192 {
+            true -> match blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable dst[off..8192], 8192 - off) {
+                |cp|::PipeTransferOutcome::Ok { count } -> match count > 0 && count <= 8192 - off {
+                    true -> blocks? read_pipe_all(pipe, dst, off + count),
+                    false -> off
+                },
+                |cp|::PipeTransferOutcome::Error { .. } -> off
+            },
+            false -> off
+        }
+    }
+}
+
+public machine record_step(
+    st: @mutable DesktopState,
+    serial_s: @[u8],
+    out_dir: @[u8],
+    timing_tool: @[u8],
+    latency_path: @[u8],
+    name: @[u8],
+    start_off: u64,
+    started: |time|::Instant,
+    completed: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+)
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |time_host|::TimeHost {
+    let tenths: u64 = duration_tenths_ms(|time|::elapsed_since(started));
+    mutable msg: |qmp|::SmallBuf;
+    msg.len = 0;
+    let ok_m: bool = |qmp|::buf_append(@mutable msg, "Desktop latency: ")
+        && |qmp|::buf_append(@mutable msg, name)
+        && |qmp|::buf_push(@mutable msg, 32)
+        && |qmp|::buf_append_tenths_ms(@mutable msg, tenths)
+        && |qmp|::buf_append(@mutable msg, " ms (observed upper bound)");
+    match ok_m {
+        true -> |console|::Console::write_line(@msg.bytes[0..|qmp|::clamp_u64(msg.len, 1024)]),
+        false -> {}
+    };
+    let n_ser: u64 = |qmp|::clamp_u64(blocks? read_serial_file(serial_s, sbuf, false), |qmp|::SERIAL_CAP);
+    let s_off: u64 = |qmp|::clamp_u64(start_off, n_ser);
+    mutable delta_p: |qmp|::SmallBuf;
+    mutable ext_buf: [u8; 8192];
+    let ext_n: u64 = match !|qmp|::bytes_eq(timing_tool, "-") && join_path(out_dir, "step-delta.log", @mutable delta_p) {
+        true -> {
+            let dp: @[u8] = @delta_p.bytes[0..|qmp|::clamp_u64(delta_p.len, 1024)];
+            match blocks? write_file_bytes(dp, @sbuf.bytes[s_off..n_ser]) {
+                true -> blocks? run_timing_extract(timing_tool, dp, out_dir, @mutable ext_buf),
+                false -> 0
+            }
+        },
+        false -> 0
+    };
+    // Extract inner body of `{"storage":...,"redraws":...,"input":...}` (between outer `{` and `}`).
+    let ext_s: @[u8] = @ext_buf[0..|qmp|::clamp_u64(ext_n, 8192)];
+    let ob: u64 = |qmp|::find_byte(ext_s, 0, 123);
+    let cb: u64 = find_last_brace(ext_s, ext_s.length);
+    let has_ext: bool = ob != |qmp|::NOT_FOUND && cb != |qmp|::NOT_FOUND && ob + 1 < cb && cb < ext_s.length;
+    mutable hdr: |qmp|::SmallBuf;
+    hdr.len = 0;
+    let sep_ok: bool = match st.step_count > 0 { true -> |qmp|::buf_append(@mutable hdr, ",\n"), false -> true };
+    let comp_s: @[u8] = match completed { true -> "true", false -> "false" };
+    let ok_h: bool = sep_ok
+        && |qmp|::buf_append(@mutable hdr, "    {\"name\": \"")
+        && |qmp|::buf_append_json_escaped(@mutable hdr, name)
+        && |qmp|::buf_append(@mutable hdr, "\", \"observed_ms\": ")
+        && |qmp|::buf_append_tenths_ms(@mutable hdr, tenths)
+        && |qmp|::buf_append(@mutable hdr, ", \"completed\": ")
+        && |qmp|::buf_append(@mutable hdr, comp_s);
+    match ok_h {
+        true -> {
+            let ok1: bool = steps_append(st, @hdr.bytes[0..|qmp|::clamp_u64(hdr.len, 1024)]);
+            let ok2: bool = match has_ext {
+                true -> ok1 && steps_append(st, ", ") && steps_append(st, @ext_s[(ob + 1)..cb]) && steps_append(st, "}"),
+                false -> ok1 && steps_append(st, ", \"storage\": [], \"redraws\": [], \"input\": []}")
+            };
+            match ok2 {
+                true -> {
+                    st.step_count = match st.step_count < 10000 { true -> st.step_count + 1, false -> 10000 };
+                    blocks? flush_latency_json(st, latency_path);
+                },
+                false -> {}
+            }
+        },
+        false -> {}
+    };
+
+    machine find_last_brace(s: @[u8], rem: u64) -> u64
+    requires rem <= s.length
+    terminates by rem {
+        transition rem > 0 {
+            true -> match s[rem - 1] == 125 {
+                true -> rem - 1,
+                false -> find_last_brace(s, rem - 1)
+            },
+            false -> |qmp|::NOT_FOUND
+        }
+    }
+
+    machine flush_latency_json(st: @DesktopState, lp: @[u8])
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition lp.length > 0 && |byte_obs|::no_nul(lp) {
+            true -> blocks? do_write(st, lp),
+            false -> {}
+        }
+        machine do_write(st: @DesktopState, p: @[u8])
+        requires |byte_obs|::no_nul(p)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+              + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation
+              + |fs_auth|::FilesystemNamespaceMutation {
+            let op: |fs|::OpenResult = blocks? |fs|::Filesystem::create(p as + |paths|::Path);
+            transition op {
+                |fs|::OpenResult::Ok { file } -> {
+                    let pre: @[u8] = "{\n  \"measurement\": \"Host upper bounds including QMP, input spacing and screenshot polling; guest ticks nominally 100 Hz; trace logging perturbs execution.\",\n  \"steps\": [\n";
+                    let suf: @[u8] = "\n  ]\n}\n";
+                    let slen: u64 = |qmp|::clamp_u64(st.steps_len, STEPS_CAP);
+                    _ = blocks? |ppm|::write_exact(file, pre);
+                    _ = blocks? |ppm|::write_exact(file, @st.steps_buf[0..slen]);
+                    _ = blocks? |ppm|::write_exact(file, suf);
+                    _ = blocks? |fs|::Filesystem::close(file);
+                },
+                |fs|::OpenResult::Error { .. } -> {}
+            }
+        }
+    }
+}

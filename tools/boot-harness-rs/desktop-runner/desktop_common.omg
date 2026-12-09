@@ -1,0 +1,406 @@
+// Common F5 desktop login, user-picker verification, and reusable app/dialog/tab
+// helpers for `cathedral_desktop_runner` (ports `desktop_test.py` lines 53-287).
+
+use ppm.omg as ppm;
+use qmp.omg as qmp;
+use session.omg as ses;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/network.omg as net;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+// --- Shared desktop coordinates & helpers ---
+
+public machine user_tile_x(index: u64, count: u64) -> u64
+requires count >= 1 && count <= 3 && index < count
+reaches none
+ensures result < 900 {
+    (1024 - (count * 152 - 24)) / 2 + index * 152
+}
+
+public machine tile_label(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    index: u64,
+    count: u64,
+    text: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires count >= 1 && count <= 3 && index < count && text.length <= 10
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let left: u64 = user_tile_x(index, count);
+    let start_x: u64 = left + (128 - text.length * 12) / 2;
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    |ppm|::q_add_text(@mutable q, start_x, 336 + 76, text)
+        && blocks? |ses|::move_to(flow, qb, st, 8, 8)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, text, sbuf)
+}
+
+public machine click_user_tile(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    st: @mutable |ses|::DesktopState,
+    index: u64,
+    count: u64
+) -> bool
+requires count >= 1 && count <= 3 && index < count
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let left: u64 = user_tile_x(index, count);
+    blocks? |ses|::click(flow, qb, st, left + 64, 336 + 48)
+}
+
+public machine click_chrome(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    st: @mutable |ses|::DesktopState,
+    index: u64
+) -> bool
+requires index >= 1 && index <= 6
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    blocks? |ses|::click(flow, qb, st, 40 + (index - 1) * 56, 720)
+}
+
+public machine focus_app(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, st: @mutable |ses|::DesktopState) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    blocks? |ses|::click(flow, qb, st, 13, 128)
+}
+
+public machine app_close(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, st: @mutable |ses|::DesktopState) -> bool
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    blocks? |ses|::click(flow, qb, st, 1002, 18)
+}
+
+public machine choose_close(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, st: @mutable |ses|::DesktopState, row: u64) -> bool
+requires row <= 4
+blocks?
+terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    blocks? |ses|::click(flow, qb, st, 48, 36 + row * 16)
+        && blocks? |ses|::move_to(flow, qb, st, 8, 8)
+}
+
+public machine check_dialog(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    row: u64,
+    text: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires row <= 4
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    |ppm|::q_add_row(@mutable q, 18, 28 + row * 16, text)
+        && blocks? |ses|::move_to(flow, qb, st, 8, 8)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, text, sbuf)
+}
+
+public machine check_color(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    r: u8,
+    g: u8,
+    b: u8,
+    desc: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    |ppm|::q_add_px(@mutable q, 13, 18, r, g, b)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, desc, sbuf)
+}
+
+// `status_kind`: 0=clean(27664a), 1=dirty(9b7028), 2=temporary(55447a), 3=error(993f46)
+// `tab`: `NOT_FOUND` for none, or `0..2`
+public machine check_note(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    text: @[u8],
+    status_kind: u8,
+    tab: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let sr: u8 = match status_kind == 3 { true -> 153, false -> match status_kind == 1 { true -> 155, false -> match status_kind == 2 { true -> 85, false -> 39 } } };
+    let sg: u8 = match status_kind == 3 { true -> 63, false -> match status_kind == 1 { true -> 112, false -> match status_kind == 2 { true -> 68, false -> 102 } } };
+    let sb: u8 = match status_kind == 3 { true -> 70, false -> match status_kind == 1 { true -> 40, false -> match status_kind == 2 { true -> 122, false -> 74 } } };
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    let ok1: bool = |ppm|::q_add_note(@mutable q, 18, 28, true, text)
+        && |ppm|::q_add_px(@mutable q, 13, 18, sr, sg, sb);
+    let ok2: bool = ok1 && match tab < 4 {
+        true -> |ppm|::q_add_px(@mutable q, 376 + tab * 144, 706, 49, 80, 108),
+        false -> true
+    };
+    ok2 && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "note text/status", sbuf)
+}
+
+public machine check_tabs(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    allowed_panic: @[u8],
+    count: u64,
+    current: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires count <= 4
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    let ok_add: bool = add_tab_ops(@mutable q, 0, count, current);
+    ok_add && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "note tabs", sbuf)
+
+    machine add_tab_ops(q: @mutable |ppm|::QueryList, i: u64, count: u64, current: u64) -> bool
+    requires count <= 4 && i <= count + 1
+    terminates by count + 1 - i {
+        transition i <= count {
+            true -> {
+                let r: u8 = match i == count { true -> 24, false -> match i == current { true -> 102, false -> 58 } };
+                let g: u8 = match i == count { true -> 33, false -> match i == current { true -> 204, false -> 74 } };
+                let b: u8 = match i == count { true -> 50, false -> match i == current { true -> 255, false -> 99 } };
+                match |ppm|::q_add_px(q, 24 + 16 * i, 100, r, g, b) {
+                    true -> add_tab_ops(q, i + 1, count, current),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// --- Common F5 desktop boot & login prologue (`desktop_test.py` lines 53-287) ---
+
+public machine enter_user_workspace(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |ses|::QmpConnBuf,
+    font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState,
+    serial_s: @[u8],
+    ppm_s: @[u8],
+    png_s: @[u8],
+    out_dir: @[u8],
+    timing_tool: @[u8],
+    latency_path: @[u8],
+    allowed_panic: @[u8],
+    reboot: bool,
+    expected_abs: bool,
+    fill_users: bool,
+    margin: u64,
+    bar: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires margin <= 100 && bar >= 64 && bar <= 200
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |net_auth|::NetworkSend
+      + |net_auth|::NetworkReceive
+      + |time_host|::TimeHost {
+    let n0: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, true);
+    let t0: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n0, |qmp|::SERIAL_CAP)];
+    let init_ok: bool = |qmp|::contains(t0, "Cathedral: object storage ready")
+        && |qmp|::contains(t0, "Cathedral input: shared source connection ready")
+        && |qmp|::contains(t0, "Cathedral matrix: shared display connection ready")
+        && |qmp|::contains(t0, "Cathedral matrix: shared storage connection ready");
+    let has_abs: bool = |qmp|::contains(t0, "Cathedral input: absolute pointer ready");
+    st.absolute = has_abs;
+    let mice_ok: bool = init_ok
+        && (has_abs == expected_abs)
+        && blocks? |ses|::qmp_verify_mice(flow, qb, has_abs)
+        && blocks? |ses|::qmp_screendump(flow, qb, ppm_s);
+    transition mice_ok {
+        true -> {
+            let created_ok: bool = match !reboot {
+                true -> {
+                    let ok_n: bool = blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, 1, "NEW USER", sbuf);
+                    let off_c: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                    let t_c: |time|::Instant = |time|::instant_now();
+                    let ok_c: bool = ok_n
+                        && blocks? click_user_tile(flow, qb, st, 0, 1)
+                        && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, 2, "USER 1", sbuf);
+                    blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "create-user", off_c, t_c, ok_c, sbuf);
+                    ok_c
+                },
+                false -> true
+            };
+            let filled_ok: bool = created_ok && match fill_users {
+                true -> reboot
+                    && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, 2, "NEW USER", sbuf)
+                    && blocks? click_user_tile(flow, qb, st, 1, 2)
+                    && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, 3, "USER 2", sbuf)
+                    && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 3, "NEW USER", sbuf)
+                    && blocks? click_user_tile(flow, qb, st, 2, 3)
+                    && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 3, "USER 3", sbuf),
+                false -> true
+            };
+            let total: u64 = match fill_users { true -> 3, false -> 2 };
+            let tiles_ok: bool = filled_ok
+                && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, total, "USER 1", sbuf)
+                && match fill_users {
+                    false -> blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, 2, "NEW USER", sbuf),
+                    true -> blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, 3, "USER 2", sbuf)
+                        && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 3, "USER 3", sbuf)
+                        && blocks? |ses|::key(flow, qb, "left")
+                        && blocks? |ses|::key(flow, qb, "right")
+                        && blocks? tile_label(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 2, 3, "USER 3", sbuf)
+                };
+            mutable up_p: |qmp|::SmallBuf;
+            let pic_ok: bool = tiles_ok
+                && |ses|::join_path(out_dir, "user-picker.png", @mutable up_p)
+                && blocks? |ppm|::copy_file_stream(png_s, @up_p.bytes[0..|qmp|::clamp_u64(up_p.len, 1024)]);
+            transition pic_ok {
+                true -> {
+                    let off_e: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                    let t_e: |time|::Instant = |time|::instant_now();
+                    mutable q_tb: |ppm|::QueryList;
+                    |ppm|::q_init(@mutable q_tb);
+                    let ok_e: bool = |ppm|::q_add_px(@mutable q_tb, margin + 24, 768 - margin - bar / 2 - 8, 214, 229, 239)
+                        && blocks? click_user_tile(flow, qb, st, 0, total)
+                        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_tb, |ses|::SER_NONE, "", 0, 0, "bottom taskbar Notes icon", sbuf);
+                    blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, latency_path, "enter-user", off_e, t_e, ok_e, sbuf);
+                    transition ok_e && blocks? |ses|::move_to(flow, qb, st, 2, 2) {
+                        true -> {
+                            let n1: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                            let t1: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n1, |qmp|::SERIAL_CAP)];
+                            let i_stop: u64 = |qmp|::find_bytes(t1, 0, "Cathedral desktop: picker stopped; loading user launcher");
+                            let i_rdy: u64 = |qmp|::find_bytes(t1, 0, "Cathedral desktop: user matrix furnished");
+                            let log_ok: bool = i_stop != |qmp|::NOT_FOUND && i_rdy != |qmp|::NOT_FOUND && i_stop < i_rdy
+                                && |qmp|::contains(t1, "Cathedral matrix: shared parent interaction ready")
+                                && |qmp|::contains(t1, "Cathedral matrix: shared parent storage ready")
+                                && |qmp|::contains(t1, "Cathedral matrix: brokered startup and input wake ready")
+                                && |qmp|::contains(t1, "Cathedral desktop: shared storage control established")
+                                && |qmp|::count_substr(t1, "Cathedral desktop: shared root control ready") == 1
+                                && |qmp|::count_substr(t1, "Cathedral desktop: shared bootstrap display ready") == 1
+                                && |qmp|::count_substr(t1, "Cathedral desktop: shared input control ready") == 1
+                                && |qmp|::count_substr(t1, "Cathedral input: shared source authority checked") == 1
+                                && |qmp|::count_substr(t1, "Cathedral input: startup control retired") == 1;
+                            mutable q_empty: |ppm|::QueryList;
+                            |ppm|::q_init(@mutable q_empty);
+                            mutable q_gone: |ppm|::QueryList;
+                            |ppm|::q_init(@mutable q_gone);
+                            let ok_bg: bool = log_ok
+                                && |ppm|::q_add_rect(@mutable q_gone, 256, 336, 744, 96, 16, 24, 39)
+                                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_empty, |ses|::SER_CONTAINS, "Cathedral background: shared interaction ready; storage denied", 0, 0, "shared background with storage denied", sbuf)
+                                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_empty, |ses|::SER_COUNT_GE, "Cathedral matrix: shared child control ready", 0, 4, "shared controls for picker, user matrix, chrome and background", sbuf)
+                                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_gone, |ses|::SER_NONE, "", 0, 0, "every old user tile retired", sbuf)
+                                && blocks? click_user_tile(flow, qb, st, total - 1, total)
+                                && blocks? |ses|::move_to(flow, qb, st, 8, 8)
+                                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q_gone, |ses|::SER_NONE, "", 0, 0, "old picker cannot redraw after a click", sbuf);
+                            mutable uw_p: |qmp|::SmallBuf;
+                            match ok_bg && |ses|::join_path(out_dir, "user-workspace.png", @mutable uw_p) {
+                                true -> blocks? |ppm|::copy_file_stream(png_s, @uw_p.bytes[0..|qmp|::clamp_u64(uw_p.len, 1024)]),
+                                false -> |ses|::fail_msg("desktop login / workspace verification failed")
+                            }
+                        },
+                        false -> false
+                    }
+                },
+                false -> false
+            }
+        },
+        false -> |ses|::fail_msg("desktop startup markers or query-mice transport mismatch")
+    }
+}

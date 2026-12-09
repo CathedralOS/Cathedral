@@ -1,51 +1,18 @@
-"""Full retained quota in the ordinary desktop: saves refuse and drafts survive."""
+"""Full retained quota in the ordinary desktop: saves refuse and drafts survive.
+
+The interactive QMP verification driver lives in native pure Omega at
+`tools/boot-harness-rs/desktop-runner/workloads_core.omg` (`storage-capacity`).
+"""
 import argparse
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import capture
 import database_image
-import desktop_test
 import disk_image
 import run as harness
 import volume_cli
-
-
-def exercise(output, click, key, scan, width, height, reboot):
-    def pixel(w,d,x,y): return d[(y*w+x)*3:(y*w+x+1)*3].hex()
-    def text(w,d,x,y,value):
-        return capture.check_text(output, x, y, value)
-    def note(error=False):
-        scan(lambda w,d: pixel(w,d,13,18)==('993f46' if error else '27664a') and text(w,d,18,28,'hello cathedral'), 'saved text with expected save status')
-    click(40,height-48); note()
-    click(13,128); key('z')
-    for attempt in range(3):
-        if attempt:
-            key('f1') # Reconcile the old error without discarding the draft.
-            scan(lambda w,d:pixel(w,d,13,18)=='9b7028','reconciled draft')
-        key('f1'); note(True)
-        scan(lambda w,d:text(w,d,18,44,'z'),'unsaved last character preserved')
-    # SAVE in app-owned close must refuse too, keeping the editor alive.
-    click(width-22,18)
-    scan(lambda w,d:text(w,d,18,28,'SAVE ERROR'),'close confirmation')
-    click(48,52) # Reconcile, then retry the save explicitly.
-    scan(lambda w,d:text(w,d,18,28,'UNSAVED NOTE'),'reconciled close confirmation')
-    click(48,52)
-    scan(lambda w,d:text(w,d,18,28,'SAVE ERROR'),'failed save stays open')
-    click(48,84) # Cancel restores the same draft.
-    note(True)
-    scan(lambda w,d:text(w,d,18,44,'z'),'draft survives failed close-save')
-    # A sibling still opens and reads the old committed revision.
-    click(40,height-48); note()
-    click(width-22,18); note(True)
-    # Explicit reload, not refusal, discards the draft.
-    click(13,128);key('f2');note()
-    serial=(output/'serial.log').read_text(errors='replace')
-    assert serial.count('Cathedral: object storage ready')==1, 'ordinary quota refusal restarted provider'
-    print('PASS: repeated full-store save refusal, draft and close protection, sibling reads, explicit reload')
 
 
 def run(source):
@@ -63,9 +30,7 @@ def run(source):
     command=[qemu,'-machine','q35','-cpu',harness.QEMU_X86_64_CPU,'-accel','tcg','-smp','1','-m', harness.guest_memory_mib(output / 'esp')]+harness.QEMU_VIRTIO_TABLET_ARGS+harness.firmware_args(qemu,output)
     command+=['-drive',harness.QEMU_ESP_DRIVE,'-nic','none','-monitor','none','-no-reboot','-display','none']+disk_image.arguments(image)
     for boot in range(2):
-        capture.run(command,output,240,subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0,
-                    'Cathedral desktop: ready; choose a user',
-                    lambda stream,out,serial:desktop_test.desktop(stream,out,serial,True,user_check=exercise))
+        harness.run_desktop_runner(output, 240, 'storage-capacity', command, reboot=True)
         shutil.copyfile(output/'serial.log',output/f'boot-{boot+1}-serial.log')
     volume_cli.verify_unchanged(full, image, database_image.OFFSET, database_image.VOLUME_BYTES)
     assert source.read_bytes()==before

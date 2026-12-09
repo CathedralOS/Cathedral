@@ -257,6 +257,59 @@ def _run_qemu_helper(*args, check_exit_as_system_exit=False, quiet=False):
     return result.stdout
 
 
+def run_desktop_runner(
+    output,
+    timeout_s,
+    workload,
+    command,
+    *,
+    reboot=False,
+    expected_abs=True,
+    fill_users=False,
+    user_layout=(8, 80),
+    pointer_stress=False,
+    healthy_fc=False,
+    arg1="",
+    allowed_panic="",
+    with_timing=False,
+):
+    tool = _ensure_native_omega_tool("desktop-runner")
+    timing_tool = str(_ensure_native_omega_tool("desktop-timing").resolve()) if with_timing else "-"
+    font_hex = (REPO / "source/platform/libraries/bitmap-font/font.hex").resolve()
+    check_frames = 1 if os.environ.get("CATHEDRAL_CHECK_FRAMES") == "1" else 0
+    margin, bar = user_layout
+    flags = (
+        f"{int(bool(reboot))},{int(bool(expected_abs))},{int(bool(fill_users))},"
+        f"{int(margin)},{int(bar)},{int(bool(pointer_stress))},{check_frames},{int(bool(healthy_fc))}"
+    )
+    spec = f"{flags}|{arg1}|{allowed_panic}"
+    timeout_ms = max(1, int(round(float(timeout_s) * 1000)))
+    result = subprocess.run(
+        [
+            str(tool),
+            "--run",
+            str(Path(output).resolve()),
+            str(timeout_ms),
+            str(font_hex),
+            timing_tool,
+            workload,
+            spec,
+            "--",
+            *(str(a) for a in command),
+        ],
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.stdout:
+        print(result.stdout, end="", flush=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f"desktop-runner {workload} failed"
+        raise RuntimeError(detail)
+    return result.stdout
+
+
 def report_program(trimmed):
     """Print a trimmed program's size against the object limit; refuse one over it."""
     _run_qemu_helper("--check-program-size", Path(trimmed).resolve(), check_exit_as_system_exit=True)

@@ -15,10 +15,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
-import capture
 import database_image
 import disk_image
+import omega_tool
 import run as harness
 
 # Shared with the ordinary launcher; fixtures still import these established names.
@@ -28,7 +29,20 @@ ROOT = harness.REPO
 
 def failed_children(text):
     """Unexpected child exits or a matrix's own failure during cleanup."""
-    return capture.check_failed_children(text)
+    tool = omega_tool.ensure_native_tool('qemu-runner')
+    if isinstance(text, Path):
+        result = subprocess.run([str(tool), '--check-failed-children', str(text.resolve())],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / 'serial.log'
+            log_path.write_text(text, encoding='utf-8', errors='replace')
+            result = subprocess.run([str(tool), '--check-failed-children', str(log_path)],
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if result.returncode not in (0, 1):
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f'qemu-runner --check-failed-children failed (exit {result.returncode})')
+    return [line for line in result.stdout.splitlines() if line]
 
 
 def main():

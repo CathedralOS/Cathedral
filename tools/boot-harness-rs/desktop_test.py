@@ -304,124 +304,7 @@ def desktop(stream, output, serial, reboot, expected_absolute=True, fill_users=F
         import split_test
         split_test.exercise(output, click, key, scan, width, height, nested_saved, deep)
         return
-    if not reboot and not service_imports:
-        import multitask_test
-        multitask_test.exercise(click_chrome, click, key, note, focus_app, app_close, dialog, choose_close, color, measure_input, timings)
-    click_chrome(1)
-    if service_imports:
-        note('', temporary=True)
-        focus_app()
-        key('a')
-        note('a', dirty=True, temporary=True)
-        app_close()
-        dialog(0, 'UNSAVED NOTE')
-        choose_close(2)
-        color('101827')
-        click_chrome(1)
-        note('', temporary=True)
-        app_close()
-        color('101827')
-        # The unavailable Notes binding must not affect its sibling's storage.
-        click_chrome(2)
-        color('d18b35' if reboot else '315ca8')
-        if not reboot:
-            focus_app()
-            key('ret')
-            color('d18b35')
-        log = (output / 'serial.log').read_text(errors='replace')
-        assert log.count('Cathedral Notes: temporary; no storage endpoint') >= 2
-        print(f'PASS: {service_imports} Notes storage stays absent, dirty-close works, Colors retains its own binding')
-        return
-    note('hello cathedral' if reboot else '')
-    tabs(2 if reboot else 0,0)
-    if reboot:
-        focus_app()
-        key('f4')
-        note('hello cathedral two')
-        tabs(2,1)
-        app_close()
-        color('101827')
-        click_chrome(1)
-        note('hello cathedral')
-        app_close()
-        color('101827')
-        return
-    focus_app()
-    for char in 'hello cathedral': key('spc' if char==' ' else char)
-    note('hello cathedral',dirty=True)
-    # A second app coexists; closing it reveals the untouched live draft.
-    click_chrome(2)
-    color('315ca8')
-    app_close()
-    note('hello cathedral',dirty=True)
-    app_close()
-    dialog(0,'UNSAVED NOTE')
-    dialog(1,'SAVE')
-    dialog(2,'DISCARD')
-    dialog(3,'CANCEL')
-    key('x')
-    dialog(0,'UNSAVED NOTE')
-    choose_close(3)
-    note('hello cathedral',dirty=True)
-    app_close()
-    choose_close(1)
-    color('101827')
-    click_chrome(1)
-    note('hello cathedral')
-    tabs(1,0)
-    focus_app()
-    key('f3')
-    tabs(2,1)
-    for char in ' two': key('spc' if char==' ' else char)
-    note('hello cathedral two',dirty=True)
-    key('f3')
-    tabs(2,1)
-    with timings.step('save-note'):
-        key('f1')
-        note('hello cathedral two')
-    key('f4')
-    note('hello cathedral')
-    app_close()
-    color('101827')
-    with timings.step('launch-colors'):
-        click_chrome(2)
-        color('315ca8')
-    focus_app()
-    with timings.step('save-color'):
-        key('ret')
-        color('d18b35')
-    app_close()
-    color('101827')
-    for _ in range(3):
-        click_chrome(1)
-        note('hello cathedral')
-        app_close()
-        color('101827')
-        click_chrome(2)
-        color('d18b35')
-        app_close()
-        color('101827')
-    # Focus the tile strip, then keyboard-select Notes from Colors.
-    click(232,height-48)
-    key('up')
-    key('ret')
-    note('hello cathedral')
-    focus_app()
-    key('x')
-    note('hello cathedralx',dirty=True)
-    app_close()
-    dialog(2,'DISCARD')
-    shutil.copyfile(output / 'display.png', output / 'notes-close.png')
-    choose_close(2)
-    color('101827')
-    click_chrome(1)
-    note('hello cathedral')
-    tabs(2,0)
-    app_close()
-    color('101827')
-    click_chrome(2)
-    color('d18b35')
-    print('PASS: user tiles, absolute/relative clicks, app tiles, save/discard/cancel and persistent replacement')
+    raise AssertionError('default and service-imports workloads run through pure-Omega desktop-runner')
 
 
 def run(timeout, trace_storage=False, relative_pointer=False, service_imports=None, nested=False, deep=False, nested_desktop=False, trace_input=False, latency=False, pointer_stress=False, interaction_delay=False, nested_depth=3, soak=0, collection_pressure=False, accel='tcg', input_producer=None, participants=False, participant_fault=None, render_demand=False, masked_capture=False, capture_case=None, cursor_preferences=False, cursor_producer=False, launcher_async=None, launch_async=None, binding_async=None, scene_async=None, selection_async=None, control_late=False, control_failure=None, source_profile=None, user_check=None, user_layouts=((8, 80), (8, 80))):
@@ -593,8 +476,23 @@ def run(timeout, trace_storage=False, relative_pointer=False, service_imports=No
         from functools import partial
         user_check = partial(stored_launch_test.exercise, mode=binding_async, stage='bind')
     for boot in (1, 2):
-        capture.run(command, output, timeout, flags, ready_marker='Cathedral desktop: ready; choose a user',
-                    verify=lambda stream, output, serial: desktop(stream, output, serial, boot == 2, not relative_pointer, service_imports=service_imports, nested=nested, nested_saved=boot == 2, deep=deep, nested_desktop=nested_desktop, latency=latency, pointer_stress=pointer_stress, interaction_delay=interaction_delay, nested_depth=nested_depth, soak=soak, collection_pressure=collection_pressure, user_check=user_check, allowed_panics=("deliberate launcher failure",) if launcher_async else (), user_layout=user_layouts[boot - 1]))
+        if user_check is None and not nested and not nested_desktop and not latency and not soak:
+            workload = 'service-imports' if service_imports else 'default'
+            harness.run_desktop_runner(
+                output,
+                timeout,
+                workload,
+                command,
+                reboot=(boot == 2),
+                expected_abs=(not relative_pointer),
+                user_layout=user_layouts[boot - 1],
+                pointer_stress=pointer_stress,
+                arg1=service_imports or '',
+                with_timing=(workload == 'default'),
+            )
+        else:
+            capture.run(command, output, timeout, flags, ready_marker='Cathedral desktop: ready; choose a user',
+                        verify=lambda stream, output, serial: desktop(stream, output, serial, boot == 2, not relative_pointer, service_imports=service_imports, nested=nested, nested_saved=boot == 2, deep=deep, nested_desktop=nested_desktop, latency=latency, pointer_stress=pointer_stress, interaction_delay=interaction_delay, nested_depth=nested_depth, soak=soak, collection_pressure=collection_pressure, user_check=user_check, allowed_panics=("deliberate launcher failure",) if launcher_async else (), user_layout=user_layouts[boot - 1]))
         if participant_fault or render_demand or masked_capture:
             assert 'Cathedral Notes probe: shared data connections ready' in (output / 'serial.log').read_text(errors='replace')
         if input_producer:
