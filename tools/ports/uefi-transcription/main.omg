@@ -29,54 +29,43 @@ data ParsedArgs {
     count: u64;
 }
 
-machine is_arg_sep(b: u8) -> bool reaches none {
-    b == 0 || b == 32 || b == 9 || b == 10 || b == 13
-}
-
 machine parse_argv(out: @mutable ParsedArgs) -> bool
 reaches |proc_auth|::ProcessArguments
 terminates? {
-    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable out.raw);
-    let cn: u64 = |c|::clamp_u64(n, CMD_BUF_CAP);
     out.count = 0;
-    scan(out, cn, 0, 0);
+    load(out, 0, 0);
     true
 
-    machine scan(out: @mutable ParsedArgs, cn: u64, pos: u64, cnt: u64)
-    requires cn <= CMD_BUF_CAP && pos <= cn && cnt <= MAX_ARGS
-    terminates? {
-        transition pos < cn && cnt < MAX_ARGS {
-            true -> skip(out, cn, pos, cnt),
-            false -> finish(out, cnt)
+    machine load(out: @mutable ParsedArgs, idx: u64, pos: u64)
+    requires idx <= MAX_ARGS && pos <= CMD_BUF_CAP
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition idx < MAX_ARGS {
+            true -> read_one(out, idx, pos),
+            false -> finish(out, idx)
         }
     }
 
-    machine skip(out: @mutable ParsedArgs, cn: u64, pos: u64, cnt: u64)
-    requires cn <= CMD_BUF_CAP && pos < cn && cnt < MAX_ARGS
-    terminates? {
-        transition is_arg_sep(out.raw[pos]) {
-            true -> scan(out, cn, pos + 1, cnt),
-            false -> tok_end(out, cn, pos, pos + 1, cnt)
+    machine read_one(out: @mutable ParsedArgs, idx: u64, pos: u64)
+    requires idx < MAX_ARGS && pos <= CMD_BUF_CAP
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.raw[pos..CMD_BUF_CAP]);
+        transition res {
+            |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, pos, length),
+            |args_svc|::ArgumentRead::End -> finish(out, idx),
+            _ -> finish(out, 0)
         }
     }
 
-    machine tok_end(out: @mutable ParsedArgs, cn: u64, start: u64, p: u64, cnt: u64)
-    requires cn <= CMD_BUF_CAP && start < p && p <= cn && cnt < MAX_ARGS
-    terminates? {
-        transition p < cn {
-            true -> match is_arg_sep(out.raw[p]) {
-                true -> store(out, cn, start, p, cnt),
-                false -> tok_end(out, cn, start, p + 1, cnt)
-            },
-            false -> store(out, cn, start, p, cnt)
-        }
-    }
-
-    machine store(out: @mutable ParsedArgs, cn: u64, start: u64, end: u64, cnt: u64)
-    requires cn <= CMD_BUF_CAP && start < end && end <= cn && cnt < MAX_ARGS
-    terminates? {
-        out.spans[cnt] = ArgSpan { start: start, end: end };
-        scan(out, cn, end, cnt + 1);
+    machine store(out: @mutable ParsedArgs, idx: u64, pos: u64, length: u64)
+    requires idx < MAX_ARGS && pos <= CMD_BUF_CAP
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let rem: u64 = CMD_BUF_CAP - pos;
+        let clen: u64 = match length <= rem { true -> length, false -> rem };
+        out.spans[idx] = ArgSpan { start: pos, end: pos + clen };
+        load(out, idx + 1, pos + clen);
     }
 
     machine finish(out: @mutable ParsedArgs, cnt: u64) {

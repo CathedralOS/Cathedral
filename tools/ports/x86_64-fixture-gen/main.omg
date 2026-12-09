@@ -24,75 +24,40 @@ data ArgList {
     count: u64;
 }
 
-machine tokenize_args(raw: @[u8], n: u64, out: @mutable ArgList)
-requires n <= raw.length
-reaches none
+machine read_args(out: @mutable ArgList)
+reaches |proc_auth|::ProcessArguments
 terminates? {
     out.count = 0;
-    walk(raw, n, 0, out)
-    machine walk(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i <= n && n <= raw.length
-    terminates? {
-        transition i < n {
-            true -> skip_sp(raw, n, i, out),
-            false -> {}
+    load(out, 0)
+    machine load(out: @mutable ArgList, idx: u64)
+    requires idx <= 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        transition idx < 8 {
+            true -> read_one(out, idx),
+            false -> finish(out, idx)
         }
     }
-    machine skip_sp(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i < n && n <= raw.length
-    terminates? {
-        let ch: u8 = raw[i];
-        transition ch == 32 || ch == 9 || ch == 10 || ch == 13 {
-            true -> walk(raw, n, i + 1, out),
-            false -> start_tok(raw, n, i, out)
+    machine read_one(out: @mutable ArgList, idx: u64)
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition res {
+            |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, length),
+            |args_svc|::ArgumentRead::End -> finish(out, idx),
+            _ -> finish(out, 0)
         }
     }
-    machine start_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList)
-    requires i < n && n <= raw.length
-    terminates? {
-        let slot: u64 = out.count;
-        transition slot < 8 {
-            true -> read_tok(raw, n, i, out, slot, 0),
-            false -> {}
-        }
+    machine store(out: @mutable ArgList, idx: u64, length: u64)
+    requires idx < 8
+    reaches |proc_auth|::ProcessArguments
+    terminates by 8 - idx {
+        out.items[idx].len = match length <= TOK_CAP { true -> length, false -> TOK_CAP };
+        load(out, idx + 1)
     }
-    machine read_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64)
-    requires i <= n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
-    terminates? {
-        transition i < n {
-            true -> check_ch(raw, n, i, out, slot, tlen),
-            false -> finish_tok(raw, n, i, out, slot, tlen)
-        }
-    }
-    machine check_ch(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64)
-    requires i < n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
-    terminates? {
-        let ch: u8 = raw[i];
-        transition ch == 32 || ch == 9 || ch == 10 || ch == 13 {
-            true -> finish_tok(raw, n, i, out, slot, tlen),
-            false -> append_ch(raw, n, i, out, slot, tlen, ch)
-        }
-    }
-    machine append_ch(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64, ch: u8)
-    requires i < n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
-    terminates? {
-        transition tlen < TOK_CAP {
-            true -> store_ch(raw, n, i, out, slot, tlen, ch),
-            false -> read_tok(raw, n, i + 1, out, slot, tlen)
-        }
-    }
-    machine store_ch(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64, ch: u8)
-    requires i < n && n <= raw.length && slot < 8 && tlen < TOK_CAP
-    terminates? {
-        out.items[slot].bytes[tlen] = ch;
-        read_tok(raw, n, i + 1, out, slot, tlen + 1)
-    }
-    machine finish_tok(raw: @[u8], n: u64, i: u64, out: @mutable ArgList, slot: u64, tlen: u64)
-    requires i <= n && n <= raw.length && slot < 8 && tlen <= TOK_CAP
-    terminates? {
-        out.items[slot].len = tlen;
-        out.count = slot + 1;
-        walk(raw, n, i, out)
+    machine finish(out: @mutable ArgList, cnt: u64) {
+        out.count = cnt;
     }
 }
 
@@ -336,10 +301,8 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
     mutable args: ArgList;
-    tokenize_args(@raw[..], n, @mutable args);
+    read_args(@mutable args);
     let code: i32 = blocks? dispatch(@args);
     |proc_exit|::ProcessExit::exit_process(code);
 }
