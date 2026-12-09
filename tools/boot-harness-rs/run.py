@@ -18,6 +18,7 @@ import bundle_v2
 import omega_kernel
 import omega_tool
 import program_build
+import source_format
 
 REPO = Path(__file__).resolve().parents[2]
 WORKSPACE = REPO / "source"
@@ -374,6 +375,9 @@ def main():
     mode.add_argument("--compositor-test", action="store_true", help="Run the isolated retained-compositor profile and verify scanout")
     mode.add_argument("--build-only", action="store_true")
     mode.add_argument("--smoke", action="store_true")
+    mode.add_argument("--format", action="store_true", help="Format edited source/**/*.omg files relative to --format-base using ../Omega")
+    mode.add_argument("--format-check", action="store_true", help="Check formatting of edited source/**/*.omg files relative to --format-base using ../Omega")
+    parser.add_argument("--format-base", default="origin/main", help="Git base revision for --format / --format-check (default: origin/main)")
     parser.add_argument("--fault", choices=("guard", "invalid-opcode", "double-fault", "text-write", "rodata-write", "heap-execute", "stack-execute", "heap-alias-execute", "stack-alias-execute"), help="Expected-fault smoke test (requires --smoke)")
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--startup-probes", action="store_true", help="Include destructive startup probes in the session lab")
@@ -391,6 +395,8 @@ def main():
     parser.add_argument("--memory", type=int, default=256, help="Guest RAM in MiB (default: 256)")
     parser.add_argument("--accel", choices=("tcg", "whpx"), default="tcg", help="QEMU accelerator: tcg emulates the CPU; whpx runs the guest under the Windows hypervisor, with hardware paging and timing (default: tcg)")
     args = parser.parse_args()
+    if args.format or args.format_check:
+        return source_format.run_format(REPO, check=args.format_check, base=args.format_base)
     fixture_profiles = [Path(__file__).parent / f'profiles/{name}.json' for name in ('volume', 'database', 'objects', 'objects-retention', 'matrix-database-recovery', 'notes-recovery')]
     if args.profile.resolve() in [p.resolve() for p in fixture_profiles] and not args.build_only:
         parser.error('storage fixtures require volume_test.py, database_test.py, objects_test.py or matrix_database_test.py; these profiles are build-only here')

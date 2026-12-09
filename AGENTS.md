@@ -22,7 +22,11 @@ standalone Omega user tools, and QEMU/OVMF boot suites run through
 `--ipc-test`, `--matrix-test`, `--matrix-desktop-test --release`, and unit
 tests under both directories). Run
 `omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /`
-when moving packages or changing composition.
+when moving packages or changing composition. Format any `source/**/*.omg`
+files you edit or add before committing with
+`python tools/boot-harness-rs/run.py --format` (and verify with
+`python tools/boot-harness-rs/run.py --format-check`); do not bulk-reformat
+untouched `.omg` files.
 
 Record unresolved owner-level semantic or trust choices in
 [OWNER_QUESTIONS.md](OWNER_QUESTIONS.md). Ordinary refactoring and documentation
