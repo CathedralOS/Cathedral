@@ -819,155 +819,56 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     out.buf_len = 0u64;
     out.count = 0u64;
-    mutable raw: [u8; 4096];
-    let n: u64 = |sys_args|::CommandLine::read_command_line(@mutable raw);
-    transition parse_cmdline(@raw, n, out) {
+    transition read_os_args(out, 0u64, 0u64) {
         true -> blocks? maybe_expand_argfile(out),
         _ -> (false)
     }
 
-    machine parse_cmdline(raw: @[u8; 4096], n: u64, out: @mutable ArgList) -> bool
-    requires n <= 4096u64
-    terminates?
-    reaches none {
-        // Skip argv[0] (first token), then collect remaining tokens into `out`.
-        let after0: u64 = skip_ws(raw, 0u64, n);
-        let after_exe: u64 = skip_one_token(raw, after0, n);
-        collect_tokens(raw, after_exe, n, out)
-    }
-
-    machine skip_ws(raw: @[u8; 4096], pos: u64, n: u64) -> u64
-    requires pos <= n && n <= 4096u64
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        transition pos < n {
-            true -> chk_ws(raw, pos, n),
-            _ -> (pos)
-        }
-    }
-    machine chk_ws(raw: @[u8; 4096], pos: u64, n: u64) -> u64
-    requires pos < n && n <= 4096u64
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        let b: u8 = raw[pos];
-        transition b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
-            true -> skip_ws(raw, pos + 1u64, n),
-            _ -> (pos)
+    machine read_os_args(out: @mutable ArgList, idx: u64, pos: u64) -> bool
+    requires idx <= MAX_ARGS && pos <= ARG_BUF_CAP
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition idx < MAX_ARGS {
+            true -> read_one_arg(out, idx, pos),
+            false -> finish_ok(out, idx, pos)
         }
     }
 
-    machine skip_one_token(raw: @[u8; 4096], pos: u64, n: u64) -> u64
-    requires pos <= n && n <= 4096u64
-    ensures result <= n
-    reaches none {
-        scan_tok(raw, pos, n, false)
-    }
-    machine scan_tok(raw: @[u8; 4096], pos: u64, n: u64, in_q: bool) -> u64
-    requires pos <= n && n <= 4096u64
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        transition pos < n {
-            true -> step_skip(raw, pos, n, in_q),
-            _ -> (pos)
-        }
-    }
-    machine step_skip(raw: @[u8; 4096], pos: u64, n: u64, in_q: bool) -> u64
-    requires pos < n && n <= 4096u64
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        let b: u8 = raw[pos];
-        transition {
-            b == 34u8 -> scan_tok(raw, pos + 1u64, n, !in_q),
-            !in_q && (b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8) -> (pos),
-            _ -> scan_tok(raw, pos + 1u64, n, in_q)
+    machine read_one_arg(out: @mutable ArgList, idx: u64, pos: u64) -> bool
+    requires idx < MAX_ARGS && pos <= ARG_BUF_CAP
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let rd: |sys_args|::ArgumentRead = |sys_args|::ProcessArgumentReader::read_argument(idx + 1u64, @mutable out.buf[pos..ARG_BUF_CAP]);
+        transition rd {
+            |sys_args|::ArgumentRead::Ok { length } -> store_arg(out, idx, pos, length),
+            |sys_args|::ArgumentRead::End -> finish_ok(out, idx, pos),
+            _ -> false
         }
     }
 
-    machine collect_tokens(raw: @[u8; 4096], pos: u64, n: u64, out: @mutable ArgList) -> bool
-    requires pos <= n && n <= 4096u64
-    terminates?
-    reaches none {
-        let s: u64 = skip_ws(raw, pos, n);
-        transition s < n {
-            true -> parse_one(raw, s, n, out),
-            _ -> (true)
+    machine store_arg(out: @mutable ArgList, idx: u64, pos: u64, length: u64) -> bool
+    requires idx < MAX_ARGS && pos <= ARG_BUF_CAP
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition length <= ARG_BUF_CAP - pos {
+            true -> commit_arg(out, idx, pos, length),
+            false -> false
         }
     }
-    machine parse_one(raw: @[u8; 4096], pos: u64, n: u64, out: @mutable ArgList) -> bool
-    requires pos < n && n <= 4096u64
-    terminates?
-    reaches none {
-        let start: u64 = out.buf_len;
-        let idx: u64 = out.count;
-        transition idx < MAX_ARGS && start <= ARG_BUF_CAP {
-            true -> read_one(raw, pos, n, out, start, idx),
-            _ -> (false)
-        }
+
+    machine commit_arg(out: @mutable ArgList, idx: u64, pos: u64, length: u64) -> bool
+    requires idx < MAX_ARGS && pos <= ARG_BUF_CAP && length <= ARG_BUF_CAP - pos
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        out.starts[idx] = pos;
+        out.lens[idx] = length;
+        read_os_args(out, idx + 1u64, pos + length)
     }
-    machine read_one(raw: @[u8; 4096], pos: u64, n: u64, out: @mutable ArgList, start: u64, idx: u64) -> bool
-    requires pos < n && n <= 4096u64 && idx < MAX_ARGS && start <= ARG_BUF_CAP
-    terminates?
-    reaches none {
-        let next_pos: u64 = copy_token(raw, pos, n, out, false);
-        transition next_pos > pos && next_pos <= n && out.buf_len >= start {
-            true -> finish_tok(raw, next_pos, n, out, start, idx),
-            _ -> (false)
-        }
-    }
-    machine finish_tok(raw: @[u8; 4096], next_pos: u64, n: u64, out: @mutable ArgList, start: u64, idx: u64) -> bool
-    requires next_pos <= n && n <= 4096u64 && idx < MAX_ARGS && start <= out.buf_len
-    terminates?
-    reaches none {
-        out.starts[idx] = start;
-        out.lens[idx] = out.buf_len - start;
-        out.count = idx + 1u64;
-        collect_tokens(raw, next_pos, n, out)
-    }
-    machine copy_token(raw: @[u8; 4096], pos: u64, n: u64, out: @mutable ArgList, in_q: bool) -> u64
-    requires pos <= n && n <= 4096u64
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        transition pos < n {
-            true -> copy_tok_step(raw, pos, n, out, in_q),
-            _ -> (pos)
-        }
-    }
-    machine copy_tok_step(raw: @[u8; 4096], pos: u64, n: u64, out: @mutable ArgList, in_q: bool) -> u64
-    requires pos < n && n <= 4096u64
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        let b: u8 = raw[pos];
-        transition {
-            b == 34u8 -> copy_token(raw, pos + 1u64, n, out, !in_q),
-            !in_q && (b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8) -> (pos),
-            _ -> emit_byte(raw, pos, n, out, in_q, b)
-        }
-    }
-    machine emit_byte(raw: @[u8; 4096], pos: u64, n: u64, out: @mutable ArgList, in_q: bool, b: u8) -> u64
-    requires pos < n && n <= 4096u64
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        let cur: u64 = out.buf_len;
-        transition cur < ARG_BUF_CAP {
-            true -> put_b(raw, pos, n, out, in_q, cur, b),
-            _ -> (pos)
-        }
-    }
-    machine put_b(raw: @[u8; 4096], pos: u64, n: u64, out: @mutable ArgList, in_q: bool, cur: u64, b: u8) -> u64
-    requires pos < n && n <= 4096u64 && cur < ARG_BUF_CAP
-    ensures result <= n
-    reaches none
-    terminates by pos -> |nat|::Nat::IncreasingTo(n) {
-        out.buf[cur] = b;
-        out.buf_len = cur + 1u64;
-        copy_token(raw, pos + 1u64, n, out, in_q)
+
+    machine finish_ok(out: @mutable ArgList, cnt: u64, pos: u64) -> bool {
+        out.count = cnt;
+        out.buf_len = pos;
+        true
     }
 
     // If the final argument starts with `@` (e.g. `engines volume install @args.txt`
