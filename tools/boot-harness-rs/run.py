@@ -209,47 +209,28 @@ def compose_omega_desktop(output, source_profile=None):
 # The kernel contract's per-task caps: private pages fund frames; reader pages
 # pin other tasks' objects, and a matrix hub needs several objects' worth.
 PAGE_LIMITS = (("private_pages", 1024), ("shared_pages", 16384))
-# The store's largest object (its MAX_BYTES): an installed program must fit one.
-# The installer refuses a larger one; reporting the margin here shows how close
-# each build sits before that happens.
-OBJECT_BYTES = 2 * 1024 * 1024
+def _run_qemu_helper(*args, check_exit_as_system_exit=False, quiet=False):
+    tool = _ensure_native_omega_tool("qemu-runner")
+    result = subprocess.run(
+        [str(tool), *(str(a) for a in args)],
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.stdout and not quiet:
+        print(result.stdout, end="", flush=True)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f"qemu-runner {args[0]} failed"
+        if check_exit_as_system_exit:
+            raise SystemExit(detail)
+        raise RuntimeError(detail)
+    return result.stdout
 
 
 def report_program(trimmed):
     """Print a trimmed program's size against the object limit; refuse one over it."""
-    size = Path(trimmed).stat().st_size
-    print(f"program {Path(trimmed).name}: {size} bytes, {100 * size // OBJECT_BYTES}% of the object limit", flush=True)
-    if size > OBJECT_BYTES:
-        raise SystemExit(f"{trimmed} is {size} bytes; a program must fit one object of {OBJECT_BYTES} bytes")
-MARKERS = (
-    "Hello from Omega",
-    "Owned ",
-    "Boot map ready",
-    "Kernel entered",
-    "GOP ready",
-    "Frames ready",
-    "Image ready",
-    "Policy ready",
-    "Memory split",
-    "Memory checked",
-    "Memory paired",
-    "Page ready",
-    "Tables ready",
-    "CPU checked",
-    "Root located",
-    "Root read",
-    "Tables retained",
-    "Mapping retired",
-    "Mapping checked",
-    "W^X active",
-    "GDT checked",
-    "TSS checked",
-    "Segments ready",
-    "FX ready",
-    "........Timer wakes 8",
-    "Ring-3 syscall ok",
-    "Ring-3 fault ok",
-)
+    _run_qemu_helper("--check-program-size", Path(trimmed).resolve(), check_exit_as_system_exit=True)
 
 
 def program_images(profile_path, composition, release):
@@ -342,11 +323,31 @@ def find_qemu():
     raise RuntimeError("QEMU not found. Install qemu-system-x86_64 or set QEMU to its executable path.")
 
 
+def _stage_ovmf(output, code_path, vars_path=None):
+    tool = _ensure_native_omega_tool("qemu-runner")
+    result = subprocess.run(
+        [
+            str(tool),
+            "--stage-ovmf",
+            str(Path(output).resolve()),
+            str(Path(code_path).resolve()),
+            "-" if vars_path is None else str(Path(vars_path).resolve()),
+        ],
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or "qemu-runner --stage-ovmf failed"
+        raise RuntimeError(detail)
+    return [line for line in result.stdout.splitlines() if line]
+
+
 def firmware_args(qemu, output):
     if os.environ.get("OVMF"):
         source = Path(os.environ["OVMF"]).resolve(strict=True)
-        shutil.copyfile(source, output / "ovmf.fd")
-        return ["-bios", "ovmf.fd"]
+        return _stage_ovmf(output, source)
 
     code = os.environ.get("OVMF_CODE")
     variables = os.environ.get("OVMF_VARS")
@@ -362,11 +363,8 @@ def firmware_args(qemu, output):
             pairs.append((folder / f"OVMF_CODE{suffix}.fd", folder / f"OVMF_VARS{suffix}.fd"))
     for code_path, vars_path in pairs:
         if code_path.is_file() and vars_path.is_file():
-            shutil.copyfile(code_path, output / "ovmf-code.fd")
             # Reset a private variable store on every run; never mutate installed firmware.
-            shutil.copyfile(vars_path, output / "ovmf-vars.fd")
-            return ["-drive", "if=pflash,format=raw,readonly=on,file=ovmf-code.fd",
-                    "-drive", "if=pflash,format=raw,file=ovmf-vars.fd"]
+            return _stage_ovmf(output, code_path, vars_path)
     raise RuntimeError("OVMF not found. Set OVMF to a combined image, or OVMF_CODE and OVMF_VARS.")
 
 
@@ -597,18 +595,15 @@ def main():
         output = output.with_name(args.profile.stem + "-" + output.name)
     if args.pressure:
         output = output.with_name("pressure-" + output.name)
-    esp = output / "esp/EFI/BOOT"
-    esp.mkdir(parents=True, exist_ok=True)
     bundle_path = output / "esp/EFI/CATHEDRAL/BUNDLE.BIN"
     efi_src = omega_kernel.ensure_efi()
-    shutil.copyfile(efi_src, esp / "BOOTX64.EFI")
+    clear_bundle = "1" if (args.kernel_only or args.smoke) else "0"
+    staged_efi = _run_qemu_helper("--stage-esp", output.resolve(), Path(efi_src).resolve(), clear_bundle, quiet=True).strip()
     if not args.kernel_only and not args.smoke:
         bundle_v2.pack_to_file(environment, bundle_path)
-    elif bundle_path.exists():
-        bundle_path.unlink()
     if args.memory < 256:
         args.memory = 256
-    print(f"EFI image: {esp / 'BOOTX64.EFI'}", flush=True)
+    print(f"EFI image: {staged_efi}", flush=True)
     if args.build_only:
         return 0
 
@@ -651,16 +646,8 @@ def main():
                   else "Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed")
         protocol_test.run(command, output, args.timeout, creationflags, marker)
         if args.matrix_test or args.matrix_storage_test:
-            serial = (output / "serial.log").read_text(encoding="utf-8", errors="replace")
-            count = 2 if args.matrix_storage_test else 1
-            assert serial.count("matrix fixture: shared owner control ready") == count, serial
-            assert serial.count("matrix leaf: shared control, interaction and storage ready") >= 2, serial
-            assert "shared parent interaction ready" in serial and "shared parent storage ready" in serial, serial
-            if args.matrix_test:
-                assert serial.count("matrix leaf: held one LOSS without queued replay") == 1, serial
-            if args.matrix_storage_test:
-                assert serial.count("matrix fixture: shared provider control ready") == 2, serial
-                assert serial.count("matrix fixture: retired control resources reclaimed") == 1, serial
+            mode = "matrix-storage" if args.matrix_storage_test else "matrix"
+            _run_qemu_helper("--verify-matrix", mode, (output / "serial.log").resolve(), quiet=True)
         return 0
     if args.session_test:
         capture.run(command, output, args.timeout, creationflags, ready_marker="Cathedral session: ready",
@@ -673,26 +660,16 @@ def main():
         capture.run(command, output, args.timeout, creationflags, ready_marker="Cathedral compositor: ready", verify=compositor_test.verify)
         return 0
     if not args.smoke:
-        command += ["-chardev", "stdio,id=serial0,logfile=serial.log,logappend=off",
-                    "-serial", "chardev:serial0"]
-        print(f"Booting; serial log: {output / 'serial.log'}; Ctrl+C stops QEMU.", flush=True)
-        process = subprocess.Popen(command, cwd=output, creationflags=creationflags)
-        try:
-            return process.wait()
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                process.wait(timeout=5)
+        tool = _ensure_native_omega_tool("qemu-runner")
+        result = subprocess.run(
+            [str(tool), "--interactive", str(output.resolve()), "--", *command],
+            cwd=REPO,
+            creationflags=creationflags,
+        )
+        return result.returncode
 
     protocol_test.run(command, output, args.timeout, creationflags, "Ring-3 fault ok")
-    serial = (output / "serial.log").read_text(encoding="utf-8", errors="replace")
-    position = 0
-    for marker in MARKERS:
-        found = serial.find(marker, position)
-        if found < 0:
-            raise RuntimeError(f"Missing or out-of-order boot marker: {marker}; logs: {output}")
-        position = found + len(marker)
-    print("PASS: standalone pure-Omega UEFI kernel boot, W^X, timer, Ring-3 syscall and fault containment")
+    _run_qemu_helper("--verify-smoke", (output / "serial.log").resolve())
     return 0
 
 

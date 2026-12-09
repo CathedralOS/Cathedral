@@ -1,0 +1,802 @@
+// Pure-Omega staging and serial-verification subcommands for `qemu-runner`:
+//   --verify-smoke <serial.log>
+//   --verify-matrix <matrix|matrix-storage> <serial.log>
+//   --stage-ovmf <output-dir> <code-or-combined> <vars-or-dash>
+//   --stage-esp <output-dir> <efi-src> <clear-bundle:0|1>
+//   --check-program-size <trimmed-elf>
+
+use qmp.omg as qmp;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/math/nat.omg;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const LOG_CAP: u64 = 262144;
+const PATH_CAP: u64 = 1024;
+const COPY_CHUNK: u64 = 16384;
+public const OBJECT_BYTES: u64 = 2097152;
+const SMOKE_MARKER_COUNT: u64 = 27;
+
+data LogBuf {
+    bytes: [u8; 262144];
+    len: u64;
+}
+
+data PathBuf {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+machine pslice(p: @PathBuf) -> @[u8]
+reaches none {
+    let n: u64 = |qmp|::clamp_u64(p.len, PATH_CAP);
+    @p.bytes[0..n]
+}
+
+machine p_append(dst: @mutable PathBuf, src: @[u8]) -> bool
+reaches none {
+    let pos: u64 = |qmp|::clamp_u64(dst.len, PATH_CAP);
+    transition src.length <= PATH_CAP - pos {
+        true -> {
+            copy(dst, src, pos, 0);
+            dst.len = pos + src.length;
+            true
+        },
+        false -> false
+    }
+    machine copy(dst: @mutable PathBuf, src: @[u8], base: u64, i: u64)
+    requires base <= PATH_CAP && src.length <= PATH_CAP && i <= src.length
+    terminates by src.length - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < src.length && base + i < PATH_CAP {
+            true -> step(dst, src, base, i),
+            false -> done()
+        }
+    }
+    machine step(dst: @mutable PathBuf, src: @[u8], base: u64, i: u64)
+    requires base <= PATH_CAP && src.length <= PATH_CAP && i < src.length && base + i < PATH_CAP
+    terminates by src.length - i -> |nat|::Nat::Descending
+    reaches none {
+        dst.bytes[base + i] = src[i];
+        copy(dst, src, base, i + 1);
+    }
+    machine done() reaches none {}
+}
+
+machine p_join(dst: @mutable PathBuf, a: @[u8], b: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    let ok1: bool = p_append(dst, a);
+    let need_sep: bool = a.length > 0 && a[a.length - 1] != 47 && a[a.length - 1] != 92;
+    let ok2: bool = match need_sep {
+        true -> ok1 && p_append(dst, "/"),
+        false -> ok1
+    };
+    ok2 && p_append(dst, b)
+}
+
+machine basename_start(path: @[u8]) -> u64
+ensures result <= path.length
+reaches none {
+    walk(path, path.length)
+    machine walk(path: @[u8], i: u64) -> u64
+    requires i <= path.length
+    ensures result <= path.length
+    terminates by i -> |nat|::Nat::Descending
+    reaches none {
+        transition i > 0 {
+            true -> check_one(path, i),
+            false -> 0
+        }
+    }
+    machine check_one(path: @[u8], i: u64) -> u64
+    requires i > 0 && i <= path.length
+    ensures result <= path.length
+    terminates by i -> |nat|::Nat::Descending
+    reaches none {
+        let ch: u8 = path[i - 1];
+        transition ch == 47 || ch == 92 {
+            true -> i,
+            false -> walk(path, i - 1)
+        }
+    }
+}
+
+machine write_u64_out(v: u64)
+reaches |proc_auth|::StandardOutput {
+    mutable buf: [u8; 24];
+    transition v == 0 {
+        true -> |console|::Console::write("0"),
+        false -> fmt(v, @mutable buf, 24, 24)
+    }
+    machine fmt(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos <= 24 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        transition cur > 0 && pos > 0 && fuel > 0 {
+            true -> step(cur, buf, pos, fuel),
+            false -> emit(buf, pos)
+        }
+    }
+    machine step(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos > 0 && pos <= 24 && fuel > 0 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardOutput {
+        let np: u64 = pos - 1;
+        buf[np] = ((cur % 10) + 48) as u8;
+        fmt(cur / 10, buf, np, fuel - 1);
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write(@buf[pos..24]);
+    }
+}
+
+machine write_u64_err(v: u64)
+reaches |proc_auth|::StandardError {
+    mutable buf: [u8; 24];
+    transition v == 0 {
+        true -> |stderr|::ErrorConsole::write("0"),
+        false -> fmt(v, @mutable buf, 24, 24)
+    }
+    machine fmt(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos <= 24 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardError {
+        transition cur > 0 && pos > 0 && fuel > 0 {
+            true -> step(cur, buf, pos, fuel),
+            false -> emit(buf, pos)
+        }
+    }
+    machine step(cur: u64, buf: @mutable [u8; 24], pos: u64, fuel: u64)
+    requires pos > 0 && pos <= 24 && fuel > 0 && fuel <= 24
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::StandardError {
+        let np: u64 = pos - 1;
+        buf[np] = ((cur % 10) + 48) as u8;
+        fmt(cur / 10, buf, np, fuel - 1);
+    }
+    machine emit(buf: @[u8; 24], pos: u64)
+    requires pos <= 24
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write(@buf[pos..24]);
+    }
+}
+
+machine match_at(hay: @[u8], needle: @[u8], pos: u64) -> bool
+requires needle.length <= hay.length && pos <= hay.length - needle.length
+reaches none {
+    walk(hay, needle, pos, 0)
+    machine walk(hay: @[u8], needle: @[u8], pos: u64, i: u64) -> bool
+    requires needle.length <= hay.length && pos <= hay.length && i <= needle.length
+    terminates by needle.length - i -> |nat|::Nat::Descending
+    reaches none {
+        transition i < needle.length && i < hay.length - pos {
+            true -> step(hay, needle, pos, i),
+            false -> (i == needle.length)
+        }
+    }
+    machine step(hay: @[u8], needle: @[u8], pos: u64, i: u64) -> bool
+    requires needle.length <= hay.length && pos <= hay.length && i < needle.length && i < hay.length - pos
+    terminates by needle.length - i -> |nat|::Nat::Descending
+    reaches none {
+        transition hay[pos + i] == needle[i] {
+            true -> walk(hay, needle, pos, i + 1),
+            false -> false
+        }
+    }
+}
+
+data FindRes [copy] {
+    found: bool;
+    next_pos: u64;
+}
+
+machine find_from(hay: @[u8], needle: @[u8], start: u64) -> FindRes
+requires start <= hay.length
+ensures result.next_pos <= hay.length
+reaches none {
+    transition needle.length == 0 {
+        true -> FindRes { found: true, next_pos: start },
+        false -> check_len(hay, needle, start)
+    }
+    machine check_len(hay: @[u8], needle: @[u8], start: u64) -> FindRes
+    requires start <= hay.length && needle.length > 0
+    ensures result.next_pos <= hay.length
+    reaches none {
+        transition needle.length <= hay.length && start <= hay.length - needle.length {
+            true -> scan(hay, needle, start, hay.length - needle.length),
+            false -> FindRes { found: false, next_pos: start }
+        }
+    }
+    machine scan(hay: @[u8], needle: @[u8], pos: u64, limit: u64) -> FindRes
+    requires needle.length > 0 && needle.length <= hay.length && limit == hay.length - needle.length && pos <= limit
+    ensures result.next_pos <= hay.length
+    terminates by limit - pos -> |nat|::Nat::Descending
+    reaches none {
+        transition match_at(hay, needle, pos) {
+            true -> FindRes { found: true, next_pos: pos + needle.length },
+            false -> next_step(hay, needle, pos, limit)
+        }
+    }
+    machine next_step(hay: @[u8], needle: @[u8], pos: u64, limit: u64) -> FindRes
+    requires needle.length > 0 && needle.length <= hay.length && limit == hay.length - needle.length && pos <= limit
+    ensures result.next_pos <= hay.length
+    terminates by limit - pos -> |nat|::Nat::Descending
+    reaches none {
+        transition pos < limit {
+            true -> scan(hay, needle, pos + 1, limit),
+            false -> FindRes { found: false, next_pos: hay.length }
+        }
+    }
+}
+
+machine count_non_overlapping(hay: @[u8], needle: @[u8]) -> u64
+reaches none {
+    transition needle.length == 0 {
+        true -> 0,
+        false -> walk(hay, needle, 0, 0, hay.length)
+    }
+    machine walk(hay: @[u8], needle: @[u8], pos: u64, acc: u64, fuel: u64) -> u64
+    requires pos <= hay.length && needle.length > 0 && acc <= hay.length
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches none {
+        transition fuel == 0 || pos >= hay.length {
+            true -> acc,
+            false -> step(hay, needle, pos, acc, fuel)
+        }
+    }
+    machine step(hay: @[u8], needle: @[u8], pos: u64, acc: u64, fuel: u64) -> u64
+    requires pos < hay.length && needle.length > 0 && acc <= hay.length && fuel > 0
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches none {
+        let r: FindRes = find_from(hay, needle, pos);
+        transition r.found && r.next_pos > pos && acc < hay.length {
+            true -> walk(hay, needle, r.next_pos, acc + 1, fuel - 1),
+            false -> acc
+        }
+    }
+}
+
+machine smoke_marker(idx: u64) -> @[u8]
+reaches none {
+    match idx {
+        0 -> "Hello from Omega",
+        1 -> "Owned ",
+        2 -> "Boot map ready",
+        3 -> "Kernel entered",
+        4 -> "GOP ready",
+        5 -> "Frames ready",
+        6 -> "Image ready",
+        7 -> "Policy ready",
+        8 -> "Memory split",
+        9 -> "Memory checked",
+        10 -> "Memory paired",
+        11 -> "Page ready",
+        12 -> "Tables ready",
+        13 -> "CPU checked",
+        14 -> "Root located",
+        15 -> "Root read",
+        16 -> "Tables retained",
+        17 -> "Mapping retired",
+        18 -> "Mapping checked",
+        19 -> "W^X active",
+        20 -> "GDT checked",
+        21 -> "TSS checked",
+        22 -> "Segments ready",
+        23 -> "FX ready",
+        24 -> "........Timer wakes 8",
+        25 -> "Ring-3 syscall ok",
+        _ -> "Ring-3 fault ok"
+    }
+}
+
+// Returns SMOKE_MARKER_COUNT if all 27 ordered markers appear in order,
+// otherwise the 0-based index of the first missing or out-of-order marker.
+public machine check_smoke_markers(serial: @[u8]) -> u64
+reaches none {
+    walk(serial, 0, 0)
+    machine walk(serial: @[u8], idx: u64, pos: u64) -> u64
+    requires idx <= SMOKE_MARKER_COUNT && pos <= serial.length
+    terminates by SMOKE_MARKER_COUNT - idx -> |nat|::Nat::Descending
+    reaches none {
+        transition idx < SMOKE_MARKER_COUNT {
+            true -> step(serial, idx, pos),
+            false -> SMOKE_MARKER_COUNT
+        }
+    }
+    machine step(serial: @[u8], idx: u64, pos: u64) -> u64
+    requires idx < SMOKE_MARKER_COUNT && pos <= serial.length
+    terminates by SMOKE_MARKER_COUNT - idx -> |nat|::Nat::Descending
+    reaches none {
+        let r: FindRes = find_from(serial, smoke_marker(idx), pos);
+        transition r.found {
+            true -> walk(serial, idx + 1, r.next_pos),
+            false -> idx
+        }
+    }
+}
+
+public machine check_matrix_serial(serial: @[u8], is_storage: bool) -> bool
+reaches none {
+    let want_owner: u64 = match is_storage { true -> 2, false -> 1 };
+    let c_owner: u64 = count_non_overlapping(serial, "matrix fixture: shared owner control ready");
+    let c_leaf: u64 = count_non_overlapping(serial, "matrix leaf: shared control, interaction and storage ready");
+    let has_pi: bool = find_from(serial, "shared parent interaction ready", 0).found;
+    let has_ps: bool = find_from(serial, "shared parent storage ready", 0).found;
+    let base_ok: bool = c_owner == want_owner && c_leaf >= 2 && has_pi && has_ps;
+    transition is_storage {
+        true -> {
+            let c_prov: u64 = count_non_overlapping(serial, "matrix fixture: shared provider control ready");
+            let c_recl: u64 = count_non_overlapping(serial, "matrix fixture: retired control resources reclaimed");
+            base_ok && c_prov == 2 && c_recl == 1
+        },
+        false -> {
+            let c_loss: u64 = count_non_overlapping(serial, "matrix leaf: held one LOSS without queued replay");
+            base_ok && c_loss == 1
+        }
+    }
+}
+
+public machine stage_self_test() -> bool
+reaches none {
+    let good_smoke: @[u8] = "Hello from Omega\nOwned 124 MiB\nBoot map ready\nKernel entered\nGOP ready\nFrames ready\nImage ready\nPolicy ready\nMemory split\nMemory checked\nMemory paired\nPage ready\nTables ready\nCPU checked\nRoot located\nRoot read\nTables retained\nMapping retired\nMapping checked\nW^X active\nGDT checked\nTSS checked\nSegments ready\nFX ready\n........Timer wakes 8\nRing-3 syscall ok\nRing-3 fault ok\n";
+    let bad_smoke: @[u8] = "Hello from Omega\nOwned 124 MiB\nRing-3 fault ok\n";
+    let ok1: bool = check_smoke_markers(good_smoke) == SMOKE_MARKER_COUNT
+        && check_smoke_markers(bad_smoke) == 2;
+    let good_m: @[u8] = "matrix fixture: shared owner control ready\nmatrix leaf: shared control, interaction and storage ready\nmatrix leaf: shared control, interaction and storage ready\nshared parent interaction ready\nshared parent storage ready\nmatrix leaf: held one LOSS without queued replay\n";
+    let good_ms: @[u8] = "matrix fixture: shared owner control ready\nmatrix fixture: shared owner control ready\nmatrix leaf: shared control, interaction and storage ready\nmatrix leaf: shared control, interaction and storage ready\nshared parent interaction ready\nshared parent storage ready\nmatrix fixture: shared provider control ready\nmatrix fixture: shared provider control ready\nmatrix fixture: retired control resources reclaimed\n";
+    let ok2: bool = check_matrix_serial(good_m, false)
+        && !check_matrix_serial(good_m, true)
+        && check_matrix_serial(good_ms, true)
+        && !check_matrix_serial(good_ms, false);
+    ok1 && ok2
+}
+
+machine read_log_file(path: @[u8], out: @mutable LogBuf) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    out.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? open_it(path, out),
+        false -> false
+    }
+    machine open_it(path: @[u8], out: @mutable LogBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition r {
+            |fs|::OpenResult::Ok { file } -> blocks? read_loop(file, out),
+            _ -> false
+        }
+    }
+    machine read_loop(file: |fs|::File, out: @mutable LogBuf) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let pos: u64 = |qmp|::clamp_u64(out.len, LOG_CAP);
+        transition pos < LOG_CAP {
+            true -> blocks? step(file, out, pos),
+            false -> {
+                _ = blocks? |fs|::Filesystem::close(file);
+                true
+            }
+        }
+    }
+    machine step(file: |fs|::File, out: @mutable LogBuf, pos: u64) -> bool
+    requires pos < LOG_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = LOG_CAP - pos;
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..LOG_CAP], rem);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> {
+                    _ = blocks? |fs|::Filesystem::close(file);
+                    true
+                },
+                false -> {
+                    let adv: u64 = |qmp|::clamp_u64(count, rem);
+                    out.len = pos + adv;
+                    blocks? read_loop(file, out)
+                }
+            },
+            _ -> {
+                _ = blocks? |fs|::Filesystem::close(file);
+                false
+            }
+        }
+    }
+}
+
+machine ensure_dir(path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_mk(path),
+        false -> false
+    }
+    machine do_mk(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r: |fs|::UnitResult = blocks? |fs|::Filesystem::create_dir_all(path as + |paths|::Path);
+        match r { |fs|::UnitResult::Ok -> true, _ -> false }
+    }
+}
+
+machine copy_stream(src_path: @[u8], dst_path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path) {
+        true -> blocks? open_src(src_path, dst_path),
+        false -> false
+    }
+    machine open_src(src_path: @[u8], dst_path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(src_path) && |byte_obs|::no_nul(dst_path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r_in: |fs|::OpenResult = blocks? |fs|::Filesystem::open(src_path as + |paths|::Path);
+        transition r_in {
+            |fs|::OpenResult::Ok { file } -> blocks? open_dst(file, dst_path),
+            _ -> false
+        }
+    }
+    machine open_dst(in_f: |fs|::File, dst_path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(dst_path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r_out: |fs|::OpenResult = blocks? |fs|::Filesystem::create(dst_path as + |paths|::Path);
+        transition r_out {
+            |fs|::OpenResult::Ok { file } -> blocks? pump(in_f, file),
+            _ -> {
+                _ = blocks? |fs|::Filesystem::close(in_f);
+                false
+            }
+        }
+    }
+    machine pump(in_f: |fs|::File, out_f: |fs|::File) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable buf: [u8; 16384];
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(in_f, @mutable buf[..], COPY_CHUNK);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> {
+                    _ = blocks? |fs|::Filesystem::close(in_f);
+                    _ = blocks? |fs|::Filesystem::close(out_f);
+                    true
+                },
+                false -> {
+                    let n: u64 = |qmp|::clamp_u64(count, COPY_CHUNK);
+                    let w_ok: bool = blocks? write_all_chunk(out_f, @buf[0..n], 0);
+                    match w_ok {
+                        true -> blocks? pump(in_f, out_f),
+                        false -> {
+                            _ = blocks? |fs|::Filesystem::close(in_f);
+                            _ = blocks? |fs|::Filesystem::close(out_f);
+                            false
+                        }
+                    }
+                }
+            },
+            _ -> {
+                _ = blocks? |fs|::Filesystem::close(in_f);
+                _ = blocks? |fs|::Filesystem::close(out_f);
+                false
+            }
+        }
+    }
+    machine write_all_chunk(out_f: |fs|::File, data: @[u8], pos: u64) -> bool
+    requires pos <= data.length
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        transition pos < data.length {
+            true -> blocks? step_w(out_f, data, pos),
+            false -> true
+        }
+    }
+    machine step_w(out_f: |fs|::File, data: @[u8], pos: u64) -> bool
+    requires pos < data.length
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        let rem: u64 = data.length - pos;
+        let w: |fs|::IoResult = blocks? |fs|::Filesystem::write(out_f, @data[pos..data.length]);
+        transition w {
+            |fs|::IoResult::Ok { count } -> match count > 0 {
+                true -> {
+                    let adv: u64 = |qmp|::clamp_u64(count, rem);
+                    blocks? write_all_chunk(out_f, data, pos + adv)
+                },
+                false -> false
+            },
+            _ -> false
+        }
+    }
+}
+
+public machine cmd_verify_smoke(serial_path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable log: LogBuf;
+    let ok_r: bool = blocks? read_log_file(serial_path, @mutable log);
+    transition ok_r {
+        true -> {
+            let n: u64 = |qmp|::clamp_u64(log.len, LOG_CAP);
+            let bad: u64 = check_smoke_markers(@log.bytes[0..n]);
+            transition bad == SMOKE_MARKER_COUNT {
+                true -> {
+                    |console|::Console::write_line("PASS: standalone pure-Omega UEFI kernel boot, W^X, timer, Ring-3 syscall and fault containment");
+                    0
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write("Missing or out-of-order boot marker: ");
+                    |stderr|::ErrorConsole::write_line(smoke_marker(bad));
+                    1
+                }
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("verify-smoke: failed to read serial log");
+            1
+        }
+    }
+}
+
+public machine cmd_verify_matrix(mode: @[u8], serial_path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let is_storage: bool = |qmp|::bytes_eq(mode, "matrix-storage");
+    let valid_mode: bool = is_storage || |qmp|::bytes_eq(mode, "matrix");
+    transition valid_mode {
+        true -> {
+            mutable log: LogBuf;
+            let ok_r: bool = blocks? read_log_file(serial_path, @mutable log);
+            transition ok_r {
+                true -> {
+                    let n: u64 = |qmp|::clamp_u64(log.len, LOG_CAP);
+                    match check_matrix_serial(@log.bytes[0..n], is_storage) {
+                        true -> { |console|::Console::write_line("ok"); 0 },
+                        false -> {
+                            |stderr|::ErrorConsole::write_line("verify-matrix: missing expected matrix serial assertions");
+                            1
+                        }
+                    }
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("verify-matrix: failed to read serial log");
+                    1
+                }
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("verify-matrix: mode must be matrix or matrix-storage");
+            1
+        }
+    }
+}
+
+public machine cmd_stage_ovmf(out_dir: @[u8], code_src: @[u8], vars_src: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let ok_d: bool = blocks? ensure_dir(out_dir);
+    transition ok_d {
+        true -> match |qmp|::bytes_eq(vars_src, "-") {
+            true -> {
+                mutable dst: PathBuf;
+                let ok: bool = p_join(@mutable dst, out_dir, "ovmf.fd")
+                    && (blocks? copy_stream(code_src, pslice(@dst)));
+                match ok {
+                    true -> {
+                        |console|::Console::write_line("-bios");
+                        |console|::Console::write_line("ovmf.fd");
+                        0
+                    },
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("stage-ovmf: failed to copy combined OVMF image");
+                        1
+                    }
+                }
+            },
+            false -> {
+                mutable dst_c: PathBuf;
+                mutable dst_v: PathBuf;
+                let ok: bool = p_join(@mutable dst_c, out_dir, "ovmf-code.fd")
+                    && p_join(@mutable dst_v, out_dir, "ovmf-vars.fd")
+                    && (blocks? copy_stream(code_src, pslice(@dst_c)))
+                    && (blocks? copy_stream(vars_src, pslice(@dst_v)));
+                match ok {
+                    true -> {
+                        |console|::Console::write_line("-drive");
+                        |console|::Console::write_line("if=pflash,format=raw,readonly=on,file=ovmf-code.fd");
+                        |console|::Console::write_line("-drive");
+                        |console|::Console::write_line("if=pflash,format=raw,file=ovmf-vars.fd");
+                        0
+                    },
+                    false -> {
+                        |stderr|::ErrorConsole::write_line("stage-ovmf: failed to copy OVMF pflash pair");
+                        1
+                    }
+                }
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("stage-ovmf: failed to create output directory");
+            1
+        }
+    }
+}
+
+public machine cmd_stage_esp(out_dir: @[u8], efi_src: @[u8], clear_bundle: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable boot_dir: PathBuf;
+    mutable efi_dst: PathBuf;
+    mutable bnd_path: PathBuf;
+    let ok_p: bool = p_join(@mutable boot_dir, out_dir, "esp/EFI/BOOT")
+        && p_join(@mutable efi_dst, pslice(@boot_dir), "BOOTX64.EFI")
+        && p_join(@mutable bnd_path, out_dir, "esp/EFI/CATHEDRAL/BUNDLE.BIN");
+    transition ok_p {
+        true -> {
+            let ok_copy: bool = (blocks? ensure_dir(pslice(@boot_dir)))
+                && (blocks? copy_stream(efi_src, pslice(@efi_dst)));
+            transition ok_copy {
+                true -> {
+                    match |qmp|::bytes_eq(clear_bundle, "1") {
+                        true -> blocks? maybe_remove(pslice(@bnd_path)),
+                        false -> {}
+                    };
+                    |console|::Console::write_line(pslice(@efi_dst));
+                    0
+                },
+                false -> {
+                    |stderr|::ErrorConsole::write_line("stage-esp: failed to stage BOOTX64.EFI");
+                    1
+                }
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("stage-esp: path too long");
+            1
+        }
+    }
+    machine maybe_remove(path: @[u8])
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemNamespaceMutation {
+        transition |byte_obs|::no_nul(path) {
+            true -> blocks? do_rm(path),
+            false -> {}
+        }
+        machine do_rm(path: @[u8])
+        requires |byte_obs|::no_nul(path)
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemNamespaceMutation {
+            _ = blocks? |fs|::Filesystem::remove(path as + |paths|::Path);
+        }
+    }
+}
+
+public machine cmd_check_program_size(path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? inspect_it(path),
+        false -> {
+            |stderr|::ErrorConsole::write_line("check-program-size: invalid path");
+            1
+        }
+    }
+    machine inspect_it(path: @[u8]) -> i32
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemMetadataQuery {
+        let mr: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path);
+        transition mr {
+            |fs|::MetadataResult::Ok { meta } -> {
+                let sz: u64 = match meta.length >= 0 {
+                    true -> meta.length as u64,
+                    false -> 0
+                };
+                let bstart: u64 = basename_start(path);
+                let bname: @[u8] = @path[bstart..path.length];
+                let pct: u64 = match sz <= 184467440737095516 {
+                    true -> (sz * 100) / OBJECT_BYTES,
+                    false -> 100
+                };
+                |console|::Console::write("program ");
+                |console|::Console::write(bname);
+                |console|::Console::write(": ");
+                write_u64_out(sz);
+                |console|::Console::write(" bytes, ");
+                write_u64_out(pct);
+                |console|::Console::write_line("% of the object limit");
+                transition sz <= OBJECT_BYTES {
+                    true -> 0,
+                    false -> {
+                        |stderr|::ErrorConsole::write(path);
+                        |stderr|::ErrorConsole::write(" is ");
+                        write_u64_err(sz);
+                        |stderr|::ErrorConsole::write(" bytes; a program must fit one object of ");
+                        write_u64_err(OBJECT_BYTES);
+                        |stderr|::ErrorConsole::write_line(" bytes");
+                        1
+                    }
+                }
+            },
+            _ -> {
+                |stderr|::ErrorConsole::write_line("check-program-size: failed to stat trimmed program");
+                1
+            }
+        }
+    }
+}
