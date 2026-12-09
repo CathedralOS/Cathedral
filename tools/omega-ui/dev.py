@@ -75,26 +75,13 @@ def verify_overlay_background(background, overlay, rectangle):
 
 
 def snapshot_pairs():
-    pairs = [(f"damage_direct_{index:02}.bmp", f"damage_upload_{index:02}.bmp", (1440, 945))
-             for index in (0, 8, 16, 24, 30)]
-    pairs += [(f"motion_direct_{index:02}.bmp", f"motion_upload_{index:02}.bmp", (1440, 945))
-              for index in range(10)]
-    pairs += [("snapshot_direct.bmp", "snapshot_upload.bmp", (1440, 945)),
-              ("damage_4k_direct.bmp", "damage_4k_upload.bmp", (3840, 2160)),
-              ("snapshot_4k_direct.bmp", "snapshot_4k_upload.bmp", (3840, 2160))]
-    pairs += [(f"dot_{scale}_fast_{index:02}.bmp", f"dot_{scale}_slow_{index:02}.bmp", size)
-              for scale, size in (("d", (1440, 945)), ("4", (3840, 2160)))
-              for index in (1, 4)]
-    pairs += [(f"search_{scale}_fast_{index}.bmp", f"search_{scale}_slow_{index}.bmp", size)
-              for scale, size in (("d", (1440, 945)), ("4", (3840, 2160)))
-              for index in (1, 2)]
-    pairs += [(f"slider_frame_{index:02}.bmp", f"slider_full_{index:02}.bmp", (1440, 945))
-              for index in (6, 20)]
-    pairs += [(f"panel_{scale}_{kind}_fast_{index:02}.bmp", f"panel_{scale}_{kind}_slow_{index:02}.bmp", size)
-              for scale, size in (("d", (1440, 945)), ("4", (3840, 2160)))
-              for kind in range(3) for index in (6, 20, 24)]
-    pairs += [(f"fallback_{scale}_good.bmp", f"fallback_{scale}_test.bmp", size)
-              for scale, size in (("d", (1440, 945)), ("4", (3840, 2160)))]
+    out = _run_verify_bmp(["list-snapshots"])
+    pairs = []
+    for line in out.splitlines():
+        if not line:
+            continue
+        direct, ref, w, h = line.split("\t")
+        pairs.append((direct, ref, (int(w), int(h))))
     return pairs
 
 

@@ -1,0 +1,1005 @@
+// Pure-Omega Omega UI component receipt verification, assembly/Rust codegen,
+// and Cargo rebuild-input emission for `tools/omega-component/packager`.
+
+use deps.omg as d;
+use sha256.omg as sha;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+machine fail(msg: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine pslice<'a>(pb: @'a |d|::PathBuf) -> @'a [u8]
+reaches none {
+    @pb.bytes[0..|d|::clamp_u64(pb.len, |d|::PATH_CAP)]
+}
+
+machine write_file(path: @[u8], data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_w(path, data),
+        false -> false
+    }
+    machine do_w(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine read_text_file(path: @[u8], out: @mutable |d|::TextBuf) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    out.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, out),
+        false -> false
+    }
+    machine do_open(path: @[u8], out: @mutable |d|::TextBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? loop_r(file, out),
+            _ -> false
+        }
+    }
+    machine loop_r(file: |fs|::File, out: @mutable |d|::TextBuf) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let pos: u64 = |d|::clamp_u64(out.len, |d|::TEXT_CAP);
+        transition pos < |d|::TEXT_CAP {
+            true -> blocks? step(file, out, pos),
+            false -> {
+                mutable probe: [u8; 1];
+                let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[..], 1);
+                _ = blocks? |fs|::Filesystem::close(file);
+                match r { |fs|::IoResult::Ok { count } -> count == 0, _ -> false }
+            }
+        }
+    }
+    machine step(file: |fs|::File, out: @mutable |d|::TextBuf, pos: u64) -> bool
+    requires pos < |d|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = |d|::TEXT_CAP - pos;
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..|d|::TEXT_CAP], rem);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> {
+                    _ = blocks? |fs|::Filesystem::close(file);
+                    true
+                },
+                false -> {
+                    let adv: u64 = |d|::clamp_u64(count, rem);
+                    out.len = pos + adv;
+                    blocks? loop_r(file, out)
+                }
+            },
+            _ -> {
+                _ = blocks? |fs|::Filesystem::close(file);
+                false
+            }
+        }
+    }
+}
+
+machine sha256_file(path: @[u8]) -> |sha|::DigestHex
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable empty: |sha|::DigestHex;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path),
+        false -> empty
+    }
+    machine do_open(path: @[u8]) -> |sha|::DigestHex
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable empty: |sha|::DigestHex;
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? hash_open(file),
+            _ -> empty
+        }
+    }
+    machine hash_open(file: |fs|::File) -> |sha|::DigestHex
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        mutable st: |sha|::Sha256 = |sha|::sha256_init();
+        mutable chunk: [u8; 16384];
+        let ok: bool = blocks? loop_r(file, @mutable st, @mutable chunk);
+        _ = blocks? |fs|::Filesystem::close(file);
+        mutable empty: |sha|::DigestHex;
+        transition ok {
+            true -> |sha|::sha256_finish_hex(@mutable st),
+            false -> empty
+        }
+    }
+    machine loop_r(file: |fs|::File, st: @mutable |sha|::Sha256, chunk: @mutable [u8; 16384]) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[..], 16384);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> {
+                    let n: u64 = |d|::clamp_u64(count, 16384);
+                    |sha|::sha256_update(st, @chunk[0..n]);
+                    blocks? loop_r(file, st, chunk)
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+data SizeRes [copy] {
+    ok: bool;
+    size: u64;
+}
+
+machine file_size(path: @[u8]) -> SizeRes
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? query(path),
+        false -> SizeRes { ok: false, size: 0 }
+    }
+    machine query(path: @[u8]) -> SizeRes
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let r: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path);
+        transition r {
+            |fs|::MetadataResult::Ok { meta } -> match |fs|::metadata_is_file(@meta) && meta.length >= 0 {
+                true -> SizeRes { ok: true, size: meta.length as u64 },
+                false -> SizeRes { ok: false, size: 0 }
+            },
+            _ -> SizeRes { ok: false, size: 0 }
+        }
+    }
+}
+
+public machine build_inputs_prefix_key(
+    dst: @mutable |d|::TextBuf,
+    tsv: @[u8],
+    key_name: @[u8],
+    key_val: @[u8]
+) -> bool
+reaches none {
+    dst.len = 0;
+    let o0: bool = |d|::text_append(dst, "{\n  \"inputs\": {\n");
+    let o1: bool = match o0 { true -> walk(dst, tsv, 0, true, tsv.length), false -> false };
+    let o2: bool = match o1 { true -> |d|::text_append(dst, "\n  },\n  \""), false -> false };
+    let o3: bool = match o2 { true -> |d|::text_append(dst, key_name), false -> false };
+    let o4: bool = match o3 { true -> |d|::text_append(dst, "\": "), false -> false };
+    let o5: bool = match o4 { true -> |d|::text_append_json_str(dst, key_val), false -> false };
+    match o5 { true -> |d|::text_append(dst, ",\n"), false -> false }
+
+    machine walk(dst: @mutable |d|::TextBuf, s: @[u8], pos: u64, first: bool, fuel: u64) -> bool
+    requires pos <= s.length
+    terminates by fuel {
+        transition pos < s.length {
+            true -> match fuel > 0 {
+                true -> {
+                    let end: u64 = find_nl(s, pos);
+                    let line_end: u64 = match end > pos && s[end - 1] == 13 { true -> end - 1, false -> end };
+                    match line_end > pos {
+                        true -> {
+                            let tab: u64 = find_tab(s, pos, line_end);
+                            match tab < line_end {
+                                true -> {
+                                    let sep_ok: bool = match first { true -> true, false -> |d|::text_append(dst, ",\n") };
+                                    let ok_l: bool = sep_ok
+                                        && |d|::text_append(dst, "    ")
+                                        && |d|::text_append_json_str(dst, @s[pos..tab])
+                                        && |d|::text_append(dst, ": ")
+                                        && |d|::text_append_json_str(dst, @s[tab + 1..line_end]);
+                                    match ok_l {
+                                        true -> match end < s.length {
+                                            true -> walk(dst, s, end + 1, false, fuel - 1),
+                                            false -> true
+                                        },
+                                        false -> false
+                                    }
+                                },
+                                false -> false
+                            }
+                        },
+                        false -> match end < s.length {
+                            true -> walk(dst, s, end + 1, first, fuel - 1),
+                            false -> true
+                        }
+                    }
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine find_nl(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 10 { true -> i, false -> find_nl(s, i + 1) },
+            false -> i
+        }
+    }
+
+    machine find_tab(s: @[u8], i: u64, end: u64) -> u64
+    requires i <= end && end <= s.length
+    ensures result >= i && result <= end
+    terminates by end - i {
+        transition i < end {
+            true -> match s[i] == 9 { true -> i, false -> find_tab(s, i + 1, end) },
+            false -> end
+        }
+    }
+}
+
+public machine build_ui_outputs_block(
+    dst: @mutable |d|::TextBuf,
+    h_layout: @|sha|::DigestHex,
+    h_frame: @|sha|::DigestHex,
+    h_s: @|sha|::DigestHex,
+    h_rs: @|sha|::DigestHex
+) -> bool
+reaches none {
+    dst.len = 0;
+    |d|::text_append(dst, "  \"outputs\": {\n    \"layout.bin\": \"")
+        && |d|::text_append(dst, @h_layout.hex[..])
+        && |d|::text_append(dst, "\",\n    \"frame.bin\": \"")
+        && |d|::text_append(dst, @h_frame.hex[..])
+        && |d|::text_append(dst, "\",\n    \"component.S\": \"")
+        && |d|::text_append(dst, @h_s.hex[..])
+        && |d|::text_append(dst, "\",\n    \"component.rs\": \"")
+        && |d|::text_append(dst, @h_rs.hex[..])
+        && |d|::text_append(dst, "\"\n  }\n}\n")
+}
+
+public machine cmd_ui_check_cache(library: @[u8], out_dir: @[u8], inputs_tsv_path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable p_rcpt: |d|::PathBuf;
+    mutable p_lay: |d|::PathBuf;
+    mutable p_frm: |d|::PathBuf;
+    mutable p_s: |d|::PathBuf;
+    mutable p_rs: |d|::PathBuf;
+    let ok_p: bool = |d|::p_join(@mutable p_rcpt, out_dir, "receipt.json")
+        && |d|::p_join(@mutable p_lay, out_dir, "layout.bin")
+        && |d|::p_join(@mutable p_frm, out_dir, "frame.bin")
+        && |d|::p_join(@mutable p_s, out_dir, "component.S")
+        && |d|::p_join(@mutable p_rs, out_dir, "component.rs");
+    mutable tsv_buf: |d|::TextBuf;
+    mutable rcpt_buf: |d|::TextBuf;
+    let ok_r: bool = ok_p
+        && (blocks? read_text_file(inputs_tsv_path, @mutable tsv_buf))
+        && (blocks? read_text_file(pslice(@p_rcpt), @mutable rcpt_buf));
+    transition ok_r {
+        true -> {
+            mutable pref: |d|::TextBuf;
+            let tlen: u64 = |d|::clamp_u64(tsv_buf.len, |d|::TEXT_CAP);
+            let rlen: u64 = |d|::clamp_u64(rcpt_buf.len, |d|::TEXT_CAP);
+            let ok_pref: bool = build_inputs_prefix_key(@mutable pref, @tsv_buf.bytes[0..tlen], "library", library);
+            let plen: u64 = |d|::clamp_u64(pref.len, |d|::TEXT_CAP);
+            let rcpt_s: @[u8] = @rcpt_buf.bytes[0..rlen];
+            transition ok_pref && |d|::starts_with(rcpt_s, @pref.bytes[0..plen]) {
+                true -> {
+                    let hl: |sha|::DigestHex = blocks? sha256_file(pslice(@p_lay));
+                    let hf: |sha|::DigestHex = blocks? sha256_file(pslice(@p_frm));
+                    let hs: |sha|::DigestHex = blocks? sha256_file(pslice(@p_s));
+                    let hr: |sha|::DigestHex = blocks? sha256_file(pslice(@p_rs));
+                    mutable out_blk: |d|::TextBuf;
+                    let ok_ob: bool = hl.ok && hf.ok && hs.ok && hr.ok
+                        && build_ui_outputs_block(@mutable out_blk, @hl, @hf, @hs, @hr);
+                    let ob_len: u64 = |d|::clamp_u64(out_blk.len, |d|::TEXT_CAP);
+                    match ok_ob && |d|::ends_with(rcpt_s, @out_blk.bytes[0..ob_len]) {
+                        true -> 0,
+                        false -> 1
+                    }
+                },
+                false -> 1
+            }
+        },
+        false -> 1
+    }
+}
+
+machine path_basename_start(path: @[u8]) -> u64
+reaches none
+ensures result <= path.length {
+    walk(path, path.length)
+    machine walk(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length
+    terminates by i {
+        transition i > 0 {
+            true -> match s[i - 1] == 47 || s[i - 1] == 92 {
+                true -> i,
+                false -> walk(s, i - 1)
+            },
+            false -> 0
+        }
+    }
+}
+
+data ExportRow {
+    ok: bool;
+    sym: |d|::PathBuf;
+    entry: |d|::PathBuf;
+    comp: |d|::PathBuf;
+    desc: |d|::PathBuf;
+}
+
+machine parse_export_line(line: @[u8], expected_name: @[u8], out: @mutable ExportRow) -> bool
+reaches none {
+    out.ok = false;
+    out.sym.len = 0;
+    out.entry.len = 0;
+    out.comp.len = 0;
+    out.desc.len = 0;
+    let t1: u64 = find_tab(line, 0, line.length);
+    transition t1 < line.length && |d|::bytes_eq(@line[0..t1], expected_name) {
+        true -> {
+            let s2: u64 = t1 + 1;
+            let t2: u64 = find_tab(line, s2, line.length);
+            transition t2 < line.length {
+                true -> {
+                    let s3: u64 = t2 + 1;
+                    let t3: u64 = find_tab(line, s3, line.length);
+                    transition t3 < line.length {
+                        true -> {
+                            let s4: u64 = t3 + 1;
+                            let t4: u64 = find_tab(line, s4, line.length);
+                            transition t4 < line.length {
+                                true -> {
+                                    let s5: u64 = t4 + 1;
+                                    let ok_c: bool = |d|::p_append(@mutable out.sym, @line[s2..t2])
+                                        && |d|::p_append(@mutable out.entry, @line[s3..t3])
+                                        && |d|::p_append(@mutable out.comp, @line[s4..t4])
+                                        && |d|::p_append(@mutable out.desc, @line[s5..line.length]);
+                                    out.ok = ok_c && out.sym.len > 0 && out.entry.len > 0 && out.comp.len > 0 && out.desc.len > 0;
+                                    out.ok
+                                },
+                                false -> false
+                            }
+                        },
+                        false -> false
+                    }
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+
+    machine find_tab(s: @[u8], i: u64, end: u64) -> u64
+    requires i <= end && end <= s.length
+    ensures result >= i && result <= end
+    terminates by end - i {
+        transition i < end {
+            true -> match s[i] == 9 { true -> i, false -> find_tab(s, i + 1, end) },
+            false -> end
+        }
+    }
+}
+
+machine parse_two_exports(raw: @[u8], lay: @mutable ExportRow, frm: @mutable ExportRow) -> bool
+reaches none {
+    let nl1: u64 = find_nl(raw, 0, raw.length);
+    transition nl1 < raw.length {
+        true -> {
+            let l1_end: u64 = trim_cr(raw, 0, nl1);
+            let l2_start: u64 = nl1 + 1;
+            let nl2: u64 = find_nl(raw, l2_start, raw.length);
+            let l2_end: u64 = trim_cr(raw, l2_start, nl2);
+            parse_export_line(@raw[0..l1_end], "layout", lay)
+                && parse_export_line(@raw[l2_start..l2_end], "frame", frm)
+        },
+        false -> false
+    }
+
+    machine find_nl(s: @[u8], i: u64, end: u64) -> u64
+    requires i <= end && end <= s.length
+    ensures result >= i && result <= end
+    terminates by end - i {
+        transition i < end {
+            true -> match s[i] == 10 { true -> i, false -> find_nl(s, i + 1, end) },
+            false -> end
+        }
+    }
+
+    machine trim_cr(s: @[u8], start: u64, end: u64) -> u64
+    requires start <= end && end <= s.length
+    ensures result >= start && result <= end {
+        transition end > start {
+            true -> match s[end - 1] == 13 { true -> end - 1, false -> end },
+            false -> end
+        }
+    }
+}
+
+machine append_asm_entry(dst: @mutable |d|::TextBuf, name: @[u8], blob_path: @[u8], entry: @[u8]) -> bool
+reaches none {
+    |d|::text_append(dst, ".section .text.omega_ui_")
+        && |d|::text_append(dst, name)
+        && |d|::text_append(dst, ",\"ax\",@progbits\n.balign 16\n.global omega_ui_")
+        && |d|::text_append(dst, name)
+        && |d|::text_append(dst, "_base\nomega_ui_")
+        && |d|::text_append(dst, name)
+        && |d|::text_append(dst, "_base:\n.incbin \"")
+        && |d|::text_append_posix_path(dst, blob_path)
+        && |d|::text_append(dst, "\"\n.global omega_ui_")
+        && |d|::text_append(dst, name)
+        && |d|::text_append(dst, "\n.set omega_ui_")
+        && |d|::text_append(dst, name)
+        && |d|::text_append(dst, ", omega_ui_")
+        && |d|::text_append(dst, name)
+        && |d|::text_append(dst, "_base + ")
+        && |d|::text_append(dst, entry)
+        && |d|::text_append(dst, "\n")
+}
+
+machine append_rs_entry(dst: @mutable |d|::TextBuf, upper_name: @[u8], blob_path: @[u8], entry: @[u8]) -> bool
+reaches none {
+    |d|::text_append(dst, "pub const ")
+        && |d|::text_append(dst, upper_name)
+        && |d|::text_append(dst, "_ENTRY: usize = ")
+        && |d|::text_append(dst, entry)
+        && |d|::text_append(dst, ";\npub static ")
+        && |d|::text_append(dst, upper_name)
+        && |d|::text_append(dst, "_BYTES: &[u8] = include_bytes!(r#\"")
+        && |d|::text_append_posix_path(dst, blob_path)
+        && |d|::text_append(dst, "\"#);\n")
+}
+
+machine append_export_json(
+    dst: @mutable |d|::TextBuf,
+    name: @[u8],
+    entry: @[u8],
+    sym: @[u8],
+    blob_bytes: u64,
+    comp_path: @[u8],
+    h_comp: @|sha|::DigestHex,
+    h_desc: @|sha|::DigestHex,
+    trailing_comma: bool
+) -> bool
+reaches none {
+    mutable sz_str: [u8; 32];
+    let sz_len: u64 = |d|::format_u64(blob_bytes, @mutable sz_str);
+    let base_start: u64 = path_basename_start(comp_path);
+    let comp_name: @[u8] = @comp_path[base_start..comp_path.length];
+    let ok0: bool = |d|::text_append(dst, "    \"")
+        && |d|::text_append(dst, name)
+        && |d|::text_append(dst, "\": {\n      \"entry\": ")
+        && |d|::text_append(dst, entry)
+        && |d|::text_append(dst, ",\n      \"symbol\": ")
+        && |d|::text_append_json_str(dst, sym)
+        && |d|::text_append(dst, ",\n      \"bytes\": ")
+        && |d|::text_append(dst, @sz_str[0..sz_len])
+        && |d|::text_append(dst, ",\n      \"component\": ")
+        && |d|::text_append_json_str(dst, comp_name)
+        && |d|::text_append(dst, ",\n      \"component_sha256\": \"")
+        && |d|::text_append(dst, @h_comp.hex[..])
+        && |d|::text_append(dst, "\",\n      \"description_sha256\": \"")
+        && |d|::text_append(dst, @h_desc.hex[..])
+        && |d|::text_append(dst, "\"\n    }");
+    match ok0 {
+        true -> match trailing_comma {
+            true -> |d|::text_append(dst, ",\n"),
+            false -> |d|::text_append(dst, "\n")
+        },
+        false -> false
+    }
+}
+
+public machine cmd_ui_finish(
+    library: @[u8],
+    out_dir: @[u8],
+    compiler: @[u8],
+    profile_path: @[u8],
+    inputs_tsv_path: @[u8],
+    exports_tsv_path: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable exp_buf: |d|::TextBuf;
+    let ok_ex: bool = blocks? read_text_file(exports_tsv_path, @mutable exp_buf);
+    mutable lay: ExportRow;
+    mutable frm: ExportRow;
+    let elen: u64 = |d|::clamp_u64(exp_buf.len, |d|::TEXT_CAP);
+    let ok_parse: bool = ok_ex && parse_two_exports(@exp_buf.bytes[0..elen], @mutable lay, @mutable frm);
+    transition ok_parse {
+        true -> blocks? emit_files(library, out_dir, compiler, profile_path, inputs_tsv_path, @lay, @frm),
+        false -> fail("ui-finish: invalid exports TSV")
+    }
+
+    machine emit_files(
+        library: @[u8],
+        out_dir: @[u8],
+        compiler: @[u8],
+        profile_path: @[u8],
+        inputs_tsv_path: @[u8],
+        lay: @ExportRow,
+        frm: @ExportRow
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable p_lay: |d|::PathBuf;
+        mutable p_frm: |d|::PathBuf;
+        mutable p_s: |d|::PathBuf;
+        mutable p_rs: |d|::PathBuf;
+        mutable p_rcpt: |d|::PathBuf;
+        let ok_p: bool = |d|::p_join(@mutable p_lay, out_dir, "layout.bin")
+            && |d|::p_join(@mutable p_frm, out_dir, "frame.bin")
+            && |d|::p_join(@mutable p_s, out_dir, "component.S")
+            && |d|::p_join(@mutable p_rs, out_dir, "component.rs")
+            && |d|::p_join(@mutable p_rcpt, out_dir, "receipt.json");
+        transition ok_p {
+            true -> blocks? do_emit(
+                library, compiler, profile_path, inputs_tsv_path, lay, frm,
+                pslice(@p_lay), pslice(@p_frm), pslice(@p_s), pslice(@p_rs), pslice(@p_rcpt)
+            ),
+            false -> fail("ui-finish: output path buffer overflow")
+        }
+    }
+
+    machine do_emit(
+        library: @[u8],
+        compiler: @[u8],
+        profile_path: @[u8],
+        inputs_tsv_path: @[u8],
+        lay: @ExportRow,
+        frm: @ExportRow,
+        p_lay: @[u8],
+        p_frm: @[u8],
+        p_s: @[u8],
+        p_rs: @[u8],
+        p_rcpt: @[u8]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let sz_lay: SizeRes = blocks? file_size(p_lay);
+        let sz_frm: SizeRes = blocks? file_size(p_frm);
+        mutable asm_buf: |d|::TextBuf;
+        let ok_asm: bool = append_asm_entry(@mutable asm_buf, "layout", p_lay, pslice(@lay.entry))
+            && append_asm_entry(@mutable asm_buf, "frame", p_frm, pslice(@frm.entry));
+        let alen: u64 = |d|::clamp_u64(asm_buf.len, |d|::TEXT_CAP);
+
+        mutable rs_buf: |d|::TextBuf;
+        let ok_rs: bool = append_rs_entry(@mutable rs_buf, "LAYOUT", p_lay, pslice(@lay.entry))
+            && append_rs_entry(@mutable rs_buf, "FRAME", p_frm, pslice(@frm.entry));
+        let rslen: u64 = |d|::clamp_u64(rs_buf.len, |d|::TEXT_CAP);
+
+        let ok_w: bool = sz_lay.ok && sz_frm.ok && ok_asm && ok_rs
+            && (blocks? write_file(p_s, @asm_buf.bytes[0..alen]))
+            && (blocks? write_file(p_rs, @rs_buf.bytes[0..rslen]));
+        transition ok_w {
+            true -> blocks? write_rcpt(
+                library, compiler, profile_path, inputs_tsv_path,
+                lay, frm, sz_lay.size, sz_frm.size, p_lay, p_frm, p_s, p_rs, p_rcpt
+            ),
+            false -> fail("ui-finish: failed to write component.S / component.rs")
+        }
+    }
+
+    machine write_rcpt(
+        library: @[u8],
+        compiler: @[u8],
+        profile_path: @[u8],
+        inputs_tsv_path: @[u8],
+        lay: @ExportRow,
+        frm: @ExportRow,
+        lay_bytes: u64,
+        frm_bytes: u64,
+        p_lay: @[u8],
+        p_frm: @[u8],
+        p_s: @[u8],
+        p_rs: @[u8],
+        p_rcpt: @[u8]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable tsv_buf: |d|::TextBuf;
+        mutable prof_buf: |d|::TextBuf;
+        let h_lcomp: |sha|::DigestHex = blocks? sha256_file(pslice(@lay.comp));
+        let h_ldesc: |sha|::DigestHex = blocks? sha256_file(pslice(@lay.desc));
+        let h_fcomp: |sha|::DigestHex = blocks? sha256_file(pslice(@frm.comp));
+        let h_fdesc: |sha|::DigestHex = blocks? sha256_file(pslice(@frm.desc));
+        let h_lay: |sha|::DigestHex = blocks? sha256_file(p_lay);
+        let h_frm: |sha|::DigestHex = blocks? sha256_file(p_frm);
+        let h_s: |sha|::DigestHex = blocks? sha256_file(p_s);
+        let h_rs: |sha|::DigestHex = blocks? sha256_file(p_rs);
+        let ok_in: bool = h_lcomp.ok && h_ldesc.ok && h_fcomp.ok && h_fdesc.ok
+            && h_lay.ok && h_frm.ok && h_s.ok && h_rs.ok
+            && (blocks? read_text_file(inputs_tsv_path, @mutable tsv_buf))
+            && (blocks? read_text_file(profile_path, @mutable prof_buf));
+        transition ok_in {
+            true -> {
+                mutable rcpt: |d|::TextBuf;
+                mutable out_blk: |d|::TextBuf;
+                let tlen: u64 = |d|::clamp_u64(tsv_buf.len, |d|::TEXT_CAP);
+                let plen: u64 = |d|::clamp_u64(prof_buf.len, |d|::TEXT_CAP);
+                let ps: u64 = |d|::trim_start(@prof_buf.bytes[0..plen]);
+                let pe: u64 = |d|::trim_end(@prof_buf.bytes[0..plen]);
+                let ok_build: bool = build_inputs_prefix_key(@mutable rcpt, @tsv_buf.bytes[0..tlen], "library", library)
+                    && |d|::text_append(@mutable rcpt, "  \"compiler\": ")
+                    && |d|::text_append_json_str(@mutable rcpt, compiler)
+                    && |d|::text_append(@mutable rcpt, ",\n  \"profile\": ")
+                    && match ps < pe { true -> |d|::text_append(@mutable rcpt, @prof_buf.bytes[ps..pe]), false -> |d|::text_append(@mutable rcpt, "{}") }
+                    && |d|::text_append(@mutable rcpt, ",\n  \"exports\": {\n")
+                    && append_export_json(@mutable rcpt, "layout", pslice(@lay.entry), pslice(@lay.sym), lay_bytes, pslice(@lay.comp), @h_lcomp, @h_ldesc, true)
+                    && append_export_json(@mutable rcpt, "frame", pslice(@frm.entry), pslice(@frm.sym), frm_bytes, pslice(@frm.comp), @h_fcomp, @h_fdesc, false)
+                    && |d|::text_append(@mutable rcpt, "  },\n")
+                    && build_ui_outputs_block(@mutable out_blk, @h_lay, @h_frm, @h_s, @h_rs)
+                    && |d|::text_append(@mutable rcpt, @out_blk.bytes[0..|d|::clamp_u64(out_blk.len, |d|::TEXT_CAP)]);
+                let rlen: u64 = |d|::clamp_u64(rcpt.len, |d|::TEXT_CAP);
+                match ok_build && (blocks? write_file(p_rcpt, @rcpt.bytes[0..rlen])) {
+                    true -> 0,
+                    false -> fail("ui-finish: failed to write receipt.json")
+                }
+            },
+            false -> fail("ui-finish: failed to hash outputs or read profile/inputs")
+        }
+    }
+}
+
+// ---------- JSON string unescaping & `ui-cargo` emission ----------
+
+data JsonStrRes [copy] {
+    ok: bool;
+    next: u64;
+}
+
+// Parse a JSON string starting at `q0` (where `s[q0] == '"'`), writing decoded bytes to `out`.
+machine parse_json_str(s: @[u8], q0: u64, out: @mutable |d|::PathBuf) -> JsonStrRes
+requires q0 < s.length
+ensures !result.ok || result.next <= s.length
+reaches none {
+    out.len = 0;
+    transition s[q0] == 34 {
+        true -> walk(s, q0 + 1, out, s.length - q0),
+        false -> JsonStrRes { ok: false, next: q0 }
+    }
+
+    machine walk(s: @[u8], pos: u64, out: @mutable |d|::PathBuf, fuel: u64) -> JsonStrRes
+    requires pos <= s.length
+    ensures !result.ok || result.next <= s.length
+    terminates by fuel {
+        transition pos < s.length && fuel > 0 {
+            true -> step(s, pos, out, fuel),
+            false -> JsonStrRes { ok: false, next: pos }
+        }
+    }
+
+    machine step(s: @[u8], pos: u64, out: @mutable |d|::PathBuf, fuel: u64) -> JsonStrRes
+    requires pos < s.length && fuel > 0
+    ensures !result.ok || result.next <= s.length
+    terminates by fuel {
+        let b: u8 = s[pos];
+        transition b == 34 {
+            true -> JsonStrRes { ok: true, next: pos + 1 },
+            false -> match b == 92 {
+                true -> esc(s, pos + 1, out, fuel - 1),
+                false -> push_and_next(s, pos + 1, b, out, fuel - 1)
+            }
+        }
+    }
+
+    machine esc(s: @[u8], pos: u64, out: @mutable |d|::PathBuf, fuel: u64) -> JsonStrRes
+    requires pos <= s.length
+    ensures !result.ok || result.next <= s.length
+    terminates by fuel {
+        transition pos < s.length && fuel > 0 {
+            true -> {
+                let e: u8 = s[pos];
+                let dec: u8 = match e {
+                    34 -> 34,
+                    92 -> 92,
+                    47 -> 47,
+                    110 -> 10,
+                    114 -> 13,
+                    116 -> 9,
+                    _ -> e
+                };
+                push_and_next(s, pos + 1, dec, out, fuel - 1)
+            },
+            false -> JsonStrRes { ok: false, next: pos }
+        }
+    }
+
+    machine push_and_next(s: @[u8], next_pos: u64, b: u8, out: @mutable |d|::PathBuf, fuel: u64) -> JsonStrRes
+    requires next_pos <= s.length
+    ensures !result.ok || result.next <= s.length
+    terminates by fuel {
+        transition out.len < |d|::PATH_CAP {
+            true -> {
+                out.bytes[out.len] = b;
+                out.len = out.len + 1;
+                walk(s, next_pos, out, fuel)
+            },
+            false -> JsonStrRes { ok: false, next: next_pos }
+        }
+    }
+}
+
+machine find_sub_pos(hay: @[u8], from: u64, needle: @[u8]) -> u64
+requires from <= hay.length
+ensures result <= hay.length
+reaches none {
+    transition needle.length == 0 {
+        true -> from,
+        false -> match hay.length >= needle.length && from <= hay.length - needle.length {
+            true -> walk(hay, from, needle, hay.length - needle.length),
+            false -> hay.length
+        }
+    }
+    machine walk(hay: @[u8], pos: u64, needle: @[u8], last: u64) -> u64
+    requires needle.length > 0 && hay.length >= needle.length && last == hay.length - needle.length && pos <= last
+    ensures result <= hay.length
+    terminates by last - pos {
+        transition |d|::bytes_eq(@hay[pos..pos + needle.length], needle) {
+            true -> pos,
+            false -> match pos < last {
+                true -> walk(hay, pos + 1, needle, last),
+                false -> hay.length
+            }
+        }
+    }
+}
+
+machine extract_receipt_field(rcpt: @[u8], pattern: @[u8], out: @mutable |d|::PathBuf) -> bool
+reaches none {
+    let at: u64 = find_sub_pos(rcpt, 0, pattern);
+    transition at < rcpt.length && pattern.length <= rcpt.length - at {
+        true -> {
+            let q0: u64 = at + pattern.length;
+            transition q0 < rcpt.length {
+                true -> parse_json_str(rcpt, q0, out).ok,
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+public machine cmd_ui_cargo(out_dir: @[u8], adapter_dir: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable p_rcpt: |d|::PathBuf;
+    let ok_p: bool = |d|::p_join(@mutable p_rcpt, out_dir, "receipt.json");
+    mutable rcpt_buf: |d|::TextBuf;
+    let ok_r: bool = ok_p && (blocks? read_text_file(pslice(@p_rcpt), @mutable rcpt_buf));
+    transition ok_r {
+        true -> emit_cargo(@rcpt_buf.bytes[0..|d|::clamp_u64(rcpt_buf.len, |d|::TEXT_CAP)], adapter_dir),
+        false -> fail("ui-cargo: failed to read receipt.json")
+    }
+
+    machine emit_cargo(rcpt: @[u8], adapter_dir: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        mutable lib: |d|::PathBuf;
+        mutable comp: |d|::PathBuf;
+        let ok_l: bool = extract_receipt_field(rcpt, "\n  \"library\": ", @mutable lib);
+        let ok_c: bool = extract_receipt_field(rcpt, "\n  \"compiler\": ", @mutable comp);
+        let in_hdr: @[u8] = "\"inputs\": {\n";
+        let in_at: u64 = find_sub_pos(rcpt, 0, in_hdr);
+        transition ok_l && ok_c && in_at < rcpt.length && in_hdr.length <= rcpt.length - in_at {
+            true -> {
+                let lib_s: @[u8] = pslice(@lib);
+                let comp_s: @[u8] = pslice(@comp);
+                emit_line(comp_s);
+                emit_joined(lib_s, "src");
+                emit_joined(lib_s, "platform/native");
+                emit_joined(lib_s, "tests/native_component");
+                let start: u64 = in_at + in_hdr.length;
+                let ok_keys: bool = walk_inputs(rcpt, start, lib_s, adapter_dir, rcpt.length - start);
+                match ok_keys {
+                    true -> 0,
+                    false -> fail("ui-cargo: malformed inputs section in receipt.json")
+                }
+            },
+            false -> fail("ui-cargo: missing library, compiler, or inputs in receipt.json")
+        }
+    }
+
+    machine emit_line(p: @[u8])
+    reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("cargo:rerun-if-changed=");
+        |console|::Console::write_line(p);
+    }
+
+    machine emit_joined(base: @[u8], rel: @[u8])
+    reaches |proc_auth|::StandardOutput {
+        mutable joined: |d|::PathBuf;
+        _ = |d|::p_join(@mutable joined, base, rel);
+        emit_line(pslice(@joined));
+    }
+
+    machine walk_inputs(rcpt: @[u8], pos: u64, lib_s: @[u8], adapter_dir: @[u8], fuel: u64) -> bool
+    requires pos <= rcpt.length
+    reaches |proc_auth|::StandardOutput
+    terminates by fuel {
+        let p: u64 = skip_ws(rcpt, pos);
+        transition p < rcpt.length && fuel > 0 {
+            true -> match rcpt[p] == 125 {
+                true -> true,
+                false -> match rcpt[p] == 34 {
+                    true -> parse_entry(rcpt, p, lib_s, adapter_dir, fuel - 1),
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine parse_entry(rcpt: @[u8], q0: u64, lib_s: @[u8], adapter_dir: @[u8], fuel: u64) -> bool
+    requires q0 < rcpt.length
+    reaches |proc_auth|::StandardOutput
+    terminates by fuel {
+        mutable key: |d|::PathBuf;
+        let rk: JsonStrRes = parse_json_str(rcpt, q0, @mutable key);
+        transition rk.ok {
+            true -> {
+                let ks: @[u8] = pslice(@key);
+                match |d|::bytes_eq(ks, "compiler") {
+                    true -> {},
+                    false -> match ks.length >= 8 && |d|::starts_with(ks, "adapter/") {
+                        true -> emit_joined(adapter_dir, @ks[8..ks.length]),
+                        false -> emit_joined(lib_s, ks)
+                    }
+                };
+                let after_colon: u64 = skip_ws(rcpt, rk.next);
+                transition after_colon < rcpt.length && rcpt[after_colon] == 58 {
+                    true -> {
+                        let vq: u64 = skip_ws(rcpt, after_colon + 1);
+                        transition vq < rcpt.length && rcpt[vq] == 34 {
+                            true -> {
+                                mutable val: |d|::PathBuf;
+                                let rv: JsonStrRes = parse_json_str(rcpt, vq, @mutable val);
+                                transition rv.ok {
+                                    true -> {
+                                        let sep: u64 = skip_ws(rcpt, rv.next);
+                                        transition sep < rcpt.length {
+                                            true -> match rcpt[sep] == 44 {
+                                                true -> match fuel > 0 {
+                                                    true -> walk_inputs(rcpt, sep + 1, lib_s, adapter_dir, fuel - 1),
+                                                    false -> false
+                                                },
+                                                false -> rcpt[sep] == 125
+                                            },
+                                            false -> false
+                                        }
+                                    },
+                                    false -> false
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine skip_ws(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 32 || s[i] == 9 || s[i] == 10 || s[i] == 13 {
+                true -> skip_ws(s, i + 1),
+                false -> i
+            },
+            false -> i
+        }
+    }
+}
+
+public machine ui_self_test() -> bool
+reaches none {
+    mutable pref: |d|::TextBuf;
+    let ok1a: bool = build_inputs_prefix_key(@mutable pref, "compiler\tabc\nsrc/a.omg\tdef\n", "library", "/repo/ui");
+    let ok1: bool = ok1a && |d|::bytes_eq(
+        @pref.bytes[0..|d|::clamp_u64(pref.len, |d|::TEXT_CAP)],
+        "{\n  \"inputs\": {\n    \"compiler\": \"abc\",\n    \"src/a.omg\": \"def\"\n  },\n  \"library\": \"/repo/ui\",\n"
+    );
+
+    let bs: u64 = path_basename_start("/a/b/libfoo.so");
+    let ok2: bool = |d|::bytes_eq(@"/a/b/libfoo.so"[bs..14], "libfoo.so");
+
+    mutable fval: |d|::PathBuf;
+    let sample_rcpt: @[u8] = "{\n  \"library\": \"C:\\\\dir\\\\ui\",\n  \"compiler\": \"/bin/omega\"\n}\n";
+    let ok3: bool = extract_receipt_field(sample_rcpt, "\n  \"library\": ", @mutable fval)
+        && |d|::bytes_eq(pslice(@fval), "C:\\dir\\ui");
+
+    mutable lay: ExportRow;
+    mutable frm: ExportRow;
+    let exp_tsv: @[u8] = "layout\tsym_l\t16\t/tmp/libl.so\t/tmp/l.tsv\nframe\tsym_f\t32\t/tmp/libf.so\t/tmp/f.tsv\n";
+    let ok4: bool = parse_two_exports(exp_tsv, @mutable lay, @mutable frm)
+        && |d|::bytes_eq(pslice(@lay.sym), "sym_l")
+        && |d|::bytes_eq(pslice(@frm.entry), "32");
+
+    ok1 && ok2 && ok3 && ok4
+}

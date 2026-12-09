@@ -101,6 +101,14 @@ class DevelopmentOracleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "32-bit BI_RGB"):
                 verify_bitmap_pair(image, image, (2, 1))
 
+    def test_snapshot_pairs_from_pure_omega_verify_bmp(self):
+        pairs = dev.snapshot_pairs()
+        self.assertEqual(len(pairs), 48)
+        self.assertEqual(pairs[0], ("damage_direct_00.bmp", "damage_upload_00.bmp", (1440, 945)))
+        self.assertEqual(pairs[17], ("snapshot_4k_direct.bmp", "snapshot_4k_upload.bmp", (3840, 2160)))
+        self.assertIn(("search_4_fast_2.bmp", "search_4_slow_2.bmp", (3840, 2160)), pairs)
+        self.assertEqual(pairs[-1], ("fallback_4_good.bmp", "fallback_4_test.bmp", (3840, 2160)))
+
 
 if __name__ == "__main__":
     unittest.main()
