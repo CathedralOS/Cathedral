@@ -144,6 +144,22 @@ class BuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'exactly one local .so'):
                     build.prepare(app, compiler)
 
+    def test_packager_self_test_and_escape_refusal(self):
+        res = subprocess.run(
+            [str(build._packager_binary()), '--self-test'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+        )
+        self.assertIn('PASS: omega-component/packager self-test', res.stdout)
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td).resolve()
+            app = root / 'source/app'
+            app.mkdir(parents=True)
+            (root / 'outside').mkdir()
+            (root / 'outside/build.omg').write_text('escape', encoding='utf-8')
+            (app / 'build.omg').write_text('location: "../../outside"', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'outside checked-in source'):
+                build._collect_inputs(root / 'source', app, [])
+
 
 if __name__ == '__main__':
     unittest.main()

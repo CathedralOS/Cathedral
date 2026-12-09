@@ -1,0 +1,1201 @@
+// Standalone pure-Omega CLI for `tools/omega-component/packager`:
+//   packager --self-test
+//   packager sha256 <file>
+//   packager deps <source-root> <pkg-dir> [extra-file...]
+//   packager check-cache <target> <output-dir> <inputs-tsv>
+//   packager finish <target> <output-dir> <binary-so> <symbol> <entry> <profile-json> <inputs-tsv>
+
+use deps.omg as d;
+use sha256.omg as sha;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const MAX_ROOTS: u64 = 256;
+const ROOTS_BUF_CAP: u64 = 65536;
+const MAX_FILES: u64 = 512;
+const FILES_BUF_CAP: u64 = 131072;
+
+data RootSet {
+    bytes: [u8; 65536];
+    len: u64;
+    starts: [u64; 256];
+    ends: [u64; 256];
+    count: u64;
+}
+
+data FileSet {
+    bytes: [u8; 131072];
+    len: u64;
+    starts: [u64; 512];
+    ends: [u64; 512];
+    order: [u64; 512];
+    count: u64;
+}
+
+machine fail(msg: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine pslice<'a>(pb: @'a |d|::PathBuf) -> @'a [u8]
+reaches none {
+    @pb.bytes[0..|d|::clamp_u64(pb.len, |d|::PATH_CAP)]
+}
+
+machine read_arg(index: u64, out: @mutable |d|::PathBuf) -> u8
+reaches |proc_auth|::ProcessArguments {
+    out.len = 0;
+    let r: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]);
+    transition r {
+        |args|::ArgumentRead::Ok { length } -> {
+            out.len = |d|::clamp_u64(length, |d|::PATH_CAP);
+            1
+        },
+        |args|::ArgumentRead::End -> 0,
+        _ -> 2
+    }
+}
+
+machine write_file(path: @[u8], data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_w(path, data),
+        false -> false
+    }
+    machine do_w(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine read_text_file(path: @[u8], out: @mutable |d|::TextBuf) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    out.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, out),
+        false -> false
+    }
+    machine do_open(path: @[u8], out: @mutable |d|::TextBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? loop_r(file, out),
+            _ -> false
+        }
+    }
+    machine loop_r(file: |fs|::File, out: @mutable |d|::TextBuf) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let pos: u64 = |d|::clamp_u64(out.len, |d|::TEXT_CAP);
+        transition pos < |d|::TEXT_CAP {
+            true -> blocks? step(file, out, pos),
+            false -> {
+                mutable probe: [u8; 1];
+                let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[..], 1);
+                _ = blocks? |fs|::Filesystem::close(file);
+                match r { |fs|::IoResult::Ok { count } -> count == 0, _ -> false }
+            }
+        }
+    }
+    machine step(file: |fs|::File, out: @mutable |d|::TextBuf, pos: u64) -> bool
+    requires pos < |d|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = |d|::TEXT_CAP - pos;
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..|d|::TEXT_CAP], rem);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> {
+                    _ = blocks? |fs|::Filesystem::close(file);
+                    true
+                },
+                false -> {
+                    let adv: u64 = |d|::clamp_u64(count, rem);
+                    out.len = pos + adv;
+                    blocks? loop_r(file, out)
+                }
+            },
+            _ -> {
+                _ = blocks? |fs|::Filesystem::close(file);
+                false
+            }
+        }
+    }
+}
+
+machine sha256_file(path: @[u8]) -> |sha|::DigestHex
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable empty: |sha|::DigestHex;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path),
+        false -> empty
+    }
+    machine do_open(path: @[u8]) -> |sha|::DigestHex
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable empty: |sha|::DigestHex;
+        let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition o {
+            |fs|::OpenResult::Ok { file } -> blocks? hash_open(file),
+            _ -> empty
+        }
+    }
+    machine hash_open(file: |fs|::File) -> |sha|::DigestHex
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        mutable st: |sha|::Sha256 = |sha|::sha256_init();
+        mutable chunk: [u8; 16384];
+        let ok: bool = blocks? loop_r(file, @mutable st, @mutable chunk);
+        _ = blocks? |fs|::Filesystem::close(file);
+        mutable empty: |sha|::DigestHex;
+        transition ok {
+            true -> |sha|::sha256_finish_hex(@mutable st),
+            false -> empty
+        }
+    }
+    machine loop_r(file: |fs|::File, st: @mutable |sha|::Sha256, chunk: @mutable [u8; 16384]) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[..], 16384);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> {
+                    let n: u64 = |d|::clamp_u64(count, 16384);
+                    |sha|::sha256_update(st, @chunk[0..n]);
+                    blocks? loop_r(file, st, chunk)
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+data SizeRes [copy] {
+    ok: bool;
+    size: u64;
+}
+
+machine file_size(path: @[u8]) -> SizeRes
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? query(path),
+        false -> SizeRes { ok: false, size: 0 }
+    }
+    machine query(path: @[u8]) -> SizeRes
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let r: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path);
+        transition r {
+            |fs|::MetadataResult::Ok { meta } -> match |fs|::metadata_is_file(@meta) && meta.length >= 0 {
+                true -> SizeRes { ok: true, size: meta.length as u64 },
+                false -> SizeRes { ok: false, size: 0 }
+            },
+            _ -> SizeRes { ok: false, size: 0 }
+        }
+    }
+}
+
+machine root_contains(rs: @RootSet, path: @[u8]) -> bool
+reaches none {
+    let n: u64 = |d|::clamp_u64(rs.count, MAX_ROOTS);
+    walk(rs, path, 0, n)
+    machine walk(rs: @RootSet, path: @[u8], i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_ROOTS
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                let s: u64 = |d|::clamp_u64(rs.starts[i], ROOTS_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(rs.ends[i], ROOTS_BUF_CAP);
+                let eq: bool = match s <= e {
+                    true -> |d|::bytes_eq(@rs.bytes[s..e], path),
+                    false -> false
+                };
+                match eq {
+                    true -> true,
+                    false -> walk(rs, path, i + 1, n)
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+machine root_add(rs: @mutable RootSet, path: @[u8]) -> bool
+reaches none {
+    transition root_contains(rs, path) {
+        true -> true,
+        false -> {
+            let c: u64 = rs.count;
+            let pos: u64 = |d|::clamp_u64(rs.len, ROOTS_BUF_CAP);
+            transition c < MAX_ROOTS && path.length <= ROOTS_BUF_CAP - pos {
+                true -> {
+                    copy_in(rs, path, pos, 0);
+                    rs.starts[c] = pos;
+                    rs.ends[c] = pos + path.length;
+                    rs.len = pos + path.length;
+                    rs.count = c + 1;
+                    true
+                },
+                false -> false
+            }
+        }
+    }
+    machine copy_in(rs: @mutable RootSet, src: @[u8], base: u64, i: u64)
+    requires base <= ROOTS_BUF_CAP && src.length <= ROOTS_BUF_CAP - base && i <= src.length
+    terminates by src.length - i {
+        transition i < src.length {
+            true -> {
+                rs.bytes[base + i] = src[i];
+                copy_in(rs, src, base, i + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine file_contains(fs_set: @FileSet, path: @[u8]) -> bool
+reaches none {
+    let n: u64 = |d|::clamp_u64(fs_set.count, MAX_FILES);
+    walk(fs_set, path, 0, n)
+    machine walk(fs_set: @FileSet, path: @[u8], i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_FILES
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                let s: u64 = |d|::clamp_u64(fs_set.starts[i], FILES_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(fs_set.ends[i], FILES_BUF_CAP);
+                let eq: bool = match s <= e {
+                    true -> |d|::bytes_eq(@fs_set.bytes[s..e], path),
+                    false -> false
+                };
+                match eq {
+                    true -> true,
+                    false -> walk(fs_set, path, i + 1, n)
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+machine file_add(fs_set: @mutable FileSet, path: @[u8]) -> bool
+reaches none {
+    transition file_contains(fs_set, path) {
+        true -> true,
+        false -> {
+            let c: u64 = fs_set.count;
+            let pos: u64 = |d|::clamp_u64(fs_set.len, FILES_BUF_CAP);
+            transition c < MAX_FILES && path.length <= FILES_BUF_CAP - pos {
+                true -> {
+                    copy_in(fs_set, path, pos, 0);
+                    fs_set.starts[c] = pos;
+                    fs_set.ends[c] = pos + path.length;
+                    fs_set.order[c] = c;
+                    fs_set.len = pos + path.length;
+                    fs_set.count = c + 1;
+                    true
+                },
+                false -> false
+            }
+        }
+    }
+    machine copy_in(fs_set: @mutable FileSet, src: @[u8], base: u64, i: u64)
+    requires base <= FILES_BUF_CAP && src.length <= FILES_BUF_CAP - base && i <= src.length
+    terminates by src.length - i {
+        transition i < src.length {
+            true -> {
+                fs_set.bytes[base + i] = src[i];
+                copy_in(fs_set, src, base, i + 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+machine bytes_lt(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    walk(a, b, 0)
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires i <= a.length && i <= b.length
+    terminates by a.length - i {
+        transition i < a.length {
+            true -> match i < b.length {
+                true -> match a[i] == b[i] {
+                    true -> walk(a, b, i + 1),
+                    false -> a[i] < b[i]
+                },
+                false -> false
+            },
+            false -> { i < b.length }
+        }
+    }
+}
+
+machine sort_files(fs_set: @mutable FileSet)
+reaches none {
+    let n: u64 = |d|::clamp_u64(fs_set.count, MAX_FILES);
+    outer(fs_set, 1, n);
+
+    machine outer(fs_set: @mutable FileSet, i: u64, n: u64)
+    requires n <= MAX_FILES && i <= n + 1
+    terminates by n + 1 - i {
+        transition i < n {
+            true -> {
+                inner(fs_set, i);
+                outer(fs_set, i + 1, n)
+            },
+            false -> {}
+        }
+    }
+
+    machine inner(fs_set: @mutable FileSet, j: u64)
+    requires j < MAX_FILES
+    terminates by j {
+        transition j > 0 {
+            true -> {
+                let ia: u64 = |d|::clamp_u64(fs_set.order[j - 1], MAX_FILES - 1);
+                let ib: u64 = |d|::clamp_u64(fs_set.order[j], MAX_FILES - 1);
+                let sa: u64 = |d|::clamp_u64(fs_set.starts[ia], FILES_BUF_CAP);
+                let ea: u64 = |d|::clamp_u64(fs_set.ends[ia], FILES_BUF_CAP);
+                let sb: u64 = |d|::clamp_u64(fs_set.starts[ib], FILES_BUF_CAP);
+                let eb: u64 = |d|::clamp_u64(fs_set.ends[ib], FILES_BUF_CAP);
+                let need_swap: bool = match sa <= ea && sb <= eb {
+                    true -> bytes_lt(@fs_set.bytes[sb..eb], @fs_set.bytes[sa..ea]),
+                    false -> false
+                };
+                match need_swap {
+                    true -> {
+                        let tmp: u64 = fs_set.order[j - 1];
+                        fs_set.order[j - 1] = fs_set.order[j];
+                        fs_set.order[j] = tmp;
+                        inner(fs_set, j - 1)
+                    },
+                    false -> {}
+                }
+            },
+            false -> {}
+        }
+    }
+}
+
+// Scan one directory, enqueuing subdirectories (skipping `build`) into `dirs`
+// and collecting `*.omg` files into `fs_set`.
+machine scan_one_dir(dir: @[u8], dirs: @mutable RootSet, fs_set: @mutable FileSet) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(dir) {
+        true -> blocks? do_open(dir, dirs, fs_set),
+        false -> false
+    }
+    machine do_open(dir: @[u8], dirs: @mutable RootSet, fs_set: @mutable FileSet) -> bool
+    requires |byte_obs|::no_nul(dir)
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let od: |fs|::OpenDirResult = blocks? |fs|::Filesystem::open_dir(dir as + |paths|::Path);
+        transition od {
+            |fs|::OpenDirResult::Ok { directory } -> {
+                mutable rd: |fs|::ReadDir = directory;
+                let ok: bool = blocks? walk_dir(dir, @mutable rd, dirs, fs_set);
+                _ = blocks? |fs|::Filesystem::close_dir(rd);
+                ok
+            },
+            _ -> false
+        }
+    }
+    machine walk_dir(dir: @[u8], rd: @mutable |fs|::ReadDir, dirs: @mutable RootSet, fs_set: @mutable FileSet) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let nxt: |fs|::DirEntryResult = blocks? |fs|::Filesystem::read_dir_next(rd);
+        transition nxt {
+            |fs|::DirEntryResult::End -> true,
+            |fs|::DirEntryResult::Ok { entry } -> {
+                let nlen: u64 = |d|::clamp_u64(entry.name_len, 765);
+                let name: @[u8] = @entry.name[0..nlen];
+                let skip: bool = |d|::bytes_eq(name, ".") || |d|::bytes_eq(name, "..")
+                    || (entry.is_dir && |d|::bytes_eq(name, "build"));
+                let ok_one: bool = match skip {
+                    true -> true,
+                    false -> {
+                        mutable child: |d|::PathBuf;
+                        match |d|::p_join(@mutable child, dir, name) {
+                            true -> match entry.is_dir {
+                                true -> root_add(dirs, pslice(@child)),
+                                false -> match entry.is_file && |d|::ends_with(name, ".omg") {
+                                    true -> file_add(fs_set, pslice(@child)),
+                                    false -> true
+                                }
+                            },
+                            false -> false
+                        }
+                    }
+                };
+                match ok_one {
+                    true -> blocks? walk_dir(dir, rd, dirs, fs_set),
+                    false -> false
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+machine cmd_sha256(path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let h: |sha|::DigestHex = blocks? sha256_file(path);
+    transition h.ok {
+        true -> { |console|::Console::write_line(@h.hex[..]); 0 },
+        false -> fail("sha256: failed to read file")
+    }
+}
+
+machine cmd_deps(raw_src_root: @[u8], raw_pkg_dir: @[u8], extra_start: u64) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable norm_root: |d|::PathBuf;
+    mutable norm_pkg: |d|::PathBuf;
+    let ok0: bool = |d|::normalize_path(raw_src_root, @mutable norm_root)
+        && |d|::normalize_path(raw_pkg_dir, @mutable norm_pkg);
+    transition ok0 {
+        true -> blocks? crawl(pslice(@norm_root), pslice(@norm_pkg), extra_start),
+        false -> fail("deps: invalid source-root or package path")
+    }
+
+    machine crawl(src_root: @[u8], pkg_dir: @[u8], extra_start: u64) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition |d|::is_within_dir(pkg_dir, src_root) {
+            true -> {
+                mutable roots: RootSet;
+                _ = root_add(@mutable roots, pkg_dir);
+                let ok_bfs: bool = blocks? bfs_roots(src_root, @mutable roots, 0);
+                transition ok_bfs {
+                    true -> blocks? collect_and_hash(@mutable roots, extra_start),
+                    false -> fail("package outside checked-in source or unreadable build.omg")
+                }
+            },
+            false -> fail("package outside checked-in source")
+        }
+    }
+
+    machine bfs_roots(src_root: @[u8], roots: @mutable RootSet, idx: u64) -> bool
+    requires idx <= MAX_ROOTS
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let total: u64 = |d|::clamp_u64(roots.count, MAX_ROOTS);
+        transition idx < total {
+            true -> {
+                let s: u64 = |d|::clamp_u64(roots.starts[idx], ROOTS_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(roots.ends[idx], ROOTS_BUF_CAP);
+                mutable cur: |d|::PathBuf;
+                let ok_c: bool = match s <= e {
+                    true -> |d|::p_append(@mutable cur, @roots.bytes[s..e]),
+                    false -> false
+                };
+                let ok_one: bool = match ok_c {
+                    true -> blocks? scan_manifest(src_root, pslice(@cur), roots),
+                    false -> false
+                };
+                match ok_one {
+                    true -> blocks? bfs_roots(src_root, roots, idx + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine scan_manifest(src_root: @[u8], pkg_dir: @[u8], roots: @mutable RootSet) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable mpath: |d|::PathBuf;
+        let ok_j: bool = |d|::p_join(@mutable mpath, pkg_dir, "build.omg");
+        mutable mtext: |d|::TextBuf;
+        let ok_r: bool = ok_j && (blocks? read_text_file(pslice(@mpath), @mutable mtext));
+        transition ok_r {
+            true -> {
+                let mlen: u64 = |d|::clamp_u64(mtext.len, |d|::TEXT_CAP);
+                let content: @[u8] = @mtext.bytes[0..mlen];
+                mutable locs: |d|::LocList;
+                |d|::extract_locations(content, @mutable locs);
+                let n: u64 = |d|::clamp_u64(locs.count, |d|::MAX_LOCS);
+                add_locs(src_root, pkg_dir, content, @locs, 0, n, roots)
+            },
+            false -> false
+        }
+    }
+
+    machine add_locs(
+        src_root: @[u8],
+        pkg_dir: @[u8],
+        content: @[u8],
+        locs: @|d|::LocList,
+        i: u64,
+        n: u64,
+        roots: @mutable RootSet
+    ) -> bool
+    requires i <= n && n <= |d|::MAX_LOCS
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                let st: u64 = |d|::clamp_u64(locs.starts[i], content.length);
+                let en: u64 = |d|::clamp_u64(locs.ends[i], content.length);
+                let ok_one: bool = match st <= en {
+                    true -> {
+                        mutable joined: |d|::PathBuf;
+                        mutable normed: |d|::PathBuf;
+                        let ok_n: bool = |d|::p_join(@mutable joined, pkg_dir, @content[st..en])
+                            && |d|::normalize_path(pslice(@joined), @mutable normed);
+                        match ok_n && |d|::is_within_dir(pslice(@normed), src_root) {
+                            true -> root_add(roots, pslice(@normed)),
+                            false -> false
+                        }
+                    },
+                    false -> false
+                };
+                match ok_one {
+                    true -> add_locs(src_root, pkg_dir, content, locs, i + 1, n, roots),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine collect_and_hash(dirs: @mutable RootSet, extra_start: u64) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable files: FileSet;
+        let rc: u64 = |d|::clamp_u64(dirs.count, MAX_ROOTS);
+        let ok_walk: bool = blocks? walk_dirs(dirs, 0, @mutable files);
+        let ok_extra: bool = ok_walk && add_extras(extra_start, @mutable files);
+        transition ok_extra {
+            true -> {
+                sort_files(@mutable files);
+                emit_roots(dirs, 0, rc);
+                let fc: u64 = |d|::clamp_u64(files.count, MAX_FILES);
+                blocks? emit_files(@files, 0, fc)
+            },
+            false -> fail("deps: failed to enumerate .omg files or extra inputs")
+        }
+    }
+
+    machine walk_dirs(dirs: @mutable RootSet, i: u64, files: @mutable FileSet) -> bool
+    requires i <= MAX_ROOTS
+    blocks?
+    terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let total: u64 = |d|::clamp_u64(dirs.count, MAX_ROOTS);
+        transition i < total {
+            true -> {
+                let s: u64 = |d|::clamp_u64(dirs.starts[i], ROOTS_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(dirs.ends[i], ROOTS_BUF_CAP);
+                mutable cur: |d|::PathBuf;
+                let ok_c: bool = match s <= e {
+                    true -> |d|::p_append(@mutable cur, @dirs.bytes[s..e]),
+                    false -> false
+                };
+                let ok: bool = match ok_c {
+                    true -> blocks? scan_one_dir(pslice(@cur), dirs, files),
+                    false -> false
+                };
+                match ok {
+                    true -> blocks? walk_dirs(dirs, i + 1, files),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine add_extras(idx: u64, files: @mutable FileSet) -> bool
+    reaches |proc_auth|::ProcessArguments
+    terminates? {
+        mutable ab: |d|::PathBuf;
+        let st: u8 = read_arg(idx, @mutable ab);
+        transition st == 0 {
+            true -> true,
+            false -> match st == 1 {
+                true -> match file_add(files, pslice(@ab)) {
+                    true -> match idx < 1024 {
+                        true -> add_extras(idx + 1, files),
+                        false -> false
+                    },
+                    false -> false
+                },
+                false -> false
+            }
+        }
+    }
+
+    machine emit_roots(roots: @RootSet, i: u64, n: u64)
+    requires i <= n && n <= MAX_ROOTS
+    reaches |proc_auth|::StandardOutput
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                let s: u64 = |d|::clamp_u64(roots.starts[i], ROOTS_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(roots.ends[i], ROOTS_BUF_CAP);
+                match s <= e {
+                    true -> {
+                        |console|::Console::write("ROOT\t");
+                        |console|::Console::write_line(@roots.bytes[s..e]);
+                    },
+                    false -> {}
+                };
+                emit_roots(roots, i + 1, n)
+            },
+            false -> {}
+        }
+    }
+
+    machine emit_files(files: @FileSet, i: u64, n: u64) -> i32
+    requires i <= n && n <= MAX_FILES
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition i < n {
+            true -> {
+                let slot: u64 = |d|::clamp_u64(files.order[i], MAX_FILES - 1);
+                let s: u64 = |d|::clamp_u64(files.starts[slot], FILES_BUF_CAP);
+                let e: u64 = |d|::clamp_u64(files.ends[slot], FILES_BUF_CAP);
+                transition s <= e {
+                    true -> {
+                        let p: @[u8] = @files.bytes[s..e];
+                        let h: |sha|::DigestHex = blocks? sha256_file(p);
+                        match h.ok {
+                            true -> {
+                                |console|::Console::write("FILE\t");
+                                |console|::Console::write(p);
+                                |console|::Console::write("\t");
+                                |console|::Console::write_line(@h.hex[..]);
+                                blocks? emit_files(files, i + 1, n)
+                            },
+                            false -> fail("deps: failed to hash input file")
+                        }
+                    },
+                    false -> fail("deps: invalid file slice")
+                }
+            },
+            false -> 0
+        }
+    }
+}
+
+// Build canonical `{\n  "inputs": {\n    ...\n  },\n  "target": "<target>",\n` prefix from TSV (`<path>\t<hex>`).
+machine build_inputs_prefix(dst: @mutable |d|::TextBuf, tsv: @[u8], target: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    let o0: bool = |d|::text_append(dst, "{\n  \"inputs\": {\n");
+    let o1: bool = match o0 { true -> walk(dst, tsv, 0, true, tsv.length), false -> false };
+    let o2: bool = match o1 { true -> |d|::text_append(dst, "\n  },\n  \"target\": "), false -> false };
+    let o3: bool = match o2 { true -> |d|::text_append_json_str(dst, target), false -> false };
+    match o3 { true -> |d|::text_append(dst, ",\n"), false -> false }
+
+    machine walk(dst: @mutable |d|::TextBuf, s: @[u8], pos: u64, first: bool, fuel: u64) -> bool
+    requires pos <= s.length
+    terminates by fuel {
+        transition pos < s.length {
+            true -> match fuel > 0 {
+                true -> {
+                    let end: u64 = find_nl(s, pos);
+                    let line_end: u64 = match end > pos && s[end - 1] == 13 { true -> end - 1, false -> end };
+                    match line_end > pos {
+                        true -> {
+                            let tab: u64 = find_tab(s, pos, line_end);
+                            match tab < line_end {
+                                true -> {
+                                    let sep_ok: bool = match first { true -> true, false -> |d|::text_append(dst, ",\n") };
+                                    let ok_l: bool = sep_ok
+                                        && |d|::text_append(dst, "    ")
+                                        && |d|::text_append_json_str(dst, @s[pos..tab])
+                                        && |d|::text_append(dst, ": ")
+                                        && |d|::text_append_json_str(dst, @s[tab + 1..line_end]);
+                                    match ok_l {
+                                        true -> match end < s.length {
+                                            true -> walk(dst, s, end + 1, false, fuel - 1),
+                                            false -> true
+                                        },
+                                        false -> false
+                                    }
+                                },
+                                false -> false
+                            }
+                        },
+                        false -> match end < s.length {
+                            true -> walk(dst, s, end + 1, first, fuel - 1),
+                            false -> true
+                        }
+                    }
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine find_nl(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 10 { true -> i, false -> find_nl(s, i + 1) },
+            false -> i
+        }
+    }
+
+    machine find_tab(s: @[u8], i: u64, end: u64) -> u64
+    requires i <= end && end <= s.length
+    ensures result >= i && result <= end
+    terminates by end - i {
+        transition i < end {
+            true -> match s[i] == 9 { true -> i, false -> find_tab(s, i + 1, end) },
+            false -> end
+        }
+    }
+}
+
+machine build_outputs_block(
+    dst: @mutable |d|::TextBuf,
+    h_bin: @|sha|::DigestHex,
+    h_s: @|sha|::DigestHex,
+    h_rs: @|sha|::DigestHex
+) -> bool
+reaches none {
+    dst.len = 0;
+    |d|::text_append(dst, "  \"outputs\": {\n    \"app.bin\": \"")
+        && |d|::text_append(dst, @h_bin.hex[..])
+        && |d|::text_append(dst, "\",\n    \"component.S\": \"")
+        && |d|::text_append(dst, @h_s.hex[..])
+        && |d|::text_append(dst, "\",\n    \"component.rs\": \"")
+        && |d|::text_append(dst, @h_rs.hex[..])
+        && |d|::text_append(dst, "\"\n  }\n}\n")
+}
+
+machine cmd_check_cache(target: @[u8], out_dir: @[u8], inputs_tsv_path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable p_rcpt: |d|::PathBuf;
+    mutable p_bin: |d|::PathBuf;
+    mutable p_s: |d|::PathBuf;
+    mutable p_rs: |d|::PathBuf;
+    let ok_p: bool = |d|::p_join(@mutable p_rcpt, out_dir, "receipt.json")
+        && |d|::p_join(@mutable p_bin, out_dir, "app.bin")
+        && |d|::p_join(@mutable p_s, out_dir, "component.S")
+        && |d|::p_join(@mutable p_rs, out_dir, "component.rs");
+    mutable tsv_buf: |d|::TextBuf;
+    mutable rcpt_buf: |d|::TextBuf;
+    let ok_r: bool = ok_p
+        && (blocks? read_text_file(inputs_tsv_path, @mutable tsv_buf))
+        && (blocks? read_text_file(pslice(@p_rcpt), @mutable rcpt_buf));
+    transition ok_r {
+        true -> {
+            mutable pref: |d|::TextBuf;
+            let tlen: u64 = |d|::clamp_u64(tsv_buf.len, |d|::TEXT_CAP);
+            let rlen: u64 = |d|::clamp_u64(rcpt_buf.len, |d|::TEXT_CAP);
+            let ok_pref: bool = build_inputs_prefix(@mutable pref, @tsv_buf.bytes[0..tlen], target);
+            let plen: u64 = |d|::clamp_u64(pref.len, |d|::TEXT_CAP);
+            let rcpt_s: @[u8] = @rcpt_buf.bytes[0..rlen];
+            transition ok_pref && |d|::starts_with(rcpt_s, @pref.bytes[0..plen]) {
+                true -> {
+                    let hb: |sha|::DigestHex = blocks? sha256_file(pslice(@p_bin));
+                    let hs: |sha|::DigestHex = blocks? sha256_file(pslice(@p_s));
+                    let hr: |sha|::DigestHex = blocks? sha256_file(pslice(@p_rs));
+                    mutable out_blk: |d|::TextBuf;
+                    let ok_ob: bool = hb.ok && hs.ok && hr.ok && build_outputs_block(@mutable out_blk, @hb, @hs, @hr);
+                    let ob_len: u64 = |d|::clamp_u64(out_blk.len, |d|::TEXT_CAP);
+                    match ok_ob && |d|::ends_with(rcpt_s, @out_blk.bytes[0..ob_len]) {
+                        true -> 0,
+                        false -> 1
+                    }
+                },
+                false -> 1
+            }
+        },
+        false -> 1
+    }
+}
+
+machine cmd_finish(
+    target: @[u8],
+    out_dir: @[u8],
+    bin_so: @[u8],
+    symbol: @[u8],
+    entry: @[u8],
+    profile_path: @[u8],
+    inputs_tsv_path: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable p_bin: |d|::PathBuf;
+    mutable p_s: |d|::PathBuf;
+    mutable p_rs: |d|::PathBuf;
+    mutable p_rcpt: |d|::PathBuf;
+    let ok_p: bool = |d|::p_join(@mutable p_bin, out_dir, "app.bin")
+        && |d|::p_join(@mutable p_s, out_dir, "component.S")
+        && |d|::p_join(@mutable p_rs, out_dir, "component.rs")
+        && |d|::p_join(@mutable p_rcpt, out_dir, "receipt.json");
+    transition ok_p {
+        true -> blocks? emit_all(
+            target, bin_so, symbol, entry, profile_path, inputs_tsv_path,
+            pslice(@p_bin), pslice(@p_s), pslice(@p_rs), pslice(@p_rcpt)
+        ),
+        false -> fail("finish: output path buffer overflow")
+    }
+
+    machine emit_all(
+        target: @[u8],
+        bin_so: @[u8],
+        symbol: @[u8],
+        entry: @[u8],
+        profile_path: @[u8],
+        inputs_tsv_path: @[u8],
+        p_bin: @[u8],
+        p_s: @[u8],
+        p_rs: @[u8],
+        p_rcpt: @[u8]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let sz: SizeRes = blocks? file_size(p_bin);
+        mutable asm_buf: |d|::TextBuf;
+        let align: @[u8] = match |d|::bytes_eq(target, "linux_arm64") { true -> "4096", false -> "16" };
+        let ok_asm: bool = |d|::text_append(@mutable asm_buf, ".section .text.omega_app,\"ax\",@progbits\n.balign ")
+            && |d|::text_append(@mutable asm_buf, align)
+            && |d|::text_append(@mutable asm_buf, "\nomega_app_base:\n.incbin \"")
+            && |d|::text_append_posix_path(@mutable asm_buf, p_bin)
+            && |d|::text_append(@mutable asm_buf, "\"\n.global omega_app_step\n.set omega_app_step, omega_app_base + ")
+            && |d|::text_append(@mutable asm_buf, entry)
+            && |d|::text_append(@mutable asm_buf, "\n");
+        let alen: u64 = |d|::clamp_u64(asm_buf.len, |d|::TEXT_CAP);
+
+        mutable rs_buf: |d|::TextBuf;
+        let ok_rs: bool = |d|::text_append(@mutable rs_buf, "pub const ENTRY: usize = ")
+            && |d|::text_append(@mutable rs_buf, entry)
+            && |d|::text_append(@mutable rs_buf, ";\npub static BYTES: &[u8] = include_bytes!(r#\"")
+            && |d|::text_append_posix_path(@mutable rs_buf, p_bin)
+            && |d|::text_append(@mutable rs_buf, "\"#);\n");
+        let rslen: u64 = |d|::clamp_u64(rs_buf.len, |d|::TEXT_CAP);
+
+        let ok_w: bool = sz.ok && ok_asm && ok_rs
+            && (blocks? write_file(p_s, @asm_buf.bytes[0..alen]))
+            && (blocks? write_file(p_rs, @rs_buf.bytes[0..rslen]));
+        transition ok_w {
+            true -> blocks? write_receipt(target, bin_so, symbol, entry, sz.size, profile_path, inputs_tsv_path, p_bin, p_s, p_rs, p_rcpt),
+            false -> fail("finish: failed to write component.S / component.rs")
+        }
+    }
+
+    machine write_receipt(
+        target: @[u8],
+        bin_so: @[u8],
+        symbol: @[u8],
+        entry: @[u8],
+        app_bytes: u64,
+        profile_path: @[u8],
+        inputs_tsv_path: @[u8],
+        p_bin: @[u8],
+        p_s: @[u8],
+        p_rs: @[u8],
+        p_rcpt: @[u8]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable tsv_buf: |d|::TextBuf;
+        mutable prof_buf: |d|::TextBuf;
+        let h_so: |sha|::DigestHex = blocks? sha256_file(bin_so);
+        let h_bin: |sha|::DigestHex = blocks? sha256_file(p_bin);
+        let h_s: |sha|::DigestHex = blocks? sha256_file(p_s);
+        let h_rs: |sha|::DigestHex = blocks? sha256_file(p_rs);
+        let ok_in: bool = h_so.ok && h_bin.ok && h_s.ok && h_rs.ok
+            && (blocks? read_text_file(inputs_tsv_path, @mutable tsv_buf))
+            && (blocks? read_text_file(profile_path, @mutable prof_buf));
+        transition ok_in {
+            true -> {
+                mutable rcpt: |d|::TextBuf;
+                mutable out_blk: |d|::TextBuf;
+                mutable sz_str: [u8; 32];
+                let sz_len: u64 = |d|::format_u64(app_bytes, @mutable sz_str);
+                let tlen: u64 = |d|::clamp_u64(tsv_buf.len, |d|::TEXT_CAP);
+                let plen: u64 = |d|::clamp_u64(prof_buf.len, |d|::TEXT_CAP);
+                let ps: u64 = |d|::trim_start(@prof_buf.bytes[0..plen]);
+                let pe: u64 = |d|::trim_end(@prof_buf.bytes[0..plen]);
+                let ok_build: bool = build_inputs_prefix(@mutable rcpt, @tsv_buf.bytes[0..tlen], target)
+                    && |d|::text_append(@mutable rcpt, "  \"profile\": ")
+                    && match ps < pe { true -> |d|::text_append(@mutable rcpt, @prof_buf.bytes[ps..pe]), false -> |d|::text_append(@mutable rcpt, "{}") }
+                    && |d|::text_append(@mutable rcpt, ",\n  \"symbol\": ")
+                    && |d|::text_append_json_str(@mutable rcpt, symbol)
+                    && |d|::text_append(@mutable rcpt, ",\n  \"component_sha256\": \"")
+                    && |d|::text_append(@mutable rcpt, @h_so.hex[..])
+                    && |d|::text_append(@mutable rcpt, "\",\n  \"entry\": ")
+                    && |d|::text_append(@mutable rcpt, entry)
+                    && |d|::text_append(@mutable rcpt, ",\n  \"bytes\": ")
+                    && |d|::text_append(@mutable rcpt, @sz_str[0..sz_len])
+                    && |d|::text_append(@mutable rcpt, ",\n")
+                    && build_outputs_block(@mutable out_blk, @h_bin, @h_s, @h_rs)
+                    && |d|::text_append(@mutable rcpt, @out_blk.bytes[0..|d|::clamp_u64(out_blk.len, |d|::TEXT_CAP)]);
+                let rlen: u64 = |d|::clamp_u64(rcpt.len, |d|::TEXT_CAP);
+                match ok_build && (blocks? write_file(p_rcpt, @rcpt.bytes[0..rlen])) {
+                    true -> 0,
+                    false -> fail("finish: failed to write receipt.json")
+                }
+            },
+            false -> fail("finish: failed to hash outputs or read profile/inputs")
+        }
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable a1: |d|::PathBuf;
+    let code: i32 = match read_arg(1, @mutable a1) == 1 {
+        true -> blocks? dispatch(pslice(@a1)),
+        false -> fail("usage: packager --self-test | sha256 <f> | deps <src-root> <pkg> [extra...] | check-cache <t> <out> <tsv> | finish <t> <out> <so> <sym> <entry> <prof> <tsv>")
+    };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(cmd: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition |d|::bytes_eq(cmd, "--self-test") {
+            true -> match |d|::run_self_tests() {
+                true -> { |console|::Console::write_line("PASS: omega-component/packager self-test (4/4)"); 0 },
+                false -> fail("FAIL: omega-component/packager self-test")
+            },
+            false -> match |d|::bytes_eq(cmd, "sha256") {
+                true -> {
+                    mutable f: |d|::PathBuf;
+                    mutable ex: |d|::PathBuf;
+                    match read_arg(2, @mutable f) == 1 && read_arg(3, @mutable ex) == 0 {
+                        true -> blocks? cmd_sha256(pslice(@f)),
+                        false -> fail("sha256 expects 1 argument")
+                    }
+                },
+                false -> match |d|::bytes_eq(cmd, "deps") {
+                    true -> {
+                        mutable sr: |d|::PathBuf;
+                        mutable pd: |d|::PathBuf;
+                        match read_arg(2, @mutable sr) == 1 && read_arg(3, @mutable pd) == 1 {
+                            true -> blocks? cmd_deps(pslice(@sr), pslice(@pd), 4),
+                            false -> fail("deps expects <source-root> <pkg-dir> [extra...]")
+                        }
+                    },
+                    false -> match |d|::bytes_eq(cmd, "check-cache") {
+                        true -> {
+                            mutable t: |d|::PathBuf;
+                            mutable o: |d|::PathBuf;
+                            mutable iv: |d|::PathBuf;
+                            mutable ex: |d|::PathBuf;
+                            match read_arg(2, @mutable t) == 1 && read_arg(3, @mutable o) == 1
+                                && read_arg(4, @mutable iv) == 1 && read_arg(5, @mutable ex) == 0 {
+                                true -> blocks? cmd_check_cache(pslice(@t), pslice(@o), pslice(@iv)),
+                                false -> fail("check-cache expects <target> <out-dir> <inputs-tsv>")
+                            }
+                        },
+                        false -> match |d|::bytes_eq(cmd, "finish") {
+                            true -> blocks? dispatch_finish(),
+                            false -> fail("unknown packager command")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    machine dispatch_finish() -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable a2: |d|::PathBuf;
+        mutable a3: |d|::PathBuf;
+        mutable a4: |d|::PathBuf;
+        mutable a5: |d|::PathBuf;
+        mutable a6: |d|::PathBuf;
+        mutable a7: |d|::PathBuf;
+        mutable a8: |d|::PathBuf;
+        mutable a9: |d|::PathBuf;
+        let ok: bool = read_arg(2, @mutable a2) == 1
+            && read_arg(3, @mutable a3) == 1
+            && read_arg(4, @mutable a4) == 1
+            && read_arg(5, @mutable a5) == 1
+            && read_arg(6, @mutable a6) == 1
+            && read_arg(7, @mutable a7) == 1
+            && read_arg(8, @mutable a8) == 1
+            && read_arg(9, @mutable a9) == 0;
+        transition ok {
+            true -> blocks? cmd_finish(
+                pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5),
+                pslice(@a6), pslice(@a7), pslice(@a8)
+            ),
+            false -> fail("finish expects 7 arguments")
+        }
+    }
+}
