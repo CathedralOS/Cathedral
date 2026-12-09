@@ -1,0 +1,1580 @@
+// Standalone pure-Omega CLI for `tools/omega-user/linker`:
+//   omega-user-linker --self-test
+//   omega-user-linker link <target> <abi-dir> <component-dir> <source-dir> <output-dir> <clang> <ld-lld> <manifest-tool> <elf-tool>
+
+use parse.omg as p;
+use sha256.omg as sha;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/arguments.omg as args;
+use {system}/console.omg as console;
+use {system}/console_process.omg as cp;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const MAX_I64_AS_U64: u64 = 9223372036854775807;
+
+data LinkArgs {
+    target: |p|::PathBuf;
+    abi_dir: |p|::PathBuf;
+    comp_dir: |p|::PathBuf;
+    src_dir: |p|::PathBuf;
+    out_dir: |p|::PathBuf;
+    clang: |p|::PathBuf;
+    ld_lld: |p|::PathBuf;
+    manifest_tool: |p|::PathBuf;
+    elf_tool: |p|::PathBuf;
+}
+
+data InputHashes [copy] {
+    ok: bool;
+    has_proc: bool;
+    has_link: bool;
+    h_entry: |sha|::DigestHex;
+    h_ld: |sha|::DigestHex;
+    h_comp_s: |sha|::DigestHex;
+    h_app_bin: |sha|::DigestHex;
+    h_comp_rcpt: |sha|::DigestHex;
+    h_proc: |sha|::DigestHex;
+    h_link: |sha|::DigestHex;
+}
+
+machine fail(msg: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine read_arg(index: u64, out: @mutable |p|::PathBuf) -> u8
+reaches |proc_auth|::ProcessArguments {
+    out.len = 0;
+    let res: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]);
+    transition res {
+        |args|::ArgumentRead::Ok { length } -> {
+            out.len = |p|::clamp_u64(length, |p|::PATH_CAP);
+            1
+        },
+        |args|::ArgumentRead::End -> 0,
+        _ -> 2
+    }
+}
+
+machine is_regular_file(path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? check_meta(path),
+        false -> false
+    }
+    machine check_meta(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        let res: |fs|::MetadataResult = blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path);
+        transition res {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine remove_if_exists(path: @[u8])
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_rm(path),
+        false -> {}
+    }
+    machine do_rm(path: @[u8])
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemNamespaceMutation {
+        _ = blocks? |fs|::Filesystem::remove(path as + |paths|::Path);
+    }
+}
+
+machine rename_file(src: @[u8], dst: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(src) {
+        true -> blocks? check_dst(src, dst),
+        false -> false
+    }
+    machine check_dst(src: @[u8], dst: @[u8]) -> bool
+    requires |byte_obs|::no_nul(src)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemNamespaceMutation {
+        transition |byte_obs|::no_nul(dst) {
+            true -> blocks? do_rename(src, dst),
+            false -> false
+        }
+    }
+    machine do_rename(src: @[u8], dst: @[u8]) -> bool
+    requires |byte_obs|::no_nul(src) && |byte_obs|::no_nul(dst)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemNamespaceMutation {
+        let r: |fs|::UnitResult = blocks? |fs|::Filesystem::rename(src as + |paths|::Path, dst as + |paths|::Path);
+        match r { |fs|::UnitResult::Ok -> true, _ -> false }
+    }
+}
+
+machine write_file(path: @[u8], data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_write(path, data),
+        false -> false
+    }
+    machine do_write(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let r: |fs|::UnitResult = blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data);
+        match r { |fs|::UnitResult::Ok -> true, _ -> false }
+    }
+}
+
+machine read_small_file(path: @[u8], out: @mutable |p|::TextBuf) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    out.len = 0;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, out),
+        false -> false
+    }
+    machine do_open(path: @[u8], out: @mutable |p|::TextBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_loop(file, out),
+            _ -> false
+        }
+    }
+    machine read_loop(file: |fs|::File, out: @mutable |p|::TextBuf) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let pos: u64 = |p|::clamp_u64(out.len, |p|::TEXT_CAP);
+        transition pos < |p|::TEXT_CAP {
+            true -> blocks? step(file, out, pos),
+            false -> blocks? check_eof(file)
+        }
+    }
+    machine step(file: |fs|::File, out: @mutable |p|::TextBuf, pos: u64) -> bool
+    requires pos < |p|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = |p|::TEXT_CAP - pos;
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..|p|::TEXT_CAP], rem);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> blocks? close_ok(file),
+                false -> {
+                    let adv: u64 = |p|::clamp_u64(count, rem);
+                    out.len = pos + adv;
+                    blocks? read_loop(file, out)
+                }
+            },
+            _ -> blocks? close_fail(file)
+        }
+    }
+    machine check_eof(file: |fs|::File) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        mutable probe: [u8; 1];
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable probe[..], 1);
+        _ = blocks? |fs|::Filesystem::close(file);
+        match r {
+            |fs|::IoResult::Ok { count } -> count == 0,
+            _ -> false
+        }
+    }
+    machine close_ok(file: |fs|::File) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        _ = blocks? |fs|::Filesystem::close(file);
+        true
+    }
+    machine close_fail(file: |fs|::File) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        _ = blocks? |fs|::Filesystem::close(file);
+        false
+    }
+}
+
+machine sha256_file(path: @[u8]) -> |sha|::DigestHex
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable empty: |sha|::DigestHex;
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path),
+        false -> empty
+    }
+    machine do_open(path: @[u8]) -> |sha|::DigestHex
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable empty: |sha|::DigestHex;
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? hash_open(file),
+            _ -> empty
+        }
+    }
+    machine hash_open(file: |fs|::File) -> |sha|::DigestHex
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        mutable st: |sha|::Sha256 = |sha|::sha256_init();
+        mutable chunk: [u8; 16384];
+        let ok: bool = blocks? loop_read(file, @mutable st, @mutable chunk);
+        _ = blocks? |fs|::Filesystem::close(file);
+        mutable empty: |sha|::DigestHex;
+        transition ok {
+            true -> |sha|::sha256_finish_hex(@mutable st),
+            false -> empty
+        }
+    }
+    machine loop_read(file: |fs|::File, st: @mutable |sha|::Sha256, chunk: @mutable [u8; 16384]) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[..], 16384);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> {
+                    let n: u64 = |p|::clamp_u64(count, 16384);
+                    |sha|::sha256_update(st, @chunk[0..n]);
+                    blocks? loop_read(file, st, chunk)
+                }
+            },
+            _ -> false
+        }
+    }
+}
+
+machine file_matches_at(path: @[u8], offset: u64, expected: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition |byte_obs|::no_nul(path) {
+        true -> blocks? check_bounds(path, offset, expected),
+        false -> false
+    }
+    machine check_bounds(path: @[u8], offset: u64, expected: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition expected.length <= |p|::TEXT_CAP && offset <= MAX_I64_AS_U64 - |p|::TEXT_CAP {
+            true -> blocks? do_check(path, offset, expected),
+            false -> false
+        }
+    }
+    machine do_check(path: @[u8], offset: u64, expected: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path) && expected.length <= |p|::TEXT_CAP && offset <= MAX_I64_AS_U64 - |p|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> blocks? read_and_cmp(file, offset, expected),
+            _ -> false
+        }
+    }
+    machine read_and_cmp(file: |fs|::File, offset: u64, expected: @[u8]) -> bool
+    requires expected.length <= |p|::TEXT_CAP && offset <= MAX_I64_AS_U64 - |p|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        mutable buf: |p|::TextBuf;
+        let ok: bool = blocks? read_exact(file, offset, expected.length, @mutable buf, 0);
+        _ = blocks? |fs|::Filesystem::close(file);
+        transition ok {
+            true -> |p|::bytes_eq(@buf.bytes[0..expected.length], expected),
+            false -> false
+        }
+    }
+    machine read_exact(file: |fs|::File, offset: u64, want: u64, buf: @mutable |p|::TextBuf, got: u64) -> bool
+    requires want <= |p|::TEXT_CAP && got <= want && offset <= MAX_I64_AS_U64 - |p|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition got < want {
+            true -> blocks? step(file, offset, want, buf, got),
+            false -> true
+        }
+    }
+    machine step(file: |fs|::File, offset: u64, want: u64, buf: @mutable |p|::TextBuf, got: u64) -> bool
+    requires want <= |p|::TEXT_CAP && got < want && offset <= MAX_I64_AS_U64 - |p|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        let rem: u64 = want - got;
+        let pos: i64 = (offset + got) as i64;
+        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read_at(file, @mutable buf.bytes[got..want], rem, pos);
+        transition r {
+            |fs|::IoResult::Ok { count } -> match count > 0 {
+                true -> {
+                    let adv: u64 = |p|::clamp_u64(count, rem);
+                    blocks? read_exact(file, offset, want, buf, got + adv)
+                },
+                false -> false
+            },
+            _ -> false
+        }
+    }
+}
+
+machine run_inherit(exe: @[u8], argv: @[@[u8]]) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let empty_env: [@[u8]; 0] = [];
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Inherit,
+        stderr: |cp|::StreamMode::Inherit
+    };
+    let spawned: |cp|::SpawnOutcome = blocks? |cp|::ConsoleProcessService::spawn(exe, argv, "", @empty_env[..], stdio);
+    transition spawned {
+        |cp|::SpawnOutcome::Ok { child } -> blocks? finish(child),
+        _ -> false
+    }
+    machine finish(child: |cp|::SpawnedChild) -> bool
+    blocks?
+    terminates?
+    reaches none {
+        _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+        _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+        _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+        let w: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
+        match w {
+            |cp|::WaitOutcome::Ok { status } -> match status {
+                |cp|::ExitStatus::Exited { code } -> code == 0,
+                _ -> false
+            },
+            _ -> false
+        }
+    }
+}
+
+machine run_capture(exe: @[u8], argv: @[@[u8]], out: @mutable |p|::TextBuf) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    out.len = 0;
+    let empty_env: [@[u8]; 0] = [];
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Pipe,
+        stderr: |cp|::StreamMode::Inherit
+    };
+    let spawned: |cp|::SpawnOutcome = blocks? |cp|::ConsoleProcessService::spawn(exe, argv, "", @empty_env[..], stdio);
+    transition spawned {
+        |cp|::SpawnOutcome::Ok { child } -> blocks? drain_and_wait(child, out),
+        _ -> false
+    }
+    machine drain_and_wait(child: |cp|::SpawnedChild, out: @mutable |p|::TextBuf) -> bool
+    blocks?
+    terminates?
+    reaches none {
+        _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+        _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+        let ok_read: bool = blocks? drain(@child.stdout, out);
+        _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+        let w: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
+        let ok_exit: bool = match w {
+            |cp|::WaitOutcome::Ok { status } -> match status {
+                |cp|::ExitStatus::Exited { code } -> code == 0,
+                _ -> false
+            },
+            _ -> false
+        };
+        ok_read && ok_exit
+    }
+    machine drain(pipe: @|cp|::PipeReader, out: @mutable |p|::TextBuf) -> bool
+    blocks?
+    terminates?
+    reaches none {
+        let pos: u64 = |p|::clamp_u64(out.len, |p|::TEXT_CAP);
+        transition pos < |p|::TEXT_CAP {
+            true -> blocks? step(pipe, out, pos),
+            false -> blocks? discard_rest(pipe)
+        }
+    }
+    machine step(pipe: @|cp|::PipeReader, out: @mutable |p|::TextBuf, pos: u64) -> bool
+    requires pos < |p|::TEXT_CAP
+    blocks?
+    terminates?
+    reaches none {
+        let rem: u64 = |p|::TEXT_CAP - pos;
+        let r: |cp|::PipeTransferOutcome = blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable out.bytes[pos..|p|::TEXT_CAP], rem);
+        transition r {
+            |cp|::PipeTransferOutcome::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> {
+                    let adv: u64 = |p|::clamp_u64(count, rem);
+                    out.len = pos + adv;
+                    blocks? drain(pipe, out)
+                }
+            },
+            _ -> false
+        }
+    }
+    machine discard_rest(pipe: @|cp|::PipeReader) -> bool
+    blocks?
+    terminates?
+    reaches none {
+        mutable scratch: [u8; 512];
+        let r: |cp|::PipeTransferOutcome = blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable scratch[..], 512);
+        transition r {
+            |cp|::PipeTransferOutcome::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> blocks? discard_rest(pipe)
+            },
+            _ -> false
+        }
+    }
+}
+
+machine path_slice<'a>(pb: @'a |p|::PathBuf) -> @'a [u8]
+reaches none {
+    let n: u64 = |p|::clamp_u64(pb.len, |p|::PATH_CAP);
+    @pb.bytes[0..n]
+}
+
+machine run_clang_obj<'a>(clang: @[u8], target_flag: @'a [u8], src: @'a [u8], dst: @'a [u8]) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@'a [u8]; 5] = [target_flag, "-c", src, "-o", dst];
+    blocks? run_inherit(clang, @argv[..])
+}
+
+machine run_manifest_tool<'a>(tool: @[u8], src: @'a [u8], dst: @'a [u8]) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@'a [u8]; 2] = [src, dst];
+    blocks? run_inherit(tool, @argv[..])
+}
+
+machine run_lld_two<'a>(lld: @[u8], emul: @'a [u8], ld_script: @'a [u8], out_elf: @'a [u8], o0: @'a [u8], o1: @'a [u8]) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@'a [u8]; 11] = ["-m", emul, "-z", "max-page-size=4096", "-T", ld_script, "--no-undefined", "-o", out_elf, o0, o1];
+    blocks? run_inherit(lld, @argv[..])
+}
+
+machine run_lld_three<'a>(lld: @[u8], emul: @'a [u8], ld_script: @'a [u8], out_elf: @'a [u8], o0: @'a [u8], o1: @'a [u8], o2: @'a [u8]) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@'a [u8]; 12] = ["-m", emul, "-z", "max-page-size=4096", "-T", ld_script, "--no-undefined", "-o", out_elf, o0, o1, o2];
+    blocks? run_inherit(lld, @argv[..])
+}
+
+machine run_declare_stack<'a>(elf_tool: @[u8], src: @'a [u8], dst: @'a [u8], bytes_str: @'a [u8]) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@'a [u8]; 4] = ["declare-stack", src, dst, bytes_str];
+    blocks? run_inherit(elf_tool, @argv[..])
+}
+
+machine run_validate_user<'a>(elf_tool: @[u8], elf_path: @'a [u8], machine_str: @'a [u8], out: @mutable |p|::TextBuf) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@'a [u8]; 3] = ["validate-user", elf_path, machine_str];
+    blocks? run_capture(elf_tool, @argv[..], out)
+}
+
+machine run_version(exe: @[u8], out: @mutable |p|::TextBuf) -> bool
+blocks?
+terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let argv: [@[u8]; 1] = ["--version"];
+    blocks? run_capture(exe, @argv[..], out)
+}
+
+machine hash_inputs(
+    p_entry: @[u8],
+    p_ld: @[u8],
+    p_comp_s: @[u8],
+    p_app_bin: @[u8],
+    p_comp_rcpt: @[u8],
+    p_proc: @[u8],
+    p_link: @[u8]
+) -> InputHashes
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable res: InputHashes;
+    res.h_entry = blocks? sha256_file(p_entry);
+    res.h_ld = blocks? sha256_file(p_ld);
+    res.h_comp_s = blocks? sha256_file(p_comp_s);
+    res.h_app_bin = blocks? sha256_file(p_app_bin);
+    res.h_comp_rcpt = blocks? sha256_file(p_comp_rcpt);
+    res.has_proc = blocks? is_regular_file(p_proc);
+    res.has_link = blocks? is_regular_file(p_link);
+    let ok_proc: bool = match res.has_proc {
+        true -> {
+            res.h_proc = blocks? sha256_file(p_proc);
+            res.h_proc.ok
+        },
+        false -> true
+    };
+    let ok_link: bool = match res.has_link {
+        true -> {
+            res.h_link = blocks? sha256_file(p_link);
+            res.h_link.ok
+        },
+        false -> true
+    };
+    res.ok = res.h_entry.ok && res.h_ld.ok && res.h_comp_s.ok && res.h_app_bin.ok && res.h_comp_rcpt.ok && ok_proc && ok_link;
+    res
+}
+
+machine hashes_equal(a: @InputHashes, b: @InputHashes) -> bool
+reaches none {
+    a.ok && b.ok
+        && a.has_proc == b.has_proc
+        && a.has_link == b.has_link
+        && |p|::bytes_eq(@a.h_entry.hex[..], @b.h_entry.hex[..])
+        && |p|::bytes_eq(@a.h_ld.hex[..], @b.h_ld.hex[..])
+        && |p|::bytes_eq(@a.h_comp_s.hex[..], @b.h_comp_s.hex[..])
+        && |p|::bytes_eq(@a.h_app_bin.hex[..], @b.h_app_bin.hex[..])
+        && |p|::bytes_eq(@a.h_comp_rcpt.hex[..], @b.h_comp_rcpt.hex[..])
+        && (!a.has_proc || |p|::bytes_eq(@a.h_proc.hex[..], @b.h_proc.hex[..]))
+        && (!a.has_link || |p|::bytes_eq(@a.h_link.hex[..], @b.h_link.hex[..]))
+}
+
+machine append_kv_line(dst: @mutable |p|::TextBuf, key: @[u8], val: @[u8], comma: bool) -> bool
+reaches none {
+    let ok1: bool = |p|::text_append(dst, "    ");
+    let ok2: bool = match ok1 { true -> |p|::text_append_json_str(dst, key), false -> false };
+    let ok3: bool = match ok2 { true -> |p|::text_append(dst, ": "), false -> false };
+    let ok4: bool = match ok3 { true -> |p|::text_append_json_str(dst, val), false -> false };
+    let ok5: bool = match ok4 {
+        true -> match comma {
+            true -> |p|::text_append(dst, ",\n"),
+            false -> |p|::text_append(dst, "\n")
+        },
+        false -> false
+    };
+    ok5
+}
+
+machine build_receipt_prefix(
+    dst: @mutable |p|::TextBuf,
+    target: @[u8],
+    p_entry: @[u8],
+    p_ld: @[u8],
+    p_comp_s: @[u8],
+    p_app_bin: @[u8],
+    p_comp_rcpt: @[u8],
+    p_proc: @[u8],
+    p_link: @[u8],
+    h: @InputHashes
+) -> bool
+reaches none {
+    dst.len = 0;
+    let o0: bool = |p|::text_append(dst, "{\n  \"target\": ");
+    let o1: bool = match o0 { true -> |p|::text_append_json_str(dst, target), false -> false };
+    let o2: bool = match o1 { true -> |p|::text_append(dst, ",\n  \"inputs\": {\n"), false -> false };
+    let o3: bool = match o2 { true -> append_kv_line(dst, p_entry, @h.h_entry.hex[..], true), false -> false };
+    let o4: bool = match o3 { true -> append_kv_line(dst, p_ld, @h.h_ld.hex[..], true), false -> false };
+    let o5: bool = match o4 { true -> append_kv_line(dst, p_comp_s, @h.h_comp_s.hex[..], true), false -> false };
+    let o6: bool = match o5 { true -> append_kv_line(dst, p_app_bin, @h.h_app_bin.hex[..], true), false -> false };
+    let more_after_rcpt: bool = h.has_proc || h.has_link;
+    let o7: bool = match o6 { true -> append_kv_line(dst, p_comp_rcpt, @h.h_comp_rcpt.hex[..], more_after_rcpt), false -> false };
+    let o8: bool = match o7 {
+        true -> match h.has_proc {
+            true -> append_kv_line(dst, p_proc, @h.h_proc.hex[..], h.has_link),
+            false -> true
+        },
+        false -> false
+    };
+    let o9: bool = match o8 {
+        true -> match h.has_link {
+            true -> append_kv_line(dst, p_link, @h.h_link.hex[..], false),
+            false -> true
+        },
+        false -> false
+    };
+    match o9 { true -> |p|::text_append(dst, "  },\n"), false -> false }
+}
+
+machine verify_imports_in_ro_load(
+    validate_out: @[u8],
+    elf_path: @[u8],
+    imports_bytes: @[u8]
+) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    blocks? walk(validate_out, 0, elf_path, imports_bytes)
+
+    machine walk(s: @[u8], pos: u64, elf_path: @[u8], imports_bytes: @[u8]) -> bool
+    requires pos <= s.length
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition pos < s.length {
+            true -> {
+                let end: u64 = find_nl(s, pos);
+                let seg: |p|::LoadSeg = |p|::parse_load_line(@s[pos..end]);
+                let matched: bool = match seg.ok && seg.flags == 4 && seg.filesz >= imports_bytes.length {
+                    true -> blocks? file_matches_at(elf_path, seg.offset, imports_bytes),
+                    false -> false
+                };
+                match matched {
+                    true -> true,
+                    false -> {
+                        let next: u64 = match end < s.length { true -> end + 1, false -> end };
+                        blocks? walk(s, next, elf_path, imports_bytes)
+                    }
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine find_nl(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 10 {
+                true -> i,
+                false -> find_nl(s, i + 1)
+            },
+            false -> i
+        }
+    }
+}
+
+machine run_link(cfg: @LinkArgs) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let target: @[u8] = path_slice(@cfg.target);
+    let is_x64: bool = |p|::bytes_eq(target, "linux_x86_64");
+    let is_arm64: bool = |p|::bytes_eq(target, "linux_arm64");
+    transition is_x64 || is_arm64 {
+        true -> blocks? do_link(cfg, is_x64),
+        false -> fail("unsupported target")
+    }
+
+    machine do_link(cfg: @LinkArgs, is_x64: bool) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let abi_dir: @[u8] = path_slice(@cfg.abi_dir);
+        let comp_dir: @[u8] = path_slice(@cfg.comp_dir);
+        let src_dir: @[u8] = path_slice(@cfg.src_dir);
+        let out_dir: @[u8] = path_slice(@cfg.out_dir);
+
+        mutable p_entry: |p|::PathBuf;
+        mutable p_ld: |p|::PathBuf;
+        mutable p_comp_s: |p|::PathBuf;
+        mutable p_app_bin: |p|::PathBuf;
+        mutable p_comp_rcpt: |p|::PathBuf;
+        mutable p_proc: |p|::PathBuf;
+        mutable p_link: |p|::PathBuf;
+        mutable p_final: |p|::PathBuf;
+        mutable p_rcpt: |p|::PathBuf;
+
+        let ok_p: bool = |p|::path_join(@mutable p_entry, abi_dir, "entry.S")
+            && |p|::path_join(@mutable p_ld, abi_dir, "user.ld")
+            && |p|::path_join(@mutable p_comp_s, comp_dir, "component.S")
+            && |p|::path_join(@mutable p_app_bin, comp_dir, "app.bin")
+            && |p|::path_join(@mutable p_comp_rcpt, comp_dir, "receipt.json")
+            && |p|::path_join(@mutable p_proc, src_dir, "process.json")
+            && |p|::path_join(@mutable p_link, src_dir, "link.json")
+            && |p|::path_join(@mutable p_final, out_dir, "program.elf")
+            && |p|::path_join(@mutable p_rcpt, out_dir, "receipt.json");
+        transition ok_p {
+            true -> blocks? check_inputs_and_cache(
+                cfg, is_x64,
+                path_slice(@p_entry), path_slice(@p_ld),
+                path_slice(@p_comp_s), path_slice(@p_app_bin), path_slice(@p_comp_rcpt),
+                path_slice(@p_proc), path_slice(@p_link),
+                path_slice(@p_final), path_slice(@p_rcpt)
+            ),
+            false -> fail("path buffer overflow")
+        }
+    }
+
+    machine check_inputs_and_cache(
+        cfg: @LinkArgs,
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8]
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let hashes: InputHashes = blocks? hash_inputs(p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link);
+        transition hashes.ok {
+            true -> blocks? validate_link_opt(cfg, is_x64, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt, @hashes),
+            false -> fail("could not read linker input files")
+        }
+    }
+
+    machine validate_link_opt(
+        cfg: @LinkArgs,
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        hashes: @InputHashes
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable link_buf: |p|::TextBuf;
+        let parsed: |p|::LinkJsonResult = match hashes.has_link {
+            true -> match blocks? read_small_file(p_link, @mutable link_buf) {
+                true -> {
+                    let ln: u64 = |p|::clamp_u64(link_buf.len, |p|::TEXT_CAP);
+                    |p|::parse_link_json(@link_buf.bytes[0..ln])
+                },
+                false -> |p|::LinkJsonResult { ok: false, stack_pages: 0 }
+            },
+            false -> |p|::LinkJsonResult { ok: true, stack_pages: 0 }
+        };
+        transition parsed.ok {
+            true -> blocks? try_cache_or_build(cfg, is_x64, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt, hashes, parsed.stack_pages),
+            false -> fail("link.json declares stack_pages in 1..256 and nothing else")
+        }
+    }
+
+    machine try_cache_or_build(
+        cfg: @LinkArgs,
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        hashes: @InputHashes,
+        stack_pages: u64
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable prefix: |p|::TextBuf;
+        let ok_pref: bool = build_receipt_prefix(
+            @mutable prefix, path_slice(@cfg.target),
+            p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, hashes
+        );
+        transition ok_pref {
+            true -> blocks? check_cache(cfg, is_x64, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt, hashes, stack_pages, @prefix),
+            false -> fail("receipt prefix buffer overflow")
+        }
+    }
+
+    machine check_cache(
+        cfg: @LinkArgs,
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        hashes: @InputHashes,
+        stack_pages: u64,
+        prefix: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable saved: |p|::TextBuf;
+        let hit: bool = blocks? is_cache_hit(p_final, p_rcpt, prefix, @mutable saved);
+        transition hit {
+            true -> 0,
+            false -> blocks? do_build(cfg, is_x64, p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt, hashes, stack_pages, prefix)
+        }
+    }
+
+    machine is_cache_hit(
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        prefix: @|p|::TextBuf,
+        saved: @mutable |p|::TextBuf
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let have_both: bool = (blocks? is_regular_file(p_final)) && (blocks? is_regular_file(p_rcpt));
+        transition have_both {
+            true -> blocks? check_saved(p_final, p_rcpt, prefix, saved),
+            false -> false
+        }
+        machine check_saved(
+            p_final: @[u8],
+            p_rcpt: @[u8],
+            prefix: @|p|::TextBuf,
+            saved: @mutable |p|::TextBuf
+        ) -> bool
+        blocks?
+        terminates?
+        reaches |fs_auth|::FilesystemContentRead
+              + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation
+              + |fs_auth|::FilesystemNamespaceMutation {
+            let ok_r: bool = blocks? read_small_file(p_rcpt, saved);
+            transition ok_r {
+                true -> {
+                    let slen: u64 = |p|::clamp_u64(saved.len, |p|::TEXT_CAP);
+                    let plen: u64 = |p|::clamp_u64(prefix.len, |p|::TEXT_CAP);
+                    match |p|::starts_with(@saved.bytes[0..slen], @prefix.bytes[0..plen]) {
+                        true -> {
+                            let h_elf: |sha|::DigestHex = blocks? sha256_file(p_final);
+                            match h_elf.ok {
+                                true -> {
+                                    mutable needle: |p|::TextBuf;
+                                    _ = |p|::text_append(@mutable needle, "\"elf_sha256\": \"");
+                                    _ = |p|::text_append(@mutable needle, @h_elf.hex[..]);
+                                    _ = |p|::text_append(@mutable needle, "\"");
+                                    let nlen: u64 = |p|::clamp_u64(needle.len, |p|::TEXT_CAP);
+                                    |p|::contains_sub(@saved.bytes[0..slen], @needle.bytes[0..nlen])
+                                },
+                                false -> false
+                            }
+                        },
+                        false -> false
+                    }
+                },
+                false -> false
+            }
+        }
+    }
+
+    machine do_build(
+        cfg: @LinkArgs,
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        hashes: @InputHashes,
+        stack_pages: u64,
+        prefix: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let out_dir: @[u8] = path_slice(@cfg.out_dir);
+        mutable p_entry_o: |p|::PathBuf;
+        mutable p_prog_o: |p|::PathBuf;
+        mutable p_imp_bin: |p|::PathBuf;
+        mutable p_imp_s: |p|::PathBuf;
+        mutable p_imp_o: |p|::PathBuf;
+        mutable p_pending: |p|::PathBuf;
+        mutable p_stacked: |p|::PathBuf;
+
+        let ok_p: bool = |p|::path_join(@mutable p_entry_o, out_dir, "entry.o")
+            && |p|::path_join(@mutable p_prog_o, out_dir, "program.o")
+            && |p|::path_join(@mutable p_imp_bin, out_dir, "imports.bin")
+            && |p|::path_join(@mutable p_imp_s, out_dir, "imports.S")
+            && |p|::path_join(@mutable p_imp_o, out_dir, "imports.o")
+            && |p|::path_join(@mutable p_pending, out_dir, "program.pending.elf")
+            && |p|::path_join(@mutable p_stacked, out_dir, "program.stacked.elf");
+        transition ok_p {
+            true -> blocks? assemble_and_link(
+                cfg, is_x64,
+                p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt,
+                path_slice(@p_entry_o), path_slice(@p_prog_o),
+                path_slice(@p_imp_bin), path_slice(@p_imp_s), path_slice(@p_imp_o),
+                path_slice(@p_pending), path_slice(@p_stacked),
+                hashes, stack_pages, prefix
+            ),
+            false -> fail("output path buffer overflow")
+        }
+    }
+
+    machine assemble_and_link(
+        cfg: @LinkArgs,
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        p_entry_o: @[u8],
+        p_prog_o: @[u8],
+        p_imp_bin: @[u8],
+        p_imp_s: @[u8],
+        p_imp_o: @[u8],
+        p_pending: @[u8],
+        p_stacked: @[u8],
+        hashes: @InputHashes,
+        stack_pages: u64,
+        prefix: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let clang: @[u8] = path_slice(@cfg.clang);
+        let ld_lld: @[u8] = path_slice(@cfg.ld_lld);
+        let manifest_tool: @[u8] = path_slice(@cfg.manifest_tool);
+        let elf_tool: @[u8] = path_slice(@cfg.elf_tool);
+
+        let ok_e: bool = match is_x64 {
+            true -> blocks? run_clang_obj(clang, "--target=x86_64-unknown-none", p_entry, p_entry_o),
+            false -> blocks? run_clang_obj(clang, "--target=aarch64-unknown-none", p_entry, p_entry_o)
+        };
+        let ok_c: bool = match ok_e {
+            true -> match is_x64 {
+                true -> blocks? run_clang_obj(clang, "--target=x86_64-unknown-none", p_comp_s, p_prog_o),
+                false -> blocks? run_clang_obj(clang, "--target=aarch64-unknown-none", p_comp_s, p_prog_o)
+            },
+            false -> false
+        };
+        transition ok_c {
+            true -> blocks? handle_imports(
+                clang, ld_lld, manifest_tool, elf_tool, is_x64,
+                p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt,
+                p_entry_o, p_prog_o, p_imp_bin, p_imp_s, p_imp_o, p_pending, p_stacked,
+                hashes, stack_pages, prefix
+            ),
+            false -> fail("clang assembly failed")
+        }
+    }
+
+    machine handle_imports(
+        clang: @[u8],
+        ld_lld: @[u8],
+        manifest_tool: @[u8],
+        elf_tool: @[u8],
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        p_entry_o: @[u8],
+        p_prog_o: @[u8],
+        p_imp_bin: @[u8],
+        p_imp_s: @[u8],
+        p_imp_o: @[u8],
+        p_pending: @[u8],
+        p_stacked: @[u8],
+        hashes: @InputHashes,
+        stack_pages: u64,
+        prefix: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable imp_bytes: |p|::TextBuf;
+        let ok_imp: bool = match hashes.has_proc {
+            true -> blocks? emit_imports(clang, manifest_tool, is_x64, p_proc, p_imp_bin, p_imp_s, p_imp_o, @mutable imp_bytes),
+            false -> {
+                blocks? remove_if_exists(p_imp_bin);
+                blocks? remove_if_exists(p_imp_s);
+                blocks? remove_if_exists(p_imp_o);
+                true
+            }
+        };
+        transition ok_imp {
+            true -> blocks? link_and_verify(
+                clang, ld_lld, elf_tool, is_x64,
+                p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt,
+                p_entry_o, p_prog_o, p_imp_o, p_pending, p_stacked,
+                hashes, stack_pages, prefix, @imp_bytes
+            ),
+            false -> fail("process.json manifest encoding or assembly failed")
+        }
+    }
+
+    machine emit_imports(
+        clang: @[u8],
+        manifest_tool: @[u8],
+        is_x64: bool,
+        p_proc: @[u8],
+        p_imp_bin: @[u8],
+        p_imp_s: @[u8],
+        p_imp_o: @[u8],
+        imp_bytes: @mutable |p|::TextBuf
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let ok_m: bool = blocks? run_manifest_tool(manifest_tool, p_proc, p_imp_bin);
+        let ok_read: bool = match ok_m {
+            true -> blocks? read_small_file(p_imp_bin, imp_bytes),
+            false -> false
+        };
+        mutable asm_buf: |p|::TextBuf;
+        let ok_fmt: bool = match ok_read {
+            true -> |p|::text_append(@mutable asm_buf, ".section .cathedral.imports,\"a\",@progbits\n.balign 8\n.incbin \"")
+                && |p|::text_append_posix_path(@mutable asm_buf, p_imp_bin)
+                && |p|::text_append(@mutable asm_buf, "\"\n"),
+            false -> false
+        };
+        let alen: u64 = |p|::clamp_u64(asm_buf.len, |p|::TEXT_CAP);
+        let ok_w: bool = match ok_fmt {
+            true -> blocks? write_file(p_imp_s, @asm_buf.bytes[0..alen]),
+            false -> false
+        };
+        match ok_w {
+            true -> match is_x64 {
+                true -> blocks? run_clang_obj(clang, "--target=x86_64-unknown-none", p_imp_s, p_imp_o),
+                false -> blocks? run_clang_obj(clang, "--target=aarch64-unknown-none", p_imp_s, p_imp_o)
+            },
+            false -> false
+        }
+    }
+
+    machine link_and_verify(
+        clang: @[u8],
+        ld_lld: @[u8],
+        elf_tool: @[u8],
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        p_entry_o: @[u8],
+        p_prog_o: @[u8],
+        p_imp_o: @[u8],
+        p_pending: @[u8],
+        p_stacked: @[u8],
+        hashes: @InputHashes,
+        stack_pages: u64,
+        prefix: @|p|::TextBuf,
+        imp_bytes: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let ok_ld: bool = match hashes.has_proc {
+            true -> match is_x64 {
+                true -> blocks? run_lld_three(ld_lld, "elf_x86_64", p_ld, p_pending, p_entry_o, p_prog_o, p_imp_o),
+                false -> blocks? run_lld_three(ld_lld, "aarch64linux", p_ld, p_pending, p_entry_o, p_prog_o, p_imp_o)
+            },
+            false -> match is_x64 {
+                true -> blocks? run_lld_two(ld_lld, "elf_x86_64", p_ld, p_pending, p_entry_o, p_prog_o),
+                false -> blocks? run_lld_two(ld_lld, "aarch64linux", p_ld, p_pending, p_entry_o, p_prog_o)
+            }
+        };
+        transition ok_ld {
+            true -> blocks? patch_and_validate(
+                clang, ld_lld, elf_tool, is_x64,
+                p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt,
+                p_pending, p_stacked, hashes, stack_pages, prefix, imp_bytes
+            ),
+            false -> fail("ld.lld linking failed")
+        }
+    }
+
+    machine patch_and_validate(
+        clang: @[u8],
+        ld_lld: @[u8],
+        elf_tool: @[u8],
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        p_pending: @[u8],
+        p_stacked: @[u8],
+        hashes: @InputHashes,
+        stack_pages: u64,
+        prefix: @|p|::TextBuf,
+        imp_bytes: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let ok_stack: bool = match hashes.has_link && stack_pages >= 1 && stack_pages <= 256 {
+            true -> {
+                mutable num_buf: [u8; 32];
+                let nlen: u64 = |p|::format_u64(stack_pages * 4096, @mutable num_buf);
+                let ok_ds: bool = blocks? run_declare_stack(elf_tool, p_pending, p_stacked, @num_buf[0..nlen]);
+                match ok_ds {
+                    true -> blocks? rename_file(p_stacked, p_pending),
+                    false -> false
+                }
+            },
+            false -> true
+        };
+        transition ok_stack {
+            true -> blocks? validate_and_publish(
+                clang, ld_lld, elf_tool, is_x64,
+                p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt,
+                p_pending, hashes, prefix, imp_bytes
+            ),
+            false -> fail("declare-stack failed")
+        }
+    }
+
+    machine validate_and_publish(
+        clang: @[u8],
+        ld_lld: @[u8],
+        elf_tool: @[u8],
+        is_x64: bool,
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        p_pending: @[u8],
+        hashes: @InputHashes,
+        prefix: @|p|::TextBuf,
+        imp_bytes: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable val_out: |p|::TextBuf;
+        let ok_val: bool = match is_x64 {
+            true -> blocks? run_validate_user(elf_tool, p_pending, "62", @mutable val_out),
+            false -> blocks? run_validate_user(elf_tool, p_pending, "183", @mutable val_out)
+        };
+        transition ok_val {
+            true -> blocks? check_ro_and_toctou(
+                clang, ld_lld,
+                p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link, p_final, p_rcpt,
+                p_pending, hashes, prefix, imp_bytes, @val_out
+            ),
+            false -> fail("validate-user rejected linked ELF")
+        }
+    }
+
+    machine check_ro_and_toctou(
+        clang: @[u8],
+        ld_lld: @[u8],
+        p_entry: @[u8],
+        p_ld: @[u8],
+        p_comp_s: @[u8],
+        p_app_bin: @[u8],
+        p_comp_rcpt: @[u8],
+        p_proc: @[u8],
+        p_link: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        p_pending: @[u8],
+        hashes: @InputHashes,
+        prefix: @|p|::TextBuf,
+        imp_bytes: @|p|::TextBuf,
+        val_out: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let vlen: u64 = |p|::clamp_u64(val_out.len, |p|::TEXT_CAP);
+        let ilen: u64 = |p|::clamp_u64(imp_bytes.len, |p|::TEXT_CAP);
+        let ok_ro: bool = match hashes.has_proc {
+            true -> blocks? verify_imports_in_ro_load(@val_out.bytes[0..vlen], p_pending, @imp_bytes.bytes[0..ilen]),
+            false -> true
+        };
+        transition ok_ro {
+            true -> {
+                let after: InputHashes = blocks? hash_inputs(p_entry, p_ld, p_comp_s, p_app_bin, p_comp_rcpt, p_proc, p_link);
+                transition hashes_equal(hashes, @after) {
+                    true -> blocks? publish_final(clang, ld_lld, p_comp_rcpt, p_pending, p_final, p_rcpt, prefix),
+                    false -> fail("entry or component changed during linking; retry")
+                }
+            },
+            false -> fail("process imports must begin a read-only load segment")
+        }
+    }
+
+    machine publish_final(
+        clang: @[u8],
+        ld_lld: @[u8],
+        p_comp_rcpt: @[u8],
+        p_pending: @[u8],
+        p_final: @[u8],
+        p_rcpt: @[u8],
+        prefix: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let ok_ren: bool = blocks? rename_file(p_pending, p_final);
+        mutable empty_h: |sha|::DigestHex;
+        let elf_h: |sha|::DigestHex = match ok_ren {
+            true -> blocks? sha256_file(p_final),
+            false -> empty_h
+        };
+        mutable comp_rcpt: |p|::TextBuf;
+        mutable clang_ver: |p|::TextBuf;
+        mutable lld_ver: |p|::TextBuf;
+        let ok_meta: bool = elf_h.ok
+            && (blocks? read_small_file(p_comp_rcpt, @mutable comp_rcpt))
+            && (blocks? run_version(clang, @mutable clang_ver))
+            && (blocks? run_version(ld_lld, @mutable lld_ver));
+        transition ok_meta {
+            true -> blocks? write_receipt(p_rcpt, prefix, @comp_rcpt, @elf_h, @clang_ver, @lld_ver),
+            false -> fail("failed to publish final program.elf or query tool versions")
+        }
+    }
+
+    machine write_receipt(
+        p_rcpt: @[u8],
+        prefix: @|p|::TextBuf,
+        comp_rcpt: @|p|::TextBuf,
+        elf_h: @|sha|::DigestHex,
+        clang_ver: @|p|::TextBuf,
+        lld_ver: @|p|::TextBuf
+    ) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable out: |p|::TextBuf;
+        let plen: u64 = |p|::clamp_u64(prefix.len, |p|::TEXT_CAP);
+        let clen: u64 = |p|::clamp_u64(comp_rcpt.len, |p|::TEXT_CAP);
+        let cs: u64 = |p|::trim_start(@comp_rcpt.bytes[0..clen]);
+        let ce: u64 = |p|::trim_end(@comp_rcpt.bytes[0..clen]);
+        let cv_len: u64 = |p|::clamp_u64(clang_ver.len, |p|::TEXT_CAP);
+        let cv_end: u64 = |p|::first_line_end(@clang_ver.bytes[0..cv_len]);
+        let lv_len: u64 = |p|::clamp_u64(lld_ver.len, |p|::TEXT_CAP);
+        let lv_s: u64 = |p|::trim_start(@lld_ver.bytes[0..lv_len]);
+        let lv_e: u64 = |p|::trim_end(@lld_ver.bytes[0..lv_len]);
+
+        let o0: bool = |p|::text_append(@mutable out, @prefix.bytes[0..plen]);
+        let o1: bool = match o0 { true -> |p|::text_append(@mutable out, "  \"component\": "), false -> false };
+        let o2: bool = match o1 {
+            true -> match cs < ce {
+                true -> |p|::text_append(@mutable out, @comp_rcpt.bytes[cs..ce]),
+                false -> |p|::text_append(@mutable out, "{}")
+            },
+            false -> false
+        };
+        let o3: bool = match o2 { true -> |p|::text_append(@mutable out, ",\n  \"elf_sha256\": \""), false -> false };
+        let o4: bool = match o3 { true -> |p|::text_append(@mutable out, @elf_h.hex[..]), false -> false };
+        let o5: bool = match o4 { true -> |p|::text_append(@mutable out, "\",\n  \"clang\": "), false -> false };
+        let o6: bool = match o5 { true -> |p|::text_append_json_str(@mutable out, @clang_ver.bytes[0..cv_end]), false -> false };
+        let o7: bool = match o6 { true -> |p|::text_append(@mutable out, ",\n  \"linker\": "), false -> false };
+        let o8: bool = match o7 {
+            true -> match lv_s <= lv_e {
+                true -> |p|::text_append_json_str(@mutable out, @lld_ver.bytes[lv_s..lv_e]),
+                false -> |p|::text_append(@mutable out, "\"\"")
+            },
+            false -> false
+        };
+        let o9: bool = match o8 { true -> |p|::text_append(@mutable out, "\n}\n"), false -> false };
+        let olen: u64 = |p|::clamp_u64(out.len, |p|::TEXT_CAP);
+        let ok_w: bool = match o9 {
+            true -> blocks? write_file(p_rcpt, @out.bytes[0..olen]),
+            false -> false
+        };
+        match ok_w {
+            true -> 0,
+            false -> fail("failed to write receipt.json")
+        }
+    }
+}
+
+public machine main()
+blocks?
+terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    mutable cmd: |p|::PathBuf;
+    let s1: u8 = read_arg(1, @mutable cmd);
+    let code: i32 = match s1 == 1 {
+        true -> blocks? dispatch(@cmd),
+        false -> fail("usage: omega-user-linker [--self-test | link <target> <abi> <comp> <src> <out> <clang> <lld> <manifest> <elf>]")
+    };
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine dispatch(cmd: @|p|::PathBuf) -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let s: @[u8] = path_slice(cmd);
+        transition |p|::bytes_eq(s, "--self-test") {
+            true -> run_self_test(),
+            false -> match |p|::bytes_eq(s, "link") {
+                true -> blocks? load_and_link(),
+                false -> fail("unknown command; expected --self-test or link")
+            }
+        }
+    }
+
+    machine run_self_test() -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        transition |p|::run_self_tests() {
+            true -> {
+                |console|::Console::write_line("PASS: omega-user/linker self-test (5/5)");
+                0
+            },
+            false -> fail("FAIL: omega-user/linker self-test")
+        }
+    }
+
+    machine load_and_link() -> i32
+    blocks?
+    terminates?
+    reaches |proc_auth|::ProcessArguments
+          + |proc_auth|::StandardOutput
+          + |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable cfg: LinkArgs;
+        let a2: u8 = read_arg(2, @mutable cfg.target);
+        let a3: u8 = read_arg(3, @mutable cfg.abi_dir);
+        let a4: u8 = read_arg(4, @mutable cfg.comp_dir);
+        let a5: u8 = read_arg(5, @mutable cfg.src_dir);
+        let a6: u8 = read_arg(6, @mutable cfg.out_dir);
+        let a7: u8 = read_arg(7, @mutable cfg.clang);
+        let a8: u8 = read_arg(8, @mutable cfg.ld_lld);
+        let a9: u8 = read_arg(9, @mutable cfg.manifest_tool);
+        let a10: u8 = read_arg(10, @mutable cfg.elf_tool);
+        mutable extra: |p|::PathBuf;
+        let a11: u8 = read_arg(11, @mutable extra);
+        let ok: bool = a2 == 1 && a3 == 1 && a4 == 1 && a5 == 1 && a6 == 1
+            && a7 == 1 && a8 == 1 && a9 == 1 && a10 == 1 && a11 == 0;
+        transition ok {
+            true -> blocks? run_link(@cfg),
+            false -> fail("link expects 9 arguments: <target> <abi> <comp> <src> <out> <clang> <lld> <manifest> <elf>")
+        }
+    }
+}
