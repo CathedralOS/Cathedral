@@ -35,7 +35,7 @@ def run(source, fill_users=False, nested=False, trace_storage=False):
     database_image.prepare(path, programs, migration, app_close=True, realm_programs=harness.realm_programs(root / 'source/distribution/profile.json', True))
     assert migrated == path.read_bytes(), 'unchanged second installation must not rewrite the image'
     qemu = harness.find_qemu()
-    command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
+    command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
     command += harness.firmware_args(qemu, output)
     command += ['-drive', 'format=raw,file=fat:rw:esp', '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     command += disk_image.arguments(path)

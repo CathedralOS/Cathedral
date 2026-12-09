@@ -153,12 +153,15 @@ def prepare_locked(source, compiler, output, target='linux_x86_64'):
     native = output / 'native'
     if native.exists():
         shutil.rmtree(native)
+    # Cathedral's x86-64 kernel saves/restores 512-byte SSE2 FX state with
+    # CR4.OSXSAVE=0, so Ring-3 userspace components must stay free of VEX AVX.
+    disable_opts = ('SelectedPackedVectorPromotion',) if target == 'linux_x86_64' else ()
     steps = (
-        (('compile', cli.compile(source, native, target=target)),)
+        (('compile', cli.compile(source, native, target=target, disable_optimizations=disable_opts)),)
         if cli.build_manifest
         else (
             ('review', [*cli.update, '--project', str(source), '--target', target, '--offline']),
-            ('compile', cli.compile(source, native, target=target)),
+            ('compile', cli.compile(source, native, target=target, disable_optimizations=disable_opts)),
         )
     )
     for step, args in steps:

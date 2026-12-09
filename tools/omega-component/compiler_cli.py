@@ -10,12 +10,14 @@ class CompilerCLI:
     update: tuple
     build_manifest: bool
 
-    def compile(self, project, output, *, target=None, timings=False):
+    def compile(self, project, output, *, target=None, timings=False, disable_optimizations=()):
         args = ['build'] if self.build_manifest else []
         if timings:
             args.append('--timings')
         if target:
             args += ['--target', target]
+        for optimization in disable_optimizations:
+            args += ['--disable-optimization', optimization]
         return args + ['--build-dir', str(output),
                        str(project / ('build.omg' if self.build_manifest else 'main.omg'))]
 

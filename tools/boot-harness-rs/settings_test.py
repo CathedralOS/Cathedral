@@ -249,7 +249,7 @@ def run(source, recovery=False, render_race=False, source_profile=None):
     migration = harness.REPO / 'source/distribution/migrations/readable-labels.txt'
     database_image.prepare(image, programs, migration, True)
     qemu = harness.find_qemu()
-    command = [qemu, '-machine', 'q35', '-cpu', 'qemu64', '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
+    command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(output / 'esp')]
     command += harness.firmware_args(qemu, output)
     command += ['-drive', 'format=raw,file=fat:rw:esp', '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     command += disk_image.arguments(image)
