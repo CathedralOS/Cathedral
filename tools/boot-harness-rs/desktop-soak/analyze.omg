@@ -14,8 +14,25 @@ public const PHASE_CAP: u64 = 32;
 public const MAX_HEAPS: u64 = 256;
 public const MAX_ACCOUNTS: u64 = 256;
 public const MAX_SHELL: u64 = 512;
+public const HEAP_HEADROOM: u64 = 32768;
 const CHUNK_CAP: u64 = 8192;
 const LINE_CAP: u64 = 1024;
+
+public data CycleSummary [copy] {
+    has_heaps: bool;
+    heap_live_end: u64;
+    heap_peak: u64;
+    heap_capacity: u64;
+    provider_pages_low: u64;
+    provider_frames_low: u64;
+    heap_alloc_ok: bool;
+    heap_headroom_ok: bool;
+    has_shell: bool;
+    shell_low_priv: u64;
+    shell_low_reader: u64;
+    shell_low_frames: u64;
+    shell_max_free: u64;
+}
 
 public data HeapSample {
     phase: [u8; 32];
@@ -985,15 +1002,125 @@ terminates? {
     machine done() {}
 }
 
+// ---------- Summary & invariant checks for a soak cycle ----------
+
+public machine compute_summary(st: @AnalyzeState) -> CycleSummary
+reaches none
+terminates? {
+    mutable sum: CycleSummary;
+    sum.heap_alloc_ok = true;
+    sum.heap_headroom_ok = true;
+    let hcnt: u64 = clamp_u64(st.heap_count, MAX_HEAPS);
+    scan_heaps(st, hcnt, @mutable sum);
+    let scnt: u64 = clamp_u64(st.shell_count, MAX_SHELL);
+    scan_shell(st, scnt, @mutable sum);
+    sum
+
+    machine min_u64(a: u64, b: u64) -> u64 {
+        transition a <= b { true -> a, false -> b }
+    }
+    machine max_u64(a: u64, b: u64) -> u64 {
+        transition a >= b { true -> a, false -> b }
+    }
+    machine scan_heaps(st: @AnalyzeState, cnt: u64, out: @mutable CycleSummary)
+    requires cnt <= MAX_HEAPS
+    terminates? {
+        transition cnt > 0 {
+            true -> init_heaps(st, cnt, out),
+            false -> {}
+        }
+    }
+    machine init_heaps(st: @AnalyzeState, cnt: u64, out: @mutable CycleSummary)
+    requires cnt > 0 && cnt <= MAX_HEAPS
+    terminates? {
+        out.has_heaps = true;
+        out.heap_live_end = st.heaps[cnt - 1].live;
+        out.heap_capacity = st.heaps[cnt - 1].capacity;
+        out.heap_peak = st.heaps[0].peak;
+        out.provider_pages_low = st.heaps[0].pages;
+        out.provider_frames_low = st.heaps[0].frames;
+        walk_heaps(st, cnt, 0, out);
+    }
+    machine walk_heaps(st: @AnalyzeState, cnt: u64, i: u64, out: @mutable CycleSummary)
+    requires cnt <= MAX_HEAPS && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> step_heap(st, cnt, i, out),
+            false -> {}
+        }
+    }
+    machine step_heap(st: @AnalyzeState, cnt: u64, i: u64, out: @mutable CycleSummary)
+    requires cnt <= MAX_HEAPS && i < cnt
+    terminates? {
+        let pk: u64 = st.heaps[i].peak;
+        let cap: u64 = st.heaps[i].capacity;
+        out.heap_peak = max_u64(out.heap_peak, pk);
+        out.provider_pages_low = min_u64(out.provider_pages_low, st.heaps[i].pages);
+        out.provider_frames_low = min_u64(out.provider_frames_low, st.heaps[i].frames);
+        if_bad_alloc(st.heaps[i].failures > 0, out);
+        if_bad_headroom(!(cap >= pk && cap - pk >= HEAP_HEADROOM), out);
+        walk_heaps(st, cnt, i + 1, out);
+    }
+    machine if_bad_alloc(bad: bool, out: @mutable CycleSummary) {
+        transition bad { true -> set_bad_alloc(out), false -> {} }
+    }
+    machine set_bad_alloc(out: @mutable CycleSummary) {
+        out.heap_alloc_ok = false;
+    }
+    machine if_bad_headroom(bad: bool, out: @mutable CycleSummary) {
+        transition bad { true -> set_bad_headroom(out), false -> {} }
+    }
+    machine set_bad_headroom(out: @mutable CycleSummary) {
+        out.heap_headroom_ok = false;
+    }
+    machine scan_shell(st: @AnalyzeState, cnt: u64, out: @mutable CycleSummary)
+    requires cnt <= MAX_SHELL
+    terminates? {
+        transition cnt > 0 {
+            true -> init_shell(st, cnt, out),
+            false -> {}
+        }
+    }
+    machine init_shell(st: @AnalyzeState, cnt: u64, out: @mutable CycleSummary)
+    requires cnt > 0 && cnt <= MAX_SHELL
+    terminates? {
+        out.has_shell = true;
+        out.shell_low_priv = st.shell[0].private_pages;
+        out.shell_low_reader = st.shell[0].reader_pages;
+        out.shell_low_frames = st.shell[0].frames;
+        out.shell_max_free = st.shell[0].free_slots;
+        walk_shell(st, cnt, 1, out);
+    }
+    machine walk_shell(st: @AnalyzeState, cnt: u64, i: u64, out: @mutable CycleSummary)
+    requires cnt <= MAX_SHELL && i <= cnt
+    terminates? {
+        transition i < cnt {
+            true -> step_shell(st, cnt, i, out),
+            false -> {}
+        }
+    }
+    machine step_shell(st: @AnalyzeState, cnt: u64, i: u64, out: @mutable CycleSummary)
+    requires cnt <= MAX_SHELL && i < cnt
+    terminates? {
+        out.shell_low_priv = min_u64(out.shell_low_priv, st.shell[i].private_pages);
+        out.shell_low_reader = min_u64(out.shell_low_reader, st.shell[i].reader_pages);
+        out.shell_low_frames = min_u64(out.shell_low_frames, st.shell[i].frames);
+        out.shell_max_free = max_u64(out.shell_max_free, st.shell[i].free_slots);
+        walk_shell(st, cnt, i + 1, out);
+    }
+}
+
 // ---------- JSON output for `analyze` ----------
 
 public machine emit_analyze_json(st: @AnalyzeState)
 reaches |proc_auth|::StandardOutput
 terminates? {
+    let sum: CycleSummary = compute_summary(st);
+    let acnt: u64 = clamp_u64(st.account_count, MAX_ACCOUNTS);
     |console|::Console::write("{\"heaps\":[");
     emit_heaps(st, clamp_u64(st.heap_count, MAX_HEAPS), 0);
     |console|::Console::write("],\"accounts\":[");
-    emit_accounts(st, clamp_u64(st.account_count, MAX_ACCOUNTS), 0);
+    emit_accounts(st, acnt, 0);
     |console|::Console::write("],\"shell\":[");
     emit_shell(st, clamp_u64(st.shell_count, MAX_SHELL), 0);
     |console|::Console::write("],\"windows\":");
@@ -1004,7 +1131,95 @@ terminates? {
     write_u64_stdout(st.collection_passes);
     |console|::Console::write(",\"failures\":{");
     emit_failures(st);
-    |console|::Console::write("}}\n");
+    |console|::Console::write("},\"heap_live_end\":");
+    emit_opt_u64(sum.has_heaps, sum.heap_live_end);
+    |console|::Console::write(",\"heap_peak\":");
+    emit_opt_u64(sum.has_heaps, sum.heap_peak);
+    |console|::Console::write(",\"heap_capacity\":");
+    emit_opt_u64(sum.has_heaps, sum.heap_capacity);
+    |console|::Console::write(",\"provider_pages_low\":");
+    emit_opt_u64(sum.has_heaps, sum.provider_pages_low);
+    |console|::Console::write(",\"provider_frames_low\":");
+    emit_opt_u64(sum.has_heaps, sum.provider_frames_low);
+    |console|::Console::write(",\"heap_alloc_ok\":");
+    emit_bool(sum.heap_alloc_ok);
+    |console|::Console::write(",\"heap_headroom_ok\":");
+    emit_bool(sum.heap_headroom_ok);
+    |console|::Console::write(",\"shell_low\":");
+    emit_shell_low(sum);
+    |console|::Console::write(",\"account\":");
+    emit_last_account(st, acnt);
+    |console|::Console::write("}\n");
+
+    machine emit_opt_u64(present: bool, val: u64)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition present {
+            true -> write_u64_stdout(val),
+            false -> write_null()
+        }
+    }
+    machine write_null() reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("null");
+    }
+    machine emit_bool(b: bool) reaches |proc_auth|::StandardOutput {
+        transition b {
+            true -> write_true(),
+            false -> write_false()
+        }
+    }
+    machine write_true() reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("true");
+    }
+    machine write_false() reaches |proc_auth|::StandardOutput {
+        |console|::Console::write("false");
+    }
+    machine emit_shell_low(sum: CycleSummary)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition sum.has_shell {
+            true -> emit_shell_tuple(sum),
+            false -> write_null()
+        }
+    }
+    machine emit_shell_tuple(sum: CycleSummary)
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("[");
+        write_u64_stdout(sum.shell_low_priv);
+        |console|::Console::write(",");
+        write_u64_stdout(sum.shell_low_reader);
+        |console|::Console::write(",");
+        write_u64_stdout(sum.shell_low_frames);
+        |console|::Console::write(",");
+        write_u64_stdout(sum.shell_max_free);
+        |console|::Console::write("]");
+    }
+    machine emit_last_account(st: @AnalyzeState, acnt: u64)
+    requires acnt <= MAX_ACCOUNTS
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        transition acnt > 0 {
+            true -> emit_one_acc(st, acnt - 1),
+            false -> write_null()
+        }
+    }
+    machine emit_one_acc(st: @AnalyzeState, i: u64)
+    requires i < MAX_ACCOUNTS
+    reaches |proc_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("{\"slot\":");
+        write_u64_stdout(st.accounts[i].slot);
+        |console|::Console::write(",\"private_pages\":");
+        write_u64_stdout(st.accounts[i].private_pages);
+        |console|::Console::write(",\"reader_pages\":");
+        write_u64_stdout(st.accounts[i].reader_pages);
+        |console|::Console::write(",\"frames\":");
+        write_u64_stdout(st.accounts[i].frames);
+        |console|::Console::write(",\"free_slots\":");
+        write_u64_stdout(st.accounts[i].free_slots);
+        |console|::Console::write("}");
+    }
 
     machine emit_heaps(st: @AnalyzeState, cnt: u64, i: u64)
     requires cnt <= MAX_HEAPS && i <= cnt
@@ -1235,7 +1450,25 @@ public machine run_analyze_self_tests() -> bool reaches none terminates? {
         && st.windows == 7
         && st.fail_counts[1] == 2 && st.fail_counts[0] == 0;
 
-    t1 && t2 && t3
+    // 4. Summary & headroom/alloc invariants
+    let s3: CycleSummary = compute_summary(@st);
+    reset_state(@mutable st);
+    feed_line("Cathedral objects heap: ok live=40000 peak=100000 largest=9000 failures=0 capacity=200000 pages=250 frames=500", @mutable st);
+    feed_line("Cathedral objects heap: tight live=50000 peak=190000 largest=9000 failures=0 capacity=200000 pages=240 frames=490", @mutable st);
+    let s_tight: CycleSummary = compute_summary(@st);
+    reset_state(@mutable st);
+    feed_line("Cathedral objects heap: ok live=40000 peak=100000 largest=9000 failures=0 capacity=200000 pages=250 frames=500", @mutable st);
+    feed_line("Cathedral objects heap: good live=42000 peak=120000 largest=9000 failures=0 capacity=200000 pages=245 frames=495", @mutable st);
+    let s_good: CycleSummary = compute_summary(@st);
+    let t4: bool = s3.has_shell && !s3.has_heaps
+        && s3.shell_low_priv == 12 && s3.shell_low_reader == 40
+        && s3.shell_low_frames == 300 && s3.shell_max_free == 26
+        && s_tight.has_heaps && s_tight.heap_alloc_ok && !s_tight.heap_headroom_ok
+        && s_tight.provider_pages_low == 240 && s_tight.provider_frames_low == 490
+        && s_good.has_heaps && s_good.heap_alloc_ok && s_good.heap_headroom_ok
+        && s_good.heap_live_end == 42000 && s_good.heap_peak == 120000 && s_good.heap_capacity == 200000;
+
+    t1 && t2 && t3 && t4
 
     machine heap_phase_eq(h: @HeapSample, lit: @[u8]) -> bool terminates? {
         let pl: u64 = clamp_u64(h.phase_len, PHASE_CAP);
