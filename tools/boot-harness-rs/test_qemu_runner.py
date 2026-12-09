@@ -325,6 +325,50 @@ class QemuRunnerTests(unittest.TestCase):
             )
             self.assertEqual(res_int.returncode, 7)
 
+    def test_resolve_ovmf_discovery_and_refusals(self) -> None:
+        import os
+        from unittest.mock import patch
+        import run as harness
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td).resolve()
+            out1 = root / "out combined"
+            combined = root / "my ovmf.fd"
+            combined.write_bytes(b"COMBINED-OVMF")
+            fake_qemu = root / "qdir" / "qemu-system-x86_64"
+            fake_qemu.parent.mkdir()
+            fake_qemu.write_bytes(b"")
+
+            # 1. Combined OVMF env var
+            with patch.dict(os.environ, {"OVMF": str(combined)}, clear=False):
+                args = harness.firmware_args(fake_qemu, out1)
+            self.assertEqual(args, ["-bios", "ovmf.fd"])
+            self.assertEqual((out1 / "ovmf.fd").read_bytes(), b"COMBINED-OVMF")
+
+            # 2. Mismatched OVMF_CODE without OVMF_VARS is refused
+            env_clean = {k: v for k, v in os.environ.items() if k not in ("OVMF", "OVMF_CODE", "OVMF_VARS")}
+            with patch.dict(os.environ, {**env_clean, "OVMF_CODE": str(combined)}, clear=True):
+                with self.assertRaisesRegex(RuntimeError, "Set both OVMF_CODE and OVMF_VARS"):
+                    harness.firmware_args(fake_qemu, root / "out-bad")
+
+            # 3. Auto-discovery under <qemu_dir>/share/edk2-x86_64-code.fd
+            share = fake_qemu.parent / "share"
+            share.mkdir()
+            (share / "edk2-x86_64-code.fd").write_bytes(b"EDK2-CODE")
+            (share / "edk2-i386-vars.fd").write_bytes(b"EDK2-VARS")
+            out2 = root / "out-pair"
+            with patch.dict(os.environ, env_clean, clear=True):
+                args2 = harness.firmware_args(fake_qemu, out2)
+            self.assertEqual(
+                args2,
+                [
+                    "-drive", "if=pflash,format=raw,readonly=on,file=ovmf-code.fd",
+                    "-drive", "if=pflash,format=raw,file=ovmf-vars.fd",
+                ],
+            )
+            self.assertEqual((out2 / "ovmf-code.fd").read_bytes(), b"EDK2-CODE")
+            self.assertEqual((out2 / "ovmf-vars.fd").read_bytes(), b"EDK2-VARS")
+
 
 if __name__ == "__main__":
     unittest.main()

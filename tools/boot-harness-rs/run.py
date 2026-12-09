@@ -303,49 +303,26 @@ def find_qemu():
     raise RuntimeError("QEMU not found. Install qemu-system-x86_64 or set QEMU to its executable path.")
 
 
-def _stage_ovmf(output, code_path, vars_path=None):
-    tool = _ensure_native_omega_tool("qemu-runner")
-    result = subprocess.run(
-        [
-            str(tool),
-            "--stage-ovmf",
-            str(Path(output).resolve()),
-            str(Path(code_path).resolve()),
-            "-" if vars_path is None else str(Path(vars_path).resolve()),
-        ],
-        cwd=REPO,
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip() or "qemu-runner --stage-ovmf failed"
-        raise RuntimeError(detail)
-    return [line for line in result.stdout.splitlines() if line]
-
-
 def firmware_args(qemu, output):
-    if os.environ.get("OVMF"):
-        source = Path(os.environ["OVMF"]).resolve(strict=True)
-        return _stage_ovmf(output, source)
-
-    code = os.environ.get("OVMF_CODE")
-    variables = os.environ.get("OVMF_VARS")
-    if bool(code) != bool(variables):
-        raise RuntimeError("Set both OVMF_CODE and OVMF_VARS to a matching firmware pair.")
-    pairs = [(Path(code), Path(variables))] if code else []
-    executable_dir = Path(qemu).parent
-    for folder in (executable_dir / "share", executable_dir / "share/qemu",
-                   executable_dir.parent / "share/qemu", Path("/usr/share/qemu")):
-        pairs.append((folder / "edk2-x86_64-code.fd", folder / "edk2-i386-vars.fd"))
-    for folder in (Path("/usr/share/OVMF"), Path("/usr/share/edk2/ovmf")):
-        for suffix in ("_4M", ""):
-            pairs.append((folder / f"OVMF_CODE{suffix}.fd", folder / f"OVMF_VARS{suffix}.fd"))
-    for code_path, vars_path in pairs:
-        if code_path.is_file() and vars_path.is_file():
-            # Reset a private variable store on every run; never mutate installed firmware.
-            return _stage_ovmf(output, code_path, vars_path)
-    raise RuntimeError("OVMF not found. Set OVMF to a combined image, or OVMF_CODE and OVMF_VARS.")
+    env_ovmf = os.environ.get("OVMF") or "-"
+    env_code = os.environ.get("OVMF_CODE") or "-"
+    env_vars = os.environ.get("OVMF_VARS") or "-"
+    if env_ovmf != "-":
+        env_ovmf = str(Path(env_ovmf).resolve())
+    if env_code != "-":
+        env_code = str(Path(env_code).resolve())
+    if env_vars != "-":
+        env_vars = str(Path(env_vars).resolve())
+    out = _run_qemu_helper(
+        "--resolve-ovmf",
+        Path(output).resolve(),
+        Path(qemu).resolve(),
+        env_ovmf,
+        env_code,
+        env_vars,
+        quiet=True,
+    )
+    return [line for line in out.splitlines() if line]
 
 
 # Omega's x86-64 backend emits BMI2 variable shifts (shlx/shrx/sarx) and the
