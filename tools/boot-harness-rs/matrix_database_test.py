@@ -9,85 +9,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import time
-import capture
 import disk_image
+import omega_tool
 import run as harness
 import database_image
-import notes_test
 import volume_cli
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-
-
-def desktop(stream, output, serial, reboot):
-    assert 'Cathedral: object storage ready' in serial
-    position = [40, 40]
-
-    def send(events):
-        capture.command(stream, 'input-send-event', {'events': events})
-
-    absolute = 'absolute pointer ready' in serial
-
-    def click(x, y):
-        if absolute:
-            width, height, _ = capture.read_scanout(stream, output)
-            send([{'type': 'abs', 'data': {'axis': 'x', 'value': round(x * 32767 / (width - 1))}},
-                  {'type': 'abs', 'data': {'axis': 'y', 'value': round(y * 32767 / (height - 1))}}])
-            time.sleep(0.07)
-        else:
-            while position != [x, y]:
-                dx = max(-70, min(70, x - position[0]))
-                dy = max(-70, min(70, y - position[1]))
-                send([{'type': 'rel', 'data': {'axis': 'x', 'value': dx}},
-                      {'type': 'rel', 'data': {'axis': 'y', 'value': dy}}])
-                position[0] += dx
-                position[1] += dy
-                time.sleep(0.04)
-        for down in (True, False):
-            send([{'type': 'btn', 'data': {'button': 'left', 'down': down}}])
-            time.sleep(0.08)
-
-    def enter():
-        for down in (True, False):
-            send([{'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'ret'}}}])
-            time.sleep(0.08)
-
-    def pixels(left, right):
-        deadline = time.monotonic() + 10
-        checks = [(140, 190, left), (510, 190, right)]
-        while True:
-            text = (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
-            if 'user panic:' in text or 'CATHEDRAL_RS_PANIC' in text:
-                raise RuntimeError(f'Database desktop process failed; logs: {output}')
-            width, height, data = capture.read_scanout(stream, output)
-            assert (width, height) == (1024, 768)
-            if all(data[(y * width + x) * 3:(y * width + x) * 3 + 3] == bytes.fromhex(color)
-                   for x, y, color in checks):
-                capture.save_png(output, width, height, data)
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f'Database desktop scanout mismatch: {checks}; logs: {output}')
-            time.sleep(0.05)
-
-    if reboot:
-        pixels('d18b35', 'd18b35')
-    else:
-        pixels('315ca8', '2c8762')
-        click(170, 220)
-        enter()
-        pixels('d18b35', '2c8762')
-        click(550, 220)
-        enter()
-        pixels('d18b35', 'd18b35')
-        click(80, 500)  # Outside both children: no app may save another toggle.
-        enter()
-        pixels('d18b35', 'd18b35')
-    text = (output / 'serial.log').read_text(encoding='utf-8', errors='replace').replace('Cathedral Rust lab: ', '')
-    assert 'user panic:' not in text
-    assert text.count('matrix app: nested key') == (0 if reboot else 1)
-    assert text.count('matrix app: sibling key') == (0 if reboot else 1)
 
 
 def run(args):
@@ -98,6 +27,8 @@ def run(args):
     if args.notes or args.recovery: build.append('--trace-storage')
     subprocess.run(build, cwd=ROOT, check=True)
     volume_cli.ensure_binary()
+    runner = omega_tool.ensure_native_tool('qemu-runner')
+    font_hex = ROOT / 'source/platform/libraries/bitmap-font/font.hex'
     output = harness.BUILD / 'matrix-database' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     output.mkdir(parents=True)
     shutil.copytree(harness.BUILD / f'{name}-interactive/esp', output / 'esp')
@@ -110,9 +41,15 @@ def run(args):
     command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     command += disk_image.arguments(path)
     flags = subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0
+    timeout_ms = str(int(args.timeout * 1000))
     for boot in (1, 2):
-        capture.run(command, output, args.timeout, flags, ready_marker='Cathedral matrix desktop: ready',
-                    verify=lambda stream, output, serial: notes_test.desktop(stream, output, serial, boot == 2, args.notes_recovery) if args.notes else desktop(stream, output, serial, boot == 2))
+        reboot_flag = '1' if boot == 2 else '0'
+        if args.notes:
+            rec_flag = '1' if args.notes_recovery else '0'
+            runner_cmd = [str(runner), '--run-notes-db-test', str(output), timeout_ms, f'{reboot_flag},{rec_flag}|{font_hex}', '--', *command]
+        else:
+            runner_cmd = [str(runner), '--run-matrix-db-test', str(output), timeout_ms, reboot_flag, '--', *command]
+        subprocess.run(runner_cmd, stdin=subprocess.DEVNULL, check=True, creationflags=flags)
         serial = (output / 'serial.log').read_text(encoding='utf-8', errors='replace')
         expected_providers = 5 if args.recovery and boot == 1 else 2 if args.notes_recovery and boot == 1 else 1
         assert serial.count('shared storage control established') == expected_providers, serial
@@ -157,7 +94,7 @@ def run(args):
             out = volume_cli.verify_colors(snapshot, 4096, database_image.VOLUME_BYTES, 2, 2)
         (output / f'host-{boot}.txt').write_text(out, encoding='utf-8')
         print(out, end='')
-    sources = [profile, Path(__file__), HERE / 'notes_test.py', *(HERE / 'desktop-timing').glob('*.omg'), HERE / 'database_image.py', HERE / 'volume_cli.py', ROOT / 'source/kernel/boot/uefi/build.omg',
+    sources = [profile, Path(__file__), *(HERE / 'qemu-runner').glob('*.omg'), *(HERE / 'desktop-timing').glob('*.omg'), HERE / 'database_image.py', HERE / 'volume_cli.py', ROOT / 'source/kernel/boot/uefi/build.omg',
                *(ROOT / 'tools/volume-cli').glob('*.omg'),
                *(ROOT / 'source/distribution/applications/notes').rglob('*.omg'),
                *(ROOT / 'source/distribution/desktop/lab').rglob('*.omg'),

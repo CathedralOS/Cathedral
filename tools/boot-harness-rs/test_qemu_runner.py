@@ -1953,6 +1953,244 @@ class QemuRunnerTests(unittest.TestCase):
             )
             self.assertNotEqual(r_bs_bad.returncode, 0)
 
+    def test_run_matrix_db_notes_lifecycle_end_to_end(self) -> None:
+        """Pure-Omega --run-{matrix-db,notes-db,lifecycle}-test drive QMP, scanout, typing, and panic checks end-to-end."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        mock_mdb = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            reboot = "--reboot" in args
+            bad_panic = "--panic" in args
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral: object storage ready\\n"
+                "Cathedral input: absolute pointer ready\\n"
+                "Cathedral matrix desktop: ready\\n",
+                encoding="utf-8",
+            )
+            left = "d18b35" if reboot else "315ca8"
+            right = "d18b35" if reboot else "2c8762"
+            focus = "none"
+            cx, cy = 40, 40
+
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                for x, y, h in ((140, 190, left), (510, 190, right)):
+                    o = (y * 1024 + x) * 3
+                    buf[o:o + 3] = bytes.fromhex(h)
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "abs":
+                                if d["axis"] == "x": cx = round(d["value"] * 1023 / 32767)
+                                else: cy = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if 140 <= cx <= 250 and 190 <= cy <= 300: focus = "left"
+                                elif 510 <= cx <= 620 and 190 <= cy <= 300: focus = "right"
+                                else: focus = "none"
+                            elif t == "key" and d["down"] and d["key"]["data"] == "ret":
+                                if focus == "left":
+                                    left = "d18b35"
+                                    with sp.open("a") as sf: sf.write("matrix app: nested key\\n")
+                                elif focus == "right":
+                                    right = "d18b35"
+                                    with sp.open("a") as sf: sf.write("matrix app: sibling key\\n")
+                                if bad_panic:
+                                    with sp.open("a") as sf: sf.write("user panic: boom\\n")
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        mock_notes_reboot = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            font = pathlib.Path(args[args.index("--font-hex") + 1]).read_text(encoding="utf-8").splitlines()
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral input: absolute pointer ready\\n"
+                "Cathedral matrix desktop: ready\\n",
+                encoding="utf-8",
+            )
+            def draw_note(buf, x0, y0, txt):
+                w = 1024
+                for ny in range(64):
+                    for nx in range(180):
+                        o = ((y0 + ny) * w + (x0 + nx)) * 3
+                        buf[o:o + 3] = bytes.fromhex("182132")
+                for i, ch in enumerate(txt):
+                    col, row = i % 15, i // 15
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        o = ((y0 + row * 16 + r * 2 + dy) * w + (x0 + col * 12 + c * 2 + dx)) * 3
+                                        buf[o:o + 3] = bytes.fromhex("ffffff")
+                ci = len(txt)
+                cc, cr = ci % 15, ci // 15
+                for dx in range(10):
+                    o = ((y0 + cr * 16 + 14) * w + (x0 + cc * 12 + dx)) * 3
+                    buf[o:o + 3] = bytes.fromhex("66ccff")
+
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                for x, y, h in ((140, 190, "27664a"), (505, 190, "27664a")):
+                    o = (y * 1024 + x) * 3
+                    buf[o:o + 3] = bytes.fromhex(h)
+                draw_note(buf, 144, 200, "hello cathedral notes abcdefghijklm")
+                draw_note(buf, 510, 200, "private sibling note 2")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        mock_life = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            font = pathlib.Path(args[args.index("--font-hex") + 1]).read_text(encoding="utf-8").splitlines()
+            bad_panic = "--bad-panic" in args
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            state = "picker"
+            banner = ""
+            color = "315ca8"
+            cx, cy = 0, 0
+
+            def draw_text(buf, lx, ly, txt):
+                for i, ch in enumerate(txt):
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        o = ((ly + r * 2 + dy) * 1024 + (lx + i * 12 + c * 2 + dx)) * 3
+                                        buf[o:o + 3] = bytes.fromhex("ffffff")
+
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                def put(x, y, h):
+                    o = (y * 1024 + x) * 3
+                    buf[o:o + 3] = bytes.fromhex(h)
+                if state in ("launcher", "colors"):
+                    put(32, 712, "d6e5ef")
+                if state == "colors":
+                    put(13, 18, color)
+                    put(40, 50, "e5e7eb")
+                if banner:
+                    draw_text(buf, 832, 712, banner)
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "screendump": render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "abs":
+                                if d["axis"] == "x": cx = round(d["value"] * 1023 / 32767)
+                                else: cy = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if state == "picker" and 400 <= cx <= 470:
+                                    state = "launcher"
+                                elif state == "launcher" and cx <= 70 and cy >= 700:
+                                    banner = "APP STOPPED"
+                                    msg = "wrong panic line" if bad_panic else "deliberate Notes admitted failure"
+                                    with sp.open("a") as sf: sf.write(f"Cathedral user panic:\\n{msg}\\n")
+                                elif state == "launcher" and 80 <= cx <= 120 and cy >= 700:
+                                    banner = ""
+                                    state = "colors"
+                                elif state == "colors" and cx >= 990 and cy <= 30:
+                                    state = "launcher"
+                            elif t == "key" and d["down"] and d["key"]["data"] == "ret":
+                                if state == "colors":
+                                    color = "d18b35"
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sc_mdb = root / "mock_mdb.py"; sc_mdb.write_text(mock_mdb, encoding="utf-8")
+            sc_notes = root / "mock_notes.py"; sc_notes.write_text(mock_notes_reboot, encoding="utf-8")
+            sc_life = root / "mock_life.py"; sc_life.write_text(mock_life, encoding="utf-8")
+
+            # matrix-db fresh, reboot, and panic negative
+            for name, reb, extra_args, ok in (
+                ("mdb_fresh", "0", [], True),
+                ("mdb_reboot", "1", ["--reboot"], True),
+                ("mdb_panic", "0", ["--panic"], False),
+            ):
+                o = root / name; o.mkdir()
+                r = subprocess.run(
+                    [str(tool), "--run-matrix-db-test", str(o), "15000", reb, "--",
+                     sys.executable, str(sc_mdb), *extra_args],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                )
+                if ok:
+                    self.assertEqual(r.returncode, 0, f"{name}: {r.stdout}\n{r.stderr}")
+                else:
+                    self.assertNotEqual(r.returncode, 0, f"{name} unexpectedly succeeded")
+
+            # notes-db cold reboot verification
+            o_nr = root / "notes_reboot"; o_nr.mkdir()
+            r_nr = subprocess.run(
+                [str(tool), "--run-notes-db-test", str(o_nr), "15000", f"1,0|{font_hex}", "--",
+                 sys.executable, str(sc_notes), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_nr.returncode, 0, r_nr.stdout + r_nr.stderr)
+            self.assertEqual((o_nr / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # lifecycle app-fault positive + wrong panic line negative
+            o_lf = root / "life_ok"; o_lf.mkdir()
+            r_lf = subprocess.run(
+                [str(tool), "--run-lifecycle-test", str(o_lf), "15000", f"app-fault|{font_hex}", "--",
+                 sys.executable, str(sc_life), "--font-hex", str(font_hex)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_lf.returncode, 0, r_lf.stdout + r_lf.stderr)
+
+            o_lfb = root / "life_bad"; o_lfb.mkdir()
+            r_lfb = subprocess.run(
+                [str(tool), "--run-lifecycle-test", str(o_lfb), "15000", f"app-fault|{font_hex}", "--",
+                 sys.executable, str(sc_life), "--font-hex", str(font_hex), "--bad-panic"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_lfb.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
