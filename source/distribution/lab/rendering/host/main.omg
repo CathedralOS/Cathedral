@@ -1,214 +1,261 @@
 // Native scalar rendering comparison and unit-test CLI.
-// Mirrors source-rs/distribution/lab/rendering/bench/main.rs plus --test/--verify.
-use {omega}/language/core/math/nat.omg;
+// Mirrors source-rs/distribution/lab/rendering/bench/main.rs plus --test/--verify
+// and --output <dir> artifact generation.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
 use {system}/arguments.omg as args_svc;
 use {system}/console.omg as console;
 use {system}/stderr.omg as stderr;
 use {system}/time_host.omg as time_host;
 use {system}/virtual_memory.omg as vm;
 use measure.omg;
+use output.omg as out_mod;
 use tests.omg;
 
-machine write_u64(value: u64)
-reaches |proc_auth|::StandardOutput
+data CliConfig {
+    want_help: bool;
+    want_test: bool;
+    has_output: bool;
+    bad_args: bool;
+    out_dir: |out_mod|::FieldBuf;
+    compiler: |out_mod|::FieldBuf;
+    target: |out_mod|::FieldBuf;
+    platform_str: |out_mod|::FieldBuf;
+    processor_str: |out_mod|::FieldBuf;
+    utc: |out_mod|::FieldBuf;
+    git_exe: |out_mod|::FieldBuf;
+    binary_path: |out_mod|::FieldBuf;
+}
+
+data BenchState {
+    csv: |out_mod|::TextBuf;
+    rows: u64;
+}
+
+machine read_arg(index: u64, dst: @mutable |out_mod|::FieldBuf) -> u8
+reaches |proc_auth|::ProcessArguments {
+    dst.len = 0;
+    let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(index, @mutable dst.bytes[..]);
+    transition res {
+        |args_svc|::ArgumentRead::Ok { length } -> {
+            dst.len = |out_mod|::clamp_u64(length, |out_mod|::FIELD_CAP);
+            1
+        },
+        |args_svc|::ArgumentRead::End -> 0,
+        _ -> 2
+    }
+}
+
+machine parse_args(cfg: @mutable CliConfig)
+reaches |proc_auth|::ProcessArguments
 terminates? {
-    mutable buf: [u8; 24];
-    transition value == 0u64 {
-        true -> write_zero(),
-        _ -> format(value, @mutable buf, 24u64)
-    }
-    machine write_zero() reaches |proc_auth|::StandardOutput {
-        |console|::Console::write("0");
-    }
-    machine format(v: u64, buf: @mutable [u8; 24], pos: u64)
-    requires pos <= 24u64
-    reaches |proc_auth|::StandardOutput
-    terminates? {
-        transition v > 0u64 && pos > 0u64 {
-            true -> step(v, buf, pos),
-            _ -> emit(buf, pos)
+    _ = read_arg(0, @mutable cfg.binary_path);
+    walk(cfg, 1, 64);
+    machine walk(cfg: @mutable CliConfig, idx: u64, fuel: u64)
+    requires idx <= 1000 && fuel <= 64
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::ProcessArguments {
+        transition fuel == 0 {
+            true -> done(),
+            false -> step(cfg, idx, fuel)
         }
     }
-    machine step(v: u64, buf: @mutable [u8; 24], pos: u64)
-    requires pos > 0u64 && pos <= 24u64
-    reaches |proc_auth|::StandardOutput
-    terminates? {
-        let next_pos: u64 = pos - 1u64;
-        buf[next_pos] = ((v % 10u64) + 48u64) as u8;
-        format(v / 10u64, buf, next_pos);
+    machine step(cfg: @mutable CliConfig, idx: u64, fuel: u64)
+    requires idx <= 1000 && fuel > 0 && fuel <= 64
+    terminates by fuel -> |nat|::Nat::Descending
+    reaches |proc_auth|::ProcessArguments {
+        let advance: u64 = parse_one(cfg, idx);
+        transition advance == 0 || advance > 2 || idx > 998 {
+            true -> done(),
+            false -> walk(cfg, idx + advance, fuel - 1)
+        }
     }
-    machine emit(buf: @[u8; 24], pos: u64)
-    requires pos <= 24u64
-    reaches |proc_auth|::StandardOutput {
-        |console|::Console::write(@buf[pos..24]);
+    machine parse_one(cfg: @mutable CliConfig, idx: u64) -> u64
+    requires idx <= 1000
+    reaches |proc_auth|::ProcessArguments {
+        mutable flag: |out_mod|::FieldBuf;
+        let rc: u8 = read_arg(idx, @mutable flag);
+        transition rc {
+            0 -> 0,
+            1 -> dispatch(cfg, @flag, idx),
+            _ -> { cfg.bad_args = true; 0 }
+        }
     }
+    machine dispatch(cfg: @mutable CliConfig, flag: @|out_mod|::FieldBuf, idx: u64) -> u64
+    requires idx <= 1000
+    reaches |proc_auth|::ProcessArguments {
+        let n: u64 = |out_mod|::clamp_u64(flag.len, |out_mod|::FIELD_CAP);
+        let s: @[u8] = @flag.bytes[0..n];
+        transition {
+            |out_mod|::bytes_eq(s, "--help") || |out_mod|::bytes_eq(s, "-h") -> {
+                cfg.want_help = true;
+                1
+            },
+            |out_mod|::bytes_eq(s, "--test") || |out_mod|::bytes_eq(s, "--verify") -> {
+                cfg.want_test = true;
+                1
+            },
+            |out_mod|::bytes_eq(s, "--output") -> {
+                cfg.has_output = true;
+                read_value(cfg, idx, 1)
+            },
+            |out_mod|::bytes_eq(s, "--compiler") -> read_value(cfg, idx, 2),
+            |out_mod|::bytes_eq(s, "--target") -> read_value(cfg, idx, 3),
+            |out_mod|::bytes_eq(s, "--platform") -> read_value(cfg, idx, 4),
+            |out_mod|::bytes_eq(s, "--processor") -> read_value(cfg, idx, 5),
+            |out_mod|::bytes_eq(s, "--utc") -> read_value(cfg, idx, 6),
+            |out_mod|::bytes_eq(s, "--git") -> read_value(cfg, idx, 7),
+            _ -> { cfg.bad_args = true; 0 }
+        }
+    }
+    machine read_value(cfg: @mutable CliConfig, idx: u64, slot: u8) -> u64
+    requires idx <= 1000
+    reaches |proc_auth|::ProcessArguments {
+        let rc: u8 = match slot {
+            1 -> read_arg(idx + 1, @mutable cfg.out_dir),
+            2 -> read_arg(idx + 1, @mutable cfg.compiler),
+            3 -> read_arg(idx + 1, @mutable cfg.target),
+            4 -> read_arg(idx + 1, @mutable cfg.platform_str),
+            5 -> read_arg(idx + 1, @mutable cfg.processor_str),
+            6 -> read_arg(idx + 1, @mutable cfg.utc),
+            _ -> read_arg(idx + 1, @mutable cfg.git_exe)
+        };
+        transition rc == 1 {
+            true -> 2,
+            false -> { cfg.bad_args = true; 0 }
+        }
+    }
+    machine done() reaches none {}
 }
 
-machine write_row(width: u64, height: u64, depth: u64, strategy: |measure|::Strategy, cost: |measure|::Cost, median_us: u64)
-reaches |proc_auth|::StandardOutput
-terminates? {
-    write_u64(width);
-    |console|::Console::write(",");
-    write_u64(height);
-    |console|::Console::write(",");
-    write_u64(depth);
-    |console|::Console::write(",");
-    |console|::Console::write(|measure|::strategy_name(strategy));
-    |console|::Console::write(",");
-    write_u64(cost.reserved);
-    |console|::Console::write(",");
-    write_u64(cost.padding);
-    |console|::Console::write(",");
-    write_u64(cost.zeroed);
-    |console|::Console::write(",");
-    write_u64(cost.rendered);
-    |console|::Console::write(",");
-    write_u64(cost.copied);
-    |console|::Console::write(",");
-    write_u64(cost.allocations);
-    |console|::Console::write(",");
-    write_u64(cost.nodes);
-    |console|::Console::write(",");
-    write_u64(median_us);
-    |console|::Console::write_line("");
+machine emit_row(state: @mutable BenchState, width: u64, height: u64, depth: u64, strategy: |measure|::Strategy, cost: |measure|::Cost, median_us: u64)
+reaches |proc_auth|::StandardOutput {
+    let start: u64 = |out_mod|::clamp_u64(state.csv.len, |out_mod|::BUF_CAP);
+    |out_mod|::push_u64(@mutable state.csv, width);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, height);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, depth);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_bytes(@mutable state.csv, |measure|::strategy_name(strategy));
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, cost.reserved);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, cost.padding);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, cost.zeroed);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, cost.rendered);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, cost.copied);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, cost.allocations);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, cost.nodes);
+    |out_mod|::push_byte(@mutable state.csv, 44);
+    |out_mod|::push_u64(@mutable state.csv, median_us);
+    |out_mod|::push_byte(@mutable state.csv, 10);
+    let end: u64 = |out_mod|::clamp_u64(state.csv.len, |out_mod|::BUF_CAP);
+    transition start <= end {
+        true -> write_slice(@state.csv.bytes[start..end]),
+        false -> done()
+    }
+    machine write_slice(s: @[u8]) reaches |proc_auth|::StandardOutput {
+        |console|::Console::write(s);
+    }
+    machine done() reaches none {}
 }
 
-machine run_case(width: u64, height: u64, depth: u64, strategy: |measure|::Strategy) -> bool
+machine run_case(state: @mutable BenchState, width: u64, height: u64, depth: u64, strategy: |measure|::Strategy) -> bool
 requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
 reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
 terminates?
 crashes? Trap crashes? Abort {
     let m: |measure|::MeasureOutcome = |measure|::measure(width, height, depth, strategy);
-    transition m.ok {
-        true -> emit(width, height, depth, strategy, m.cost, m.median_us),
+    transition m.ok && state.rows < 36u64 {
+        true -> {
+            emit_row(state, width, height, depth, strategy, m.cost, m.median_us);
+            state.rows = state.rows + 1u64;
+            true
+        },
         _ -> false
-    }
-    machine emit(width: u64, height: u64, depth: u64, strategy: |measure|::Strategy, cost: |measure|::Cost, median_us: u64) -> bool
-    reaches |proc_auth|::StandardOutput
-    terminates? {
-        write_row(width, height, depth, strategy, cost, median_us);
-        true
     }
 }
 
-machine run_depth(width: u64, height: u64, depth: u64) -> bool
+machine run_depth(state: @mutable BenchState, width: u64, height: u64, depth: u64) -> bool
 requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
 reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
 terminates?
 crashes? Trap crashes? Abort {
-    run_case(width, height, depth, |measure|::Strategy::Rows)
-        && run_case(width, height, depth, |measure|::Strategy::CopyTree)
-        && run_case(width, height, depth, |measure|::Strategy::FlatPacked)
-        && run_case(width, height, depth, |measure|::Strategy::FlatPages)
+    run_case(state, width, height, depth, |measure|::Strategy::Rows)
+        && run_case(state, width, height, depth, |measure|::Strategy::CopyTree)
+        && run_case(state, width, height, depth, |measure|::Strategy::FlatPacked)
+        && run_case(state, width, height, depth, |measure|::Strategy::FlatPages)
 }
 
-machine run_size(width: u64, height: u64) -> bool
+machine run_size(state: @mutable BenchState, width: u64, height: u64) -> bool
 requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64
 reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
 terminates?
 crashes? Trap crashes? Abort {
-    run_depth(width, height, 1u64)
-        && run_depth(width, height, 4u64)
-        && run_depth(width, height, 8u64)
+    run_depth(state, width, height, 1u64)
+        && run_depth(state, width, height, 4u64)
+        && run_depth(state, width, height, 8u64)
 }
 
-machine run_benchmark() -> bool
+machine run_benchmark(state: @mutable BenchState) -> bool
 reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput
 terminates?
 crashes? Trap crashes? Abort {
-    |console|::Console::write_line(
-        "width,height,depth,strategy,reserved_bytes,padding_bytes,zeroed_bytes,rendered_bytes,copied_bytes,allocations,metadata_nodes,median_us"
-    );
-    run_size(64u64, 16u64)
-        && run_size(1920u64, 1080u64)
-        && run_size(1919u64, 1079u64)
-}
-
-machine contains_token(hay: @[u8], needle: @[u8]) -> bool
-requires hay.length <= 4096u64 && needle.length <= 64u64
-reaches none {
-    transition needle.length == 0u64 || needle.length > hay.length {
-        true -> false,
-        _ -> scan(hay, needle, 0u64, (hay.length - needle.length) + 1u64)
-    }
-
-    machine scan(hay: @[u8], needle: @[u8], pos: u64, count: u64) -> bool
-    requires hay.length <= 4096u64 && needle.length > 0u64 && needle.length <= 64u64 && needle.length <= hay.length && count > 0u64 && count - 1u64 <= hay.length - needle.length && pos <= count
-    terminates by count - pos -> |nat|::Nat::Descending
-    reaches none {
-        transition pos < count {
-            true -> check_at(hay, needle, pos, count),
-            _ -> false
-        }
-    }
-
-    machine check_at(hay: @[u8], needle: @[u8], pos: u64, count: u64) -> bool
-    requires hay.length <= 4096u64 && needle.length > 0u64 && needle.length <= 64u64 && needle.length <= hay.length && count > 0u64 && count - 1u64 <= hay.length - needle.length && pos < count
-    terminates by count - pos -> |nat|::Nat::Descending
-    reaches none {
-        transition pos <= hay.length - needle.length {
-            true -> try_eq(hay, needle, pos, count),
-            _ -> false
-        }
-        machine try_eq(hay: @[u8], needle: @[u8], pos: u64, count: u64) -> bool
-        requires hay.length <= 4096u64 && needle.length > 0u64 && needle.length <= 64u64 && needle.length <= hay.length && count > 0u64 && count - 1u64 <= hay.length - needle.length && pos < count && pos <= hay.length - needle.length
-        terminates by count - pos -> |nat|::Nat::Descending
-        reaches none {
-            transition eq_at(hay, needle, pos, 0u64) {
-                true -> true,
-                _ -> scan(hay, needle, pos + 1u64, count)
-            }
-        }
-    }
-
-    machine eq_at(hay: @[u8], needle: @[u8], pos: u64, i: u64) -> bool
-    requires hay.length <= 4096u64 && needle.length <= 64u64 && needle.length <= hay.length && pos <= hay.length - needle.length && i <= needle.length
-    terminates by needle.length - i -> |nat|::Nat::Descending
-    reaches none {
-        transition i < needle.length {
-            true -> step(hay, needle, pos, i),
-            _ -> true
-        }
-        machine step(hay: @[u8], needle: @[u8], pos: u64, i: u64) -> bool
-        requires hay.length <= 4096u64 && needle.length <= 64u64 && needle.length <= hay.length && pos <= hay.length - needle.length && i < needle.length
-        terminates by needle.length - i -> |nat|::Nat::Descending
-        reaches none {
-            transition hay[pos + i] == needle[i] {
-                true -> eq_at(hay, needle, pos, i + 1u64),
-                _ -> false
-            }
-        }
-    }
+    let header: @[u8] = "width,height,depth,strategy,reserved_bytes,padding_bytes,zeroed_bytes,rendered_bytes,copied_bytes,allocations,metadata_nodes,median_us\n";
+    |out_mod|::push_bytes(@mutable state.csv, header);
+    |console|::Console::write(header);
+    run_size(state, 64u64, 16u64)
+        && run_size(state, 1920u64, 1080u64)
+        && run_size(state, 1919u64, 1079u64)
 }
 
 public machine entry_start()
+blocks?
 reaches
     |vm|::OsPageMemory,
     |time_host|::TimeHost,
+    |fs_auth|::FilesystemContentRead,
+    |fs_auth|::FilesystemContentWrite,
+    |fs_auth|::FilesystemMetadataMutation,
+    |fs_auth|::FilesystemMetadataQuery,
+    |fs_auth|::FilesystemNamespaceMutation,
+    |launch_auth|::ProgramLaunch,
     |proc_auth|::ProcessArguments,
     |proc_auth|::StandardOutput,
     |proc_auth|::StandardError,
     |proc_exit|::ProcessExit
 terminates?
 crashes? Trap crashes? Abort {
-    mutable raw: [u8; 4096];
-    let len: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
-    let cmd: @[u8] = @raw[0..len];
-    let want_help: bool = contains_token(cmd, "--help") || contains_token(cmd, " -h");
-    let want_test: bool = contains_token(cmd, "--test") || contains_token(cmd, "--verify");
+    mutable cfg: CliConfig;
+    parse_args(@mutable cfg);
     transition {
-        want_help -> print_help(),
-        want_test -> run_tests(),
-        _ -> run_bench()
+        cfg.bad_args -> fail_args(),
+        cfg.want_help -> print_help(),
+        cfg.want_test -> run_tests(),
+        _ -> blocks? run_bench(@cfg)
+    }
+
+    machine fail_args()
+    reaches |proc_auth|::StandardError, |proc_exit|::ProcessExit {
+        |stderr|::ErrorConsole::write_line("Usage: cathedral_rendering_bench [--test | --verify | --output <dir> | --help]");
+        |proc_exit|::ProcessExit::exit_process(1i32);
     }
 
     machine print_help()
     reaches |proc_auth|::StandardOutput, |proc_exit|::ProcessExit {
-        |console|::Console::write_line("Usage: cathedral_rendering_bench [--test | --verify | --help]");
-        |console|::Console::write_line("  (default)  Run all 36 scalar rendering benchmark rows and emit CSV.");
-        |console|::Console::write_line("  --test     Run all rendering core and benchmark accounting unit tests.");
+        |console|::Console::write_line("Usage: cathedral_rendering_bench [--test | --verify | --output <dir> | --help]");
+        |console|::Console::write_line("  (default)        Run all 36 scalar rendering benchmark rows and emit CSV.");
+        |console|::Console::write_line("  --output <dir>   Also write verified measurements.csv and context.json.");
+        |console|::Console::write_line("  --test           Run all rendering core and benchmark accounting unit tests.");
         |proc_exit|::ProcessExit::exit_process(0i32);
     }
 
@@ -229,19 +276,96 @@ crashes? Trap crashes? Abort {
         }
     }
 
-    machine run_bench()
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost, |proc_auth|::StandardOutput, |proc_auth|::StandardError, |proc_exit|::ProcessExit
+    machine run_bench(cfg: @CliConfig)
+    blocks?
+    reaches
+        |vm|::OsPageMemory,
+        |time_host|::TimeHost,
+        |fs_auth|::FilesystemContentRead,
+        |fs_auth|::FilesystemContentWrite,
+        |fs_auth|::FilesystemMetadataMutation,
+        |fs_auth|::FilesystemMetadataQuery,
+        |fs_auth|::FilesystemNamespaceMutation,
+        |launch_auth|::ProgramLaunch,
+        |proc_auth|::StandardOutput,
+        |proc_auth|::StandardError,
+        |proc_exit|::ProcessExit
     terminates?
     crashes? Trap crashes? Abort {
-        transition run_benchmark() {
-            true -> ok_bench(),
-            _ -> fail_bench()
+        mutable state: BenchState;
+        let ok: bool = run_benchmark(@mutable state);
+        transition ok && state.rows == 36u64 {
+            true -> blocks? maybe_save(cfg, @state),
+            false -> fail_bench()
+        }
+        machine maybe_save(cfg: @CliConfig, state: @BenchState)
+        blocks?
+        reaches
+            |fs_auth|::FilesystemContentRead,
+            |fs_auth|::FilesystemContentWrite,
+            |fs_auth|::FilesystemMetadataMutation,
+            |fs_auth|::FilesystemMetadataQuery,
+            |fs_auth|::FilesystemNamespaceMutation,
+            |launch_auth|::ProgramLaunch,
+            |proc_auth|::StandardOutput,
+            |proc_auth|::StandardError,
+            |proc_exit|::ProcessExit
+        terminates? {
+            transition cfg.has_output {
+                true -> blocks? save_outputs(cfg, state),
+                false -> ok_bench()
+            }
+        }
+        machine save_outputs(cfg: @CliConfig, state: @BenchState)
+        blocks?
+        reaches
+            |fs_auth|::FilesystemContentRead,
+            |fs_auth|::FilesystemContentWrite,
+            |fs_auth|::FilesystemMetadataMutation,
+            |fs_auth|::FilesystemMetadataQuery,
+            |fs_auth|::FilesystemNamespaceMutation,
+            |launch_auth|::ProgramLaunch,
+            |proc_auth|::StandardOutput,
+            |proc_auth|::StandardError,
+            |proc_exit|::ProcessExit
+        terminates? {
+            let out_len: u64 = |out_mod|::clamp_u64(cfg.out_dir.len, |out_mod|::FIELD_CAP);
+            let utc_len: u64 = |out_mod|::clamp_u64(cfg.utc.len, |out_mod|::FIELD_CAP);
+            let plat_len: u64 = |out_mod|::clamp_u64(cfg.platform_str.len, |out_mod|::FIELD_CAP);
+            let proc_len: u64 = |out_mod|::clamp_u64(cfg.processor_str.len, |out_mod|::FIELD_CAP);
+            let comp_len: u64 = |out_mod|::clamp_u64(cfg.compiler.len, |out_mod|::FIELD_CAP);
+            let tgt_len: u64 = |out_mod|::clamp_u64(cfg.target.len, |out_mod|::FIELD_CAP);
+            let bin_len: u64 = |out_mod|::clamp_u64(cfg.binary_path.len, |out_mod|::FIELD_CAP);
+            let git_len: u64 = |out_mod|::clamp_u64(cfg.git_exe.len, |out_mod|::FIELD_CAP);
+            let saved: bool = blocks? |out_mod|::write_artifacts(
+                @cfg.out_dir.bytes[0..out_len],
+                @state.csv,
+                @cfg.utc.bytes[0..utc_len],
+                @cfg.platform_str.bytes[0..plat_len],
+                @cfg.processor_str.bytes[0..proc_len],
+                @cfg.compiler.bytes[0..comp_len],
+                @cfg.target.bytes[0..tgt_len],
+                @cfg.binary_path.bytes[0..bin_len],
+                @cfg.git_exe.bytes[0..git_len]
+            );
+            transition saved {
+                true -> {
+                    |console|::Console::write("PASS: all 36 outputs verified; measurements and context in ");
+                    |console|::Console::write_line(@cfg.out_dir.bytes[0..out_len]);
+                    |proc_exit|::ProcessExit::exit_process(0i32);
+                },
+                false -> fail_save()
+            }
         }
         machine ok_bench() reaches |proc_exit|::ProcessExit {
             |proc_exit|::ProcessExit::exit_process(0i32);
         }
         machine fail_bench() reaches |proc_auth|::StandardError, |proc_exit|::ProcessExit {
             |stderr|::ErrorConsole::write_line("FAIL: rendering benchmark failed verification");
+            |proc_exit|::ProcessExit::exit_process(1i32);
+        }
+        machine fail_save() reaches |proc_auth|::StandardError, |proc_exit|::ProcessExit {
+            |stderr|::ErrorConsole::write_line("FAIL: unable to write measurements.csv or context.json");
             |proc_exit|::ProcessExit::exit_process(1i32);
         }
     }
