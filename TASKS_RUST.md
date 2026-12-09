@@ -18,6 +18,20 @@ IDs outside main's ancestry, but their content is already squash-merged as
 harness host tests passed during review. Do not merge that branch again based
 only on its unmerged commit IDs; no fresh native boot was run for this check.
 
+### Current Omega verification (2026-12-09)
+
+Pure-Omega native host tooling and userspace console streams milestones (against Omega `ce0d45621`, post-`CathedralOS/Omega#10567`, `#10569`, `#10584`):
+
+- **Pure-Omega host tools ported off Python (`linux_x86_64`, `linux_arm64`, `macos_arm64`, `macos_x86_64`):**
+  - `tools/boot-harness-rs/bundle-v2/` (PR #202): native `CATHBND1` v2 composition packer.
+  - `tools/boot-harness-rs/omega-kernel/` (PR #203): pure-Omega FIPS 180-4 SHA-256, streaming two-pass `PSIOPT\0\0` + `BootstrapInterruptRegistrar` extractor, `OMGINST1` synthesizer, and native `ConsoleProcessService` two-step UEFI kernel builder.
+  - `tools/boot-harness-rs/qemu-runner/` (PR #204): pure-Omega QEMU `--protocol` runner (monotonic `TimeHost` deadline, serial polling, `qemu.log` capture, process-group teardown) and `--capture` runner (loopback `127.0.0.1:0` QMP TCP server via Omega's native `NetworkService`, `qmp_capabilities` handshake, marker-stripping `boot-timing.json`, and graceful `quit` teardown). Live QEMU/OVMF `run.py --smoke` and QMP handshake verified through `qemu-runner`.
+  - macOS native `NetworkService` and `ConsoleProcessService` providers landed in `CathedralOS/Omega#10584` (`ce0d45621`); `omega-kernel`, `qemu-runner`, and `console-streams` bind `macos_arm64` and `macos_x86_64` alongside `linux_x86_64` and `linux_arm64` (PR #206). Native Windows (`windows_x86_64`/`windows_arm64`) providers in Omega remain the last step before retiring the Python fallbacks.
+- **Userspace console byte streams contract & lab (`ACQUIRE(CONSOLE_STREAMS)`, PR #205):**
+  - Added `CONSOLE_STREAMS = 16` (`SUPPORTED = 31`, parts `0`/`1`/`2` -> right indices `7`/`8`/`9`, keeping `ALL_ORDINARY` unchanged so non-console apps incur zero overhead) in `source/platform/contracts/{imports,services,console}` and `source/platform/libraries/console-streams` (`ConsoleBroker` + `ChildConsole`), verified 6/6 in Psi (`Psi exit 0`) and native `linux_x86_64` via `tools/ports/console-streams/`, plus `tools/ports/platform-contracts` (`Psi exit 0`) and `tools/source-layout` (`677 Omega package edges (0 Rust)`).
+- **Upstream compiler note (AVX vs `-cpu qemu64,+nx`):**
+  - Upstream `Omega:main` commit `f5aca07a3` (PR #10560) vectorized bulk zero-initialization on `linux_x86_64` using VEX AVX instructions (`vpxor`/`vmovups`/`vmovdqu`). Recompiling Cathedral Ring-3 user ELFs with post-`f5aca07a3` `omega` hits `Fault(6,0)` (`#UD`) inside QEMU `-cpu qemu64,+nx` because `qemu64` is SSE2-only (no AVX) and Cathedral's kernel currently uses `fxsave64`/`fxrstor64` without enabling `CR4.OSXSAVE`/`XCR0`.
+
 ### Current Omega verification (2026-12-02)
 
 On 2026-12-02, the hosted desktop policy suite, all four app bridge tests, all 19 default `source-rs/` workspace crates (including all Omega native components built via `tools/omega-component/build.py`), and the integrated QEMU/OVMF matrix tests passed on Linux x86-64 against Omega `d25ff39be7160372b23370718a0e106b5c997b26` (post-`CathedralOS/Omega#7921`):

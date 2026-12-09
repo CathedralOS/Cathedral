@@ -39,7 +39,7 @@ def _synthetic_psi(vocab: int, fp: bytes, op_id: int) -> bytes:
 
 
 class OmegaKernelToolTests(unittest.TestCase):
-    @unittest.skipUnless(platform.system() == "Linux", "native omega-kernel binds Linux targets")
+    @unittest.skipUnless(platform.system() in ("Linux", "Darwin"), "native omega-kernel binds Linux and macOS targets")
     def test_self_test(self) -> None:
         tool = omega_tool.ensure_native_tool("omega-kernel")
         res = subprocess.run(
@@ -77,7 +77,7 @@ class OmegaKernelToolTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 omega_kernel.synthesize_records(bad, tmp / "b.rec", tmp / "d.rec")
 
-    @unittest.skipUnless(platform.system() == "Linux", "native omega-kernel binds Linux targets")
+    @unittest.skipUnless(platform.system() in ("Linux", "Darwin"), "native omega-kernel binds Linux and macOS targets")
     def test_build_mode_drives_compiler_steps_and_reports_failure(self) -> None:
         tool = omega_tool.ensure_native_tool("omega-kernel")
         vocab = 7
