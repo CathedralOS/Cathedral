@@ -56,6 +56,10 @@ def format_guarded(destination, volume_bytes, volume_id_hex='1'):
     return run('format-guarded', destination, volume_bytes, volume_id_hex)
 
 
+def format_lab(destination, volume_bytes, volume_id_hex='1'):
+    return run('format-lab', destination, volume_bytes, volume_id_hex)
+
+
 def inspect(image, offset, volume_bytes):
     return run('inspect', image, offset, volume_bytes)
 
@@ -66,6 +70,22 @@ def open_volume(image, offset, volume_bytes):
 
 def verify_unchanged(before, after, offset, volume_bytes):
     return run('verify-unchanged', before, after, offset, volume_bytes)
+
+
+def verify_guards(before, after, offset, volume_bytes):
+    return run('verify-guards', before, after, offset, volume_bytes)
+
+
+def compare_exact(expected, actual):
+    return run('compare-exact', expected, actual)
+
+
+def patch_lab(op, image, volume_bytes):
+    return run('patch-lab', op, image, volume_bytes)
+
+
+def verify_lab_serial(kind, serial_log, boot_stage):
+    return run('verify-lab-serial', kind, serial_log, boot_stage)
 
 
 def compact(image, offset, volume_bytes):

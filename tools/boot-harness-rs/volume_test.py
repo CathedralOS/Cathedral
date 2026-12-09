@@ -19,7 +19,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 BLOCK = 4096
 SIZE = 4 * 1024 * 1024
-SCRATCH = BLOCK + SIZE + BLOCK
 
 
 def command(*args, cwd=ROOT):
@@ -27,22 +26,12 @@ def command(*args, cwd=ROOT):
 
 
 def seed(executable, output, size=SIZE, cow=True):
-    source = output / 'formatted.raw'
-    if cow:
-        volume_cli.format_cow(source, size, '1')
-    else:
-        command(str(executable), 'engines', 'volume', 'format', str(source), str(size), '1')
-    volume = source.read_bytes()
-    scratch = bytearray([0xc3] * BLOCK)
-    scratch[:256] = volume[8192:8192 + 256]
-    scratch[256:264] = (0).to_bytes(8, 'little')
-    image = bytearray(b'\x5a' * BLOCK + volume + b'\xa5' * BLOCK + scratch + b'\x69' * BLOCK)
+    del executable, cow
     path = output / 'guest.raw'
-    with path.open('xb') as file:
-        file.write(image)
-        file.flush()
-        os.fsync(file.fileno())
-    return path, image
+    expected = output / 'expected.raw'
+    volume_cli.format_lab(path, size, '1')
+    shutil.copyfile(path, expected)
+    return path, expected
 
 
 def run(args):
@@ -67,32 +56,26 @@ def run(args):
         protocol_test.run(boot, output, args.timeout, flags, f'Cathedral volume: {marker}', abrupt=True)
         for log in ('serial.log', 'qemu.log'):
             shutil.copyfile(output / log, output / f'{name}-{log}')
-        actual = path.read_bytes()
-        if actual != expected:
-            mismatch = next((i for i, (a, b) in enumerate(zip(actual, expected)) if a != b), min(len(actual), len(expected)))
-            raise RuntimeError(f'{name}: unexpected disk mutation at {mismatch}; lengths {len(actual)}/{len(expected)}')
+        try:
+            volume_cli.compare_exact(expected, path)
+        except RuntimeError as error:
+            raise RuntimeError(f'{name}: {error}') from error
 
-    expected[SCRATCH + 509:SCRATCH + 1540] = b'\x37' * 1031
-    expected[SCRATCH + 4095] = 0x58
-    expected[SCRATCH + 256:SCRATCH + 264] = (1).to_bytes(8, 'little')
+    volume_cli.patch_lab('write-expect', expected, SIZE)
     observe('write', 'flushed')
     observe('cold-boot', 'reopened')
     # Damage only disposable fixtures. A single damaged envelope is tolerated;
     # losing both copies is refused before any writes, with the whole image checked.
-    expected[BLOCK] ^= 1
-    path.write_bytes(expected)
+    volume_cli.patch_lab('flip-copy0', expected, SIZE)
+    volume_cli.patch_lab('flip-copy0', path, SIZE)
     observe('single-copy', 'reopened')
-    expected[BLOCK * 2] ^= 1
-    expected[SCRATCH + 256:SCRATCH + 264] = (2).to_bytes(8, 'little')
-    path.write_bytes(expected)
+    volume_cli.patch_lab('flip-copy1-gen2', expected, SIZE)
+    volume_cli.patch_lab('flip-copy1-gen2', path, SIZE)
     observe('both-copies', 'refused')
     # Reopen an intact post-guest volume in the pure-Omega host CoW volume CLI.
     verified = output / 'host-reopen.raw'
-    intact = bytearray(expected)
-    intact[BLOCK] ^= 1
-    intact[BLOCK * 2] ^= 1
-    with verified.open('xb') as file:
-        file.write(intact)
+    shutil.copyfile(expected, verified)
+    volume_cli.patch_lab('restore-both', verified, SIZE)
     reopened = volume_cli.open_volume(verified, BLOCK, SIZE)
     (output / 'host-open.txt').write_text(reopened, encoding='utf-8')
     sources = [profile, Path(__file__), HERE / 'disk_image.py', HERE / 'protocol_test.py', HERE / 'run.py',

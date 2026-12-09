@@ -1,0 +1,946 @@
+// Streaming storage-lab fixture verification, patching, and serial checks
+// for `volume_test.py`, `database_test.py`, and `objects_test.py`.
+
+use cli.omg as cli;
+use io.omg as io;
+use {omega}/language/core/authority/filesystem_authority.omg as authority;
+use {omega}/language/core/authority/process_authority.omg as process_auth;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
+const LAB_OVERHEAD: u64 = 16384u64;
+const SCRATCH_OFFSET_BASE: u64 = 8192u64;
+const LINE_CAP: u64 = 4096u64;
+
+machine fail_lab(msg: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine open_rw(path: @[u8]) -> |fs|::OpenResult
+requires |bytes|::no_nul(path)
+blocks?
+reaches |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let opts: |fs|::OpenOptions = |fs|::OpenOptions {
+        read: true, write: true, append: false, truncate: false, create: false, create_new: false
+    };
+    blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, opts)
+}
+
+// --- Pure scratch page & line helpers ---
+
+public machine build_lab_scratch_page(sb_page: @[u8; 4096], out: @mutable [u8; 4096])
+reaches none {
+    fill_c3(out, 0u64);
+    copy_sb256(sb_page, out, 0u64);
+    zero_u64_at(out, 256u64);
+
+    machine fill_c3(buf: @mutable [u8; 4096], i: u64)
+    requires i <= 4096u64
+    reaches none
+    terminates by 4096u64 - i {
+        transition i < 4096u64 {
+            true -> {
+                buf[i] = 195u8;
+                fill_c3(buf, i + 1u64)
+            },
+            false -> {}
+        }
+    }
+
+    machine copy_sb256(src: @[u8; 4096], dst: @mutable [u8; 4096], i: u64)
+    requires i <= 256u64
+    reaches none
+    terminates by 256u64 - i {
+        transition i < 256u64 {
+            true -> {
+                dst[i] = src[i];
+                copy_sb256(src, dst, i + 1u64)
+            },
+            false -> {}
+        }
+    }
+
+    machine zero_u64_at(buf: @mutable [u8; 4096], off: u64)
+    requires off <= 4088u64
+    reaches none {
+        buf[off] = 0u8;
+        buf[off + 1u64] = 0u8;
+        buf[off + 2u64] = 0u8;
+        buf[off + 3u64] = 0u8;
+        buf[off + 4u64] = 0u8;
+        buf[off + 5u64] = 0u8;
+        buf[off + 6u64] = 0u8;
+        buf[off + 7u64] = 0u8;
+    }
+}
+
+machine put_le_u64(buf: @mutable [u8; 4096], off: u64, val: u64)
+requires off <= 4088u64
+reaches none {
+    buf[off]        = (val & 255u64) as u8;
+    buf[off + 1u64] = ((val >> 8u64) & 255u64) as u8;
+    buf[off + 2u64] = ((val >> 16u64) & 255u64) as u8;
+    buf[off + 3u64] = ((val >> 24u64) & 255u64) as u8;
+    buf[off + 4u64] = ((val >> 32u64) & 255u64) as u8;
+    buf[off + 5u64] = ((val >> 40u64) & 255u64) as u8;
+    buf[off + 6u64] = ((val >> 48u64) & 255u64) as u8;
+    buf[off + 7u64] = ((val >> 56u64) & 255u64) as u8;
+}
+
+machine apply_write_expect_scratch(page: @mutable [u8; 4096])
+reaches none {
+    fill_37(page, 509u64);
+    page[4095] = 88u8;
+    put_le_u64(page, 256u64, 1u64);
+
+    machine fill_37(buf: @mutable [u8; 4096], i: u64)
+    requires i >= 509u64 && i <= 1540u64
+    reaches none
+    terminates by 1540u64 - i {
+        transition i < 1540u64 {
+            true -> {
+                buf[i] = 55u8;
+                fill_37(buf, i + 1u64)
+            },
+            false -> {}
+        }
+    }
+}
+
+// --- `verify-guards <BEFORE> <AFTER> <OFFSET> <BYTES>` ---
+
+public machine cmd_verify_guards(
+    before_path: @[u8],
+    after_path: @[u8],
+    off_arg: @[u8],
+    bytes_arg: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_arg);
+    let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_arg);
+    transition po.ok && pb.ok && before_path.length > 0 && |bytes|::no_nul(before_path)
+        && after_path.length > 0 && |bytes|::no_nul(after_path) {
+        true -> blocks? open_a(before_path, after_path, po.value, pb.value),
+        false -> fail_lab("verify-guards: invalid arguments")
+    }
+
+    machine open_a(pa: @[u8], pb: @[u8], off: u64, nbytes: u64) -> i32
+    requires |bytes|::no_nul(pa) && |bytes|::no_nul(pb)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let oa: |fs|::OpenResult = blocks? |fs|::Filesystem::open(pa as + |paths|::Path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? open_b(file, pb, off, nbytes);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> fail_lab("verify-guards: could not open reference image")
+        }
+    }
+
+    machine open_b(fa: |fs|::File, pb: @[u8], off: u64, nbytes: u64) -> i32
+    requires |bytes|::no_nul(pb)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let ob: |fs|::OpenResult = blocks? |fs|::Filesystem::open(pb as + |paths|::Path);
+        transition ob {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? check_open(fa, file, off, nbytes);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> fail_lab("verify-guards: could not open actual image")
+        }
+    }
+
+    machine check_open(fa: |fs|::File, fb: |fs|::File, off: u64, nbytes: u64) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemMetadataQuery {
+        let sa: |io|::SizeResult = blocks? |io|::file_size(fa);
+        let sb: |io|::SizeResult = blocks? |io|::file_size(fb);
+        transition sa.ok && sb.ok && sa.size == sb.size
+            && nbytes <= sa.size && off <= sa.size - nbytes {
+            true -> {
+                let head_ok: bool = blocks? |io|::ranges_equal(fa, fb, 0u64, off);
+                let tail_start: u64 = off + nbytes;
+                let tail_len: u64 = sa.size - tail_start;
+                let tail_ok: bool = match head_ok {
+                    true -> blocks? |io|::ranges_equal(fa, fb, tail_start, tail_len),
+                    false -> false
+                };
+                match tail_ok {
+                    true -> {
+                        |console|::Console::write_line("GUARDS OK");
+                        0
+                    },
+                    false -> fail_lab("verify-guards: neighbor guard bytes changed")
+                }
+            },
+            false -> fail_lab("verify-guards: image length or region mismatch")
+        }
+    }
+}
+
+// --- `compare-exact <EXPECTED> <ACTUAL>` ---
+
+data MismatchRes [copy] {
+    ok: bool;
+    equal: bool;
+    offset: u64;
+}
+
+machine first_diff_in_chunk(a: @[u8; 4096], b: @[u8; 4096], n: u64) -> u64
+requires n <= 4096u64
+ensures result <= n
+reaches none {
+    walk(a, b, 0u64, n)
+    machine walk(a: @[u8; 4096], b: @[u8; 4096], i: u64, n: u64) -> u64
+    requires i <= n && n <= 4096u64
+    ensures result <= n
+    reaches none
+    terminates by n - i {
+        transition i < n {
+            true -> match a[i] == b[i] {
+                true -> walk(a, b, i + 1u64, n),
+                false -> i
+            },
+            false -> n
+        }
+    }
+}
+
+public machine cmd_compare_exact(expected_path: @[u8], actual_path: @[u8]) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    transition expected_path.length > 0 && |bytes|::no_nul(expected_path)
+        && actual_path.length > 0 && |bytes|::no_nul(actual_path) {
+        true -> blocks? open_exp(expected_path, actual_path),
+        false -> fail_lab("compare-exact: invalid file paths")
+    }
+
+    machine open_exp(pe: @[u8], pa: @[u8]) -> i32
+    requires |bytes|::no_nul(pe) && |bytes|::no_nul(pa)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let oe: |fs|::OpenResult = blocks? |fs|::Filesystem::open(pe as + |paths|::Path);
+        transition oe {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? open_act(file, pa);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> fail_lab("compare-exact: could not open expected image")
+        }
+    }
+
+    machine open_act(fe: |fs|::File, pa: @[u8]) -> i32
+    requires |bytes|::no_nul(pa)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let oa: |fs|::OpenResult = blocks? |fs|::Filesystem::open(pa as + |paths|::Path);
+        transition oa {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? compare_open(fe, file);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> fail_lab("compare-exact: could not open actual image")
+        }
+    }
+
+    machine compare_open(fe: |fs|::File, fa: |fs|::File) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemMetadataQuery {
+        let se: |io|::SizeResult = blocks? |io|::file_size(fe);
+        let sa: |io|::SizeResult = blocks? |io|::file_size(fa);
+        transition se.ok && sa.ok {
+            true -> {
+                let common: u64 = match se.size < sa.size { true -> se.size, false -> sa.size };
+                mutable be: [u8; 4096];
+                mutable ba: [u8; 4096];
+                let r: MismatchRes = blocks? scan(fe, fa, 0u64, common, @mutable be, @mutable ba);
+                transition r.ok {
+                    true -> match r.equal && se.size == sa.size {
+                        true -> {
+                            |console|::Console::write_line("EXACT OK");
+                            0
+                        },
+                        false -> {
+                            let at: u64 = match r.equal { true -> common, false -> r.offset };
+                            |stderr|::ErrorConsole::write("unexpected disk mutation at ");
+                            write_u64_err(at);
+                            |stderr|::ErrorConsole::write("; lengths ");
+                            write_u64_err(sa.size);
+                            |stderr|::ErrorConsole::write("/");
+                            write_u64_err(se.size);
+                            |stderr|::ErrorConsole::write_line("");
+                            1
+                        }
+                    },
+                    false -> fail_lab("compare-exact: read failure")
+                }
+            },
+            false -> fail_lab("compare-exact: metadata query failed")
+        }
+    }
+
+    machine scan(
+        fe: |fs|::File,
+        fa: |fs|::File,
+        pos: u64,
+        rem: u64,
+        be: @mutable [u8; 4096],
+        ba: @mutable [u8; 4096]
+    ) -> MismatchRes
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead {
+        transition rem > 0u64 {
+            true -> {
+                let want: u64 = match rem > 4096u64 { true -> 4096u64, false -> rem };
+                let ok_e: bool = blocks? |io|::read_exact_at(fe, @mutable be[..], want, pos);
+                let ok_a: bool = blocks? |io|::read_exact_at(fa, @mutable ba[..], want, pos);
+                transition ok_e && ok_a && want <= 4096u64 && want <= rem && pos <= MAX_I64_AS_U64 - 4096u64 {
+                    true -> {
+                        let d: u64 = first_diff_in_chunk(be, ba, want);
+                        transition d < want {
+                            true -> MismatchRes { ok: true, equal: false, offset: pos + d },
+                            false -> blocks? scan(fe, fa, pos + want, rem - want, be, ba)
+                        }
+                    },
+                    false -> MismatchRes { ok: false, equal: false, offset: 0u64 }
+                }
+            },
+            false -> MismatchRes { ok: true, equal: true, offset: 0u64 }
+        }
+    }
+}
+
+machine write_u64_err(v: u64)
+reaches |process_auth|::StandardError {
+    mutable buf: [u8; 24];
+    let n: u64 = fmt_u64(v, @mutable buf);
+    |stderr|::ErrorConsole::write(@buf[0..n]);
+
+    machine fmt_u64(v: u64, dst: @mutable [u8; 24]) -> u64
+    ensures result <= 24u64
+    reaches none {
+        transition v == 0u64 {
+            true -> { dst[0] = 48u8; 1u64 },
+            false -> {
+                mutable tmp: [u8; 24];
+                let len: u64 = digits(v, @mutable tmp, 0u64);
+                rev(@tmp, dst, 0u64, len);
+                len
+            }
+        }
+    }
+
+    machine digits(v: u64, tmp: @mutable [u8; 24], n: u64) -> u64
+    requires n <= 20u64
+    ensures result <= 20u64
+    reaches none
+    terminates by 20u64 - n {
+        transition v > 0u64 && n < 20u64 {
+            true -> {
+                tmp[n] = (48u64 + (v % 10u64)) as u8;
+                digits(v / 10u64, tmp, n + 1u64)
+            },
+            false -> n
+        }
+    }
+
+    machine rev(src: @[u8; 24], dst: @mutable [u8; 24], i: u64, len: u64)
+    requires i <= len && len <= 20u64
+    reaches none
+    terminates by len - i {
+        transition i < len {
+            true -> {
+                dst[i] = src[len - 1u64 - i];
+                rev(src, dst, i + 1u64, len)
+            },
+            false -> {}
+        }
+    }
+}
+
+// --- `patch-lab <OP> <IMAGE> <BYTES>` ---
+
+public machine cmd_patch_lab(op: @[u8], image_path: @[u8], bytes_arg: @[u8]) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_arg);
+    let op_id: u8 = match |cli|::slice_eq(op, "write-expect") {
+        true -> 1u8,
+        false -> match |cli|::slice_eq(op, "flip-copy0") {
+            true -> 2u8,
+            false -> match |cli|::slice_eq(op, "flip-copy1-gen2") {
+                true -> 3u8,
+                false -> match |cli|::slice_eq(op, "restore-both") {
+                    true -> 4u8,
+                    false -> 0u8
+                }
+            }
+        }
+    };
+    transition op_id != 0u8 && pb.ok && pb.value <= MAX_I64_AS_U64 - LAB_OVERHEAD
+        && image_path.length > 0 && |bytes|::no_nul(image_path) {
+        true -> blocks? do_patch(op_id, image_path, pb.value),
+        false -> fail_lab("patch-lab: invalid op, image path, or volume bytes")
+    }
+
+    machine do_patch(op_id: u8, path: @[u8], vol_bytes: u64) -> i32
+    requires |bytes|::no_nul(path) && vol_bytes <= MAX_I64_AS_U64 - LAB_OVERHEAD
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? open_rw(path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> {
+                let code: i32 = blocks? apply_open(file, op_id, vol_bytes);
+                _ = blocks? |fs|::Filesystem::close(file);
+                code
+            },
+            _ -> fail_lab("patch-lab: could not open image for read-write")
+        }
+    }
+
+    machine apply_open(file: |fs|::File, op_id: u8, vol_bytes: u64) -> i32
+    requires vol_bytes <= MAX_I64_AS_U64 - LAB_OVERHEAD
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery {
+        let sz: |io|::SizeResult = blocks? |io|::file_size(file);
+        transition sz.ok && sz.size == vol_bytes + LAB_OVERHEAD {
+            true -> {
+                let scratch_off: u64 = SCRATCH_OFFSET_BASE + vol_bytes;
+                let ok: bool = match op_id {
+                    1u8 -> blocks? patch_write_expect(file, scratch_off),
+                    2u8 -> blocks? flip_byte0_at(file, 4096u64),
+                    3u8 -> blocks? flip_byte0_at(file, 8192u64) && blocks? set_scratch_gen(file, scratch_off, 2u64),
+                    _ -> blocks? flip_byte0_at(file, 4096u64) && blocks? flip_byte0_at(file, 8192u64)
+                };
+                let synced: bool = match ok {
+                    true -> match blocks? |fs|::Filesystem::sync_data(file) { |fs|::UnitResult::Ok -> true, _ -> false },
+                    false -> false
+                };
+                match synced {
+                    true -> {
+                        |console|::Console::write_line("PATCHED OK");
+                        0
+                    },
+                    false -> fail_lab("patch-lab: write or sync failed")
+                }
+            },
+            false -> fail_lab("patch-lab: unexpected lab image length")
+        }
+    }
+
+    machine patch_write_expect(file: |fs|::File, scratch_off: u64) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable page: [u8; 4096];
+        transition blocks? |io|::read_page_at(file, scratch_off, @mutable page) {
+            true -> {
+                apply_write_expect_scratch(@mutable page);
+                blocks? |io|::write_page_at(file, scratch_off, @page)
+            },
+            false -> false
+        }
+    }
+
+    machine flip_byte0_at(file: |fs|::File, off: u64) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable page: [u8; 4096];
+        transition blocks? |io|::read_page_at(file, off, @mutable page) {
+            true -> {
+                page[0] = page[0] ^ 1u8;
+                blocks? |io|::write_page_at(file, off, @page)
+            },
+            false -> false
+        }
+    }
+
+    machine set_scratch_gen(file: |fs|::File, scratch_off: u64, gen: u64) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentRead + |authority|::FilesystemContentWrite {
+        mutable page: [u8; 4096];
+        transition blocks? |io|::read_page_at(file, scratch_off, @mutable page) {
+            true -> {
+                put_le_u64(@mutable page, 256u64, gen);
+                blocks? |io|::write_page_at(file, scratch_off, @page)
+            },
+            false -> false
+        }
+    }
+}
+
+// --- `verify-lab-serial <KIND> <SERIAL_LOG> <BOOT_STAGE>` ---
+
+data LineBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+data SerialStats [copy] {
+    db_reclaimed: u64;
+    obj_client_ok: u64;
+    obj_root_ready: u64;
+    obj_owner_ready: u64;
+    obj_owner_reclaimed: u64;
+    obj_closed_live0: bool;
+    heap_recovered: u64;
+    heap_prepared: u64;
+    heap_committed: u64;
+    heap_bad_failures: u64;
+}
+
+machine clamp_line(v: u64) -> u64
+ensures result <= LINE_CAP
+reaches none {
+    match v <= LINE_CAP { true -> v, false -> LINE_CAP }
+}
+
+machine starts_with_bytes(hay: @[u8], prefix: @[u8]) -> bool
+reaches none {
+    transition hay.length >= prefix.length {
+        true -> walk(hay, prefix, 0u64),
+        false -> false
+    }
+    machine walk(hay: @[u8], prefix: @[u8], i: u64) -> bool
+    requires i <= prefix.length && hay.length >= prefix.length
+    reaches none
+    terminates by prefix.length - i {
+        transition i < prefix.length {
+            true -> match hay[i] == prefix[i] {
+                true -> walk(hay, prefix, i + 1u64),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine count_sub_in_line(hay: @[u8], needle: @[u8]) -> u64
+reaches none {
+    transition needle.length > 0u64 && hay.length <= LINE_CAP && hay.length >= needle.length {
+        true -> walk(hay, needle, 0u64, 0u64, LINE_CAP),
+        false -> 0u64
+    }
+
+    machine walk(hay: @[u8], needle: @[u8], pos: u64, acc: u64, fuel: u64) -> u64
+    requires needle.length > 0u64 && hay.length <= LINE_CAP && hay.length >= needle.length && pos <= hay.length
+    reaches none
+    terminates by fuel {
+        transition fuel > 0u64 && pos <= hay.length - needle.length {
+            true -> match eq_at(hay, pos, needle, 0u64) {
+                true -> walk(hay, needle, pos + needle.length, acc +% 1u64, fuel - 1u64),
+                false -> walk(hay, needle, pos + 1u64, acc, fuel - 1u64)
+            },
+            false -> acc
+        }
+    }
+
+    machine eq_at(hay: @[u8], pos: u64, needle: @[u8], i: u64) -> bool
+    requires hay.length <= LINE_CAP && hay.length >= needle.length && pos <= LINE_CAP && i <= needle.length && pos <= hay.length - needle.length
+    reaches none
+    terminates by needle.length - i {
+        transition i < needle.length {
+            true -> match hay[pos + i] == needle[i] {
+                true -> eq_at(hay, pos, needle, i + 1u64),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine strip_rust_lab_prefix(line: @mutable LineBuf)
+reaches none {
+    let n0: u64 = clamp_line(line.len);
+    let n1: u64 = clamp_line(match n0 > 0u64 && line.bytes[n0 - 1u64] == 13u8 {
+        true -> n0 - 1u64,
+        false -> n0
+    });
+    let needle: @[u8] = "Cathedral Rust lab: ";
+    let nl: u64 = needle.length;
+    let out_n: u64 = compact(line, n1, needle, nl, 0u64, 0u64, LINE_CAP);
+    line.len = out_n;
+
+    machine compact(buf: @mutable LineBuf, n: u64, needle: @[u8], nl: u64, r: u64, w: u64, fuel: u64) -> u64
+    requires n <= LINE_CAP && r <= n && w <= r && nl == needle.length && nl > 0u64 && nl <= LINE_CAP
+    ensures result <= LINE_CAP
+    reaches none
+    terminates by fuel {
+        transition fuel > 0u64 && r < n {
+            true -> {
+                transition n >= nl && r <= n - nl && r <= LINE_CAP - needle.length {
+                    true -> match match_at(buf, r, needle, 0u64) {
+                        true -> compact(buf, n, needle, nl, r + nl, w, fuel - 1u64),
+                        false -> {
+                            buf.bytes[w] = buf.bytes[r];
+                            compact(buf, n, needle, nl, r + 1u64, w + 1u64, fuel - 1u64)
+                        }
+                    },
+                    false -> {
+                        buf.bytes[w] = buf.bytes[r];
+                        compact(buf, n, needle, nl, r + 1u64, w + 1u64, fuel - 1u64)
+                    }
+                }
+            },
+            false -> w
+        }
+    }
+
+    machine match_at(buf: @LineBuf, pos: u64, needle: @[u8], i: u64) -> bool
+    requires pos <= LINE_CAP && needle.length <= LINE_CAP && i <= needle.length && pos <= LINE_CAP - needle.length
+    reaches none
+    terminates by needle.length - i {
+        transition i < needle.length {
+            true -> match buf.bytes[pos + i] == needle[i] {
+                true -> match_at(buf, pos, needle, i + 1u64),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine process_serial_line(line: @mutable LineBuf, mode: u8, st: @mutable SerialStats, emit_heap: bool)
+reaches |process_auth|::StandardOutput {
+    strip_rust_lab_prefix(line);
+    let n: u64 = clamp_line(line.len);
+    let s: @[u8] = @line.bytes[0..n];
+    match mode {
+        1u8 -> {
+            st.db_reclaimed = st.db_reclaimed +% count_sub_in_line(s, "Cathedral database: worker budget reclaimed");
+        },
+        _ -> {
+            let client_needle: @[u8] = match mode == 3u8 {
+                true -> "Cathedral objects: retention and bulk checks passed",
+                false -> "Cathedral objects: client content and refusal checks passed"
+            };
+            st.obj_client_ok = st.obj_client_ok +% count_sub_in_line(s, client_needle);
+            st.obj_root_ready = st.obj_root_ready +% count_sub_in_line(s, "Cathedral objects: shared root connection ready");
+            st.obj_owner_ready = st.obj_owner_ready +% count_sub_in_line(s, "Cathedral objects: shared owner control ready");
+            st.obj_owner_reclaimed = st.obj_owner_reclaimed +% count_sub_in_line(s, "Cathedral objects: shared owner resources reclaimed");
+            match count_sub_in_line(s, "Cathedral objects heap: closed live=0") > 0u64 {
+                true -> { st.obj_closed_live0 = true; },
+                false -> {}
+            };
+            match starts_with_bytes(s, "Cathedral objects heap:") {
+                true -> {
+                    match emit_heap {
+                        true -> |console|::Console::write_line(s),
+                        false -> {}
+                    };
+                    match count_sub_in_line(s, ": recovered ") > 0u64 {
+                        true -> { st.heap_recovered = st.heap_recovered +% 1u64; },
+                        false -> {}
+                    };
+                    match count_sub_in_line(s, ": prepared ") > 0u64 {
+                        true -> { st.heap_prepared = st.heap_prepared +% 1u64; },
+                        false -> {}
+                    };
+                    match count_sub_in_line(s, ": committed ") > 0u64 {
+                        true -> { st.heap_committed = st.heap_committed +% 1u64; },
+                        false -> {}
+                    };
+                    match count_sub_in_line(s, "failures=0") == 0u64 {
+                        true -> { st.heap_bad_failures = st.heap_bad_failures +% 1u64; },
+                        false -> {}
+                    };
+                },
+                false -> {}
+            };
+        }
+    };
+    line.len = 0u64;
+}
+
+public machine cmd_verify_lab_serial(kind: @[u8], serial_path: @[u8], boot_arg: @[u8]) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemMetadataQuery
+      + |authority|::FilesystemNamespaceMutation {
+    let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(boot_arg);
+    let mode: u8 = match |cli|::slice_eq(kind, "database") {
+        true -> 1u8,
+        false -> match |cli|::slice_eq(kind, "objects") {
+            true -> 2u8,
+            false -> match |cli|::slice_eq(kind, "objects-retention") {
+                true -> 3u8,
+                false -> 0u8
+            }
+        }
+    };
+    let valid_boot: bool = match mode {
+        1u8 -> pb.ok && (pb.value == 1u64 || pb.value == 2u64),
+        2u8 -> pb.ok && (pb.value == 1u64 || pb.value == 2u64),
+        3u8 -> pb.ok && (pb.value == 1u64 || pb.value == 2u64 || pb.value == 3u64),
+        _ -> false
+    };
+    transition valid_boot && serial_path.length > 0 && |bytes|::no_nul(serial_path) {
+        true -> blocks? open_log(mode, serial_path, pb.value),
+        false -> fail_lab("verify-lab-serial: invalid kind, path, or boot stage")
+    }
+
+    machine open_log(mode: u8, path: @[u8], boot: u64) -> i32
+    requires |bytes|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemMetadataQuery
+          + |authority|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable line: LineBuf;
+                line.len = 0u64;
+                mutable st: SerialStats = SerialStats {
+                    db_reclaimed: 0u64,
+                    obj_client_ok: 0u64,
+                    obj_root_ready: 0u64,
+                    obj_owner_ready: 0u64,
+                    obj_owner_reclaimed: 0u64,
+                    obj_closed_live0: false,
+                    heap_recovered: 0u64,
+                    heap_prepared: 0u64,
+                    heap_committed: 0u64,
+                    heap_bad_failures: 0u64,
+                };
+                mutable chunk: [u8; 4096];
+                let ok_r: bool = blocks? stream_log(file, @mutable chunk, @mutable line, mode, @mutable st);
+                _ = blocks? |fs|::Filesystem::close(file);
+                transition ok_r {
+                    true -> {
+                        match line.len > 0u64 {
+                            true -> process_serial_line(@mutable line, mode, @mutable st, mode != 1u8),
+                            false -> {}
+                        };
+                        evaluate_stats(mode, boot, st)
+                    },
+                    false -> fail_lab("verify-lab-serial: read failed")
+                }
+            },
+            _ -> fail_lab("verify-lab-serial: could not open serial log")
+        }
+    }
+
+    machine stream_log(
+        file: |fs|::File,
+        chunk: @mutable [u8; 4096],
+        line: @mutable LineBuf,
+        mode: u8,
+        st: @mutable SerialStats
+    ) -> bool
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput + |authority|::FilesystemContentRead {
+        let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable chunk[0..4096], 4096u64);
+        transition rd {
+            |fs|::IoResult::Ok { count } -> match count == 0u64 {
+                true -> true,
+                false -> {
+                    let n: u64 = clamp_line(count);
+                    feed_bytes(@chunk[0..n], 0u64, line, mode, st);
+                    blocks? stream_log(file, chunk, line, mode, st)
+                }
+            },
+            _ -> false
+        }
+    }
+
+    machine feed_bytes(data: @[u8], i: u64, line: @mutable LineBuf, mode: u8, st: @mutable SerialStats)
+    requires i <= data.length
+    reaches |process_auth|::StandardOutput
+    terminates by data.length - i {
+        transition i < data.length {
+            true -> {
+                let b: u8 = data[i];
+                match b == 10u8 {
+                    true -> process_serial_line(line, mode, st, mode != 1u8),
+                    false -> {
+                        let cur: u64 = clamp_line(line.len);
+                        match cur < LINE_CAP {
+                            true -> {
+                                line.bytes[cur] = b;
+                                line.len = cur + 1u64;
+                            },
+                            false -> {}
+                        };
+                    }
+                };
+                feed_bytes(data, i + 1u64, line, mode, st)
+            },
+            false -> {}
+        }
+    }
+
+    machine evaluate_stats(mode: u8, boot: u64, st: SerialStats) -> i32
+    reaches |process_auth|::StandardError {
+        transition mode {
+            1u8 -> {
+                let want: u64 = match boot == 1u64 { true -> 2u64, false -> 3u64 };
+                match st.db_reclaimed == want {
+                    true -> 0,
+                    false -> fail_lab("verify-lab-serial: database worker reclamation count mismatch")
+                }
+            },
+            _ -> {
+                let is_ret: bool = mode == 3u8;
+                let final_boot: bool = match is_ret { true -> boot == 3u64, false -> boot == 2u64 };
+                let want_committed: u64 = match is_ret {
+                    true -> match boot { 1u64 -> 18u64, 2u64 -> 32u64, _ -> 0u64 },
+                    false -> 2u64
+                };
+                let ok_base: bool = st.obj_client_ok == 2u64
+                    && st.obj_root_ready == 2u64
+                    && st.obj_owner_ready == 1u64
+                    && st.heap_recovered >= 1u64
+                    && (boot >= 3u64 || st.heap_prepared >= 1u64)
+                    && st.heap_committed == want_committed
+                    && st.heap_bad_failures == 0u64;
+                let ok_final: bool = match final_boot {
+                    true -> st.obj_closed_live0 && st.obj_owner_reclaimed == 1u64,
+                    false -> true
+                };
+                match ok_base && ok_final {
+                    true -> 0,
+                    false -> fail_lab("verify-lab-serial: objects serial/heap expectations failed")
+                }
+            }
+        }
+    }
+}
+
+public machine lab_self_test() -> bool
+reaches |process_auth|::StandardOutput {
+    mutable sb: [u8; 4096];
+    sb[0] = 171u8;
+    sb[255] = 205u8;
+    mutable scratch: [u8; 4096];
+    build_lab_scratch_page(@sb, @mutable scratch);
+    let ok_init: bool = scratch[0] == 171u8 && scratch[255] == 205u8
+        && scratch[256] == 0u8 && scratch[263] == 0u8 && scratch[264] == 195u8 && scratch[4095] == 195u8;
+    apply_write_expect_scratch(@mutable scratch);
+    let ok_patch: bool = scratch[256] == 1u8 && scratch[257] == 0u8
+        && scratch[509] == 55u8 && scratch[1539] == 55u8 && scratch[1540] == 195u8 && scratch[4095] == 88u8;
+    mutable lb: LineBuf;
+    let sample: @[u8] = "Cathedral objects: cCathedral Rust lab: lient content and refusal checks passed\r";
+    copy_to_line(@mutable lb, sample, 0u64);
+    lb.len = sample.length;
+    mutable st: SerialStats = SerialStats {
+        db_reclaimed: 0u64, obj_client_ok: 0u64, obj_root_ready: 0u64,
+        obj_owner_ready: 0u64, obj_owner_reclaimed: 0u64, obj_closed_live0: false,
+        heap_recovered: 0u64, heap_prepared: 0u64, heap_committed: 0u64, heap_bad_failures: 0u64,
+    };
+    process_serial_line(@mutable lb, 2u8, @mutable st, false);
+    ok_init && ok_patch && st.obj_client_ok == 1u64
+
+    machine copy_to_line(dst: @mutable LineBuf, src: @[u8], i: u64)
+    requires i <= src.length && src.length <= LINE_CAP
+    reaches none
+    terminates by src.length - i {
+        transition i < src.length {
+            true -> {
+                dst.bytes[i] = src[i];
+                copy_to_line(dst, src, i + 1u64)
+            },
+            false -> {}
+        }
+    }
+}
