@@ -739,67 +739,53 @@ terminates? {
 // CLI argument parsing & main entry
 // ---------------------------------------------------------------------------
 
-machine is_ws(c: u8) -> bool reaches none {
-    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
-}
-
-machine tokenize_args(raw: @[u8], out: @mutable ArgList)
-reaches none terminates? {
+machine read_args(out: @mutable ArgList)
+reaches |proc_auth|::ProcessArguments
+terminates? {
     out.count = 0;
-    skip(raw, 0, out)
-    machine skip(raw: @[u8], pos: u64, out: @mutable ArgList)
-    requires pos <= raw.length terminates? {
-        transition pos < raw.length && out.count < MAX_ARGS {
-            true -> chk(raw, pos, out),
+    walk(0, out);
+
+    machine clamp_tok(v: u64) -> u64
+    ensures result <= TOK_CAP {
+        transition v <= TOK_CAP {
+            true -> v,
+            false -> TOK_CAP
+        }
+    }
+
+    machine walk(idx: u64, out: @mutable ArgList)
+    requires idx <= MAX_ARGS
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition idx < MAX_ARGS {
+            true -> step(idx, out),
             false -> {}
         }
     }
-    machine chk(raw: @[u8], pos: u64, out: @mutable ArgList)
-    requires pos < raw.length && out.count < MAX_ARGS terminates? {
-        let idx: u64 = out.count;
-        transition is_ws(raw[pos]) {
-            true -> skip(raw, pos + 1, out),
-            false -> start(raw, pos, out, idx)
+
+    machine step(idx: u64, out: @mutable ArgList)
+    requires idx < MAX_ARGS
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let rc: u64 = read_one(idx, out);
+        transition rc == 1 {
+            true -> walk(idx + 1, out),
+            false -> {}
         }
     }
-    machine start(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos < raw.length && idx < MAX_ARGS terminates? {
-        out.items[idx].len = 0;
-        read_t(raw, pos, out, idx)
-    }
-    machine read_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos <= raw.length && idx < MAX_ARGS terminates? {
-        transition pos < raw.length {
-            true -> step_t(raw, pos, out, idx),
-            false -> done_t(raw, pos, out, idx)
+
+    machine read_one(idx: u64, out: @mutable ArgList) -> u64
+    requires idx < MAX_ARGS
+    reaches |proc_auth|::ProcessArguments {
+        let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition rd {
+            |args_svc|::ArgumentRead::Ok { length } -> {
+                out.items[idx].len = clamp_tok(length);
+                out.count = idx + 1;
+                1
+            },
+            _ -> 0
         }
-    }
-    machine step_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos < raw.length && idx < MAX_ARGS terminates? {
-        let c: u8 = raw[pos];
-        transition is_ws(c) {
-            true -> done_t(raw, pos, out, idx),
-            false -> push_t(raw, pos, out, idx, c)
-        }
-    }
-    machine push_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, c: u8)
-    requires pos < raw.length && idx < MAX_ARGS terminates? {
-        let cur: u64 = out.items[idx].len;
-        transition cur < TOK_CAP {
-            true -> put_c(raw, pos, out, idx, cur, c),
-            false -> read_t(raw, pos + 1, out, idx)
-        }
-    }
-    machine put_c(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64, cur: u64, c: u8)
-    requires pos < raw.length && idx < MAX_ARGS && cur < TOK_CAP terminates? {
-        out.items[idx].bytes[cur] = c;
-        out.items[idx].len = cur + 1;
-        read_t(raw, pos + 1, out, idx)
-    }
-    machine done_t(raw: @[u8], pos: u64, out: @mutable ArgList, idx: u64)
-    requires pos <= raw.length && idx < MAX_ARGS terminates? {
-        out.count = idx + 1;
-        skip(raw, pos, out)
     }
 }
 
@@ -809,10 +795,8 @@ reaches |proc_auth|::ProcessArguments
     + |proc_auth|::StandardError
     + |proc_exit|::ProcessExit
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
     mutable args: ArgList;
-    tokenize_args(@raw[0..n], @mutable args);
+    read_args(@mutable args);
     let code: i32 = dispatch(@args);
     |proc_exit|::ProcessExit::exit_process(code);
 

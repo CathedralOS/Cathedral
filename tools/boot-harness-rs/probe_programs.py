@@ -3,8 +3,8 @@
 Only fixture setup calls these selectors. Every selector routes to a standalone
 Omega probe ELF under source/, leaving default shipping binaries probe-free.
 
-The canonical selector tables and resolution logic live in
-`tools/boot-harness-rs/probe-programs/` (`omega run`).
+The canonical selector tables and resolution logic live in pure Omega at
+`tools/boot-harness-rs/probe-programs/`.
 """
 import os
 from pathlib import Path
@@ -34,16 +34,8 @@ def _load_tables():
         stdin=subprocess.DEVNULL,
         text=True,
     )
-    single = {
-        'notes': {},
-        'chooser': {},
-        'input_service': {},
-        'input_demo': {},
-        'capture_demo': {},
-        'split': {},
-        'display_service': {},
-    }
-    sets = {'stock_matrix': {}, 'desktop': {}}
+    single = {'notes': {}}
+    sets = {'desktop': {}}
     for line in raw.splitlines():
         if '|' not in line:
             continue
@@ -65,106 +57,56 @@ def __getattr__(name):
     raise AttributeError(name)
 
 
-def _select_single(program, selector, expected_pkg, pkg_err, unknown_prefix, prefix, feature):
-    if program.get('package') != expected_pkg:
-        raise ValueError(pkg_err)
-    single, _ = _load_tables()
-    variant = single[selector].get(feature)
-    if variant is None:
-        raise ValueError(f'{unknown_prefix}: {feature}')
-    program['entry'] = f'{prefix}/{variant}/main.omg'
+def _resolve(program, selector, *features):
+    pkg = str(program.get('package', ''))
+    result = subprocess.run(
+        _omega_command() + ['resolve', selector, pkg, *(str(f) for f in features)],
+        cwd=_ROOT,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip() or f'Unknown {selector} probe'
+        raise ValueError(detail)
+    lines = [line for line in result.stdout.splitlines() if line and line != 'Psi exit 0']
+    if not lines:
+        raise ValueError(f'probe-programs returned empty entry for {selector}')
+    program['entry'] = lines[-1]
     program.pop('features', None)
 
 
 def notes(program, feature):
-    _select_single(
-        program, 'notes', 'cathedral-notes',
-        'Notes probe requires a Notes program entry',
-        'Unknown Omega Notes probe',
-        'distribution/applications/notes/probes', feature,
-    )
+    _resolve(program, 'notes', feature)
 
 
 def chooser(program, feature):
-    _select_single(
-        program, 'chooser', 'cathedral-chooser',
-        'Chooser probe requires a chooser program entry',
-        'Unknown Omega chooser probe',
-        'distribution/applications/chooser/probes', feature,
-    )
+    _resolve(program, 'chooser', feature)
 
 
 def input_service(program, feature):
-    _select_single(
-        program, 'input_service', 'cathedral-input-service',
-        'Input probe requires an input service entry',
-        'Unknown Omega input probe',
-        'platform/services/input/probes', feature,
-    )
+    _resolve(program, 'input_service', feature)
 
 
 def input_demo(program, variant):
-    _select_single(
-        program, 'input_demo', 'cathedral-input-demo',
-        'Input participant probe requires an input-demo program entry',
-        'Unknown Omega input-demo probe',
-        'distribution/applications/input-demo/probes', variant,
-    )
+    _resolve(program, 'input_demo', variant)
 
 
 def capture_demo(program, variant):
-    _select_single(
-        program, 'capture_demo', 'cathedral-capture-demo',
-        'Capture viewer probe requires a capture-demo program entry',
-        'Unknown Omega capture-demo probe',
-        'distribution/applications/capture-demo/probes', variant,
-    )
+    _resolve(program, 'capture_demo', variant)
 
 
 def split(program, variant):
-    _select_single(
-        program, 'split', 'cathedral-split',
-        'Split probe requires a Split program entry',
-        'Unknown Omega split probe',
-        'distribution/applications/split/probes', variant,
-    )
+    _resolve(program, 'split', variant)
 
 
 def display_service(program, variant):
-    _select_single(
-        program, 'display_service', 'cathedral-display-service',
-        'Display probe requires a display service entry',
-        'Unknown Omega display probe',
-        'platform/services/display/probes', variant,
-    )
+    _resolve(program, 'display_service', variant)
 
 
 def stock_matrix(program, *features):
-    if program.get('package') != 'cathedral-stock-matrix':
-        raise ValueError('Stock matrix probe requires a stock matrix program entry')
-    if features == ('trace-storage',):
-        program['entry'] = 'distribution/matrix/probes/trace-storage/main.omg'
-        program.pop('features', None)
-        return
-    key = frozenset(f for f in features if f not in ('trace-storage', 'trace-input', 'desktop-host'))
-    if not key:
-        program['entry'] = 'distribution/matrix/native/main.omg'
-        program.pop('features', None)
-        return
-    _, sets = _load_tables()
-    variant = sets['stock_matrix'].get(key)
-    if variant is None:
-        raise ValueError(f'Unknown stock matrix probe: {features}')
-    program['entry'] = f'distribution/matrix/probes/{variant}/main.omg'
-    program.pop('features', None)
+    _resolve(program, 'stock_matrix', *features)
 
 
 def desktop(program, *requested):
-    if program.get('package') != 'cathedral-desktop':
-        raise ValueError('Desktop probe requires a desktop shell entry')
-    _, sets = _load_tables()
-    variant = sets['desktop'].get(frozenset(requested)) if requested else None
-    if variant is None:
-        raise ValueError(f'Unknown Omega desktop probe: {requested}')
-    program['entry'] = f'distribution/desktop/shell/probes/{variant}/main.omg'
-    program.pop('features', None)
+    _resolve(program, 'desktop', *requested)

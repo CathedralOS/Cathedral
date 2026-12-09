@@ -53,6 +53,31 @@ class SoakTests(unittest.TestCase):
             self.assertEqual(cycles_before(output), 3)
             self.assertEqual(last_token(output), 'c3')
 
+    def test_self_test_summary_invariants_and_space_path(self):
+        import desktop_soak
+        out = desktop_soak._run_soak_tool(['--self-test'])
+        self.assertIn('PASS: desktop-soak self-test', out)
+        with tempfile.TemporaryDirectory(prefix='soak with spaces ') as directory:
+            log_path = Path(directory) / 'my serial.log'
+            log_path.write_text(
+                'Cathedral objects heap: recovered live=40000 peak=100000 largest=9000 failures=0 capacity=200000 pages=250 frames=500\n'
+                'Cathedral objects heap: committed live=45000 peak=190000 largest=9000 failures=1 capacity=200000 pages=240 frames=490\n'
+                'STORAGE_TRACE shell-account 12 40 300 26\n'
+                'STORAGE_TRACE shell-account 10 42 295 28\n'
+                'STORAGE_TRACE matrix-reclaimed 2 20 50 400 25\n',
+                encoding='utf-8',
+            )
+            parsed = desktop_soak._analyze_file(log_path, 0)
+            self.assertEqual(parsed['heap_live_end'], 45000)
+            self.assertEqual(parsed['heap_peak'], 190000)
+            self.assertEqual(parsed['heap_capacity'], 200000)
+            self.assertEqual(parsed['provider_pages_low'], 240)
+            self.assertEqual(parsed['provider_frames_low'], 490)
+            self.assertFalse(parsed['heap_alloc_ok'])
+            self.assertFalse(parsed['heap_headroom_ok'])
+            self.assertEqual(parsed['shell_low'], [10, 40, 295, 28])
+            self.assertEqual(parsed['account'], dict(slot=2, private_pages=20, reader_pages=50, frames=400, free_slots=25))
+
 
 if __name__ == '__main__':
     unittest.main()

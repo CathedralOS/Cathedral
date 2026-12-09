@@ -15,20 +15,7 @@ import time
 from nested_desktop_test import Nested
 import omega_tool
 
-# Serial markers that mean the session did not stay healthy on its own.
-FAILURES = (
-    'Cathedral desktop: storage replacement starting',
-    'storage offline',
-    'stalled storage cancelled',
-    'matrix-service-exit',
-    'STORAGE_TRACE collect-workspace-exhausted',
-    'STORAGE_TRACE bulk-reply-refused',
-)
-# The provider must keep this much heap free at every report; closer than this
-# and one copy or collection away from exhausting the allocator.
-HEAP_HEADROOM = 32 * 1024
 COLD_CYCLES = 2
-
 _REPO = Path(__file__).resolve().parents[2]
 
 
@@ -166,15 +153,15 @@ def exercise(output, click, key, scan, width, height, reboot, cycles, pointer_st
         failures = parsed['failures']
         record = dict(cycle=cycle, token=token, seconds=elapsed, phases=phases, edit_steps=edit_steps,
                       windows=parsed['windows'],
-                      heap_live_end=heaps[-1]['live'] if heaps else None,
-                      heap_peak=max((h['peak'] for h in heaps), default=None),
-                      heap_capacity=heaps[-1]['capacity'] if heaps else None,
-                      provider_pages_low=min((h['pages'] for h in heaps), default=None),
-                      provider_frames_low=min((h['frames'] for h in heaps), default=None),
-                      shell_low=None if not shell else (min(a['private_pages'] for a in shell), min(a['reader_pages'] for a in shell), min(a['frames'] for a in shell), max(a['free_slots'] for a in shell)),
+                      heap_live_end=parsed['heap_live_end'],
+                      heap_peak=parsed['heap_peak'],
+                      heap_capacity=parsed['heap_capacity'],
+                      provider_pages_low=parsed['provider_pages_low'],
+                      provider_frames_low=parsed['provider_frames_low'],
+                      shell_low=tuple(parsed['shell_low']) if parsed['shell_low'] is not None else None,
                       provider_requests=parsed['provider_requests'],
                       collection_passes=parsed['collection_passes'],
-                      account=accounts[-1] if accounts else None,
+                      account=parsed['account'],
                       accounts=accounts,
                       failures=failures)
         records.append(record)
@@ -196,8 +183,8 @@ def exercise(output, click, key, scan, width, height, reboot, cycles, pointer_st
         # The owner's own account at its quietest in the cycle must not grow either.
         assert shell, f'cycle {cycle} recorded no shell account sample; logs: {output}'
         assert record['shell_low'] == records[0]['shell_low'], f"cycle {cycle} shell account drifted: {records[0]['shell_low']} -> {record['shell_low']}"
-        assert all(h['failures'] == 0 for h in heaps), f'provider allocation failed in cycle {cycle}: {heaps}'
-        assert all(h['capacity'] - h['peak'] >= HEAP_HEADROOM for h in heaps), f'provider heap headroom lost in cycle {cycle}: {heaps}'
+        assert parsed['heap_alloc_ok'], f'provider allocation failed in cycle {cycle}: {heaps}'
+        assert parsed['heap_headroom_ok'], f'provider heap headroom lost in cycle {cycle}: {heaps}'
         if collection_pressure:
             # The pressure build collects before every write inside a tiny
             # workspace, so every cycle must show passes that split windows.
