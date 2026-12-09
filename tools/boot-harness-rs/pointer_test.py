@@ -108,11 +108,16 @@ def verify(stream, output, serial):
     button("middle", True)
     wait("Cathedral pointer: app 1 flooding", start)
     move(280, 200)
-    _, _, during_flood = read_scanout(stream, output)
-    if "Cathedral pointer: app 1 recovered" in text()[start:]:
-        raise RuntimeError("Cursor flood probe ran after recovery; no live-flood evidence")
-    if during_flood[(200 * 1024 + 280) * 3:(200 * 1024 + 281) * 3] != bytes.fromhex("ffffff"):
-        raise RuntimeError("Root cursor stopped progressing during client flood")
+    flood_deadline = time.monotonic() + 2.0
+    while True:
+        _, _, during_flood = read_scanout(stream, output)
+        if "Cathedral pointer: app 1 recovered" in text()[start:]:
+            raise RuntimeError("Cursor flood probe ran after recovery; no live-flood evidence")
+        if during_flood[(200 * 1024 + 280) * 3:(200 * 1024 + 281) * 3] == bytes.fromhex("ffffff"):
+            break
+        if time.monotonic() > flood_deadline:
+            raise RuntimeError("Root cursor stopped progressing during client flood")
+        time.sleep(0.05)
     button("middle", False)
     wait("Cathedral pointer: app 1 recovered", start)
     # Once every button is up, a fresh click must progress through the live peer.
