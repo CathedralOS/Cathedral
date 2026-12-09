@@ -1,0 +1,1062 @@
+// Streaming 1024x768 P6 PPM query evaluator (with preloaded 5x7 bitmap font),
+// single-pixel reader, streaming PNG encoder, and file copy for `desktop-runner`.
+
+use png.omg as png;
+use qmp.omg as qmp;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+
+public const SCENE_W: u64 = 1024;
+public const SCENE_H: u64 = 768;
+public const SCENE_ROW_BYTES: u64 = 3072;
+public const MAX_OPS: u64 = 12;
+public const TEXT_CAP: u64 = 512;
+
+public const OP_PX: u8 = 1;
+public const OP_NEPX: u8 = 2;
+public const OP_RECT: u8 = 3;
+public const OP_TEXT: u8 = 4;
+public const OP_NOTE: u8 = 5;
+public const OP_ROW: u8 = 6;
+public const OP_HASRGB: u8 = 7;
+public const OP_NORGB: u8 = 8;
+public const OP_RGB_ONLY_IN: u8 = 9;
+
+public data FontTable {
+    rows: [u8; 768];
+    glyphs: u64;
+}
+
+public data QueryList {
+    count: u64;
+    kind: [u8; 12];
+    x: [u64; 12];
+    y: [u64; 12];
+    w: [u64; 12];
+    h: [u64; 12];
+    r: [u8; 12];
+    g: [u8; 12];
+    b: [u8; 12];
+    flag: [u8; 12];
+    t_start: [u64; 12];
+    t_len: [u64; 12];
+    text_buf: [u8; 512];
+    text_used: u64;
+}
+
+public data PixelRes [copy] {
+    ok: bool;
+    r: u8;
+    g: u8;
+    b: u8;
+}
+
+public machine hex_nibble(c: u8) -> u8
+reaches none {
+    match c >= 48 && c <= 57 {
+        true -> c - 48,
+        false -> match c >= 97 && c <= 102 {
+            true -> c - 87,
+            false -> match c >= 65 && c <= 70 {
+                true -> c - 55,
+                false -> 16
+            }
+        }
+    }
+}
+
+public machine read_exact(f: |fs|::File, dst: @mutable [u8], want: u64) -> bool
+requires want <= dst.length
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead {
+    blocks? loop(f, dst, 0, want)
+    machine loop(f: |fs|::File, dst: @mutable [u8], off: u64, want: u64) -> bool
+    requires want <= dst.length && off <= want
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition off < want {
+            true -> match blocks? |fs|::Filesystem::read(f, @mutable dst[off..want], want - off) {
+                |fs|::IoResult::Ok { count } -> match count > 0 && count <= want - off {
+                    true -> blocks? loop(f, dst, off + count, want),
+                    false -> false
+                },
+                |fs|::IoResult::Error { .. } -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine write_exact(f: |fs|::File, data: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentWrite {
+    blocks? loop(f, data, 0)
+    machine loop(f: |fs|::File, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        transition off < data.length {
+            true -> match blocks? |fs|::Filesystem::write(f, @data[off..data.length]) {
+                |fs|::IoResult::Ok { count } -> match count > 0 && count <= data.length - off {
+                    true -> blocks? loop(f, data, off + count),
+                    false -> false
+                },
+                |fs|::IoResult::Error { .. } -> false
+            },
+            false -> true
+        }
+    }
+}
+
+// Parse `font.hex` (95+ lines of 14 hex digits = 7 rows per ASCII 32..126 glyph).
+public machine read_font_file(path: @[u8], font: @mutable FontTable) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    font.glyphs = 0;
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? do_open(path, font),
+        false -> false
+    }
+
+    machine do_open(p: @[u8], font: @mutable FontTable) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable buf: [u8; 4096];
+                let n: u64 = blocks? read_all(file, @mutable buf, 0);
+                _ = blocks? |fs|::Filesystem::close(file);
+                let cl: u64 = |qmp|::clamp_u64(n, 4096);
+                parse_lines(@buf[0..cl], 0, font, 0, cl + 1)
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine read_all(f: |fs|::File, dst: @mutable [u8; 4096], off: u64) -> u64
+    requires off <= 4096
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition off < 4096 {
+            true -> match blocks? |fs|::Filesystem::read(f, @mutable dst[off..4096], 4096 - off) {
+                |fs|::IoResult::Ok { count } -> match count > 0 && count <= 4096 - off {
+                    true -> blocks? read_all(f, dst, off + count),
+                    false -> off
+                },
+                |fs|::IoResult::Error { .. } -> off
+            },
+            false -> off
+        }
+    }
+
+    machine parse_lines(src: @[u8], pos: u64, font: @mutable FontTable, gidx: u64, fuel: u64) -> bool
+    requires pos <= src.length && gidx <= 96
+    terminates by fuel {
+        transition fuel > 0 && pos < src.length && gidx < 96 {
+            true -> {
+                let nl: u64 = |qmp|::find_byte(src, pos, 10);
+                let end: u64 = match nl != |qmp|::NOT_FOUND { true -> nl, false -> src.length };
+                let line_end: u64 = match end > pos && src[end - 1] == 13 { true -> end - 1, false -> end };
+                let next_pos: u64 = match nl != |qmp|::NOT_FOUND && nl < src.length { true -> nl + 1, false -> src.length };
+                transition line_end >= pos && line_end - pos == 14 {
+                    true -> {
+                        let ok_g: bool = parse_glyph(@src[pos..line_end], font, gidx, 0);
+                        match ok_g {
+                            true -> {
+                                font.glyphs = gidx + 1;
+                                parse_lines(src, next_pos, font, gidx + 1, fuel - 1)
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> match line_end == pos {
+                        true -> parse_lines(src, next_pos, font, gidx, fuel - 1),
+                        false -> false
+                    }
+                }
+            },
+            false -> { font.glyphs >= 95 }
+        }
+    }
+
+    machine parse_glyph(hex14: @[u8], font: @mutable FontTable, gidx: u64, r: u64) -> bool
+    requires hex14.length == 14 && gidx < 96 && r <= 7
+    terminates by 7 - r {
+        transition r < 7 {
+            true -> {
+                let hi: u8 = hex_nibble(hex14[r * 2]);
+                let lo: u8 = hex_nibble(hex14[r * 2 + 1]);
+                match hi < 16 && lo < 16 {
+                    true -> {
+                        font.rows[gidx * 8 + r] = (hi << 4) | lo;
+                        parse_glyph(hex14, font, gidx, r + 1)
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine glyph_bit(font: @FontTable, ch: u8, row: u64, col: u64) -> bool
+reaches none {
+    let idx: u64 = match ch >= 32 && ch <= 126 { true -> (ch - 32) as u64, false -> 0 };
+    transition idx < font.glyphs && idx < 96 && row < 7 && col < 5 {
+        true -> {
+            let bits: u8 = font.rows[idx * 8 + row];
+            let mask: u8 = (1 as u8) << ((4 - col) as u8);
+            (bits & mask) != 0
+        },
+        false -> false
+    }
+}
+
+// --- QueryList builders (typed, zero string-parsing overhead!) ---
+
+public machine q_init(q: @mutable QueryList)
+reaches none {
+    q.count = 0;
+    q.text_used = 0;
+}
+
+machine q_copy_text(q: @mutable QueryList, idx: u64, txt: @[u8]) -> bool
+requires idx < MAX_OPS
+reaches none {
+    let cur: u64 = q.text_used;
+    transition cur <= TEXT_CAP && txt.length <= TEXT_CAP - cur {
+        true -> {
+            copy_loop(txt, @mutable q.text_buf, cur, 0, txt.length);
+            q.t_start[idx] = cur;
+            q.t_len[idx] = txt.length;
+            q.text_used = cur + txt.length;
+            true
+        },
+        false -> false
+    }
+    machine copy_loop(src: @[u8], dst: @mutable [u8; 512], base: u64, i: u64, n: u64)
+    requires base <= TEXT_CAP && n <= TEXT_CAP - base && n <= src.length && i <= n
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                dst[base + i] = src[i];
+                copy_loop(src, dst, base, i + 1, n)
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine q_add_px(q: @mutable QueryList, x: u64, y: u64, r: u8, g: u8, b: u8) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS && x < SCENE_W && y < SCENE_H {
+        true -> {
+            q.kind[idx] = OP_PX;
+            q.x[idx] = x; q.y[idx] = y; q.w[idx] = 1; q.h[idx] = 1;
+            q.r[idx] = r; q.g[idx] = g; q.b[idx] = b; q.flag[idx] = 0;
+            q.t_start[idx] = 0; q.t_len[idx] = 0;
+            q.count = idx + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine q_add_nepx(q: @mutable QueryList, x: u64, y: u64, r: u8, g: u8, b: u8) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS && x < SCENE_W && y < SCENE_H {
+        true -> {
+            q.kind[idx] = OP_NEPX;
+            q.x[idx] = x; q.y[idx] = y; q.w[idx] = 1; q.h[idx] = 1;
+            q.r[idx] = r; q.g[idx] = g; q.b[idx] = b; q.flag[idx] = 0;
+            q.t_start[idx] = 0; q.t_len[idx] = 0;
+            q.count = idx + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine q_add_rect(q: @mutable QueryList, x: u64, y: u64, w: u64, h: u64, r: u8, g: u8, b: u8) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS && w > 0 && h > 0 && x <= SCENE_W && w <= SCENE_W - x && y <= SCENE_H && h <= SCENE_H - y {
+        true -> {
+            q.kind[idx] = OP_RECT;
+            q.x[idx] = x; q.y[idx] = y; q.w[idx] = w; q.h[idx] = h;
+            q.r[idx] = r; q.g[idx] = g; q.b[idx] = b; q.flag[idx] = 0;
+            q.t_start[idx] = 0; q.t_len[idx] = 0;
+            q.count = idx + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine q_add_text(q: @mutable QueryList, x: u64, y: u64, txt: @[u8]) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS && x < SCENE_W && y <= SCENE_H - 14 {
+        true -> match q_copy_text(q, idx, txt) {
+            true -> {
+                q.kind[idx] = OP_TEXT;
+                q.x[idx] = x; q.y[idx] = y; q.w[idx] = 0; q.h[idx] = 14;
+                q.r[idx] = 255; q.g[idx] = 255; q.b[idx] = 255; q.flag[idx] = 0;
+                q.count = idx + 1;
+                true
+            },
+            false -> false
+        },
+        false -> false
+    }
+}
+
+// Push 15-column wrapped text (`capture.check_wrapped_text` equivalent, with trailing space if `pad_space`).
+public machine q_add_wrapped_text(q: @mutable QueryList, x: u64, y: u64, txt: @[u8], pad_space: bool) -> bool
+reaches none {
+    mutable full: |qmp|::SmallBuf;
+    full.len = 0;
+    let ok_f: bool = |qmp|::buf_append(@mutable full, txt) && (!pad_space || |qmp|::buf_push(@mutable full, 32));
+    transition ok_f {
+        true -> push_rows(q, x, y, @full.bytes[0..|qmp|::clamp_u64(full.len, 1024)], 0, 8),
+        false -> false
+    }
+    machine push_rows(q: @mutable QueryList, x: u64, y: u64, s: @[u8], row: u64, fuel: u64) -> bool
+    requires row <= 8
+    terminates by fuel {
+        let off: u64 = row * 15;
+        transition fuel > 0 && row < 8 && off < s.length {
+            true -> {
+                let end: u64 = match s.length - off >= 15 { true -> off + 15, false -> s.length };
+                let ry: u64 = match y <= SCENE_H && row * 16 <= SCENE_H - y { true -> y + row * 16, false -> SCENE_H };
+                match q_add_text(q, x, ry, @s[off..end]) {
+                    true -> push_rows(q, x, y, s, row + 1, fuel - 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine q_add_note(q: @mutable QueryList, x: u64, y: u64, cursor: bool, txt: @[u8]) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS && x <= SCENE_W - 180 && y <= SCENE_H - 64 && txt.length <= 60 {
+        true -> match q_copy_text(q, idx, txt) {
+            true -> {
+                q.kind[idx] = OP_NOTE;
+                q.x[idx] = x; q.y[idx] = y; q.w[idx] = 180; q.h[idx] = 64;
+                q.r[idx] = 255; q.g[idx] = 255; q.b[idx] = 255;
+                q.flag[idx] = match cursor { true -> 1, false -> 0 };
+                q.count = idx + 1;
+                true
+            },
+            false -> false
+        },
+        false -> false
+    }
+}
+
+public machine q_add_row(q: @mutable QueryList, x: u64, y: u64, txt: @[u8]) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS && x <= SCENE_W - 160 && y <= SCENE_H - 16 && txt.length <= 13 {
+        true -> match q_copy_text(q, idx, txt) {
+            true -> {
+                q.kind[idx] = OP_ROW;
+                q.x[idx] = x; q.y[idx] = y; q.w[idx] = 160; q.h[idx] = 16;
+                q.r[idx] = 255; q.g[idx] = 255; q.b[idx] = 255; q.flag[idx] = 0;
+                q.count = idx + 1;
+                true
+            },
+            false -> false
+        },
+        false -> false
+    }
+}
+
+public machine q_add_hasrgb(q: @mutable QueryList, r: u8, g: u8, b: u8) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS {
+        true -> {
+            q.kind[idx] = OP_HASRGB;
+            q.x[idx] = 0; q.y[idx] = 0; q.w[idx] = SCENE_W; q.h[idx] = SCENE_H;
+            q.r[idx] = r; q.g[idx] = g; q.b[idx] = b; q.flag[idx] = 0;
+            q.t_start[idx] = 0; q.t_len[idx] = 0;
+            q.count = idx + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine q_add_norgb(q: @mutable QueryList, r: u8, g: u8, b: u8) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS {
+        true -> {
+            q.kind[idx] = OP_NORGB;
+            q.x[idx] = 0; q.y[idx] = 0; q.w[idx] = SCENE_W; q.h[idx] = SCENE_H;
+            q.r[idx] = r; q.g[idx] = g; q.b[idx] = b; q.flag[idx] = 0;
+            q.t_start[idx] = 0; q.t_len[idx] = 0;
+            q.count = idx + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine q_add_rgb_only_in(q: @mutable QueryList, x: u64, y: u64, w: u64, h: u64, r: u8, g: u8, b: u8) -> bool
+reaches none {
+    let idx: u64 = q.count;
+    transition idx < MAX_OPS && x <= SCENE_W && w <= SCENE_W - x && y <= SCENE_H && h <= SCENE_H - y {
+        true -> {
+            q.kind[idx] = OP_RGB_ONLY_IN;
+            q.x[idx] = x; q.y[idx] = y; q.w[idx] = w; q.h[idx] = h;
+            q.r[idx] = r; q.g[idx] = g; q.b[idx] = b; q.flag[idx] = 0;
+            q.t_start[idx] = 0; q.t_len[idx] = 0;
+            q.count = idx + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+// --- Single-pass streaming PPM evaluator ---
+
+machine px_eq(row: @[u8], x: u64, r: u8, g: u8, b: u8) -> bool
+requires row.length == SCENE_ROW_BYTES
+reaches none {
+    transition x < SCENE_W {
+        true -> {
+            let o: u64 = x * 3;
+            row[o] == r && row[o + 1] == g && row[o + 2] == b
+        },
+        false -> false
+    }
+}
+
+machine check_rect_row(row: @[u8], x0: u64, w: u64, r: u8, g: u8, b: u8) -> bool
+requires row.length == SCENE_ROW_BYTES && x0 <= SCENE_W && w <= SCENE_W - x0
+reaches none {
+    walk(row, x0, 0, w, r, g, b)
+    machine walk(row: @[u8], x0: u64, i: u64, w: u64, r: u8, g: u8, b: u8) -> bool
+    requires row.length == SCENE_ROW_BYTES && x0 <= SCENE_W && w <= SCENE_W - x0 && i <= w
+    terminates by w - i {
+        transition i < w {
+            true -> match px_eq(row, x0 + i, r, g, b) {
+                true -> walk(row, x0, i + 1, w, r, g, b),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine check_text_row(font: @FontTable, row: @[u8], x0: u64, dy: u64, r: u8, g: u8, b: u8, txt: @[u8]) -> bool
+requires row.length == SCENE_ROW_BYTES && dy < 14
+reaches none {
+    transition (dy % 2) == 0 {
+        true -> walk_chars(font, row, x0, dy / 2, r, g, b, txt, 0),
+        false -> true
+    }
+    machine walk_chars(font: @FontTable, row: @[u8], x0: u64, grow: u64, r: u8, g: u8, b: u8, txt: @[u8], ci: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && ci <= txt.length
+    terminates by txt.length - ci {
+        transition ci < txt.length {
+            true -> match check_char(font, row, x0, grow, r, g, b, txt[ci], ci, 0) {
+                true -> walk_chars(font, row, x0, grow, r, g, b, txt, ci + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+    machine check_char(font: @FontTable, row: @[u8], x0: u64, grow: u64, r: u8, g: u8, b: u8, ch: u8, ci: u64, col: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && col <= 5
+    terminates by 5 - col {
+        transition col < 5 {
+            true -> match ci < 86 && x0 < SCENE_W {
+                true -> {
+                    let px_x: u64 = x0 + ci * 12 + col * 2;
+                    let lit: bool = px_eq(row, px_x, r, g, b);
+                    let want: bool = glyph_bit(font, ch, grow, col);
+                    match lit == want {
+                        true -> check_char(font, row, x0, grow, r, g, b, ch, ci, col + 1),
+                        false -> false
+                    }
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine check_note_row(font: @FontTable, row: @[u8], x0: u64, ly: u64, cursor: bool, txt: @[u8]) -> bool
+requires row.length == SCENE_ROW_BYTES
+reaches none {
+    transition x0 <= SCENE_W - 180 && ly < 64 && txt.length <= 60 {
+        true -> walk_x(font, row, x0, ly, cursor, txt, 0),
+        false -> false
+    }
+    machine walk_x(font: @FontTable, row: @[u8], x0: u64, ly: u64, cursor: bool, txt: @[u8], lx: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && x0 <= SCENE_W - 180 && ly < 64 && txt.length <= 60 && lx <= 180
+    terminates by 180 - lx {
+        transition lx < 180 {
+            true -> {
+                let line: u64 = ly / 16;
+                let in_y: u64 = ly % 16;
+                let cell: u64 = lx / 12;
+                let in_x: u64 = lx % 12;
+                let ci: u64 = line * 15 + cell;
+                let is_glyph: bool = match in_y < 14 && in_x < 10 && ci < txt.length {
+                    true -> glyph_bit(font, txt[ci], in_y / 2, in_x / 2),
+                    false -> false
+                };
+                let cx: u64 = (txt.length % 15) * 12;
+                let cy: u64 = (txt.length / 15) * 16 + 14;
+                let is_cur: bool = cursor && ly == cy && lx >= cx && lx < cx + 10;
+                let er: u8 = match is_cur { true -> 102, false -> match is_glyph { true -> 255, false -> 24 } };
+                let eg: u8 = match is_cur { true -> 204, false -> match is_glyph { true -> 255, false -> 33 } };
+                let eb: u8 = match is_cur { true -> 255, false -> match is_glyph { true -> 255, false -> 50 } };
+                match px_eq(row, x0 + lx, er, eg, eb) {
+                    true -> walk_x(font, row, x0, ly, cursor, txt, lx + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine check_dialog_row(font: @FontTable, row: @[u8], x0: u64, ly: u64, txt: @[u8]) -> bool
+requires row.length == SCENE_ROW_BYTES
+reaches none {
+    transition x0 <= SCENE_W - 160 && ly < 16 && txt.length <= 13 {
+        true -> walk_x(font, row, x0, ly, txt, 0),
+        false -> false
+    }
+    machine walk_x(font: @FontTable, row: @[u8], x0: u64, ly: u64, txt: @[u8], lx: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && x0 <= SCENE_W - 160 && ly < 16 && txt.length <= 13 && lx <= 160
+    terminates by 160 - lx {
+        transition lx < 160 {
+            true -> {
+                let ci: u64 = lx / 12;
+                let in_x: u64 = lx % 12;
+                let is_glyph: bool = match ly < 14 && in_x < 10 && ci < txt.length {
+                    true -> glyph_bit(font, txt[ci], ly / 2, in_x / 2),
+                    false -> false
+                };
+                let er: u8 = match is_glyph { true -> 255, false -> 24 };
+                let eg: u8 = match is_glyph { true -> 255, false -> 33 };
+                let eb: u8 = match is_glyph { true -> 255, false -> 50 };
+                match px_eq(row, x0 + lx, er, eg, eb) {
+                    true -> walk_x(font, row, x0, ly, txt, lx + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+data RgbRowScan [copy] {
+    any_hit: bool;
+    outside_hit: bool;
+}
+
+machine scan_row_rgb(row: @[u8], y: u64, bx: u64, by: u64, bw: u64, bh: u64, r: u8, g: u8, b: u8) -> RgbRowScan
+requires row.length == SCENE_ROW_BYTES && bx <= SCENE_W && bw <= SCENE_W - bx && by <= SCENE_H && bh <= SCENE_H - by
+reaches none {
+    let in_y: bool = y >= by && y < by + bh;
+    walk(row, 0, bx, bx + bw, in_y, r, g, b, false, false)
+
+    machine walk(row: @[u8], x: u64, x0: u64, x1: u64, in_y: bool, r: u8, g: u8, b: u8, any_h: bool, out_h: bool) -> RgbRowScan
+    requires row.length == SCENE_ROW_BYTES && x <= SCENE_W
+    terminates by SCENE_W - x {
+        transition x < SCENE_W {
+            true -> {
+                let hit: bool = px_eq(row, x, r, g, b);
+                let in_box: bool = in_y && x >= x0 && x < x1;
+                walk(row, x + 1, x0, x1, in_y, r, g, b, any_h || hit, out_h || (hit && !in_box))
+            },
+            false -> RgbRowScan { any_hit: any_h, outside_hit: out_h }
+        }
+    }
+}
+
+data EvalState {
+    seen_hit: [bool; 12];
+}
+
+public machine ppm_check(ppm_path: @[u8], font: @FontTable, q: @QueryList) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition q.count == 0 {
+        true -> true,
+        false -> match ppm_path.length > 0 && |byte_obs|::no_nul(ppm_path) {
+            true -> blocks? open_and_eval(ppm_path, font, q),
+            false -> false
+        }
+    }
+
+    machine open_and_eval(p: @[u8], font: @FontTable, q: @QueryList) -> bool
+    requires |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable hdr: [u8; 16];
+                let ok_h: bool = (blocks? read_exact(file, @mutable hdr[..], 16))
+                    && |qmp|::bytes_eq(@hdr[..], "P6\n1024 768\n255\n");
+                let ok: bool = match ok_h {
+                    true -> {
+                        mutable row_buf: [u8; 3072];
+                        mutable st: EvalState;
+                        init_state(@mutable st, 0);
+                        let lim: u64 = |qmp|::clamp_u64(q.count, MAX_OPS);
+                        let rows_ok: bool = blocks? scan_rows(file, @mutable row_buf, font, q, @mutable st, 0, lim);
+                        rows_ok && check_final(q, @st, 0, lim)
+                    },
+                    false -> false
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine init_state(st: @mutable EvalState, i: u64)
+    requires i <= MAX_OPS
+    terminates by MAX_OPS - i {
+        transition i < MAX_OPS {
+            true -> { st.seen_hit[i] = false; init_state(st, i + 1) },
+            false -> {}
+        }
+    }
+
+    machine check_final(q: @QueryList, st: @EvalState, i: u64, lim: u64) -> bool
+    requires i <= lim && lim <= MAX_OPS
+    terminates by lim - i {
+        transition i < lim {
+            true -> {
+                let k: u8 = q.kind[i];
+                let ok_i: bool = match k == OP_HASRGB || k == OP_RGB_ONLY_IN {
+                    true -> st.seen_hit[i],
+                    false -> true
+                };
+                match ok_i {
+                    true -> check_final(q, st, i + 1, lim),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine eval_op_text(q: @QueryList, font: @FontTable, y: u64, row: @[u8], i: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && y < SCENE_H && i < MAX_OPS {
+        let y0: u64 = q.y[i];
+        transition y >= y0 && y0 <= SCENE_H - 14 && y - y0 < 14 {
+            true -> {
+                let ts: u64 = |qmp|::clamp_u64(q.t_start[i], TEXT_CAP);
+                let tl: u64 = |qmp|::clamp_u64(q.t_len[i], TEXT_CAP - ts);
+                check_text_row(font, row, q.x[i], y - y0, q.r[i], q.g[i], q.b[i], @q.text_buf[ts..(ts + tl)])
+            },
+            false -> true
+        }
+    }
+
+    machine eval_op_note(q: @QueryList, font: @FontTable, y: u64, row: @[u8], i: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && y < SCENE_H && i < MAX_OPS {
+        let y0: u64 = q.y[i];
+        transition y >= y0 && y0 <= SCENE_H - 64 && y - y0 < 64 {
+            true -> {
+                let ts: u64 = |qmp|::clamp_u64(q.t_start[i], TEXT_CAP);
+                let tl: u64 = |qmp|::clamp_u64(q.t_len[i], TEXT_CAP - ts);
+                check_note_row(font, row, q.x[i], y - y0, q.flag[i] != 0, @q.text_buf[ts..(ts + tl)])
+            },
+            false -> true
+        }
+    }
+
+    machine eval_op_dialog(q: @QueryList, font: @FontTable, y: u64, row: @[u8], i: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && y < SCENE_H && i < MAX_OPS {
+        let y0: u64 = q.y[i];
+        transition y >= y0 && y0 <= SCENE_H - 16 && y - y0 < 16 {
+            true -> {
+                let ts: u64 = |qmp|::clamp_u64(q.t_start[i], TEXT_CAP);
+                let tl: u64 = |qmp|::clamp_u64(q.t_len[i], TEXT_CAP - ts);
+                check_dialog_row(font, row, q.x[i], y - y0, @q.text_buf[ts..(ts + tl)])
+            },
+            false -> true
+        }
+    }
+
+    machine eval_op_rgb(q: @QueryList, st: @mutable EvalState, y: u64, row: @[u8], i: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && y < SCENE_H && i < MAX_OPS {
+        let k: u8 = q.kind[i];
+        let x0: u64 = q.x[i];
+        let y0: u64 = q.y[i];
+        let w0: u64 = q.w[i];
+        let h0: u64 = q.h[i];
+        let r0: u8 = q.r[i];
+        let g0: u8 = q.g[i];
+        let b0: u8 = q.b[i];
+        match k == OP_HASRGB {
+            true -> {
+                let sc: RgbRowScan = scan_row_rgb(row, y, 0, 0, SCENE_W, SCENE_H, r0, g0, b0);
+                match sc.any_hit { true -> { st.seen_hit[i] = true; }, false -> {} };
+                true
+            },
+            false -> match k == OP_NORGB {
+                true -> !scan_row_rgb(row, y, 0, 0, SCENE_W, SCENE_H, r0, g0, b0).any_hit,
+                false -> match k == OP_RGB_ONLY_IN && x0 <= SCENE_W && w0 <= SCENE_W - x0 && y0 <= SCENE_H && h0 <= SCENE_H - y0 {
+                    true -> {
+                        let sc: RgbRowScan = scan_row_rgb(row, y, x0, y0, w0, h0, r0, g0, b0);
+                        match sc.any_hit { true -> { st.seen_hit[i] = true; }, false -> {} };
+                        !sc.outside_hit
+                    },
+                    false -> false
+                }
+            }
+        }
+    }
+
+    machine eval_ops_row(q: @QueryList, font: @FontTable, st: @mutable EvalState, y: u64, row: @[u8], i: u64, lim: u64) -> bool
+    requires row.length == SCENE_ROW_BYTES && y < SCENE_H && i <= lim && lim <= MAX_OPS
+    terminates by lim - i {
+        transition i < lim {
+            true -> {
+                let k: u8 = q.kind[i];
+                let x0: u64 = q.x[i];
+                let y0: u64 = q.y[i];
+                let w0: u64 = q.w[i];
+                let h0: u64 = q.h[i];
+                let ok: bool = match k == OP_PX {
+                    true -> match y == y0 { true -> px_eq(row, x0, q.r[i], q.g[i], q.b[i]), false -> true },
+                    false -> match k == OP_NEPX {
+                        true -> match y == y0 { true -> !px_eq(row, x0, q.r[i], q.g[i], q.b[i]), false -> true },
+                        false -> match k == OP_RECT {
+                            true -> match y >= y0 && h0 <= SCENE_H && y0 <= SCENE_H - h0 && y < y0 + h0
+                                       && x0 <= SCENE_W && w0 <= SCENE_W - x0 {
+                                true -> check_rect_row(row, x0, w0, q.r[i], q.g[i], q.b[i]),
+                                false -> true
+                            },
+                            false -> match k == OP_TEXT {
+                                true -> eval_op_text(q, font, y, row, i),
+                                false -> match k == OP_NOTE {
+                                    true -> eval_op_note(q, font, y, row, i),
+                                    false -> match k == OP_ROW {
+                                        true -> eval_op_dialog(q, font, y, row, i),
+                                        false -> eval_op_rgb(q, st, y, row, i)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                };
+                match ok {
+                    true -> eval_ops_row(q, font, st, y, row, i + 1, lim),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine scan_rows(f: |fs|::File, row_buf: @mutable [u8; 3072], font: @FontTable, q: @QueryList, st: @mutable EvalState, y: u64, lim: u64) -> bool
+    requires y <= SCENE_H && lim <= MAX_OPS
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition y < SCENE_H {
+            true -> match blocks? read_exact(f, @mutable row_buf[..], SCENE_ROW_BYTES) {
+                true -> match eval_ops_row(q, font, st, y, @row_buf[..], 0, lim) {
+                    true -> blocks? scan_rows(f, row_buf, font, q, st, y + 1, lim),
+                    false -> false
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+// Read a single pixel `(x, y)` from a 1024x768 P6 PPM file.
+public machine ppm_read_pixel(ppm_path: @[u8], x: u64, y: u64) -> PixelRes
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let bad: PixelRes = PixelRes { ok: false, r: 0, g: 0, b: 0 };
+    transition x < SCENE_W && y < SCENE_H && ppm_path.length > 0 && |byte_obs|::no_nul(ppm_path) {
+        true -> blocks? open_it(ppm_path, x, y),
+        false -> bad
+    }
+
+    machine open_it(p: @[u8], x: u64, y: u64) -> PixelRes
+    requires x < SCENE_W && y < SCENE_H && |byte_obs|::no_nul(p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let bad: PixelRes = PixelRes { ok: false, r: 0, g: 0, b: 0 };
+        let op: |fs|::OpenResult = blocks? |fs|::Filesystem::open(p as + |paths|::Path);
+        transition op {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable hdr: [u8; 16];
+                let ok_h: bool = (blocks? read_exact(file, @mutable hdr[..], 16))
+                    && |qmp|::bytes_eq(@hdr[..], "P6\n1024 768\n255\n");
+                let res: PixelRes = match ok_h {
+                    true -> {
+                        mutable row_buf: [u8; 3072];
+                        blocks? skip_to(file, @mutable row_buf, 0, y, x)
+                    },
+                    false -> bad
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                res
+            },
+            |fs|::OpenResult::Error { .. } -> bad
+        }
+    }
+
+    machine skip_to(f: |fs|::File, row_buf: @mutable [u8; 3072], cur: u64, target_y: u64, x: u64) -> PixelRes
+    requires cur <= target_y && target_y < SCENE_H && x < SCENE_W
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        match blocks? read_exact(f, @mutable row_buf[..], SCENE_ROW_BYTES) {
+            true -> match cur == target_y {
+                true -> {
+                    let o: u64 = x * 3;
+                    PixelRes { ok: true, r: row_buf[o], g: row_buf[o + 1], b: row_buf[o + 2] }
+                },
+                false -> blocks? skip_to(f, row_buf, cur + 1, target_y, x)
+            },
+            false -> PixelRes { ok: false, r: 0, g: 0, b: 0 }
+        }
+    }
+}
+
+// Stream 1024x768 P6 PPM into a lossless uncompressed PNG file.
+public machine save_png_from_ppm(ppm_path: @[u8], png_path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition ppm_path.length > 0 && |byte_obs|::no_nul(ppm_path)
+        && png_path.length > 0 && |byte_obs|::no_nul(png_path) {
+        true -> blocks? open_in(ppm_path, png_path),
+        false -> false
+    }
+
+    machine open_in(in_p: @[u8], out_p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(in_p) && |byte_obs|::no_nul(out_p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let oi: |fs|::OpenResult = blocks? |fs|::Filesystem::open(in_p as + |paths|::Path);
+        transition oi {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable hdr: [u8; 16];
+                let ok_h: bool = (blocks? read_exact(file, @mutable hdr[..], 16))
+                    && |qmp|::bytes_eq(@hdr[..], "P6\n1024 768\n255\n");
+                let ok: bool = match ok_h {
+                    true -> blocks? open_out(file, out_p),
+                    false -> false
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine open_out(in_f: |fs|::File, out_p: @[u8]) -> bool
+    requires |byte_obs|::no_nul(out_p)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let oo: |fs|::OpenResult = blocks? |fs|::Filesystem::create(out_p as + |paths|::Path);
+        transition oo {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable prefix: [u8; 47];
+                |png|::build_png_prefix(1024, 768, @mutable prefix);
+                let ok: bool = match blocks? write_exact(file, @prefix[..]) {
+                    true -> {
+                        mutable row_buf: [u8; 3072];
+                        blocks? stream_rows(in_f, file, @mutable row_buf, 0, |png|::adler32_init())
+                    },
+                    false -> false
+                };
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+
+    machine stream_rows(in_f: |fs|::File, out_f: |fs|::File, row_buf: @mutable [u8; 3072], row: u64, adler: |png|::Adler32) -> bool
+    requires row <= SCENE_H
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        transition row < SCENE_H {
+            true -> match blocks? read_exact(in_f, @mutable row_buf[..], SCENE_ROW_BYTES) {
+                true -> {
+                    let is_last: bool = row + 1 == SCENE_H;
+                    mutable rhdr: [u8; 14];
+                    |png|::build_row_idat_header(SCENE_ROW_BYTES, is_last, @mutable rhdr);
+                    let px: @[u8] = @row_buf[0..SCENE_ROW_BYTES];
+                    let rcrc: u32 = |png|::row_idat_crc(@rhdr, px);
+                    mutable crc_be: [u8; 4];
+                    |png|::put_be32(@mutable crc_be[..], 0, rcrc);
+                    let a1: |png|::Adler32 = |png|::adler32_update_byte(adler, 0);
+                    let a2: |png|::Adler32 = |png|::adler32_update(a1, px);
+                    let ok_r: bool = blocks? write_exact(out_f, @rhdr[..])
+                        && blocks? write_exact(out_f, px)
+                        && blocks? write_exact(out_f, @crc_be[..]);
+                    match ok_r {
+                        true -> blocks? stream_rows(in_f, out_f, row_buf, row + 1, a2),
+                        false -> false
+                    }
+                },
+                false -> false
+            },
+            false -> {
+                mutable suffix: [u8; 28];
+                |png|::build_png_suffix(|png|::adler32_finish(adler), @mutable suffix);
+                blocks? write_exact(out_f, @suffix[..])
+            }
+        }
+    }
+}
+
+public machine copy_file_stream(src_p: @[u8], dst_p: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    transition src_p.length > 0 && |byte_obs|::no_nul(src_p) && dst_p.length > 0 && |byte_obs|::no_nul(dst_p) {
+        true -> blocks? do_copy(src_p, dst_p),
+        false -> false
+    }
+    machine do_copy(s: @[u8], d: @[u8]) -> bool
+    requires |byte_obs|::no_nul(s) && |byte_obs|::no_nul(d)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let oi: |fs|::OpenResult = blocks? |fs|::Filesystem::open(s as + |paths|::Path);
+        transition oi {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? open_dst(file, d);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine open_dst(in_f: |fs|::File, d: @[u8]) -> bool
+    requires |byte_obs|::no_nul(d)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        let oo: |fs|::OpenResult = blocks? |fs|::Filesystem::create(d as + |paths|::Path);
+        transition oo {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable buf: [u8; 8192];
+                let ok: bool = blocks? pump(in_f, file, @mutable buf);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            |fs|::OpenResult::Error { .. } -> false
+        }
+    }
+    machine pump(in_f: |fs|::File, out_f: |fs|::File, buf: @mutable [u8; 8192]) -> bool
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        match blocks? |fs|::Filesystem::read(in_f, @mutable buf[0..8192], 8192) {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> match count <= 8192 && blocks? write_exact(out_f, @buf[0..count]) {
+                    true -> blocks? pump(in_f, out_f, buf),
+                    false -> false
+                }
+            },
+            |fs|::IoResult::Error { .. } -> false
+        }
+    }
+}
+
+public machine ppm_self_test() -> bool
+reaches none {
+    mutable q: QueryList;
+    q_init(@mutable q);
+    let ok1: bool = q_add_px(@mutable q, 13, 18, 39, 102, 74)
+        && q_add_nepx(@mutable q, 13, 18, 16, 24, 39)
+        && q_add_rect(@mutable q, 256, 336, 744, 96, 16, 24, 39)
+        && q_add_text(@mutable q, 18, 28, "HELLO")
+        && q_add_note(@mutable q, 18, 28, true, "hello cathedral")
+        && q_add_row(@mutable q, 18, 28, "UNSAVED NOTE")
+        && q_add_hasrgb(@mutable q, 255, 209, 102)
+        && q_add_norgb(@mutable q, 255, 209, 102)
+        && q_add_rgb_only_in(@mutable q, 518, 40, 498, 648, 255, 209, 102);
+    mutable q2: QueryList;
+    q_init(@mutable q2);
+    let ok2: bool = q_add_wrapped_text(@mutable q2, 18, 60, "0123456789abcdeX", true) && q2.count == 2;
+    ok1 && ok2
+}

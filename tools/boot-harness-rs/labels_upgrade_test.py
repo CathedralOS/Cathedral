@@ -39,9 +39,7 @@ def run(source, fill_users=False, nested=False, trace_storage=False):
     command += harness.firmware_args(qemu, output)
     command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
     command += disk_image.arguments(path)
-    capture.run(command, output, 180, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                ready_marker='Cathedral desktop: ready; choose a user',
-                verify=lambda stream, output, serial: desktop_test.desktop(stream, output, serial, True, fill_users=fill_users))
+    harness.run_desktop_runner(output, 180, 'default', command, reboot=True, fill_users=fill_users)
     if nested:
         capture.run(command, output, 180, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
                     ready_marker='Cathedral desktop: ready; choose a user',

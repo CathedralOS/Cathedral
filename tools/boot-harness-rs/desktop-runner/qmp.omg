@@ -1,0 +1,582 @@
+// Pure, reach-free byte matching, QMP JSON classification, query-mice check,
+// serial marker/panic/failed-children evaluation, and boot-timing JSON formatting
+// for `cathedral_desktop_runner`.
+
+public const NOT_FOUND: u64 = 18446744073709551615;
+public const SERIAL_CAP: u64 = 524288;
+
+public data SerialBuf {
+    bytes: [u8; 524288];
+    len: u64;
+}
+
+public data SmallBuf {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+public data QmpLineKind [copy] {
+    case EventOrOther;
+    case Greeting;
+    case Return;
+    case Error;
+}
+
+public data SerialVerdict [copy] {
+    case Pending;
+    case Ready;
+    case Failed;
+}
+
+public machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+public machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, a.length),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], rem: u64) -> bool
+    requires a.length == b.length && rem <= a.length
+    terminates by rem {
+        transition rem > 0 {
+            true -> match a[rem - 1] == b[rem - 1] {
+                true -> walk(a, b, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine match_at(hay: @[u8], pos: u64, needle: @[u8]) -> bool
+requires needle.length <= hay.length && pos <= hay.length - needle.length
+reaches none {
+    walk(hay, pos, needle, 0, needle.length)
+    machine walk(hay: @[u8], h_i: u64, needle: @[u8], n_i: u64, rem: u64) -> bool
+    terminates by rem {
+        transition rem > 0 && h_i < hay.length && n_i < needle.length {
+            true -> match hay[h_i] == needle[n_i] {
+                true -> walk(hay, h_i + 1, needle, n_i + 1, rem - 1),
+                false -> false
+            },
+            false -> { rem == 0 }
+        }
+    }
+}
+
+public machine find_bytes(hay: @[u8], start: u64, needle: @[u8]) -> u64
+reaches none {
+    transition needle.length > 0 && needle.length <= hay.length && start <= hay.length - needle.length {
+        true -> {
+            let limit: u64 = hay.length - needle.length;
+            walk(hay, start, limit, needle, (limit - start) + 1)
+        },
+        false -> NOT_FOUND
+    }
+    machine walk(hay: @[u8], pos: u64, limit: u64, needle: @[u8], fuel: u64) -> u64
+    requires needle.length > 0 && needle.length <= hay.length && limit == hay.length - needle.length && pos <= limit
+    terminates by fuel {
+        transition fuel > 0 {
+            true -> match match_at(hay, pos, needle) {
+                true -> pos,
+                false -> match pos < limit {
+                    true -> walk(hay, pos + 1, limit, needle, fuel - 1),
+                    false -> NOT_FOUND
+                }
+            },
+            false -> NOT_FOUND
+        }
+    }
+}
+
+public machine find_byte(s: @[u8], start: u64, target: u8) -> u64
+reaches none
+ensures result == NOT_FOUND || (result >= start && result < s.length) {
+    transition start < s.length {
+        true -> walk(s, start, target, s.length - start),
+        false -> NOT_FOUND
+    }
+    machine walk(s: @[u8], pos: u64, target: u8, fuel: u64) -> u64
+    requires pos < s.length
+    terminates by fuel
+    ensures result == NOT_FOUND || (result >= pos && result < s.length) {
+        transition fuel > 0 {
+            true -> match s[pos] == target {
+                true -> pos,
+                false -> match pos + 1 < s.length {
+                    true -> walk(s, pos + 1, target, fuel - 1),
+                    false -> NOT_FOUND
+                }
+            },
+            false -> NOT_FOUND
+        }
+    }
+}
+
+public machine contains(hay: @[u8], needle: @[u8]) -> bool
+reaches none {
+    transition needle.length == 0 {
+        true -> true,
+        false -> { find_bytes(hay, 0, needle) != NOT_FOUND }
+    }
+}
+
+public machine count_substr(hay: @[u8], needle: @[u8]) -> u64
+reaches none {
+    transition needle.length > 0 && hay.length <= SERIAL_CAP {
+        true -> walk(hay, 0, needle, 0, hay.length),
+        false -> 0
+    }
+    machine walk(hay: @[u8], pos: u64, needle: @[u8], acc: u64, fuel: u64) -> u64
+    requires needle.length > 0 && hay.length <= SERIAL_CAP && pos <= hay.length && acc <= SERIAL_CAP
+    terminates by fuel {
+        transition fuel > 0 && pos < hay.length && acc < SERIAL_CAP {
+            true -> {
+                let hit: u64 = find_bytes(hay, pos, needle);
+                transition hit != NOT_FOUND && needle.length <= hay.length && hit <= hay.length - needle.length {
+                    true -> walk(hay, hit + needle.length, needle, acc + 1, fuel - 1),
+                    false -> acc
+                }
+            },
+            false -> acc
+        }
+    }
+}
+
+public machine strip_in_place(buf: @mutable SerialBuf, needle: @[u8])
+reaches none {
+    let n: u64 = clamp_u64(buf.len, SERIAL_CAP);
+    match needle.length > 0 && needle.length <= n {
+        true -> {
+            let new_len: u64 = walk(buf, 0, 0, n, needle, n + 1);
+            buf.len = new_len;
+        },
+        false -> {}
+    };
+
+    machine matches_here(buf: @SerialBuf, pos: u64, limit: u64, needle: @[u8]) -> bool
+    requires limit <= SERIAL_CAP && pos <= limit {
+        transition needle.length <= limit - pos {
+            true -> check(buf, pos, needle, 0, needle.length),
+            false -> false
+        }
+        machine check(buf: @SerialBuf, h_i: u64, needle: @[u8], n_i: u64, rem: u64) -> bool
+        terminates by rem {
+            transition rem > 0 && h_i < SERIAL_CAP && n_i < needle.length {
+                true -> match buf.bytes[h_i] == needle[n_i] {
+                    true -> check(buf, h_i + 1, needle, n_i + 1, rem - 1),
+                    false -> false
+                },
+                false -> { rem == 0 }
+            }
+        }
+    }
+
+    machine walk(buf: @mutable SerialBuf, src: u64, dst: u64, limit: u64, needle: @[u8], fuel: u64) -> u64
+    requires limit <= SERIAL_CAP && needle.length > 0
+    terminates by fuel
+    ensures result <= SERIAL_CAP {
+        transition fuel > 0 && src < limit && dst < SERIAL_CAP {
+            true -> match matches_here(buf, src, limit, needle) {
+                true -> match needle.length <= limit - src {
+                    true -> walk(buf, src + needle.length, dst, limit, needle, fuel - 1),
+                    false -> dst
+                },
+                false -> {
+                    buf.bytes[dst] = buf.bytes[src];
+                    walk(buf, src + 1, dst + 1, limit, needle, fuel - 1)
+                }
+            },
+            false -> clamp_u64(dst, SERIAL_CAP)
+        }
+    }
+}
+
+public machine parse_u64(s: @[u8]) -> u64
+reaches none {
+    transition s.length > 0 {
+        true -> walk(s, 0, 0, s.length),
+        false -> NOT_FOUND
+    }
+    machine walk(s: @[u8], i: u64, acc: u64, rem: u64) -> u64
+    terminates by rem {
+        transition rem > 0 && i < s.length {
+            true -> {
+                let c: u8 = s[i];
+                match c >= 48 && c <= 57 && acc <= 184467440737095516 {
+                    true -> walk(s, i + 1, acc * 10 + ((c - 48) as u64), rem - 1),
+                    false -> NOT_FOUND
+                }
+            },
+            false -> acc
+        }
+    }
+}
+
+public machine buf_push(dst: @mutable SmallBuf, b: u8) -> bool
+reaches none {
+    transition dst.len < 1024 {
+        true -> {
+            dst.bytes[dst.len] = b;
+            dst.len = dst.len + 1;
+            true
+        },
+        false -> false
+    }
+}
+
+public machine buf_append(dst: @mutable SmallBuf, src: @[u8]) -> bool
+reaches none {
+    walk(dst, src, 0, src.length)
+    machine walk(dst: @mutable SmallBuf, src: @[u8], i: u64, rem: u64) -> bool
+    terminates by rem {
+        transition rem > 0 && i < src.length {
+            true -> match buf_push(dst, src[i]) {
+                true -> walk(dst, src, i + 1, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine buf_append_u64(dst: @mutable SmallBuf, v: u64) -> bool
+reaches none {
+    mutable rev: [u8; 24];
+    let n: u64 = extract(v, @mutable rev, 0, 24);
+    emit_rev(dst, @rev, n)
+
+    machine extract(val: u64, rev: @mutable [u8; 24], idx: u64, fuel: u64) -> u64
+    terminates by fuel
+    ensures result <= 24 {
+        transition fuel > 0 && idx < 24 {
+            true -> {
+                rev[idx] = (48 + (val % 10)) as u8;
+                let next: u64 = val / 10;
+                match next > 0 {
+                    true -> extract(next, rev, idx + 1, fuel - 1),
+                    false -> idx + 1
+                }
+            },
+            false -> clamp_u64(idx, 24)
+        }
+    }
+
+    machine emit_rev(dst: @mutable SmallBuf, rev: @[u8; 24], rem: u64) -> bool
+    requires rem <= 24
+    terminates by rem {
+        transition rem > 0 {
+            true -> match buf_push(dst, rev[rem - 1]) {
+                true -> emit_rev(dst, rev, rem - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine buf_append_i64(dst: @mutable SmallBuf, v: i64) -> bool
+reaches none {
+    match v < 0 {
+        true -> {
+            let neg_ok: bool = buf_push(dst, 45);
+            let mag: u64 = match v == -9223372036854775808 {
+                true -> 9223372036854775808,
+                false -> (0 - v) as u64
+            };
+            neg_ok && buf_append_u64(dst, mag)
+        },
+        false -> buf_append_u64(dst, v as u64)
+    }
+}
+
+public machine buf_append_tenths_ms(dst: @mutable SmallBuf, tenths: u64) -> bool
+reaches none {
+    let whole: u64 = tenths / 10;
+    let frac: u8 = (48 + (tenths % 10)) as u8;
+    buf_append_u64(dst, whole) && buf_push(dst, 46) && buf_push(dst, frac)
+}
+
+public machine buf_append_json_escaped(dst: @mutable SmallBuf, s: @[u8]) -> bool
+reaches none {
+    walk(dst, s, 0, s.length)
+    machine walk(dst: @mutable SmallBuf, s: @[u8], i: u64, rem: u64) -> bool
+    terminates by rem {
+        transition rem > 0 && i < s.length {
+            true -> {
+                let c: u8 = s[i];
+                let ok: bool = match c == 34 || c == 92 {
+                    true -> buf_push(dst, 92) && buf_push(dst, c),
+                    false -> buf_push(dst, c)
+                };
+                match ok {
+                    true -> walk(dst, s, i + 1, rem - 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine format_qmp_target(port: u16, out: @mutable SmallBuf) -> bool
+reaches none {
+    out.len = 0;
+    buf_append(out, "tcp:127.0.0.1:")
+        && buf_append_u64(out, port as u64)
+        && buf_append(out, ",server=off")
+}
+
+public machine format_boot_timing_json(
+    launch_tenths_ms: u64,
+    ready_tenths_ms: u64,
+    ready_marker: @[u8],
+    out: @mutable SmallBuf
+) -> bool
+reaches none {
+    out.len = 0;
+    buf_append(out, "{\n  \"qemu_launch_to_qmp_ms\": ")
+        && buf_append_tenths_ms(out, launch_tenths_ms)
+        && buf_append(out, ",\n  \"qmp_to_ready_marker_ms\": ")
+        && buf_append_tenths_ms(out, ready_tenths_ms)
+        && buf_append(out, ",\n  \"ready_marker\": \"")
+        && buf_append_json_escaped(out, ready_marker)
+        && buf_append(out, "\"\n}")
+}
+
+public machine classify_qmp_line(line: @[u8]) -> QmpLineKind
+reaches none {
+    transition {
+        contains(line, "\"QMP\"") -> QmpLineKind::Greeting,
+        contains(line, "\"error\"") -> QmpLineKind::Error,
+        contains(line, "\"return\"") -> QmpLineKind::Return,
+        _ -> QmpLineKind::EventOrOther
+    }
+}
+
+public machine evaluate_capture_serial(text: @[u8], ready_marker: @[u8], allow_initial_exit: bool) -> SerialVerdict
+reaches none {
+    let base_fail: bool = contains(text, "CATHEDRAL_RS_PANIC")
+        || contains(text, "CATHEDRAL_RS_FAULT:")
+        || contains(text, "Cathedral: startup failed")
+        || contains(text, "admission failed")
+        || contains(text, "requires unavailable framebuffer");
+    let exit_fail: bool = !allow_initial_exit && contains(text, "initial program stopped");
+    transition {
+        base_fail || exit_fail -> SerialVerdict::Failed,
+        contains(text, ready_marker) -> SerialVerdict::Ready,
+        _ -> SerialVerdict::Pending
+    }
+}
+
+public machine capture_ready_handoff_ok(text: @[u8]) -> bool
+reaches none {
+    contains(text, "Cathedral kernel: starting supplied initial program")
+}
+
+public machine capture_no_lab_exercises(text: @[u8]) -> bool
+reaches none {
+    !contains(text, "ring3 private memory")
+        && !contains(text, "fault contained mode=")
+        && !contains(text, "display service faulted and restarted")
+}
+
+// Verify `query-mice` JSON response contains an entry with `"current": true` and
+// `"absolute": <want_abs>`.
+public machine query_mice_matches(line: @[u8], want_abs: bool) -> bool
+reaches none {
+    let arr: u64 = find_byte(line, 0, 91);
+    transition arr != NOT_FOUND && arr + 1 < line.length {
+        true -> scan_objs(line, arr + 1, want_abs, line.length),
+        false -> false
+    }
+
+    machine scan_objs(s: @[u8], pos: u64, want_abs: bool, fuel: u64) -> bool
+    requires pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let open: u64 = find_byte(s, pos, 123);
+                transition open != NOT_FOUND && open + 1 < s.length {
+                    true -> {
+                        let close: u64 = find_byte(s, open + 1, 125);
+                        transition close != NOT_FOUND && close < s.length {
+                            true -> {
+                                let obj: @[u8] = @s[open..(close + 1)];
+                                let is_cur: bool = contains(obj, "\"current\": true") || contains(obj, "\"current\":true");
+                                let is_abs: bool = match want_abs {
+                                    true -> contains(obj, "\"absolute\": true") || contains(obj, "\"absolute\":true"),
+                                    false -> contains(obj, "\"absolute\": false") || contains(obj, "\"absolute\":false")
+                                };
+                                match is_cur && is_abs {
+                                    true -> true,
+                                    false -> scan_objs(s, close + 1, want_abs, fuel - 1)
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+// Verify every completed `Cathedral user panic:` report in `stripped` has line 1 == `allowed`
+// (or zero completed reports when `allowed` is empty).
+public machine verify_allowed_panics(stripped: @[u8], allowed: @[u8]) -> bool
+reaches none {
+    transition stripped.length <= SERIAL_CAP {
+        true -> scan(stripped, 0, allowed, stripped.length),
+        false -> false
+    }
+
+    machine scan(s: @[u8], pos: u64, allowed: @[u8], fuel: u64) -> bool
+    requires s.length <= SERIAL_CAP && pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let hit: u64 = find_bytes(s, pos, "Cathedral user panic:");
+                transition hit != NOT_FOUND && hit <= SERIAL_CAP && hit + 21 <= s.length {
+                    true -> {
+                        let l0_start: u64 = hit + 21;
+                        let nl1: u64 = find_byte(s, l0_start, 10);
+                        transition nl1 != NOT_FOUND && nl1 < s.length {
+                            true -> {
+                                let l1_start: u64 = nl1 + 1;
+                                let nl2: u64 = find_byte(s, l1_start, 10);
+                                transition nl2 != NOT_FOUND && nl2 <= s.length && nl2 >= l1_start {
+                                    true -> {
+                                        let l1_end: u64 = match nl2 > l1_start && s[nl2 - 1] == 13 {
+                                            true -> nl2 - 1,
+                                            false -> nl2
+                                        };
+                                        let ok: bool = allowed.length > 0 && bytes_eq(@s[l1_start..l1_end], allowed);
+                                        match ok {
+                                            true -> scan(s, l0_start, allowed, fuel - 1),
+                                            false -> false
+                                        }
+                                    },
+                                    false -> true
+                                }
+                            },
+                            false -> true
+                        }
+                    },
+                    false -> true
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine is_lower_hex16(w: @[u8]) -> bool
+requires w.length == 16
+reaches none {
+    walk(w, 0)
+    machine walk(w: @[u8], i: u64) -> bool
+    requires w.length == 16 && i <= 16
+    terminates by 16 - i {
+        transition i < 16 {
+            true -> {
+                let c: u8 = w[i];
+                let ok: bool = (c >= 48 && c <= 57) || (c >= 97 && c <= 102);
+                match ok { true -> walk(w, i + 1), false -> false }
+            },
+            false -> true
+        }
+    }
+}
+
+// Match `capture.check_failed_children` / `qemu-runner --check-failed-children` on stripped serial text.
+public machine has_failed_children(stripped: @[u8]) -> bool
+reaches none {
+    contains(stripped, "Cathedral chooser: owner handshake failed")
+        || contains(stripped, "Cathedral chooser: broker handshake failed")
+        || (stripped.length <= SERIAL_CAP && (scan_child(stripped, 0, stripped.length) || scan_ctrl(stripped, 0, stripped.length)))
+
+    machine scan_child(s: @[u8], pos: u64, fuel: u64) -> bool
+    requires s.length <= SERIAL_CAP && pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let hit: u64 = find_bytes(s, pos, "Cathedral matrix: child ");
+                transition hit != NOT_FOUND && hit <= SERIAL_CAP && hit + 59 <= s.length {
+                    true -> {
+                        let d: u8 = s[hit + 24];
+                        let sp1: u8 = s[hit + 25];
+                        let sp2: u8 = s[hit + 42];
+                        let h0: @[u8] = @s[(hit + 26)..(hit + 42)];
+                        let h1: @[u8] = @s[(hit + 43)..(hit + 59)];
+                        let is_fail: bool = d >= 48 && d <= 57 && sp1 == 32 && sp2 == 32
+                            && is_lower_hex16(h0) && is_lower_hex16(h1)
+                            && !bytes_eq(h1, "0000000000000000");
+                        match is_fail {
+                            true -> true,
+                            false -> scan_child(s, hit + 24, fuel - 1)
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine scan_ctrl(s: @[u8], pos: u64, fuel: u64) -> bool
+    requires s.length <= SERIAL_CAP && pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let hit: u64 = find_bytes(s, pos, "Matrix control: ");
+                transition hit != NOT_FOUND && hit <= SERIAL_CAP && hit + 53 <= s.length {
+                    true -> {
+                        let h0: @[u8] = @s[(hit + 16)..(hit + 32)];
+                        let mid: bool = bytes_eq(@s[(hit + 32)..(hit + 35)], " 7 ");
+                        let slot: u8 = s[hit + 35];
+                        let sp: u8 = s[hit + 36];
+                        let h1: @[u8] = @s[(hit + 37)..(hit + 53)];
+                        let is_fail: bool = is_lower_hex16(h0) && mid
+                            && slot >= 48 && slot <= 55 && sp == 32
+                            && is_lower_hex16(h1) && !bytes_eq(h1, "0000000000000000");
+                        match is_fail {
+                            true -> true,
+                            false -> scan_ctrl(s, hit + 16, fuel - 1)
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+public machine qmp_self_test() -> bool
+reaches none {
+    let ok_m1: bool = query_mice_matches("{\"return\": [{\"name\": \"QEMU PS/2 Mouse\", \"index\": 0, \"current\": false, \"absolute\": false}, {\"name\": \"QEMU HID Tablet\", \"index\": 1, \"current\": true, \"absolute\": true}]}", true);
+    let ok_m2: bool = !query_mice_matches("{\"return\": [{\"name\": \"QEMU HID Tablet\", \"index\": 1, \"current\": true, \"absolute\": true}]}", false);
+    let ok_m3: bool = query_mice_matches("{\"return\": [{\"name\": \"QEMU PS/2 Mouse\", \"index\": 0, \"current\": true, \"absolute\": false}]}", false);
+    let ok_p1: bool = verify_allowed_panics("Cathedral user panic: x\ndeliberate launcher failure\n", "deliberate launcher failure");
+    let ok_p2: bool = !verify_allowed_panics("Cathedral user panic: x\nother\n", "deliberate launcher failure");
+    let ok_p3: bool = !verify_allowed_panics("Cathedral user panic: x\nother\n", "");
+    let ok_fc1: bool = !has_failed_children("Cathedral matrix: child 1 0000000000000001 0000000000000000\nMatrix control: 0000000000000001 7 3 0000000000000000\n");
+    let ok_fc2: bool = has_failed_children("Matrix control: 0000000000000001 7 3 0000000000000009\n");
+    let ok_fc3: bool = has_failed_children("Cathedral chooser: owner handshake failed\n");
+    let ok_fc4: bool = has_failed_children("Cathedral matrix: child 2 0000000000000002 0000000000000001\n");
+    mutable ib: SmallBuf;
+    ib.len = 0;
+    let ok_i64: bool = buf_append_i64(@mutable ib, -70) && bytes_eq(@ib.bytes[0..clamp_u64(ib.len, 1024)], "-70");
+    ok_m1 && ok_m2 && ok_m3 && ok_p1 && ok_p2 && ok_p3 && ok_fc1 && ok_fc2 && ok_fc3 && ok_fc4 && ok_i64
+}

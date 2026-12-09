@@ -2640,6 +2640,303 @@ class QemuRunnerTests(unittest.TestCase):
             )
             self.assertNotEqual(r_mgb.returncode, 0)
 
+    def test_desktop_runner_core_workloads_end_to_end(self) -> None:
+        """Pure-Omega desktop-runner drives QMP, font/pixel verification, and positive/negative twins for core workloads."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("desktop-runner")
+        self_r = subprocess.run([str(tool), "--self-test"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(self_r.returncode, 0, self_r.stdout + self_r.stderr)
+        self.assertIn("self-test ok", self_r.stdout)
+
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        mock_desktop = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            font = pathlib.Path(args[args.index("--font-hex") + 1]).read_text(encoding="utf-8").splitlines()
+            mode = args[args.index("--mode") + 1]
+            bad = "--bad" in args
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral: object storage ready\\n"
+                "Cathedral input: shared source connection ready\\n"
+                "Cathedral matrix: shared display connection ready\\n"
+                "Cathedral matrix: shared storage connection ready\\n"
+                "Cathedral input: absolute pointer ready\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            if mode == "storage-capacity" and bad:
+                with sp.open("a") as sf:
+                    sf.write("Cathedral: object storage ready\\n")
+            stage = "picker"
+            cx, cy = 0, 0
+            ui_theme = 0
+            ui_switch = 0
+            ui_text = ""
+            ui_reopen = 0
+            cap_state = "clean"
+            cap_dlg = "none"
+            def draw_text(buf, lx, ly, txt, color="ffffff"):
+                rgb = bytes.fromhex(color)
+                for i, ch in enumerate(txt):
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        o = ((ly + r * 2 + dy) * 1024 + (lx + i * 12 + c * 2 + dx)) * 3
+                                        buf[o:o + 3] = rgb
+            def draw_note(buf, txt):
+                bg = bytes.fromhex("182132")
+                fg = bytes.fromhex("ffffff")
+                cur = bytes.fromhex("66ccff")
+                cx = (len(txt) % 15) * 12
+                cy = (len(txt) // 15) * 16 + 14
+                for ly in range(64):
+                    line = ly // 16
+                    in_y = ly % 16
+                    row_off = (28 + ly) * 1024 + 18
+                    for lx in range(180):
+                        cell = lx // 12
+                        in_x = lx % 12
+                        ci = line * 15 + cell
+                        is_cur = (ly == cy and cx <= lx < cx + 10)
+                        is_g = False
+                        if in_y < 14 and in_x < 10 and ci < len(txt):
+                            bits = bytes.fromhex(font[ord(txt[ci]) - 32])[in_y // 2]
+                            is_g = bool(bits & (1 << (4 - (in_x // 2))))
+                        o = (row_off + lx) * 3
+                        buf[o:o + 3] = cur if is_cur else (fg if is_g else bg)
+            def draw_dlg(buf, row_idx, txt):
+                bg = bytes.fromhex("182132")
+                fg = bytes.fromhex("ffffff")
+                for ly in range(16):
+                    row_off = (28 + row_idx * 16 + ly) * 1024 + 18
+                    for lx in range(160):
+                        ci = lx // 12
+                        in_x = lx % 12
+                        is_g = False
+                        if ly < 14 and in_x < 10 and ci < len(txt):
+                            bits = bytes.fromhex(font[ord(txt[ci]) - 32])[ly // 2]
+                            is_g = bool(bits & (1 << (4 - (in_x // 2))))
+                        o = (row_off + lx) * 3
+                        buf[o:o + 3] = fg if is_g else bg
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                def put(x, y, h):
+                    o = (y * 1024 + x) * 3; buf[o:o + 3] = bytes.fromhex(h)
+                if stage == "picker":
+                    draw_text(buf, 372 + (128 - 6 * 12) // 2, 336 + 76, "USER 1")
+                    draw_text(buf, 524 + (128 - 8 * 12) // 2, 336 + 76, "NEW USER")
+                else:
+                    put(32, 712, "d6e5ef")
+                    if mode == "default":
+                        if stage in ("notes1", "notes2", "notes3"):
+                            put(13, 18, "27664a")
+                            txt = "hello cathedral two" if stage == "notes2" else "hello cathedral"
+                            draw_note(buf, txt)
+                            cur = 1 if stage == "notes2" else 0
+                            for i in range(3):
+                                col = "182132" if i == 2 else ("66ccff" if i == cur else "3a4a63")
+                                put(24 + 16 * i, 100, col)
+                    elif mode == "service-imports":
+                        if stage == "si_empty1" or stage == "si_empty2":
+                            put(13, 18, "55447a")
+                            draw_note(buf, "")
+                        elif stage == "si_a":
+                            put(13, 18, "9b7028")
+                            draw_note(buf, "a")
+                        elif stage == "si_dlg":
+                            draw_dlg(buf, 0, "UNSAVED NOTE")
+                        elif stage == "si_colors":
+                            put(13, 18, "d18b35")
+                    elif mode == "storage-capacity":
+                        if cap_dlg == "err":
+                            draw_text(buf, 18, 28, "SAVE ERROR")
+                        elif cap_dlg == "unsaved":
+                            draw_text(buf, 18, 28, "UNSAVED NOTE")
+                        elif stage == "cap_notes":
+                            col = {"clean": "27664a", "err": "993f46", "rec": "9b7028", "sib": "27664a"}[cap_state]
+                            put(13, 18, col)
+                            draw_text(buf, 18, 28, "hello cathedral")
+                            if cap_state in ("err", "rec"):
+                                draw_text(buf, 18, 44, "z")
+                    elif mode == "omega-ui":
+                        if stage == "ui_open":
+                            bg = "334455" if ui_theme == 0 else "ddeeff"
+                            put(25, 25, bg)
+                            left = (1024 - 16 - 360) // 2 + 8
+                            top = (768 - 104 - 336) // 2 + 8
+                            put(left + 200, top + 185, bg if ui_switch == 1 else "1199ff")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "query-mice":
+                        abs_val = not (mode == "default" and bad)
+                        f.write(json.dumps({"return": [{"current": True, "absolute": abs_val}]}).encode() + b"\\n")
+                        continue
+                    elif c == "screendump":
+                        render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "abs":
+                                if d["axis"] == "x": cx = round(d["value"] * 1023 / 32767)
+                                else: cy = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if stage == "picker":
+                                    stage = "workspace"
+                                    with sp.open("a") as sf:
+                                        sf.write(
+                                            "Cathedral desktop: picker stopped; loading user launcher\\n"
+                                            "Cathedral desktop: user matrix furnished\\n"
+                                            "Cathedral matrix: shared parent interaction ready\\n"
+                                            "Cathedral matrix: shared parent storage ready\\n"
+                                            "Cathedral matrix: brokered startup and input wake ready\\n"
+                                            "Cathedral desktop: shared storage control established\\n"
+                                            "Cathedral desktop: shared root control ready\\n"
+                                            "Cathedral desktop: shared bootstrap display ready\\n"
+                                            "Cathedral desktop: shared input control ready\\n"
+                                            "Cathedral input: shared source authority checked\\n"
+                                            "Cathedral input: startup control retired\\n"
+                                            "Cathedral background: shared interaction ready; storage denied\\n"
+                                            + "Cathedral matrix: shared child control ready\\n" * 4
+                                        )
+                                elif mode == "default":
+                                    if cy > 680 and cx < 70:
+                                        stage = "notes1" if stage == "workspace" else "notes3"
+                                    elif cx > 980 and cy < 40:
+                                        stage = "closed1" if stage in ("notes1", "notes2") else "closed2"
+                                elif mode == "service-imports":
+                                    if cy > 680 and cx < 70:
+                                        stage = "si_empty1" if stage == "workspace" else "si_empty2"
+                                        if not bad:
+                                            with sp.open("a") as sf:
+                                                sf.write("Cathedral Notes: temporary; no storage endpoint\\n")
+                                    elif cy > 680 and 70 <= cx < 130:
+                                        stage = "si_colors"
+                                    elif cx > 980 and cy < 40:
+                                        stage = "si_dlg" if stage == "si_a" else "si_closed"
+                                    elif stage == "si_dlg" and cy > 60:
+                                        stage = "si_closed"
+                                elif mode == "storage-capacity":
+                                    if cy > 680 and cx < 70:
+                                        if stage == "workspace":
+                                            stage = "cap_notes"; cap_state = "clean"
+                                        elif stage == "cap_notes":
+                                            cap_state = "sib"
+                                    elif cx > 980 and cy < 40:
+                                        if cap_state == "sib":
+                                            cap_state = "err"
+                                        else:
+                                            cap_dlg = "err"
+                                    elif cap_dlg == "err" and cy < 70:
+                                        cap_dlg = "unsaved"
+                                    elif cap_dlg == "unsaved" and cy < 70:
+                                        cap_dlg = "err"
+                                    elif cap_dlg == "err" and cy >= 70:
+                                        cap_dlg = "none"
+                                elif mode == "omega-ui":
+                                    left = (1024 - 16 - 360) // 2 + 8
+                                    top = (768 - 104 - 336) // 2 + 8
+                                    if cy > 680 and 230 <= cx <= 290:
+                                        stage = "ui_open"
+                                        if bad and ui_reopen >= 1:
+                                            with sp.open("a") as sf:
+                                                sf.write("Cathedral user panic: omega-ui/main.omg:1\\nunexpected crash\\n")
+                                        else:
+                                            ui_reopen += 1
+                                            with sp.open("a") as sf:
+                                                sf.write("Cathedral Omega UI: shared interaction ready\\nOmega UI surface ready\\n")
+                                    elif abs(cx - (left + 52)) < 20 and abs(cy - (top + 100)) < 20:
+                                        ui_theme = 1
+                                        with sp.open("a") as sf: sf.write("Omega UI button applied\\n")
+                                    elif abs(cx - (left + 305)) < 20 and abs(cy - (top + 148)) < 20:
+                                        ui_switch = 1 - ui_switch
+                                        with sp.open("a") as sf: sf.write("Omega UI switch applied\\n")
+                                    elif abs(cx - (left + 280)) < 20 and abs(cy - (top + 100)) < 20:
+                                        with sp.open("a") as sf: sf.write("Omega UI field cleared\\n")
+                                    elif abs(cx - (left + 179)) < 20 and abs(cy - (top + 100)) < 20:
+                                        with sp.open("a") as sf: sf.write("Omega UI controls reset\\n")
+                                    elif abs(cx - (left + 312)) < 20 and abs(cy - (top + 48)) < 20:
+                                        stage = "workspace"
+                            elif t == "btn" and not d["down"] and mode == "omega-ui" and stage == "ui_open":
+                                left = (1024 - 16 - 360) // 2 + 8
+                                if cx >= left + 250:
+                                    with sp.open("a") as sf: sf.write("Omega UI slider above 65\\n")
+                            elif t == "key" and d["down"]:
+                                k = d["key"]["data"]
+                                if mode == "default" and k == "f4" and stage == "notes1":
+                                    stage = "notes2"
+                                elif mode == "service-imports" and k == "a" and stage == "si_empty1":
+                                    stage = "si_a"
+                                elif mode == "storage-capacity":
+                                    if k == "f1":
+                                        cap_state = "rec" if cap_state == "err" else "err"
+                                    elif k == "f2":
+                                        cap_state = "clean"
+                                elif mode == "omega-ui":
+                                    if k in ("o", "m", "e", "g", "a", "x"):
+                                        ui_text += k
+                                        if ui_text == "omega":
+                                            with sp.open("a") as sf: sf.write("Omega UI text: omega\\n")
+                                        elif ui_text == "omex":
+                                            with sp.open("a") as sf: sf.write("Omega UI text: omexa\\n")
+                                    elif k == "backspace":
+                                        ui_text = ui_text[:-2]
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sc = root / "mock_desktop.py"
+            sc.write_text(mock_desktop, encoding="utf-8")
+
+            def run_case(name: str, workload: str, flags: str, arg1: str, extra: list[str], expect_ok: bool) -> pathlib.Path:
+                out = root / name
+                out.mkdir()
+                res = subprocess.run(
+                    [str(tool), "--run", str(out), "15000", str(font_hex), "-", workload, f"{flags}|{arg1}|", "--",
+                     sys.executable, str(sc), "--font-hex", str(font_hex), "--mode", workload, *extra],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                )
+                if expect_ok:
+                    self.assertEqual(res.returncode, 0, f"{name} failed:\n{res.stdout}\n{res.stderr}")
+                    self.assertEqual((out / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+                else:
+                    self.assertNotEqual(res.returncode, 0, f"{name} unexpectedly passed")
+                return out
+
+            # 1. default (reboot=1): positive + query-mice mismatch negative
+            o_def = run_case("def_ok", "default", "1,1,0,8,80,0,0,0", "", [], True)
+            self.assertTrue((o_def / "boot-timing.json").is_file())
+            self.assertTrue((o_def / "user-picker.png").is_file())
+            run_case("def_bad_mice", "default", "1,1,0,8,80,0,0,0", "", ["--bad"], False)
+
+            # 2. service-imports (reboot=1): positive + missing temporary log negative
+            run_case("si_ok", "service-imports", "1,1,0,8,80,0,0,0", "undeclared", [], True)
+            run_case("si_bad", "service-imports", "1,1,0,8,80,0,0,0", "undeclared", ["--bad"], False)
+
+            # 3. storage-capacity: positive + restarted provider negative
+            run_case("cap_ok", "storage-capacity", "1,1,0,8,80,0,0,0", "", [], True)
+            run_case("cap_bad", "storage-capacity", "1,1,0,8,80,0,0,0", "", ["--bad"], False)
+
+            # 4. omega-ui: positive + failed reopen negative
+            o_ui = run_case("ui_ok", "omega-ui", "1,1,0,8,80,0,0,0", "", [], True)
+            self.assertTrue((o_ui / "cold-dark.png").is_file())
+            self.assertTrue((o_ui / "cold-ui.png").is_file())
+            run_case("ui_bad", "omega-ui", "1,1,0,8,80,0,0,0", "", ["--bad"], False)
+
 
 if __name__ == "__main__":
     unittest.main()

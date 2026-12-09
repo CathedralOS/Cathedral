@@ -1,0 +1,202 @@
+// Pure, reach-free lossless 8-bit RGB PNG encoder (RFC 2083 + RFC 1950 + RFC 1951
+// stored DEFLATE blocks, IEEE 802.3 CRC-32, and Adler-32) for `cathedral_qemu_runner`.
+
+public const MAX_PNG_WIDTH: u64  = 8192;
+public const MAX_PNG_HEIGHT: u64 = 8192;
+public const ROW_BUF_CAP: u64    = 24576; // 8192 * 3
+
+public data Adler32 [copy] {
+    s1: u32;
+    s2: u32;
+}
+
+public machine adler32_init() -> Adler32
+reaches none {
+    Adler32 { s1: 1, s2: 0 }
+}
+
+public machine adler32_update_byte(state: Adler32, b: u8) -> Adler32
+reaches none {
+    let s1: u32 = ((state.s1 +% (b as u32)) % 65521);
+    let s2: u32 = ((state.s2 +% s1) % 65521);
+    Adler32 { s1: s1, s2: s2 }
+}
+
+public machine adler32_update(state: Adler32, data: @[u8]) -> Adler32
+reaches none {
+    walk(state, data, 0, data.length)
+    machine walk(st: Adler32, data: @[u8], i: u64, rem: u64) -> Adler32
+    reaches none
+    terminates by rem {
+        transition rem > 0 && i < data.length {
+            true -> walk(adler32_update_byte(st, data[i]), data, i + 1, rem - 1),
+            false -> st
+        }
+    }
+}
+
+public machine adler32_finish(state: Adler32) -> u32
+reaches none {
+    ((state.s2 <<% 16) | state.s1)
+}
+
+public machine crc32_init() -> u32
+reaches none {
+    4294967295
+}
+
+public machine crc32_update_byte(crc: u32, b: u8) -> u32
+reaches none {
+    step(crc ^ (b as u32), 8)
+    machine step(c: u32, bits: u64) -> u32
+    reaches none
+    terminates by bits {
+        transition bits > 0 {
+            true -> {
+                let low: u32 = c & 1;
+                let shifted: u32 = c >>% 1;
+                let next: u32 = match low != 0 {
+                    true -> (shifted ^ 3988292384),
+                    false -> shifted
+                };
+                step(next, bits - 1)
+            },
+            false -> c
+        }
+    }
+}
+
+public machine crc32_update(crc: u32, data: @[u8]) -> u32
+reaches none {
+    walk(crc, data, 0, data.length)
+    machine walk(c: u32, data: @[u8], i: u64, rem: u64) -> u32
+    reaches none
+    terminates by rem {
+        transition rem > 0 && i < data.length {
+            true -> walk(crc32_update_byte(c, data[i]), data, i + 1, rem - 1),
+            false -> c
+        }
+    }
+}
+
+public machine crc32_finish(crc: u32) -> u32
+reaches none {
+    crc ^ 4294967295
+}
+
+public machine put_be32(dst: @mutable [u8], off: u64, v: u32)
+requires dst.length >= 4 && off <= dst.length - 4
+reaches none {
+    dst[off]     = ((v >>% 24) & 255) as u8;
+    dst[off + 1] = ((v >>% 16) & 255) as u8;
+    dst[off + 2] = ((v >>% 8) & 255) as u8;
+    dst[off + 3] = (v & 255) as u8;
+}
+
+public machine put_le16(dst: @mutable [u8], off: u64, v: u16)
+requires dst.length >= 2 && off <= dst.length - 2
+reaches none {
+    dst[off]     = (v & 255) as u8;
+    dst[off + 1] = ((v >>% 8) & 255) as u8;
+}
+
+// Build the fixed 47-byte PNG prefix: 8-byte signature + 25-byte IHDR chunk +
+// 14-byte opening IDAT chunk carrying the 2-byte zlib header (`78 01`).
+public machine build_png_prefix(width: u32, height: u32, out: @mutable [u8; 47])
+reaches none {
+    // PNG signature.
+    out[0] = 137; out[1] = 80; out[2] = 78; out[3] = 71;
+    out[4] = 13;  out[5] = 10; out[6] = 26; out[7] = 10;
+    // IHDR chunk: length = 13, type = "IHDR".
+    put_be32(@mutable out[..], 8, 13);
+    out[12] = 73; out[13] = 72; out[14] = 68; out[15] = 82;
+    put_be32(@mutable out[..], 16, width);
+    put_be32(@mutable out[..], 20, height);
+    out[24] = 8; // bit depth = 8
+    out[25] = 2; // color type = 2 (truecolor RGB)
+    out[26] = 0; // compression = deflate
+    out[27] = 0; // filter = adaptive
+    out[28] = 0; // interlace = none
+    let ihdr_crc: u32 = crc32_finish(crc32_update(crc32_init(), @out[12..29]));
+    put_be32(@mutable out[..], 29, ihdr_crc);
+    // Opening IDAT chunk: 2-byte zlib header (0x78, 0x01).
+    put_be32(@mutable out[..], 33, 2);
+    out[37] = 73; out[38] = 68; out[39] = 65; out[40] = 84;
+    out[41] = 120; out[42] = 1;
+    let hdr_crc: u32 = crc32_finish(crc32_update(crc32_init(), @out[37..43]));
+    put_be32(@mutable out[..], 43, hdr_crc);
+}
+
+// Build the 14-byte header for one scanline's IDAT chunk:
+//   [0..4]   = BE32(5 + line_len)  (IDAT payload length)
+//   [4..8]   = "IDAT"
+//   [8]      = bfinal (0 or 1)     (DEFLATE stored block header)
+//   [9..11]  = LE16(line_len)
+//   [11..13] = LE16(line_len ^ 0xFFFF)
+//   [13]     = 0                   (PNG filter type 0: None)
+public machine build_row_idat_header(
+    row_bytes: u64,
+    is_last: bool,
+    hdr: @mutable [u8; 14]
+)
+requires row_bytes <= ROW_BUF_CAP
+reaches none {
+    let line_len: u64 = row_bytes + 1;
+    let payload_len: u32 = (line_len + 5) as u32;
+    let len16: u16 = line_len as u16;
+    let nlen16: u16 = len16 ^ 65535;
+    put_be32(@mutable hdr[..], 0, payload_len);
+    hdr[4] = 73; hdr[5] = 68; hdr[6] = 65; hdr[7] = 84;
+    hdr[8] = match is_last { true -> 1, false -> 0 };
+    put_le16(@mutable hdr[..], 9, len16);
+    put_le16(@mutable hdr[..], 11, nlen16);
+    hdr[13] = 0;
+}
+
+// Compute the CRC-32 for a row IDAT chunk given its 14-byte header (CRC covers
+// hdr[4..14]) followed by `pixels`.
+public machine row_idat_crc(hdr: @[u8; 14], pixels: @[u8]) -> u32
+reaches none {
+    let c1: u32 = crc32_update(crc32_init(), @hdr[4..14]);
+    let c2: u32 = crc32_update(c1, pixels);
+    crc32_finish(c2)
+}
+
+// Build the 28-byte PNG suffix: 16-byte final IDAT chunk (4-byte big-endian
+// Adler-32) + 12-byte IEND chunk.
+public machine build_png_suffix(adler: u32, out: @mutable [u8; 28])
+reaches none {
+    // Final IDAT chunk: length = 4, type = "IDAT", data = BE32(adler).
+    put_be32(@mutable out[..], 0, 4);
+    out[4] = 73; out[5] = 68; out[6] = 65; out[7] = 84;
+    put_be32(@mutable out[..], 8, adler);
+    let c_adler: u32 = crc32_finish(crc32_update(crc32_init(), @out[4..12]));
+    put_be32(@mutable out[..], 12, c_adler);
+    // IEND chunk: length = 0, type = "IEND", CRC = 0xAE426082.
+    put_be32(@mutable out[..], 16, 0);
+    out[20] = 73; out[21] = 69; out[22] = 78; out[23] = 68;
+    out[24] = 174; out[25] = 66; out[26] = 96; out[27] = 130;
+}
+
+public machine png_self_test() -> bool
+reaches none {
+    // 1. Standard IEEE 802.3 CRC-32 check vector: CRC32("123456789") == 0xCBF43926 (3421780262).
+    let crc_ok: bool = crc32_finish(crc32_update(crc32_init(), "123456789")) == 3421780262;
+    // 2. Standard Adler-32 check vector: Adler32("Wikipedia") == 0x11E60398 (300286872).
+    let adler_ok: bool = adler32_finish(adler32_update(adler32_init(), "Wikipedia")) == 300286872;
+    // 3. IEND CRC-32 vector: CRC32("IEND") == 0xAE426082 (2923585666).
+    let iend_ok: bool = crc32_finish(crc32_update(crc32_init(), "IEND")) == 2923585666;
+    // 4. 1x1 red pixel PNG header/row/suffix sanity check.
+    mutable prefix: [u8; 47];
+    build_png_prefix(1, 1, @mutable prefix);
+    mutable rhdr: [u8; 14];
+    build_row_idat_header(3, true, @mutable rhdr);
+    let px: [u8; 3] = [255, 0, 0];
+    let rcrc: u32 = row_idat_crc(@rhdr, @px[..]);
+    let a1: Adler32 = adler32_update_byte(adler32_init(), 0);
+    let a2: Adler32 = adler32_update(a1, @px[..]);
+    mutable suffix: [u8; 28];
+    build_png_suffix(adler32_finish(a2), @mutable suffix);
+    let hdr_ok: bool = prefix[0] == 137 && prefix[1] == 80 && rhdr[8] == 1 && rhdr[9] == 4 && rhdr[10] == 0 && rcrc != 0 && suffix[20] == 73 && suffix[27] == 130;
+    crc_ok && adler_ok && iend_ok && hdr_ok
+}
