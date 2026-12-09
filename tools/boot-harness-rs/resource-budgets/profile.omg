@@ -1,0 +1,3331 @@
+// Validate and plan Cathedral distribution profiles (`programs`, `realm_programs`,
+// and `startup` launch/executable/link environment contracts).
+
+use budgets.omg as bud;
+
+public const PLAN_OUT_CAP: u64 = 32768;
+const STR_CAP: u64 = 512;
+const MAX_SEEN: u64 = 512;
+const SEEN_BUF_CAP: u64 = 32768;
+const MAX_GRANTS: u64 = 7;
+const MAX_PRIVATE_PAGES: u64 = 1024;
+const MAX_SHARED_PAGES: u64 = 16384;
+const MAX_U64: u64 = 18446744073709551615;
+const MAX_LINKS: u64 = 64;
+
+public const PERR_OK: u64 = 0;
+public const PERR_JSON: u64 = 1;
+public const PERR_TITLE: u64 = 2;
+public const PERR_INSIDE: u64 = 3;
+public const PERR_STORE_RESOURCES: u64 = 4;
+public const PERR_REALM_PATH: u64 = 5;
+public const PERR_REALM_PARENT: u64 = 6;
+public const PERR_REALM_RESOURCES: u64 = 7;
+public const PERR_REALM_BOTH: u64 = 8;
+public const PERR_REALM_NO_DIR: u64 = 9;
+public const PERR_REALM_COPY: u64 = 10;
+public const PERR_INIT_PRIVATE: u64 = 11;
+public const PERR_INIT_SHARED: u64 = 12;
+public const PERR_GRANTS: u64 = 13;
+public const PERR_EXEC_RESOURCES: u64 = 14;
+public const PERR_EXEC_ARG: u64 = 15;
+public const PERR_LAUNCH_PRIVATE: u64 = 16;
+public const PERR_LAUNCH_SHARED: u64 = 17;
+public const PERR_LAUNCH_ARG: u64 = 18;
+public const PERR_OVERFLOW: u64 = 19;
+public const PERR_BUDGET_BASE: u64 = 100;
+
+public data PlanOut {
+    bytes: [u8; 32768];
+    len: u64;
+    err: u64;
+    overflow: bool;
+}
+
+data StrBuf [copy] {
+    bytes: [u8; 512];
+    len: u64;
+    ok: bool;
+}
+
+data TruthyRes [copy] {
+    ok: bool;
+    truthy: bool;
+    next: u64;
+}
+
+data SeenTable {
+    buf: [u8; 32768];
+    buf_len: u64;
+    off: [u64; 512];
+    len: [u64; 512];
+    count: u64;
+}
+
+data ProgItem {
+    err: u64;
+    next: u64;
+    has_inside: bool;
+    inside: u64;
+    is_folder: bool;
+    has_pkg: bool;
+    pkg: StrBuf;
+}
+
+data RealmItem {
+    err: u64;
+    next: u64;
+    has_path: bool;
+    path: StrBuf;
+    has_pkg: bool;
+    pkg: StrBuf;
+    has_folder: bool;
+    has_matrix_config: bool;
+    has_copy: bool;
+    copy_origin: StrBuf;
+    has_bad_title: bool;
+}
+
+data LaunchSpec [copy] {
+    fb: bool;
+    kbd: bool;
+    disk: bool;
+    clock: bool;
+    priv: u64;
+    shrd: u64;
+    arg: u64;
+}
+
+data StartupPlan {
+    err: u64;
+    has_initial: bool;
+    init_priv: u64;
+    init_shrd: u64;
+    init_clock: bool;
+    dynamic_tasks: u64;
+    has_launches: bool;
+    has_launch: bool;
+    launch_count: u64;
+    launches: [LaunchSpec; 8];
+    single_launch: LaunchSpec;
+    exec_count: u64;
+    exec_args: [u64; 8];
+    link_count: u64;
+    link_a: [u64; 64];
+    link_b: [u64; 64];
+}
+
+machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    transition v <= hi {
+        true -> v,
+        false -> hi
+    }
+}
+
+machine pout_byte(out: @mutable PlanOut, b: u8)
+reaches none {
+    let n: u64 = out.len;
+    transition n < PLAN_OUT_CAP {
+        true -> store(out, n, b),
+        false -> mark(out)
+    }
+    machine store(out: @mutable PlanOut, n: u64, b: u8)
+    requires n < PLAN_OUT_CAP {
+        out.bytes[n] = b;
+        out.len = n + 1;
+    }
+    machine mark(out: @mutable PlanOut) {
+        out.overflow = true;
+    }
+}
+
+machine pout_slice(out: @mutable PlanOut, s: @[u8])
+reaches none
+terminates? {
+    walk(out, s, 0);
+    machine walk(out: @mutable PlanOut, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(out, s, i),
+            false -> {}
+        }
+    }
+    machine step(out: @mutable PlanOut, s: @[u8], i: u64)
+    requires i < s.length
+    terminates? {
+        pout_byte(out, s[i]);
+        walk(out, s, i + 1);
+    }
+}
+
+machine pout_u64(out: @mutable PlanOut, v: u64)
+reaches none
+terminates? {
+    mutable tmp: [u8; 24];
+    let n: u64 = fmt(v, @mutable tmp, 0);
+    emit_rev(out, @tmp[..], n);
+
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition cur == 0 && idx > 0 {
+            true -> idx,
+            false -> put(cur, tmp, idx)
+        }
+    }
+    machine put(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates? {
+        transition idx < 24 {
+            true -> store(cur, tmp, idx),
+            false -> idx
+        }
+    }
+    machine store(cur: u64, tmp: @mutable [u8; 24], idx: u64) -> u64
+    requires idx < 24
+    ensures result <= 24
+    terminates? {
+        tmp[idx] = (48 + (cur % 10)) as u8;
+        fmt(cur / 10, tmp, idx + 1)
+    }
+    machine emit_rev(out: @mutable PlanOut, tmp: @[u8], n: u64)
+    requires n <= tmp.length
+    terminates? {
+        transition n > 0 {
+            true -> one(out, tmp, n - 1),
+            false -> {}
+        }
+    }
+    machine one(out: @mutable PlanOut, tmp: @[u8], idx: u64)
+    requires idx < tmp.length
+    terminates? {
+        pout_byte(out, tmp[idx]);
+        emit_rev(out, tmp, idx);
+    }
+}
+
+machine pout_u64_list(out: @mutable PlanOut, vals: @[u64; 31], cnt: u64)
+reaches none
+requires cnt <= 31
+terminates? {
+    walk(out, vals, 0, cnt);
+    machine walk(out: @mutable PlanOut, vals: @[u64; 31], i: u64, cnt: u64)
+    requires i <= cnt && cnt <= 31
+    terminates? {
+        transition i < cnt {
+            true -> step(out, vals, i, cnt),
+            false -> {}
+        }
+    }
+    machine step(out: @mutable PlanOut, vals: @[u64; 31], i: u64, cnt: u64)
+    requires i < cnt && cnt <= 31
+    terminates? {
+        maybe_comma(out, i);
+        pout_u64(out, vals[i]);
+        walk(out, vals, i + 1, cnt);
+    }
+    machine maybe_comma(out: @mutable PlanOut, i: u64) {
+        transition i > 0 {
+            true -> pout_byte(out, 44),
+            false -> {}
+        }
+    }
+}
+
+machine hex_val(c: u8) -> u64
+reaches none {
+    transition {
+        c >= 48 && c <= 57 -> ((c - 48) as u64),
+        c >= 65 && c <= 70 -> ((c - 55) as u64),
+        c >= 97 && c <= 102 -> ((c - 87) as u64),
+        _ -> 255
+    }
+}
+
+machine sbuf_push(dst: @mutable StrBuf, b: u8) -> bool
+reaches none {
+    let n: u64 = dst.len;
+    transition n < STR_CAP {
+        true -> store(dst, n, b),
+        false -> false
+    }
+    machine store(dst: @mutable StrBuf, n: u64, b: u8) -> bool
+    requires n < STR_CAP {
+        dst.bytes[n] = b;
+        dst.len = n + 1;
+        true
+    }
+}
+
+// Decode a raw JSON string slice (between quotes) into `dst`.
+machine decode_json_str(s: @[u8], start: u64, end: u64, dst: @mutable StrBuf)
+reaches none
+requires start <= end && end <= s.length
+terminates? {
+    dst.len = 0;
+    dst.ok = true;
+    walk(s, start, end, dst);
+
+    machine fail_sb(dst: @mutable StrBuf) {
+        dst.ok = false;
+    }
+
+    machine walk(s: @[u8], i: u64, end: u64, dst: @mutable StrBuf)
+    requires i <= end && end <= s.length
+    terminates? {
+        transition i < end {
+            true -> step(s, i, end, dst),
+            false -> {}
+        }
+    }
+
+    machine step(s: @[u8], i: u64, end: u64, dst: @mutable StrBuf)
+    requires i < end && end <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c == 92 -> esc(s, i + 1, end, dst),
+            c < 32 -> fail_sb(dst),
+            _ -> push_plain(s, i, end, c, dst)
+        }
+    }
+
+    machine push_plain(s: @[u8], i: u64, end: u64, c: u8, dst: @mutable StrBuf)
+    requires i < end && end <= s.length
+    terminates? {
+        transition sbuf_push(dst, c) {
+            true -> walk(s, i + 1, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine esc(s: @[u8], i: u64, end: u64, dst: @mutable StrBuf)
+    requires i <= end && end <= s.length
+    terminates? {
+        transition i < end {
+            true -> esc_ch(s, i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine esc_ch(s: @[u8], i: u64, end: u64, dst: @mutable StrBuf)
+    requires i < end && end <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c == 34 -> push_esc(s, i, end, 34, dst),
+            c == 92 -> push_esc(s, i, end, 92, dst),
+            c == 47 -> push_esc(s, i, end, 47, dst),
+            c == 98 -> push_esc(s, i, end, 8, dst),
+            c == 102 -> push_esc(s, i, end, 12, dst),
+            c == 110 -> push_esc(s, i, end, 10, dst),
+            c == 114 -> push_esc(s, i, end, 13, dst),
+            c == 116 -> push_esc(s, i, end, 9, dst),
+            c == 117 -> esc_u(s, i + 1, end, dst),
+            _ -> fail_sb(dst)
+        }
+    }
+
+    machine push_esc(s: @[u8], i: u64, end: u64, b: u8, dst: @mutable StrBuf)
+    requires i < end && end <= s.length
+    terminates? {
+        transition sbuf_push(dst, b) {
+            true -> walk(s, i + 1, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine esc_u(s: @[u8], i: u64, end: u64, dst: @mutable StrBuf)
+    requires i <= end && end <= s.length
+    terminates? {
+        esc_u_loop(s, i, end, 4, 0, dst);
+    }
+
+    machine esc_u_loop(s: @[u8], i: u64, end: u64, rem: u64, acc: u64, dst: @mutable StrBuf)
+    requires i <= end && end <= s.length && rem <= 4 && acc <= 65535
+    terminates? {
+        transition {
+            rem == 0 -> emit_cp(s, i, end, acc, dst),
+            i < end && acc <= 4095 -> esc_u_digit(s, i, end, rem, acc, dst),
+            _ -> fail_sb(dst)
+        }
+    }
+
+    machine esc_u_digit(s: @[u8], i: u64, end: u64, rem: u64, acc: u64, dst: @mutable StrBuf)
+    requires i < end && end <= s.length && rem >= 1 && rem <= 4 && acc <= 4095
+    terminates? {
+        let d: u64 = hex_val(s[i]);
+        transition d < 16 {
+            true -> esc_u_loop(s, i + 1, end, rem - 1, acc * 16 + d, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine emit_cp(s: @[u8], next_i: u64, end: u64, cp: u64, dst: @mutable StrBuf)
+    requires next_i <= end && end <= s.length && cp <= 65535
+    terminates? {
+        transition {
+            cp < 128 -> emit_1(s, next_i, end, cp as u8, dst),
+            cp < 2048 -> emit_2(s, next_i, end, cp, dst),
+            _ -> emit_3(s, next_i, end, cp, dst)
+        }
+    }
+
+    machine emit_1(s: @[u8], next_i: u64, end: u64, b0: u8, dst: @mutable StrBuf)
+    requires next_i <= end && end <= s.length
+    terminates? {
+        transition sbuf_push(dst, b0) {
+            true -> walk(s, next_i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine emit_2(s: @[u8], next_i: u64, end: u64, cp: u64, dst: @mutable StrBuf)
+    requires next_i <= end && end <= s.length && cp < 2048
+    terminates? {
+        let ok0: bool = sbuf_push(dst, (192 + (cp / 64)) as u8);
+        let ok1: bool = sbuf_push(dst, (128 + (cp % 64)) as u8);
+        transition ok0 && ok1 {
+            true -> walk(s, next_i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+
+    machine emit_3(s: @[u8], next_i: u64, end: u64, cp: u64, dst: @mutable StrBuf)
+    requires next_i <= end && end <= s.length && cp <= 65535
+    terminates? {
+        let ok0: bool = sbuf_push(dst, (224 + (cp / 4096)) as u8);
+        let ok1: bool = sbuf_push(dst, (128 + ((cp / 64) % 64)) as u8);
+        let ok2: bool = sbuf_push(dst, (128 + (cp % 64)) as u8);
+        transition ok0 && ok1 && ok2 {
+            true -> walk(s, next_i, end, dst),
+            false -> fail_sb(dst)
+        }
+    }
+}
+
+// Parse a JSON value and determine Python-equivalent truthiness (`bool(val)`).
+machine json_value_truthy(s: @[u8], pos: u64) -> TruthyRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> start(s, p),
+        false -> (TruthyRes { ok: false, truthy: false, next: p })
+    }
+
+    machine start(s: @[u8], p: u64) -> TruthyRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 116 -> lit_bool(s, p, "true", true),
+            c == 102 -> lit_bool(s, p, "false", false),
+            c == 110 -> lit_bool(s, p, "null", false),
+            c == 34 -> str_val(s, p),
+            c == 91 -> container_val(s, p, 93),
+            c == 123 -> container_val(s, p, 125),
+            c == 45 || (c >= 48 && c <= 57) -> num_val(s, p),
+            _ -> (TruthyRes { ok: false, truthy: false, next: p })
+        }
+    }
+
+    machine lit_bool(s: @[u8], p: u64, lit: @[u8], t: bool) -> TruthyRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let r: |bud|::PosRes = |bud|::starts_lit(s, p, lit);
+        TruthyRes { ok: r.ok, truthy: t, next: r.next }
+    }
+
+    machine str_val(s: @[u8], p: u64) -> TruthyRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        TruthyRes { ok: sr.ok, truthy: sr.end > sr.start, next: sr.next }
+    }
+
+    machine container_val(s: @[u8], p: u64, close_ch: u8) -> TruthyRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> check_nonempty(s, |bud|::skip_ws(s, p + 1), close_ch, vr.next),
+            false -> (TruthyRes { ok: false, truthy: false, next: vr.next })
+        }
+    }
+
+    machine check_nonempty(s: @[u8], inner: u64, close_ch: u8, next: u64) -> TruthyRes
+    requires inner <= s.length && next <= s.length
+    ensures result.next <= s.length {
+        transition inner < s.length {
+            true -> (TruthyRes { ok: true, truthy: s[inner] != close_ch, next: next }),
+            false -> (TruthyRes { ok: false, truthy: false, next: next })
+        }
+    }
+
+    machine num_val(s: @[u8], p: u64) -> TruthyRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok && vr.next >= p {
+            true -> (TruthyRes { ok: true, truthy: has_nonzero(s, p, vr.next), next: vr.next }),
+            false -> (TruthyRes { ok: false, truthy: false, next: vr.next })
+        }
+    }
+
+    machine has_nonzero(s: @[u8], i: u64, end: u64) -> bool
+    requires i <= end && end <= s.length
+    terminates? {
+        transition i < end {
+            true -> step_nz(s, i, end),
+            false -> false
+        }
+    }
+
+    machine step_nz(s: @[u8], i: u64, end: u64) -> bool
+    requires i < end && end <= s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition {
+            c == 101 || c == 69 -> false,
+            c >= 49 && c <= 57 -> true,
+            _ -> has_nonzero(s, i + 1, end)
+        }
+    }
+}
+
+// Validate `display_title`: 1..13 printable ASCII (0x20..0x7E) without outer spaces.
+machine valid_display_title(s: @[u8]) -> bool
+reaches none
+terminates? {
+    transition s.length >= 1 && s.length <= 13 {
+        true -> check_ends(s),
+        false -> false
+    }
+    machine check_ends(s: @[u8]) -> bool
+    requires s.length >= 1 && s.length <= 13
+    terminates? {
+        transition s[0] != 32 && s[s.length - 1] != 32 {
+            true -> walk(s, 0),
+            false -> false
+        }
+    }
+    machine walk(s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates? {
+        transition i < s.length {
+            true -> step(s, i),
+            false -> true
+        }
+    }
+    machine step(s: @[u8], i: u64) -> bool
+    requires i < s.length
+    terminates? {
+        let c: u8 = s[i];
+        transition c >= 32 && c <= 126 {
+            true -> walk(s, i + 1),
+            false -> false
+        }
+    }
+}
+
+// Parse an optional `display_title` value (null or valid 1..13 printable ASCII string).
+machine parse_display_title_val(s: @[u8], pos: u64) -> |bud|::PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, pos);
+    let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
+    transition nr.ok {
+        true -> nr,
+        false -> parse_str(s, p)
+    }
+    machine parse_str(s: @[u8], p: u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> check_decoded(s, sr),
+            false -> (|bud|::PosRes { ok: false, next: sr.next })
+        }
+    }
+    machine check_decoded(s: @[u8], sr: |bud|::StrSpan) -> |bud|::PosRes
+    requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        mutable sb: StrBuf;
+        decode_json_str(s, sr.start, sr.end, @mutable sb);
+        let n: u64 = clamp_u64(sb.len, STR_CAP);
+        let ok: bool = sb.ok && valid_display_title(@sb.bytes[0..n]);
+        |bud|::PosRes { ok: ok, next: sr.next }
+    }
+}
+
+machine is_store_resource_key(k: @[u8]) -> bool
+reaches none
+terminates? {
+    |bud|::slice_eq(k, "argument")
+        || |bud|::slice_eq(k, "framebuffer")
+        || |bud|::slice_eq(k, "keyboard")
+        || |bud|::slice_eq(k, "disk")
+        || |bud|::slice_eq(k, "clock")
+        || |bud|::slice_eq(k, "private_pages")
+        || |bud|::slice_eq(k, "shared_pages")
+        || |bud|::slice_eq(k, "ipc_channels")
+        || |bud|::slice_eq(k, "cpu_budget_us")
+}
+
+machine is_exec_resource_key(k: @[u8]) -> bool
+reaches none
+terminates? {
+    |bud|::slice_eq(k, "framebuffer")
+        || |bud|::slice_eq(k, "keyboard")
+        || |bud|::slice_eq(k, "disk")
+        || |bud|::slice_eq(k, "clock")
+        || |bud|::slice_eq(k, "private_pages")
+        || |bud|::slice_eq(k, "shared_pages")
+        || |bud|::slice_eq(k, "ipc_channels")
+        || |bud|::slice_eq(k, "cpu_budget_us")
+}
+
+// Find a named field inside a JSON object starting at `obj_pos`.
+// Returns `ok = true` with `next` pointing right after `:`.
+machine find_obj_field(s: @[u8], obj_pos: u64, want: @[u8]) -> |bud|::PosRes
+reaches none
+requires obj_pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, obj_pos);
+    transition p < s.length {
+        true -> chk_open(s, p, want),
+        false -> (|bud|::PosRes { ok: false, next: 0 })
+    }
+    machine chk_open(s: @[u8], p: u64, want: @[u8]) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start(s, |bud|::skip_ws(s, p + 1), want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine start(s: @[u8], p: u64, want: @[u8]) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_empty(s: @[u8], p: u64, want: @[u8]) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> (|bud|::PosRes { ok: false, next: 0 }),
+            false -> read_f(s, p, want)
+        }
+    }
+    machine read_f(s: @[u8], p: u64, want: @[u8]) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_c(s: @[u8], ks: u64, ke: u64, p: u64, want: @[u8]) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine ver_c(s: @[u8], ks: u64, ke: u64, p: u64, want: @[u8]) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> chk_key(s, ks, ke, p + 1, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine chk_key(s: @[u8], ks: u64, ke: u64, p: u64, want: @[u8]) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition |bud|::slice_eq(@s[ks..ke], want) {
+            true -> (|bud|::PosRes { ok: true, next: p }),
+            false -> skip_v(s, p, want)
+        }
+    }
+    machine skip_v(s: @[u8], p: u64, want: @[u8]) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine after_v(s: @[u8], p: u64, want: @[u8]) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_v(s, p, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+    machine sep_v(s: @[u8], p: u64, want: @[u8]) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 44 {
+            true -> read_f(s, p + 1, want),
+            false -> (|bud|::PosRes { ok: false, next: 0 })
+        }
+    }
+}
+
+machine root_is_object(s: @[u8]) -> bool
+reaches none
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, 0);
+    transition p < s.length {
+        true -> (s[p] == 123),
+        false -> false
+    }
+}
+
+// =========================================================================
+// 1. `--plan-programs`: validate `startup.programs` and emit TSV rows:
+//    `<index>\t<parent>\t<folder:0|1>\t<package-or-empty>\n`
+// =========================================================================
+
+machine parse_store_program(s: @[u8], pos: u64, index: u64, item: @mutable ProgItem)
+reaches none
+requires pos <= s.length
+terminates? {
+    item.err = PERR_OK;
+    item.next = pos;
+    item.has_inside = false;
+    item.inside = 0;
+    item.is_folder = false;
+    item.has_pkg = false;
+    item.pkg.len = 0;
+    item.pkg.ok = false;
+
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, index, item),
+        false -> set_err(item, PERR_JSON, p)
+    }
+
+    machine set_err(item: @mutable ProgItem, code: u64, next: u64) {
+        item.err = code;
+        item.next = next;
+    }
+
+    machine chk_open(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_fields(s, |bud|::skip_ws(s, p + 1), index, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine start_fields(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, index, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> set_err(item, PERR_OK, p + 1),
+            false -> read_field(s, p, index, item)
+        }
+    }
+
+    machine read_field(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), index, item),
+            false -> set_err(item, PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_colon(s: @[u8], ks: u64, ke: u64, p: u64, index: u64, item: @mutable ProgItem)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_colon(s, ks, ke, p, index, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine ver_colon(s: @[u8], ks: u64, ke: u64, p: u64, index: u64, item: @mutable ProgItem)
+    requires ks <= ke && ke <= s.length && p < s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, index, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, index: u64, item: @mutable ProgItem)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "display_title") -> do_title(s, p, index, item),
+            |bud|::slice_eq(k, "inside") -> do_inside(s, p, index, item),
+            |bud|::slice_eq(k, "folder") -> do_folder(s, p, index, item),
+            |bud|::slice_eq(k, "package") -> do_pkg(s, p, index, item),
+            is_store_resource_key(k) -> do_forbidden(s, p, index, item),
+            _ -> do_skip(s, p, index, item)
+        }
+    }
+
+    machine do_title(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let tr: |bud|::PosRes = parse_display_title_val(s, p);
+        transition tr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, tr.next), index, item),
+            false -> set_err(item, PERR_TITLE, tr.next)
+        }
+    }
+
+    machine do_inside(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let vp: u64 = |bud|::skip_ws(s, p);
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, vp, "null");
+        transition nr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, nr.next), index, item),
+            false -> parse_inside_int(s, vp, index, item)
+        }
+    }
+
+    machine parse_inside_int(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
+        transition ir.ok && ir.val < index {
+            true -> store_inside(s, ir.val, ir.next, index, item),
+            false -> set_err(item, PERR_INSIDE, ir.next)
+        }
+    }
+
+    machine store_inside(s: @[u8], v: u64, next: u64, index: u64, item: @mutable ProgItem)
+    requires next <= s.length
+    terminates? {
+        item.has_inside = true;
+        item.inside = v;
+        after_val(s, |bud|::skip_ws(s, next), index, item);
+    }
+
+    machine do_folder(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition tr.ok {
+            true -> store_folder(s, tr.truthy, tr.next, index, item),
+            false -> set_err(item, PERR_JSON, tr.next)
+        }
+    }
+
+    machine store_folder(s: @[u8], f: bool, next: u64, index: u64, item: @mutable ProgItem)
+    requires next <= s.length
+    terminates? {
+        item.is_folder = f;
+        after_val(s, |bud|::skip_ws(s, next), index, item);
+    }
+
+    machine do_pkg(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_pkg(s, sr, index, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_pkg(s: @[u8], sr: |bud|::StrSpan, index: u64, item: @mutable ProgItem)
+    requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+    terminates? {
+        decode_json_str(s, sr.start, sr.end, @mutable item.pkg);
+        transition item.pkg.ok {
+            true -> mark_pkg(s, sr.next, index, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_pkg(s: @[u8], next: u64, index: u64, item: @mutable ProgItem)
+    requires next <= s.length
+    terminates? {
+        item.has_pkg = true;
+        after_val(s, |bud|::skip_ws(s, next), index, item);
+    }
+
+    machine do_forbidden(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition {
+            !tr.ok -> set_err(item, PERR_JSON, tr.next),
+            tr.truthy -> set_err(item, PERR_STORE_RESOURCES, tr.next),
+            _ -> after_val(s, |bud|::skip_ws(s, tr.next), index, item)
+        }
+    }
+
+    machine do_skip(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, vr.next), index, item),
+            false -> set_err(item, PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_val(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, index, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, index: u64, item: @mutable ProgItem)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_err(item, PERR_OK, p + 1),
+            c == 44 -> read_field(s, p + 1, index, item),
+            _ -> set_err(item, PERR_JSON, p)
+        }
+    }
+}
+
+public machine plan_programs(s: @[u8], out: @mutable PlanOut)
+reaches none
+terminates? {
+    out.len = 0;
+    out.err = PERR_OK;
+    out.overflow = false;
+    transition root_is_object(s) {
+        true -> locate_startup(s, out),
+        false -> fail_out(out, PERR_JSON)
+    }
+
+    machine fail_out(out: @mutable PlanOut, code: u64) {
+        out.err = code;
+    }
+
+    machine locate_startup(s: @[u8], out: @mutable PlanOut)
+    terminates? {
+        let st: |bud|::PosRes = |bud|::find_startup_field(s);
+        let base: u64 = pick_base(st);
+        let pr: |bud|::PosRes = find_obj_field(s, base, "programs");
+        transition pr.ok {
+            true -> parse_arr(s, |bud|::skip_ws(s, pr.next), out),
+            false -> {}
+        }
+    }
+
+    machine pick_base(st: |bud|::PosRes) -> u64
+    ensures result == st.next || result == 0 {
+        transition st.ok {
+            true -> st.next,
+            false -> 0
+        }
+    }
+
+    machine parse_arr(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_open(s, p, out),
+            false -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine chk_open(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> start_elems(s, |bud|::skip_ws(s, p + 1), out),
+            false -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine start_elems(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, out),
+            false -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> {},
+            false -> walk_elem(s, p, 0, out)
+        }
+    }
+
+    machine walk_elem(s: @[u8], p: u64, idx: u64, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        mutable item: ProgItem;
+        parse_store_program(s, p, idx, @mutable item);
+        let next_p: u64 = clamp_u64(item.next, s.length);
+        let ok: bool = item.err == PERR_OK && emit_elem(@item, idx, out);
+        transition {
+            item.err != PERR_OK -> fail_out(out, item.err),
+            ok && idx < 10000 -> after_elem(s, |bud|::skip_ws(s, next_p), idx + 1, out),
+            ok -> fail_out(out, PERR_OVERFLOW),
+            _ -> {}
+        }
+    }
+
+    machine emit_elem(item: @ProgItem, idx: u64, out: @mutable PlanOut) -> bool
+    terminates? {
+        let parent: u64 = compute_parent(item);
+        transition item.is_folder {
+            true -> emit_folder(idx, parent, out),
+            false -> check_pkg(item, idx, parent, out)
+        }
+    }
+
+    machine compute_parent(item: @ProgItem) -> u64 {
+        transition item.has_inside && item.inside < MAX_U64 {
+            true -> (item.inside + 1),
+            false -> 0
+        }
+    }
+
+    machine emit_folder(idx: u64, parent: u64, out: @mutable PlanOut) -> bool
+    terminates? {
+        pout_u64(out, idx);
+        pout_byte(out, 9);
+        pout_u64(out, parent);
+        pout_slice(out, "\t1\t\n");
+        true
+    }
+
+    machine check_pkg(item: @ProgItem, idx: u64, parent: u64, out: @mutable PlanOut) -> bool
+    terminates? {
+        transition item.has_pkg {
+            true -> emit_pkg(item, idx, parent, out),
+            false -> fail_bool(out, PERR_JSON)
+        }
+    }
+
+    machine fail_bool(out: @mutable PlanOut, code: u64) -> bool {
+        out.err = code;
+        false
+    }
+
+    machine emit_pkg(item: @ProgItem, idx: u64, parent: u64, out: @mutable PlanOut) -> bool
+    terminates? {
+        let pkg: StrBuf = item.pkg;
+        let plen: u64 = clamp_u64(pkg.len, STR_CAP);
+        pout_u64(out, idx);
+        pout_byte(out, 9);
+        pout_u64(out, parent);
+        pout_slice(out, "\t0\t");
+        pout_slice(out, @pkg.bytes[0..plen]);
+        pout_byte(out, 10);
+        true
+    }
+
+    machine after_elem(s: @[u8], p: u64, next_idx: u64, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        transition {
+            out.overflow -> fail_out(out, PERR_OVERFLOW),
+            p < s.length -> sep_or_end(s, p, next_idx, out),
+            _ -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, next_idx: u64, out: @mutable PlanOut)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> {},
+            c == 44 -> walk_elem(s, p + 1, next_idx, out),
+            _ -> fail_out(out, PERR_JSON)
+        }
+    }
+}
+
+// =========================================================================
+// 2. `--plan-realm`: validate `startup.realm_programs` and emit TSV rows:
+//    `<index>\t<path>\t<pkg|dir>\t<package-or-directive>\n`
+// =========================================================================
+
+machine seen_contains(st: @SeenTable, needle: @[u8]) -> bool
+reaches none
+terminates? {
+    let cnt: u64 = clamp_u64(st.count, MAX_SEEN);
+    walk(st, needle, 0, cnt)
+
+    machine walk(st: @SeenTable, needle: @[u8], i: u64, cnt: u64) -> bool
+    requires i <= cnt && cnt <= MAX_SEEN
+    terminates? {
+        transition i < cnt {
+            true -> step(st, needle, i, cnt),
+            false -> false
+        }
+    }
+
+    machine step(st: @SeenTable, needle: @[u8], i: u64, cnt: u64) -> bool
+    requires i < cnt && cnt <= MAX_SEEN
+    terminates? {
+        let o: u64 = clamp_u64(st.off[i], SEEN_BUF_CAP);
+        let l: u64 = clamp_u64(st.len[i], SEEN_BUF_CAP - o);
+        transition |bud|::slice_eq(@st.buf[o..(o + l)], needle) {
+            true -> true,
+            false -> walk(st, needle, i + 1, cnt)
+        }
+    }
+}
+
+machine seen_add(st: @mutable SeenTable, item: @[u8]) -> bool
+reaches none
+terminates? {
+    transition seen_contains(st, item) {
+        true -> true,
+        false -> append_new(st, item)
+    }
+
+    machine append_new(st: @mutable SeenTable, item: @[u8]) -> bool
+    terminates? {
+        let cnt: u64 = st.count;
+        let bl: u64 = st.buf_len;
+        transition cnt < MAX_SEEN && bl <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - bl {
+            true -> copy_in(st, item, cnt, bl),
+            false -> false
+        }
+    }
+
+    machine copy_in(st: @mutable SeenTable, item: @[u8], cnt: u64, bl: u64) -> bool
+    requires cnt < MAX_SEEN && bl <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - bl
+    terminates? {
+        copy_loop(st, item, bl, 0);
+        st.off[cnt] = bl;
+        st.len[cnt] = item.length;
+        st.buf_len = bl + item.length;
+        st.count = cnt + 1;
+        true
+    }
+
+    machine copy_loop(st: @mutable SeenTable, item: @[u8], base: u64, i: u64)
+    requires base <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - base && i <= item.length
+    terminates? {
+        transition i < item.length {
+            true -> copy_one(st, item, base, i),
+            false -> {}
+        }
+    }
+
+    machine copy_one(st: @mutable SeenTable, item: @[u8], base: u64, i: u64)
+    requires base <= SEEN_BUF_CAP && item.length <= SEEN_BUF_CAP - base && i < item.length
+    terminates? {
+        st.buf[base + i] = item[i];
+        copy_loop(st, item, base, i + 1);
+    }
+}
+
+// Expand copied subtree: for each existing entry starting with `origin + "/"`,
+// add `dest + entry[origin.length..]` into `st`.
+machine seen_expand_copy(st: @mutable SeenTable, dest: @[u8], origin: @[u8]) -> bool
+reaches none
+terminates? {
+    let orig_cnt: u64 = clamp_u64(st.count, MAX_SEEN);
+    walk(st, dest, origin, 0, orig_cnt)
+
+    machine walk(st: @mutable SeenTable, dest: @[u8], origin: @[u8], i: u64, orig_cnt: u64) -> bool
+    requires i <= orig_cnt && orig_cnt <= MAX_SEEN
+    terminates? {
+        transition i < orig_cnt {
+            true -> step(st, dest, origin, i, orig_cnt),
+            false -> true
+        }
+    }
+
+    machine step(st: @mutable SeenTable, dest: @[u8], origin: @[u8], i: u64, orig_cnt: u64) -> bool
+    requires i < orig_cnt && orig_cnt <= MAX_SEEN
+    terminates? {
+        let o: u64 = clamp_u64(st.off[i], SEEN_BUF_CAP);
+        let l: u64 = clamp_u64(st.len[i], SEEN_BUF_CAP - o);
+        let matches: bool = is_child_of(@st.buf[o..(o + l)], origin);
+        transition matches {
+            true -> build_and_add(st, dest, origin, o, l, i, orig_cnt),
+            false -> walk(st, dest, origin, i + 1, orig_cnt)
+        }
+    }
+
+    machine is_child_of(entry: @[u8], origin: @[u8]) -> bool
+    terminates? {
+        transition entry.length > origin.length {
+            true -> chk_prefix(entry, origin),
+            false -> false
+        }
+    }
+
+    machine chk_prefix(entry: @[u8], origin: @[u8]) -> bool
+    requires entry.length > origin.length
+    terminates? {
+        transition entry[origin.length] == 47 {
+            true -> |bud|::slice_eq(@entry[0..origin.length], origin),
+            false -> false
+        }
+    }
+
+    machine build_and_add(st: @mutable SeenTable, dest: @[u8], origin: @[u8], o: u64, l: u64, i: u64, orig_cnt: u64) -> bool
+    requires o <= SEEN_BUF_CAP && l <= SEEN_BUF_CAP - o && i < orig_cnt && orig_cnt <= MAX_SEEN
+    terminates? {
+        transition origin.length <= l {
+            true -> compose(st, dest, origin, o, l, i, orig_cnt),
+            false -> walk(st, dest, origin, i + 1, orig_cnt)
+        }
+    }
+
+    machine compose(st: @mutable SeenTable, dest: @[u8], origin: @[u8], o: u64, l: u64, i: u64, orig_cnt: u64) -> bool
+    requires o <= SEEN_BUF_CAP && l <= SEEN_BUF_CAP - o && origin.length <= l && i < orig_cnt && orig_cnt <= MAX_SEEN
+    terminates? {
+        let suffix_len: u64 = l - origin.length;
+        transition dest.length <= STR_CAP && suffix_len <= STR_CAP - dest.length {
+            true -> fill_buf(st, dest, origin, o, l, suffix_len, i, orig_cnt),
+            false -> false
+        }
+    }
+
+    machine fill_buf(st: @mutable SeenTable, dest: @[u8], origin: @[u8], o: u64, l: u64, suffix_len: u64, i: u64, orig_cnt: u64) -> bool
+    requires o <= SEEN_BUF_CAP && l <= SEEN_BUF_CAP - o && origin.length <= l && suffix_len == l - origin.length
+        && dest.length <= STR_CAP && suffix_len <= STR_CAP - dest.length && i < orig_cnt && orig_cnt <= MAX_SEEN
+    terminates? {
+        mutable tmp: [u8; 512];
+        copy_slice(@mutable tmp, 0, dest);
+        copy_slice(@mutable tmp, dest.length, @st.buf[(o + origin.length)..(o + l)]);
+        let total: u64 = dest.length + suffix_len;
+        transition seen_add(st, @tmp[0..total]) {
+            true -> walk(st, dest, origin, i + 1, orig_cnt),
+            false -> false
+        }
+    }
+
+    machine copy_slice(dst: @mutable [u8; 512], base: u64, src: @[u8])
+    requires base <= 512 && src.length <= 512 - base
+    terminates? {
+        cloop(dst, base, src, 0);
+    }
+
+    machine cloop(dst: @mutable [u8; 512], base: u64, src: @[u8], k: u64)
+    requires base <= 512 && src.length <= 512 - base && k <= src.length
+    terminates? {
+        transition k < src.length {
+            true -> cstep(dst, base, src, k),
+            false -> {}
+        }
+    }
+
+    machine cstep(dst: @mutable [u8; 512], base: u64, src: @[u8], k: u64)
+    requires base <= 512 && src.length <= 512 - base && k < src.length
+    terminates? {
+        dst[base + k] = src[k];
+        cloop(dst, base, src, k + 1);
+    }
+}
+
+// Validate realm path segments: non-empty, not "." or "..", each <= 32 UTF-8 bytes.
+machine valid_realm_path(name: @[u8]) -> bool
+reaches none
+terminates? {
+    transition name.length > 0 {
+        true -> scan(name, 0, 0),
+        false -> false
+    }
+
+    machine scan(name: @[u8], seg_start: u64, i: u64) -> bool
+    requires seg_start <= i && i <= name.length
+    terminates? {
+        transition i < name.length {
+            true -> step(name, seg_start, i),
+            false -> check_seg(@name[seg_start..i])
+        }
+    }
+
+    machine step(name: @[u8], seg_start: u64, i: u64) -> bool
+    requires seg_start <= i && i < name.length
+    terminates? {
+        transition name[i] == 47 {
+            true -> end_seg(name, seg_start, i),
+            false -> scan(name, seg_start, i + 1)
+        }
+    }
+
+    machine end_seg(name: @[u8], seg_start: u64, i: u64) -> bool
+    requires seg_start <= i && i < name.length
+    terminates? {
+        transition check_seg(@name[seg_start..i]) {
+            true -> scan(name, i + 1, i + 1),
+            false -> false
+        }
+    }
+
+    machine check_seg(seg: @[u8]) -> bool
+    terminates? {
+        seg.length >= 1 && seg.length <= 32
+            && !|bud|::slice_eq(seg, ".")
+            && !|bud|::slice_eq(seg, "..")
+    }
+}
+
+// Return index of last '/' in `name`, or `name.length` if none.
+machine last_slash_pos(name: @[u8]) -> u64
+reaches none
+ensures result <= name.length
+terminates? {
+    walk(name, 0, name.length)
+
+    machine walk(name: @[u8], i: u64, found: u64) -> u64
+    requires i <= name.length && found <= name.length
+    ensures result <= name.length
+    terminates? {
+        transition i < name.length {
+            true -> step(name, i, found),
+            false -> found
+        }
+    }
+
+    machine step(name: @[u8], i: u64, found: u64) -> u64
+    requires i < name.length && found <= name.length
+    ensures result <= name.length
+    terminates? {
+        transition name[i] == 47 {
+            true -> walk(name, i + 1, i),
+            false -> walk(name, i + 1, found)
+        }
+    }
+}
+
+machine parse_realm_program(s: @[u8], pos: u64, item: @mutable RealmItem)
+reaches none
+requires pos <= s.length
+terminates? {
+    item.err = PERR_OK;
+    item.next = pos;
+    item.has_path = false;
+    item.path.len = 0;
+    item.path.ok = false;
+    item.has_pkg = false;
+    item.pkg.len = 0;
+    item.pkg.ok = false;
+    item.has_folder = false;
+    item.has_matrix_config = false;
+    item.has_copy = false;
+    item.copy_origin.len = 0;
+    item.copy_origin.ok = false;
+    item.has_bad_title = false;
+
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, item),
+        false -> set_err(item, PERR_JSON, p)
+    }
+
+    machine set_err(item: @mutable RealmItem, code: u64, next: u64) {
+        item.err = code;
+        item.next = next;
+    }
+
+    machine chk_open(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_fields(s, |bud|::skip_ws(s, p + 1), item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine start_fields(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> set_err(item, PERR_OK, p + 1),
+            false -> read_field(s, p, item)
+        }
+    }
+
+    machine read_field(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), item),
+            false -> set_err(item, PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_colon(s: @[u8], ks: u64, ke: u64, p: u64, item: @mutable RealmItem)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_colon(s, ks, ke, p, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine ver_colon(s: @[u8], ks: u64, ke: u64, p: u64, item: @mutable RealmItem)
+    requires ks <= ke && ke <= s.length && p < s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, item: @mutable RealmItem)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "path") -> do_path(s, p, item),
+            |bud|::slice_eq(k, "package") -> do_pkg(s, p, item),
+            |bud|::slice_eq(k, "folder") -> do_folder(s, p, item),
+            |bud|::slice_eq(k, "matrix_config") -> do_matrix_config(s, p, item),
+            |bud|::slice_eq(k, "copy") -> do_copy(s, p, item),
+            |bud|::slice_eq(k, "display_title") -> do_title(s, p, item),
+            is_store_resource_key(k) -> do_forbidden(s, p, item),
+            _ -> do_skip(s, p, item)
+        }
+    }
+
+    machine do_path(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_path(s, sr, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_path(s: @[u8], sr: |bud|::StrSpan, item: @mutable RealmItem)
+    requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+    terminates? {
+        decode_json_str(s, sr.start, sr.end, @mutable item.path);
+        transition item.path.ok {
+            true -> mark_path(s, sr.next, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_path(s: @[u8], next: u64, item: @mutable RealmItem)
+    requires next <= s.length
+    terminates? {
+        item.has_path = true;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_pkg(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_pkg(s, sr, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_pkg(s: @[u8], sr: |bud|::StrSpan, item: @mutable RealmItem)
+    requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+    terminates? {
+        decode_json_str(s, sr.start, sr.end, @mutable item.pkg);
+        transition item.pkg.ok {
+            true -> mark_pkg(s, sr.next, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_pkg(s: @[u8], next: u64, item: @mutable RealmItem)
+    requires next <= s.length
+    terminates? {
+        item.has_pkg = true;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_folder(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition tr.ok {
+            true -> mark_folder(s, tr.truthy, tr.next, item),
+            false -> set_err(item, PERR_JSON, tr.next)
+        }
+    }
+
+    machine mark_folder(s: @[u8], f: bool, next: u64, item: @mutable RealmItem)
+    requires next <= s.length
+    terminates? {
+        item.has_folder = f;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_matrix_config(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition tr.ok {
+            true -> mark_mc(s, tr.truthy, tr.next, item),
+            false -> set_err(item, PERR_JSON, tr.next)
+        }
+    }
+
+    machine mark_mc(s: @[u8], f: bool, next: u64, item: @mutable RealmItem)
+    requires next <= s.length
+    terminates? {
+        item.has_matrix_config = f;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_copy(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let vp: u64 = |bud|::skip_ws(s, p);
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, vp, "null");
+        let fr: |bud|::PosRes = |bud|::starts_lit(s, vp, "false");
+        transition {
+            nr.ok -> after_val(s, |bud|::skip_ws(s, nr.next), item),
+            fr.ok -> after_val(s, |bud|::skip_ws(s, fr.next), item),
+            _ -> parse_copy_str(s, vp, item)
+        }
+    }
+
+    machine parse_copy_str(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> store_copy(s, sr, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine store_copy(s: @[u8], sr: |bud|::StrSpan, item: @mutable RealmItem)
+    requires sr.start <= sr.end && sr.end <= s.length && sr.next <= s.length
+    terminates? {
+        decode_json_str(s, sr.start, sr.end, @mutable item.copy_origin);
+        transition item.copy_origin.ok {
+            true -> mark_copy(s, sr.next, item),
+            false -> set_err(item, PERR_JSON, sr.next)
+        }
+    }
+
+    machine mark_copy(s: @[u8], next: u64, item: @mutable RealmItem)
+    requires next <= s.length
+    terminates? {
+        item.has_copy = item.copy_origin.len > 0;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_title(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let tr: |bud|::PosRes = parse_display_title_val(s, p);
+        transition tr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, tr.next), item),
+            false -> mark_bad_title(s, p, item)
+        }
+    }
+
+    machine mark_bad_title(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> store_bad_title(s, vr.next, item),
+            false -> set_err(item, PERR_JSON, vr.next)
+        }
+    }
+
+    machine store_bad_title(s: @[u8], next: u64, item: @mutable RealmItem)
+    requires next <= s.length
+    terminates? {
+        item.has_bad_title = true;
+        after_val(s, |bud|::skip_ws(s, next), item);
+    }
+
+    machine do_forbidden(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition {
+            !tr.ok -> set_err(item, PERR_JSON, tr.next),
+            tr.truthy -> set_err(item, PERR_REALM_RESOURCES, tr.next),
+            _ -> after_val(s, |bud|::skip_ws(s, tr.next), item)
+        }
+    }
+
+    machine do_skip(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, vr.next), item),
+            false -> set_err(item, PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_val(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep_or_end(s, p, item),
+            false -> set_err(item, PERR_JSON, p)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, item: @mutable RealmItem)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> set_err(item, PERR_OK, p + 1),
+            c == 44 -> read_field(s, p + 1, item),
+            _ -> set_err(item, PERR_JSON, p)
+        }
+    }
+}
+
+public machine plan_realm(s: @[u8], out: @mutable PlanOut)
+reaches none
+terminates? {
+    out.len = 0;
+    out.err = PERR_OK;
+    out.overflow = false;
+    transition root_is_object(s) {
+        true -> locate_startup(s, out),
+        false -> fail_out(out, PERR_JSON)
+    }
+
+    machine fail_out(out: @mutable PlanOut, code: u64) {
+        out.err = code;
+    }
+
+    machine locate_startup(s: @[u8], out: @mutable PlanOut)
+    terminates? {
+        let st: |bud|::PosRes = |bud|::find_startup_field(s);
+        let base: u64 = pick_base(st);
+        let rr: |bud|::PosRes = find_obj_field(s, base, "realm_programs");
+        transition rr.ok {
+            true -> parse_arr(s, |bud|::skip_ws(s, rr.next), out),
+            false -> {}
+        }
+    }
+
+    machine pick_base(st: |bud|::PosRes) -> u64
+    ensures result == st.next || result == 0 {
+        transition st.ok {
+            true -> st.next,
+            false -> 0
+        }
+    }
+
+    machine parse_arr(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_open(s, p, out),
+            false -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine chk_open(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> start_elems(s, |bud|::skip_ws(s, p + 1), out),
+            false -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine start_elems(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, out),
+            false -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> {},
+            false -> run_loop(s, p, out)
+        }
+    }
+
+    machine run_loop(s: @[u8], p: u64, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        mutable seen: SeenTable;
+        walk_elem(s, p, 0, @mutable seen, out);
+    }
+
+    machine walk_elem(s: @[u8], p: u64, idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        mutable item: RealmItem;
+        parse_realm_program(s, p, @mutable item);
+        let next_p: u64 = clamp_u64(item.next, s.length);
+        let ok: bool = item.err == PERR_OK && validate_item(@item, idx, seen, out);
+        transition {
+            item.err != PERR_OK -> fail_out(out, item.err),
+            ok && idx < 10000 -> after_elem(s, |bud|::skip_ws(s, next_p), idx + 1, seen, out),
+            ok -> fail_out(out, PERR_OVERFLOW),
+            _ -> {}
+        }
+    }
+
+    machine fail_bool(out: @mutable PlanOut, code: u64) -> bool {
+        out.err = code;
+        false
+    }
+
+    machine bool_u64(b: bool) -> u64
+    ensures result <= 1 {
+        transition b {
+            true -> 1,
+            false -> 0
+        }
+    }
+
+    machine validate_item(item: @RealmItem, idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        transition item.has_path {
+            true -> check_name(item, idx, seen, out),
+            false -> fail_bool(out, PERR_JSON)
+        }
+    }
+
+    machine check_name(item: @RealmItem, idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        let path_sb: StrBuf = item.path;
+        let nlen: u64 = clamp_u64(path_sb.len, STR_CAP);
+        let name: @[u8] = @path_sb.bytes[0..nlen];
+        let ok_seg: bool = valid_realm_path(name) && !seen_contains(seen, name);
+        transition ok_seg {
+            true -> check_parent(item, name, idx, seen, out),
+            false -> fail_bool(out, PERR_REALM_PATH)
+        }
+    }
+
+    machine check_parent(item: @RealmItem, name: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        let slash: u64 = last_slash_pos(name);
+        transition slash < name.length {
+            true -> verify_parent(item, name, slash, idx, seen, out),
+            false -> check_source(item, name, idx, seen, out)
+        }
+    }
+
+    machine verify_parent(item: @RealmItem, name: @[u8], slash: u64, idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    requires slash < name.length
+    terminates? {
+        transition seen_contains(seen, @name[0..slash]) {
+            true -> check_source(item, name, idx, seen, out),
+            false -> fail_bool(out, PERR_REALM_PARENT)
+        }
+    }
+
+    machine check_source(item: @RealmItem, name: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        let dcnt: u64 = bool_u64(item.has_folder) + bool_u64(item.has_matrix_config) + bool_u64(item.has_copy);
+        transition item.has_pkg {
+            true -> handle_pkg(item, name, dcnt, idx, seen, out),
+            false -> handle_dir(item, name, dcnt, idx, seen, out)
+        }
+    }
+
+    machine handle_pkg(item: @RealmItem, name: @[u8], dcnt: u64, idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        transition {
+            dcnt > 0 -> fail_bool(out, PERR_REALM_BOTH),
+            item.has_bad_title -> fail_bool(out, PERR_TITLE),
+            _ -> emit_pkg(item, name, idx, seen, out)
+        }
+    }
+
+    machine emit_pkg(item: @RealmItem, name: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        let pkg_sb: StrBuf = item.pkg;
+        let plen: u64 = clamp_u64(pkg_sb.len, STR_CAP);
+        pout_u64(out, idx);
+        pout_byte(out, 9);
+        pout_slice(out, name);
+        pout_slice(out, "\tpkg\t");
+        pout_slice(out, @pkg_sb.bytes[0..plen]);
+        pout_byte(out, 10);
+        record_name(name, seen, out)
+    }
+
+    machine handle_dir(item: @RealmItem, name: @[u8], dcnt: u64, idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        transition dcnt == 1 {
+            true -> dispatch_dir(item, name, idx, seen, out),
+            false -> fail_bool(out, PERR_REALM_NO_DIR)
+        }
+    }
+
+    machine dispatch_dir(item: @RealmItem, name: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        transition {
+            item.has_folder -> emit_simple_dir(name, "@folder", idx, seen, out),
+            item.has_matrix_config -> emit_simple_dir(name, "@matrix-config", idx, seen, out),
+            _ -> handle_copy(item, name, idx, seen, out)
+        }
+    }
+
+    machine emit_simple_dir(name: @[u8], tag: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        pout_u64(out, idx);
+        pout_byte(out, 9);
+        pout_slice(out, name);
+        pout_slice(out, "\tdir\t");
+        pout_slice(out, tag);
+        pout_byte(out, 10);
+        record_name(name, seen, out)
+    }
+
+    machine handle_copy(item: @RealmItem, name: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        let orig_sb: StrBuf = item.copy_origin;
+        let olen: u64 = clamp_u64(orig_sb.len, STR_CAP);
+        let origin: @[u8] = @orig_sb.bytes[0..olen];
+        let ok: bool = seen_contains(seen, origin) && !|bud|::slice_eq(name, origin);
+        transition ok {
+            true -> expand_copy(name, origin, idx, seen, out),
+            false -> fail_bool(out, PERR_REALM_COPY)
+        }
+    }
+
+    machine expand_copy(name: @[u8], origin: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        transition seen_expand_copy(seen, name, origin) {
+            true -> emit_copy(name, origin, idx, seen, out),
+            false -> fail_bool(out, PERR_OVERFLOW)
+        }
+    }
+
+    machine emit_copy(name: @[u8], origin: @[u8], idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        pout_u64(out, idx);
+        pout_byte(out, 9);
+        pout_slice(out, name);
+        pout_slice(out, "\tdir\t@copy=");
+        pout_slice(out, origin);
+        pout_byte(out, 10);
+        record_name(name, seen, out)
+    }
+
+    machine record_name(name: @[u8], seen: @mutable SeenTable, out: @mutable PlanOut) -> bool
+    terminates? {
+        transition seen_add(seen, name) {
+            true -> true,
+            false -> fail_bool(out, PERR_OVERFLOW)
+        }
+    }
+
+    machine after_elem(s: @[u8], p: u64, next_idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut)
+    requires p <= s.length
+    terminates? {
+        transition {
+            out.overflow -> fail_out(out, PERR_OVERFLOW),
+            p < s.length -> sep_or_end(s, p, next_idx, seen, out),
+            _ -> fail_out(out, PERR_JSON)
+        }
+    }
+
+    machine sep_or_end(s: @[u8], p: u64, next_idx: u64, seen: @mutable SeenTable, out: @mutable PlanOut)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> {},
+            c == 44 -> walk_elem(s, p + 1, next_idx, seen, out),
+            _ -> fail_out(out, PERR_JSON)
+        }
+    }
+}
+
+// =========================================================================
+// 3. `--plan-startup`: validate full startup contract (budgets, initial,
+//    executables, launches/launch, links, dynamic_tasks) and emit KEY=VALUE.
+// =========================================================================
+
+machine parse_initial_obj(s: @[u8], pos: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, sp),
+        false -> fail_init(sp, PERR_JSON, p)
+    }
+
+    machine fail_init(sp: @mutable StartupPlan, code: u64, next: u64) -> |bud|::PosRes
+    ensures result.next == next {
+        sp.err = code;
+        |bud|::PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> fail_init(sp, PERR_JSON, p)
+        }
+    }
+
+    machine start_f(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> fail_init(sp, PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            false -> read_f(s, p, sp)
+        }
+    }
+
+    machine read_f(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), sp),
+            false -> fail_init(sp, PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_c(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, sp),
+            false -> fail_init(sp, PERR_JSON, p)
+        }
+    }
+
+    machine ver_c(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, sp),
+            false -> fail_init(sp, PERR_JSON, p)
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "private_pages") -> do_priv(s, p, sp),
+            |bud|::slice_eq(k, "shared_pages") -> do_shrd(s, p, sp),
+            |bud|::slice_eq(k, "clock") -> do_clock(s, p, sp),
+            _ -> do_skip(s, p, sp)
+        }
+    }
+
+    machine do_priv(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_PRIVATE_PAGES);
+        transition ir.ok {
+            true -> set_priv(s, ir.val, ir.next, sp),
+            false -> fail_init(sp, PERR_INIT_PRIVATE, ir.next)
+        }
+    }
+
+    machine set_priv(s: @[u8], v: u64, next: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        sp.init_priv = v;
+        after_v(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine do_shrd(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_SHARED_PAGES);
+        transition ir.ok {
+            true -> set_shrd(s, ir.val, ir.next, sp),
+            false -> fail_init(sp, PERR_INIT_SHARED, ir.next)
+        }
+    }
+
+    machine set_shrd(s: @[u8], v: u64, next: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        sp.init_shrd = v;
+        after_v(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine do_clock(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition tr.ok {
+            true -> set_clock(s, tr.truthy, tr.next, sp),
+            false -> fail_init(sp, PERR_JSON, tr.next)
+        }
+    }
+
+    machine set_clock(s: @[u8], v: bool, next: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        sp.init_clock = v;
+        after_v(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine do_skip(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), sp),
+            false -> fail_init(sp, PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_v(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep(s, p, sp),
+            false -> fail_init(sp, PERR_JSON, p)
+        }
+    }
+
+    machine sep(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_f(s, p + 1, sp),
+            _ -> fail_init(sp, PERR_JSON, p)
+        }
+    }
+}
+
+machine parse_launch_obj(s: @[u8], pos: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    dst.fb = false;
+    dst.kbd = false;
+    dst.disk = false;
+    dst.clock = false;
+    dst.priv = 0;
+    dst.shrd = 0;
+    dst.arg = 0;
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, dst, err_out),
+        false -> fail_l(err_out, PERR_JSON, p)
+    }
+
+    machine fail_l(err_out: @mutable u64, code: u64, next: u64) -> |bud|::PosRes
+    ensures result.next == next {
+        $err_out = code;
+        |bud|::PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine start_f(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            false -> read_f(s, p, dst, err_out)
+        }
+    }
+
+    machine read_f(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_c(s: @[u8], ks: u64, ke: u64, p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine ver_c(s: @[u8], ks: u64, ke: u64, p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "framebuffer") -> do_flag(s, p, 0, dst, err_out),
+            |bud|::slice_eq(k, "keyboard") -> do_flag(s, p, 1, dst, err_out),
+            |bud|::slice_eq(k, "disk") -> do_flag(s, p, 2, dst, err_out),
+            |bud|::slice_eq(k, "clock") -> do_flag(s, p, 3, dst, err_out),
+            |bud|::slice_eq(k, "private_pages") -> do_priv(s, p, dst, err_out),
+            |bud|::slice_eq(k, "shared_pages") -> do_shrd(s, p, dst, err_out),
+            |bud|::slice_eq(k, "argument") -> do_arg(s, p, dst, err_out),
+            _ -> do_skip(s, p, dst, err_out)
+        }
+    }
+
+    machine do_flag(s: @[u8], p: u64, which: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition tr.ok {
+            true -> set_flag(s, which, tr.truthy, tr.next, dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, tr.next)
+        }
+    }
+
+    machine set_flag(s: @[u8], which: u64, v: bool, next: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        apply_flag(which, v, dst);
+        after_v(s, |bud|::skip_ws(s, next), dst, err_out)
+    }
+
+    machine apply_flag(which: u64, v: bool, dst: @mutable LaunchSpec) {
+        transition which {
+            0 -> set_fb(dst, v),
+            1 -> set_kbd(dst, v),
+            2 -> set_disk(dst, v),
+            _ -> set_clk(dst, v)
+        }
+    }
+    machine set_fb(dst: @mutable LaunchSpec, v: bool) { dst.fb = v; }
+    machine set_kbd(dst: @mutable LaunchSpec, v: bool) { dst.kbd = v; }
+    machine set_disk(dst: @mutable LaunchSpec, v: bool) { dst.disk = v; }
+    machine set_clk(dst: @mutable LaunchSpec, v: bool) { dst.clock = v; }
+
+    machine do_priv(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_PRIVATE_PAGES);
+        transition ir.ok {
+            true -> set_priv(s, ir.val, ir.next, dst, err_out),
+            false -> fail_l(err_out, PERR_LAUNCH_PRIVATE, ir.next)
+        }
+    }
+
+    machine set_priv(s: @[u8], v: u64, next: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        dst.priv = v;
+        after_v(s, |bud|::skip_ws(s, next), dst, err_out)
+    }
+
+    machine do_shrd(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_SHARED_PAGES);
+        transition ir.ok {
+            true -> set_shrd(s, ir.val, ir.next, dst, err_out),
+            false -> fail_l(err_out, PERR_LAUNCH_SHARED, ir.next)
+        }
+    }
+
+    machine set_shrd(s: @[u8], v: u64, next: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        dst.shrd = v;
+        after_v(s, |bud|::skip_ws(s, next), dst, err_out)
+    }
+
+    machine do_arg(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
+        transition ir.ok {
+            true -> set_arg(s, ir.val, ir.next, dst, err_out),
+            false -> fail_l(err_out, PERR_LAUNCH_ARG, ir.next)
+        }
+    }
+
+    machine set_arg(s: @[u8], v: u64, next: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        dst.arg = v;
+        after_v(s, |bud|::skip_ws(s, next), dst, err_out)
+    }
+
+    machine do_skip(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_v(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep(s, p, dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine sep(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_f(s, p + 1, dst, err_out),
+            _ -> fail_l(err_out, PERR_JSON, p)
+        }
+    }
+}
+
+machine parse_exec_obj(s: @[u8], pos: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    $arg_out = 0;
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, arg_out, err_out),
+        false -> fail_e(err_out, PERR_JSON, p)
+    }
+
+    machine fail_e(err_out: @mutable u64, code: u64, next: u64) -> |bud|::PosRes
+    ensures result.next == next {
+        $err_out = code;
+        |bud|::PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), arg_out, err_out),
+            false -> fail_e(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine start_f(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, arg_out, err_out),
+            false -> fail_e(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            false -> read_f(s, p, arg_out, err_out)
+        }
+    }
+
+    machine read_f(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), arg_out, err_out),
+            false -> fail_e(err_out, PERR_JSON, kr.next)
+        }
+    }
+
+    machine chk_c(s: @[u8], ks: u64, ke: u64, p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, arg_out, err_out),
+            false -> fail_e(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine ver_c(s: @[u8], ks: u64, ke: u64, p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, arg_out, err_out),
+            false -> fail_e(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires ks <= ke && ke <= s.length && p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "argument") -> do_arg(s, p, arg_out, err_out),
+            is_exec_resource_key(k) -> do_forbidden(s, p, arg_out, err_out),
+            _ -> do_skip(s, p, arg_out, err_out)
+        }
+    }
+
+    machine do_arg(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
+        transition ir.ok {
+            true -> set_arg(s, ir.val, ir.next, arg_out, err_out),
+            false -> fail_e(err_out, PERR_EXEC_ARG, ir.next)
+        }
+    }
+
+    machine set_arg(s: @[u8], v: u64, next: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        $arg_out = v;
+        after_v(s, |bud|::skip_ws(s, next), arg_out, err_out)
+    }
+
+    machine do_forbidden(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let tr: TruthyRes = json_value_truthy(s, p);
+        transition {
+            !tr.ok -> fail_e(err_out, PERR_JSON, tr.next),
+            tr.truthy -> fail_e(err_out, PERR_EXEC_RESOURCES, tr.next),
+            _ -> after_v(s, |bud|::skip_ws(s, tr.next), arg_out, err_out)
+        }
+    }
+
+    machine do_skip(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), arg_out, err_out),
+            false -> fail_e(err_out, PERR_JSON, vr.next)
+        }
+    }
+
+    machine after_v(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep(s, p, arg_out, err_out),
+            false -> fail_e(err_out, PERR_JSON, p)
+        }
+    }
+
+    machine sep(s: @[u8], p: u64, arg_out: @mutable u64, err_out: @mutable u64) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_f(s, p + 1, arg_out, err_out),
+            _ -> fail_e(err_out, PERR_JSON, p)
+        }
+    }
+}
+
+machine parse_links_array(s: @[u8], pos: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, sp),
+        false -> fail_lk(sp, PERR_JSON, p)
+    }
+
+    machine fail_lk(sp: @mutable StartupPlan, code: u64, next: u64) -> |bud|::PosRes
+    ensures result.next == next {
+        sp.err = code;
+        |bud|::PosRes { ok: false, next: next }
+    }
+
+    machine chk_open(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> start_e(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine start_e(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            false -> read_pair(s, p, sp)
+        }
+    }
+
+    machine read_pair(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let p0: u64 = |bud|::skip_ws(s, p);
+        transition p0 < s.length {
+            true -> open_pair(s, p0, sp),
+            false -> fail_lk(sp, PERR_JSON, p0)
+        }
+    }
+
+    machine open_pair(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> read_a(s, p + 1, sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine read_a(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ia: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
+        transition ia.ok {
+            true -> chk_comma(s, |bud|::skip_ws(s, ia.next), ia.val, sp),
+            false -> fail_lk(sp, PERR_JSON, ia.next)
+        }
+    }
+
+    machine chk_comma(s: @[u8], p: u64, a: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_comma(s, p, a, sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine ver_comma(s: @[u8], p: u64, a: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 44 {
+            true -> read_b(s, p + 1, a, sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine read_b(s: @[u8], p: u64, a: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ib: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
+        transition ib.ok {
+            true -> chk_close(s, |bud|::skip_ws(s, ib.next), a, ib.val, sp),
+            false -> fail_lk(sp, PERR_JSON, ib.next)
+        }
+    }
+
+    machine chk_close(s: @[u8], p: u64, a: u64, b: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_close(s, p, a, b, sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine ver_close(s: @[u8], p: u64, a: u64, b: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> store_pair(s, p + 1, a, b, sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine store_pair(s: @[u8], next: u64, a: u64, b: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let cnt: u64 = sp.link_count;
+        transition cnt < MAX_LINKS {
+            true -> put_pair(s, next, cnt, a, b, sp),
+            false -> fail_lk(sp, PERR_OVERFLOW, next)
+        }
+    }
+
+    machine put_pair(s: @[u8], next: u64, cnt: u64, a: u64, b: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires next <= s.length && cnt < MAX_LINKS
+    ensures result.next <= s.length
+    terminates? {
+        sp.link_a[cnt] = a;
+        sp.link_b[cnt] = b;
+        sp.link_count = cnt + 1;
+        after_pair(s, |bud|::skip_ws(s, next), sp)
+    }
+
+    machine after_pair(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep(s, p, sp),
+            false -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+
+    machine sep(s: @[u8], p: u64, sp: @mutable StartupPlan) -> |bud|::PosRes
+    requires p < s.length
+    ensures result.next <= s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> (|bud|::PosRes { ok: true, next: p + 1 }),
+            c == 44 -> read_pair(s, p + 1, sp),
+            _ -> fail_lk(sp, PERR_JSON, p)
+        }
+    }
+}
+
+machine parse_startup_plan_obj(s: @[u8], pos: u64, sp: @mutable StartupPlan)
+reaches none
+requires pos <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length {
+        true -> chk_open(s, p, sp),
+        false -> set_err(sp, PERR_JSON)
+    }
+
+    machine set_err(sp: @mutable StartupPlan, code: u64) {
+        sp.err = code;
+    }
+
+    machine chk_open(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine start_f(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine chk_empty(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> {},
+            false -> read_f(s, p, sp)
+        }
+    }
+
+    machine read_f(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_c(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine chk_c(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupPlan)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> ver_c(s, ks, ke, p, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine ver_c(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupPlan)
+    requires ks <= ke && ke <= s.length && p < s.length
+    terminates? {
+        transition s[p] == 58 {
+            true -> read_val(s, ks, ke, p + 1, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, sp: @mutable StartupPlan)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        transition {
+            |bud|::slice_eq(k, "initial") -> do_initial(s, p, sp),
+            |bud|::slice_eq(k, "dynamic_tasks") -> do_dynamic(s, p, sp),
+            |bud|::slice_eq(k, "links") -> do_links(s, p, sp),
+            |bud|::slice_eq(k, "executables") -> do_execs(s, p, sp),
+            |bud|::slice_eq(k, "launches") -> do_launches(s, p, sp),
+            |bud|::slice_eq(k, "launch") -> do_single_launch(s, p, sp),
+            _ -> do_skip(s, p, sp)
+        }
+    }
+
+    machine do_initial(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        sp.has_initial = true;
+        let r: |bud|::PosRes = parse_initial_obj(s, p, sp);
+        transition r.ok {
+            true -> after_v(s, |bud|::skip_ws(s, r.next), sp),
+            false -> {}
+        }
+    }
+
+    machine do_dynamic(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, |bud|::MAX_DYNAMIC);
+        transition ir.ok {
+            true -> set_dyn(s, ir.val, ir.next, sp),
+            false -> set_err(sp, PERR_BUDGET_BASE + |bud|::ERR_DYNAMIC)
+        }
+    }
+
+    machine set_dyn(s: @[u8], v: u64, next: u64, sp: @mutable StartupPlan)
+    requires next <= s.length
+    terminates? {
+        sp.dynamic_tasks = v;
+        after_v(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine do_links(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        sp.link_count = 0;
+        let r: |bud|::PosRes = parse_links_array(s, p, sp);
+        transition r.ok {
+            true -> after_v(s, |bud|::skip_ws(s, r.next), sp),
+            false -> {}
+        }
+    }
+
+    machine do_execs(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        sp.exec_count = 0;
+        let p0: u64 = |bud|::skip_ws(s, p);
+        transition p0 < s.length {
+            true -> execs_open(s, p0, sp),
+            false -> set_err(sp, PERR_GRANTS)
+        }
+    }
+
+    machine execs_open(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> execs_start(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> set_err(sp, PERR_GRANTS)
+        }
+    }
+
+    machine execs_start(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> execs_empty(s, p, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine execs_empty(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> execs_elem(s, p, sp)
+        }
+    }
+
+    machine execs_elem(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        mutable arg: u64 = 0;
+        mutable ec: u64 = PERR_OK;
+        let r: |bud|::PosRes = parse_exec_obj(s, p, @mutable arg, @mutable ec);
+        transition r.ok {
+            true -> execs_store(s, arg, r.next, sp),
+            false -> set_err(sp, ec)
+        }
+    }
+
+    machine execs_store(s: @[u8], arg: u64, next: u64, sp: @mutable StartupPlan)
+    requires next <= s.length
+    terminates? {
+        let cnt: u64 = sp.exec_count;
+        transition cnt < MAX_GRANTS {
+            true -> execs_put(s, cnt, arg, next, sp),
+            false -> set_err(sp, PERR_GRANTS)
+        }
+    }
+
+    machine execs_put(s: @[u8], cnt: u64, arg: u64, next: u64, sp: @mutable StartupPlan)
+    requires cnt < MAX_GRANTS && next <= s.length
+    terminates? {
+        sp.exec_args[cnt] = arg;
+        sp.exec_count = cnt + 1;
+        execs_after(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine execs_after(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> execs_sep(s, p, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine execs_sep(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            c == 44 -> execs_elem(s, p + 1, sp),
+            _ -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine do_launches(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        sp.has_launches = true;
+        sp.launch_count = 0;
+        let p0: u64 = |bud|::skip_ws(s, p);
+        transition p0 < s.length {
+            true -> launches_open(s, p0, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine launches_open(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 91 {
+            true -> launches_start(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine launches_start(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> launches_empty(s, p, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine launches_empty(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            false -> launches_elem(s, p, sp)
+        }
+    }
+
+    machine launches_elem(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        mutable spec: LaunchSpec;
+        mutable ec: u64 = PERR_OK;
+        let r: |bud|::PosRes = parse_launch_obj(s, p, @mutable spec, @mutable ec);
+        transition r.ok {
+            true -> launches_store(s, spec, r.next, sp),
+            false -> set_err(sp, ec)
+        }
+    }
+
+    machine launches_store(s: @[u8], spec: LaunchSpec, next: u64, sp: @mutable StartupPlan)
+    requires next <= s.length
+    terminates? {
+        let cnt: u64 = sp.launch_count;
+        transition cnt < MAX_GRANTS {
+            true -> launches_put(s, cnt, spec, next, sp),
+            false -> set_err(sp, PERR_GRANTS)
+        }
+    }
+
+    machine launches_put(s: @[u8], cnt: u64, spec: LaunchSpec, next: u64, sp: @mutable StartupPlan)
+    requires cnt < MAX_GRANTS && next <= s.length
+    terminates? {
+        sp.launches[cnt] = spec;
+        sp.launch_count = cnt + 1;
+        launches_after(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine launches_after(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> launches_sep(s, p, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine launches_sep(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 93 -> after_v(s, |bud|::skip_ws(s, p + 1), sp),
+            c == 44 -> launches_elem(s, p + 1, sp),
+            _ -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine do_single_launch(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        let vp: u64 = |bud|::skip_ws(s, p);
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, vp, "null");
+        transition nr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, nr.next), sp),
+            false -> parse_one_launch(s, vp, sp)
+        }
+    }
+
+    machine parse_one_launch(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        mutable spec: LaunchSpec;
+        mutable ec: u64 = PERR_OK;
+        let r: |bud|::PosRes = parse_launch_obj(s, p, @mutable spec, @mutable ec);
+        transition r.ok {
+            true -> set_one_launch(s, spec, r.next, sp),
+            false -> set_err(sp, ec)
+        }
+    }
+
+    machine set_one_launch(s: @[u8], spec: LaunchSpec, next: u64, sp: @mutable StartupPlan)
+    requires next <= s.length
+    terminates? {
+        sp.has_launch = true;
+        sp.single_launch = spec;
+        after_v(s, |bud|::skip_ws(s, next), sp);
+    }
+
+    machine do_skip(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        let vr: |bud|::PosRes = |bud|::skip_json_value(s, p);
+        transition vr.ok {
+            true -> after_v(s, |bud|::skip_ws(s, vr.next), sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine after_v(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> sep(s, p, sp),
+            false -> set_err(sp, PERR_JSON)
+        }
+    }
+
+    machine sep(s: @[u8], p: u64, sp: @mutable StartupPlan)
+    requires p < s.length
+    terminates? {
+        let c: u8 = s[p];
+        transition {
+            c == 125 -> {},
+            c == 44 -> read_f(s, p + 1, sp),
+            _ -> set_err(sp, PERR_JSON)
+        }
+    }
+}
+
+public machine plan_startup(s: @[u8], out: @mutable PlanOut)
+reaches none
+terminates? {
+    out.len = 0;
+    out.err = PERR_OK;
+    out.overflow = false;
+    let br: |bud|::BudgetResult = |bud|::validate_json(s);
+    transition br.err == |bud|::ERR_OK {
+        true -> parse_and_emit(s, br, out),
+        false -> fail_budget(out, br.err)
+    }
+
+    machine fail_budget(out: @mutable PlanOut, code: u64) {
+        out.err = PERR_BUDGET_BASE + clamp_u64(code, 50);
+    }
+
+    machine fail_out(out: @mutable PlanOut, code: u64) {
+        out.err = code;
+    }
+
+    machine parse_and_emit(s: @[u8], br: |bud|::BudgetResult, out: @mutable PlanOut)
+    terminates? {
+        let st: |bud|::PosRes = |bud|::find_startup_field(s);
+        let base: u64 = pick_base(st);
+        mutable sp: StartupPlan;
+        parse_startup_plan_obj(s, base, @mutable sp);
+        transition {
+            sp.err != PERR_OK -> fail_out(out, sp.err),
+            !sp.has_initial -> fail_out(out, PERR_JSON),
+            _ -> check_grants(br, @sp, out)
+        }
+    }
+
+    machine pick_base(st: |bud|::PosRes) -> u64
+    ensures result == st.next || result == 0 {
+        transition st.ok {
+            true -> st.next,
+            false -> 0
+        }
+    }
+
+    machine effective_launch_count(sp: @StartupPlan) -> u64
+    ensures result <= MAX_GRANTS {
+        transition {
+            sp.has_launches -> clamp_u64(sp.launch_count, MAX_GRANTS),
+            sp.has_launch -> 1,
+            _ -> 0
+        }
+    }
+
+    machine check_grants(br: |bud|::BudgetResult, sp: @StartupPlan, out: @mutable PlanOut)
+    terminates? {
+        let lcnt: u64 = effective_launch_count(sp);
+        let ecnt: u64 = clamp_u64(sp.exec_count, MAX_GRANTS);
+        transition ecnt + lcnt <= MAX_GRANTS {
+            true -> emit_env(br, sp, ecnt, lcnt, out),
+            false -> fail_out(out, PERR_GRANTS)
+        }
+    }
+
+    machine emit_flag(out: @mutable PlanOut, b: bool) {
+        transition b {
+            true -> pout_byte(out, 49),
+            false -> pout_byte(out, 48)
+        }
+    }
+
+    machine emit_env(br: |bud|::BudgetResult, sp: @StartupPlan, ecnt: u64, lcnt: u64, out: @mutable PlanOut)
+    requires ecnt <= MAX_GRANTS && lcnt <= MAX_GRANTS
+    terminates? {
+        let bcnt: u64 = clamp_u64(br.count, 31);
+        pout_slice(out, "CATHEDRAL_CHANNEL_LIMITS=");
+        pout_u64_list(out, @br.channels, bcnt);
+        pout_slice(out, "\nCATHEDRAL_CPU_LIMITS=");
+        pout_u64_list(out, @br.cpu, bcnt);
+        pout_slice(out, "\nCATHEDRAL_DYNAMIC_TASKS=");
+        pout_u64(out, sp.dynamic_tasks);
+        pout_slice(out, "\nCATHEDRAL_INIT_PRIVATE_PAGES=");
+        pout_u64(out, sp.init_priv);
+        pout_slice(out, "\nCATHEDRAL_INIT_SHARED_PAGES=");
+        pout_u64(out, sp.init_shrd);
+        pout_slice(out, "\nCATHEDRAL_INIT_CLOCK=");
+        emit_flag(out, sp.init_clock);
+        pout_slice(out, "\nCATHEDRAL_LINKS=");
+        emit_links(sp, 0, clamp_u64(sp.link_count, MAX_LINKS), out);
+        pout_slice(out, "\nCATHEDRAL_IMAGE_COUNT=");
+        pout_u64(out, ecnt);
+        pout_byte(out, 10);
+        emit_execs(sp, 0, ecnt, out);
+        pout_slice(out, "CATHEDRAL_LAUNCH_COUNT=");
+        pout_u64(out, lcnt);
+        pout_byte(out, 10);
+        emit_launches(sp, 0, lcnt, out);
+        finalize_overflow(out);
+    }
+
+    machine finalize_overflow(out: @mutable PlanOut) {
+        transition out.overflow {
+            true -> fail_out(out, PERR_OVERFLOW),
+            false -> {}
+        }
+    }
+
+    machine emit_links(sp: @StartupPlan, i: u64, cnt: u64, out: @mutable PlanOut)
+    requires i <= cnt && cnt <= MAX_LINKS
+    terminates? {
+        transition i < cnt {
+            true -> emit_one_link(sp, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one_link(sp: @StartupPlan, i: u64, cnt: u64, out: @mutable PlanOut)
+    requires i < cnt && cnt <= MAX_LINKS
+    terminates? {
+        maybe_comma(out, i);
+        pout_u64(out, sp.link_a[i]);
+        pout_byte(out, 58);
+        pout_u64(out, sp.link_b[i]);
+        emit_links(sp, i + 1, cnt, out);
+    }
+
+    machine maybe_comma(out: @mutable PlanOut, i: u64) {
+        transition i > 0 {
+            true -> pout_byte(out, 44),
+            false -> {}
+        }
+    }
+
+    machine emit_execs(sp: @StartupPlan, i: u64, cnt: u64, out: @mutable PlanOut)
+    requires i <= cnt && cnt <= MAX_GRANTS
+    terminates? {
+        transition i < cnt {
+            true -> emit_one_exec(sp, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one_exec(sp: @StartupPlan, i: u64, cnt: u64, out: @mutable PlanOut)
+    requires i < cnt && cnt <= MAX_GRANTS
+    terminates? {
+        pout_slice(out, "CATHEDRAL_IMAGE_");
+        pout_u64(out, i);
+        pout_slice(out, "_ARGUMENT=");
+        pout_u64(out, sp.exec_args[i]);
+        pout_byte(out, 10);
+        emit_execs(sp, i + 1, cnt, out);
+    }
+
+    machine pick_launch_spec(sp: @StartupPlan, i: u64) -> LaunchSpec
+    requires i < MAX_GRANTS {
+        transition sp.has_launches {
+            true -> sp.launches[i],
+            false -> sp.single_launch
+        }
+    }
+
+    machine emit_launches(sp: @StartupPlan, i: u64, cnt: u64, out: @mutable PlanOut)
+    requires i <= cnt && cnt <= MAX_GRANTS
+    terminates? {
+        transition i < cnt {
+            true -> emit_one_launch(sp, i, cnt, out),
+            false -> {}
+        }
+    }
+
+    machine emit_one_launch(sp: @StartupPlan, i: u64, cnt: u64, out: @mutable PlanOut)
+    requires i < cnt && cnt <= MAX_GRANTS
+    terminates? {
+        let ls: LaunchSpec = pick_launch_spec(sp, i);
+        pout_slice(out, "CATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_FRAMEBUFFER=");
+        emit_flag(out, ls.fb);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_KEYBOARD=");
+        emit_flag(out, ls.kbd);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_DISK=");
+        emit_flag(out, ls.disk);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_CLOCK=");
+        emit_flag(out, ls.clock);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_PRIVATE_PAGES=");
+        pout_u64(out, ls.priv);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_SHARED_PAGES=");
+        pout_u64(out, ls.shrd);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_ARGUMENT=");
+        pout_u64(out, ls.arg);
+        pout_byte(out, 10);
+        emit_launches(sp, i + 1, cnt, out);
+    }
+}
+
+public machine plan_err_message(code: u64) -> @[u8]
+reaches none {
+    transition code >= PERR_BUDGET_BASE {
+        true -> |bud|::err_message(code - PERR_BUDGET_BASE),
+        false -> local_msg(code)
+    }
+    machine local_msg(c: u64) -> @[u8] {
+        transition c {
+            2 -> "display_title must be 1..13 printable ASCII characters without outer spaces",
+            3 -> "a program may only sit inside an earlier program",
+            4 -> "store programs carry code only; roles and resources are chosen at launch",
+            5 -> "realm program paths must be unique relative names",
+            6 -> "a realm program must follow its installed parent",
+            7 -> "realm programs carry code only; the owner grants resources",
+            8 -> "a realm entry is either a program or one directive",
+            9 -> "a realm entry without a package needs exactly one directive",
+            10 -> "a realm copy must name an earlier, different entry",
+            11 -> "initial private_pages must be an integer in 0..1024",
+            12 -> "initial shared_pages must be an integer in 0..16384",
+            13 -> "executable catalogue plus static launches must fit seven grants",
+            14 -> "catalogue executables carry code only; resources belong to process reservations",
+            15 -> "executable argument must be a u64",
+            16 -> "private_pages must be an integer in 0..1024",
+            17 -> "shared_pages must be an integer in 0..16384",
+            18 -> "launch argument must be a u64",
+            19 -> "profile planning output exceeded buffer capacity",
+            _ -> "invalid profile JSON"
+        }
+    }
+}
+
+// --- Self-tests for profile planning ---
+
+public machine profile_self_test() -> bool
+reaches none
+terminates? {
+    let ok1: bool = test_programs();
+    let ok2: bool = test_realm();
+    let ok3: bool = test_startup();
+    ok1 && ok2 && ok3
+
+    machine test_programs() -> bool
+    terminates? {
+        mutable out: PlanOut;
+        plan_programs("{\"startup\": {\"programs\": [{\"folder\": true}, {\"package\": \"app-a\", \"inside\": 0, \"display_title\": \"APP A\"}]}}", @mutable out);
+        let n0: u64 = clamp_u64(out.len, PLAN_OUT_CAP);
+        let good: bool = out.err == PERR_OK && |bud|::slice_eq(@out.bytes[0..n0], "0\t0\t1\t\n1\t1\t0\tapp-a\n");
+
+        plan_programs("{\"startup\": {\"programs\": [{\"package\": \"a\", \"inside\": 0}]}}", @mutable out);
+        let b_in: bool = out.err == PERR_INSIDE;
+
+        plan_programs("{\"startup\": {\"programs\": [{\"package\": \"a\", \"clock\": true}]}}", @mutable out);
+        let b_res: bool = out.err == PERR_STORE_RESOURCES;
+
+        plan_programs("{\"startup\": {\"programs\": [{\"package\": \"a\", \"display_title\": \" BAD\"}]}}", @mutable out);
+        let b_tit: bool = out.err == PERR_TITLE;
+
+        good && b_in && b_res && b_tit
+    }
+
+    machine test_realm() -> bool
+    terminates? {
+        mutable out: PlanOut;
+        plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"Apps\", \"folder\": true}, {\"path\": \"Apps/Notes\", \"package\": \"cathedral-notes\", \"display_title\": \"NOTES\"}, {\"path\": \"Apps/Cfg\", \"matrix_config\": true}, {\"path\": \"Nested\", \"copy\": \"Apps\"}, {\"path\": \"Nested/Apps\", \"copy\": \"Nested\"}, {\"path\": \"Nested/Apps/Extra\", \"folder\": true}]}}", @mutable out);
+        let n0: u64 = clamp_u64(out.len, PLAN_OUT_CAP);
+        let good: bool = out.err == PERR_OK
+            && |bud|::slice_eq(@out.bytes[0..n0], "0\tApps\tdir\t@folder\n1\tApps/Notes\tpkg\tcathedral-notes\n2\tApps/Cfg\tdir\t@matrix-config\n3\tNested\tdir\t@copy=Apps\n4\tNested/Apps\tdir\t@copy=Nested\n5\tNested/Apps/Extra\tdir\t@folder\n");
+
+        plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A/B\", \"folder\": true}]}}", @mutable out);
+        let b_par: bool = out.err == PERR_REALM_PARENT;
+
+        plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"folder\": true}, {\"path\": \"A\", \"folder\": true}]}}", @mutable out);
+        let b_dup: bool = out.err == PERR_REALM_PATH;
+
+        plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"package\": \"p\", \"folder\": true}]}}", @mutable out);
+        let b_both: bool = out.err == PERR_REALM_BOTH;
+
+        plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\"}]}}", @mutable out);
+        let b_nodir: bool = out.err == PERR_REALM_NO_DIR;
+
+        plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"copy\": \"Missing\"}]}}", @mutable out);
+        let b_copy: bool = out.err == PERR_REALM_COPY;
+
+        plan_realm("{\"startup\": {\"realm_programs\": [{\"path\": \"A\", \"package\": \"p\", \"disk\": true}]}}", @mutable out);
+        let b_res: bool = out.err == PERR_REALM_RESOURCES;
+
+        good && b_par && b_dup && b_both && b_nodir && b_copy && b_res
+    }
+
+    machine test_startup() -> bool
+    terminates? {
+        mutable out: PlanOut;
+        plan_startup("{\"initial\": {\"private_pages\": 8, \"shared_pages\": 16, \"clock\": true}, \"launches\": [{\"framebuffer\": true, \"private_pages\": 4, \"argument\": 42}], \"executables\": [{\"package\": \"x\", \"argument\": 7}], \"links\": [[1, 2], [3, 4]], \"dynamic_tasks\": 2}", @mutable out);
+        let good: bool = out.err == PERR_OK && out.len > 0;
+
+        plan_startup("{\"initial\": {\"private_pages\": 1025}}", @mutable out);
+        let b_ip: bool = out.err == PERR_INIT_PRIVATE;
+
+        plan_startup("{\"initial\": {}, \"executables\": [{},{},{},{},{},{},{},{}]}", @mutable out);
+        let b_gr: bool = out.err == PERR_GRANTS;
+
+        plan_startup("{\"initial\": {}, \"executables\": [{\"clock\": true}]}", @mutable out);
+        let b_er: bool = out.err == PERR_EXEC_RESOURCES;
+
+        plan_startup("{\"initial\": {}, \"launches\": [{\"argument\": -1}]}", @mutable out);
+        let b_la: bool = out.err == PERR_LAUNCH_ARG;
+
+        good && b_ip && b_gr && b_er && b_la
+    }
+}

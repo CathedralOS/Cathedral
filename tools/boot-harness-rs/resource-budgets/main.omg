@@ -3,6 +3,9 @@
 // Usage:
 //   resource-budgets --self-test
 //   resource-budgets <startup-or-profile.json>
+//   resource-budgets --plan-programs <profile.json>
+//   resource-budgets --plan-realm <profile.json>
+//   resource-budgets --plan-startup <startup-or-profile.json>
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -15,11 +18,12 @@ use {system}/filesystem_host.omg as paths;
 use {system}/stderr.omg as stderr;
 
 use budgets.omg as bud;
+use profile.omg as prof;
 
 const FILE_CAP: u64 = 65536;
 const OUT_CAP: u64 = 4096;
 const MAX_ARGS: u64 = 8;
-const MAX_ARG_LEN: u64 = 512;
+const MAX_ARG_LEN: u64 = 1024;
 
 data FileBuf {
     bytes: [u8; 65536];
@@ -33,7 +37,7 @@ data OutBuf {
 }
 
 data Token [copy] {
-    bytes: [u8; 512];
+    bytes: [u8; 1024];
     len: u64;
 }
 
@@ -48,31 +52,6 @@ ensures result <= v && result <= hi {
     transition v <= hi {
         true -> v,
         false -> hi
-    }
-}
-
-machine slice_eq(a: @[u8], b: @[u8]) -> bool
-reaches none
-terminates? {
-    transition a.length == b.length {
-        true -> walk(a, b, 0),
-        false -> false
-    }
-    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
-    requires a.length == b.length
-    terminates? {
-        transition i < a.length {
-            true -> step(a, b, i),
-            false -> true
-        }
-    }
-    machine step(a: @[u8], b: @[u8], i: u64) -> bool
-    requires a.length == b.length && i < a.length
-    terminates? {
-        transition a[i] == b[i] {
-            true -> walk(a, b, i + 1),
-            false -> false
-        }
     }
 }
 
@@ -158,78 +137,47 @@ terminates? {
     }
 }
 
-machine tokenize_argv(raw: @[u8], out: @mutable Argv)
-reaches none
+machine read_argv(out: @mutable Argv) -> bool
+reaches |proc_auth|::ProcessArguments
 terminates? {
     out.count = 0;
-    skip_ws(raw, 0, out);
+    walk(0, out)
 
-    machine is_ws(c: u8) -> bool {
-        c == 32 || c == 9 || c == 10 || c == 13 || c == 0
-    }
-    machine skip_ws(raw: @[u8], pos: u64, out: @mutable Argv)
-    requires pos <= raw.length
+    machine walk(idx: u64, out: @mutable Argv) -> bool
+    requires idx <= MAX_ARGS
+    reaches |proc_auth|::ProcessArguments
     terminates? {
-        transition pos < raw.length {
-            true -> chk_ws(raw, pos, out),
-            false -> {}
+        transition idx < MAX_ARGS {
+            true -> step(idx, out),
+            false -> true
         }
     }
-    machine chk_ws(raw: @[u8], pos: u64, out: @mutable Argv)
-    requires pos < raw.length
+
+    machine step(idx: u64, out: @mutable Argv) -> bool
+    requires idx < MAX_ARGS
+    reaches |proc_auth|::ProcessArguments
     terminates? {
-        transition is_ws(raw[pos]) {
-            true -> skip_ws(raw, pos + 1, out),
-            false -> start_tok(raw, pos, out)
+        let rc: u64 = read_one(idx, out);
+        transition rc {
+            0 -> true,
+            1 -> walk(idx + 1, out),
+            _ -> false
         }
     }
-    machine start_tok(raw: @[u8], pos: u64, out: @mutable Argv)
-    requires pos < raw.length
-    terminates? {
-        let slot: u64 = out.count;
-        transition slot < MAX_ARGS {
-            true -> read_tok(raw, pos, slot, false, 0, out),
-            false -> {}
+
+    machine read_one(idx: u64, out: @mutable Argv) -> u64
+    requires idx < MAX_ARGS
+    reaches |proc_auth|::ProcessArguments {
+        let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition rd {
+            |args_svc|::ArgumentRead::End -> 0,
+            |args_svc|::ArgumentRead::Ok { length } -> {
+                out.items[idx].len = clamp_u64(length, MAX_ARG_LEN);
+                out.count = idx + 1;
+                1
+            },
+            _ -> 2
         }
-    }
-    machine read_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
-    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        transition pos < raw.length {
-            true -> step_tok(raw, pos, slot, in_q, tlen, out),
-            false -> finish_tok(raw, pos, slot, tlen, out)
-        }
-    }
-    machine step_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
-    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        let c: u8 = raw[pos];
-        transition {
-            !in_q && is_ws(c) -> finish_tok(raw, pos, slot, tlen, out),
-            c == 34 -> read_tok(raw, pos + 1, slot, !in_q, tlen, out),
-            _ -> put_ch(raw, pos, slot, in_q, tlen, c, out)
-        }
-    }
-    machine put_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
-    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        transition tlen < MAX_ARG_LEN {
-            true -> store_ch(raw, pos, slot, in_q, tlen, c, out),
-            false -> read_tok(raw, pos + 1, slot, in_q, tlen, out)
-        }
-    }
-    machine store_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
-    requires pos < raw.length && slot < MAX_ARGS && tlen < MAX_ARG_LEN
-    terminates? {
-        out.items[slot].bytes[tlen] = c;
-        read_tok(raw, pos + 1, slot, in_q, tlen + 1, out);
-    }
-    machine finish_tok(raw: @[u8], pos: u64, slot: u64, tlen: u64, out: @mutable Argv)
-    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        out.items[slot].len = tlen;
-        out.count = slot + 1;
-        skip_ws(raw, pos, out);
     }
 }
 
@@ -359,6 +307,14 @@ terminates? {
     }
 }
 
+machine fail_open(p: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write("failed to read JSON: ");
+    |stderr|::ErrorConsole::write(p);
+    |stderr|::ErrorConsole::write("\n");
+    1
+}
+
 machine run_file(path: @[u8]) -> i32
 blocks?
 reaches |proc_auth|::StandardOutput
@@ -374,14 +330,6 @@ terminates? {
     transition ok {
         true -> eval_buf(@fb.bytes[0..n]),
         false -> fail_open(path)
-    }
-
-    machine fail_open(p: @[u8]) -> i32
-    reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write("failed to read JSON: ");
-        |stderr|::ErrorConsole::write(p);
-        |stderr|::ErrorConsole::write("\n");
-        1
     }
 
     machine eval_buf(src: @[u8]) -> i32
@@ -417,6 +365,59 @@ terminates? {
     }
 }
 
+// mode: 0 = programs, 1 = realm, 2 = startup
+machine run_plan(mode: u64, path: @[u8]) -> i32
+blocks?
+reaches |proc_auth|::StandardOutput
+    + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead
+    + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation
+    + |fs_auth|::FilesystemNamespaceMutation
+terminates? {
+    mutable fb: FileBuf;
+    let ok: bool = blocks? read_file_into(path, @mutable fb);
+    let n: u64 = clamp_u64(fb.len, FILE_CAP);
+    transition ok {
+        true -> eval_plan(mode, @fb.bytes[0..n]),
+        false -> fail_open(path)
+    }
+
+    machine eval_plan(mode: u64, src: @[u8]) -> i32
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    terminates? {
+        mutable pout: |prof|::PlanOut;
+        run_mode(mode, src, @mutable pout);
+        transition pout.err == |prof|::PERR_OK {
+            true -> emit_plan(@pout),
+            false -> emit_plan_err(pout.err)
+        }
+    }
+
+    machine run_mode(mode: u64, src: @[u8], pout: @mutable |prof|::PlanOut)
+    terminates? {
+        transition mode {
+            0 -> |prof|::plan_programs(src, pout),
+            1 -> |prof|::plan_realm(src, pout),
+            _ -> |prof|::plan_startup(src, pout)
+        }
+    }
+
+    machine emit_plan(pout: @|prof|::PlanOut) -> i32
+    reaches |proc_auth|::StandardOutput {
+        let len: u64 = clamp_u64(pout.len, |prof|::PLAN_OUT_CAP);
+        |console|::Console::write(@pout.bytes[0..len]);
+        0
+    }
+
+    machine emit_plan_err(code: u64) -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write(|prof|::plan_err_message(code));
+        |stderr|::ErrorConsole::write("\n");
+        1
+    }
+}
+
 public machine main()
 blocks?
 reaches |proc_auth|::ProcessArguments
@@ -428,12 +429,23 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
     mutable argv: Argv;
-    tokenize_argv(@raw[0..n], @mutable argv);
-    let code: i32 = blocks? dispatch(@argv);
+    let ok_args: bool = read_argv(@mutable argv);
+    let code: i32 = match ok_args {
+        true -> blocks? dispatch(@argv),
+        false -> fail_args()
+    };
     |proc_exit|::ProcessExit::exit_process(code);
+
+    machine fail_args() -> i32
+    reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("resource-budgets: failed to read arguments");
+        1
+    }
+
+    machine tok_slice(t: @Token) -> @[u8] {
+        @t.bytes[0..clamp_u64(t.len, MAX_ARG_LEN)]
+    }
 
     machine dispatch(argv: @Argv) -> i32
     blocks?
@@ -444,13 +456,14 @@ terminates? {
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
     terminates? {
-        transition argv.count == 2 {
-            true -> blocks? one_arg(argv.items[1]),
-            false -> usage()
+        transition {
+            argv.count == 2 -> blocks? one_arg(@argv.items[1]),
+            argv.count == 3 -> blocks? two_args(@argv.items[1], @argv.items[2]),
+            _ -> usage()
         }
     }
 
-    machine one_arg(tok: Token) -> i32
+    machine one_arg(tok: @Token) -> i32
     blocks?
     reaches |proc_auth|::StandardOutput
         + |proc_auth|::StandardError
@@ -459,18 +472,37 @@ terminates? {
         + |fs_auth|::FilesystemMetadataMutation
         + |fs_auth|::FilesystemNamespaceMutation
     terminates? {
-        let tl: u64 = clamp_u64(tok.len, MAX_ARG_LEN);
-        let arg: @[u8] = @tok.bytes[0..tl];
-        transition slice_eq(arg, "--self-test") {
+        let arg: @[u8] = tok_slice(tok);
+        transition |bud|::slice_eq(arg, "--self-test") {
             true -> do_self_test(),
             false -> blocks? run_file(arg)
+        }
+    }
+
+    machine two_args(flag_tok: @Token, path_tok: @Token) -> i32
+    blocks?
+    reaches |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+    terminates? {
+        let flag: @[u8] = tok_slice(flag_tok);
+        let path: @[u8] = tok_slice(path_tok);
+        transition {
+            |bud|::slice_eq(flag, "--plan-programs") -> blocks? run_plan(0, path),
+            |bud|::slice_eq(flag, "--plan-realm") -> blocks? run_plan(1, path),
+            |bud|::slice_eq(flag, "--plan-startup") -> blocks? run_plan(2, path),
+            _ -> usage()
         }
     }
 
     machine do_self_test() -> i32
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
     terminates? {
-        transition |bud|::self_test() {
+        let ok: bool = |bud|::self_test() && |prof|::profile_self_test();
+        transition ok {
             true -> ok_st(),
             false -> bad_st()
         }
@@ -490,7 +522,7 @@ terminates? {
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: resource-budgets [--self-test | <startup-or-profile.json>]");
+        |stderr|::ErrorConsole::write_line("usage: resource-budgets [--self-test | --plan-programs <json> | --plan-realm <json> | --plan-startup <json> | <startup-or-profile.json>]");
         2
     }
 }

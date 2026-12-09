@@ -76,29 +76,47 @@ def verify_periodic_waits(serial_path):
     return int(lines[-1])
 
 
-def validate_resource_budgets(startup):
+def _run_profile_tool(*args):
     tool = _ensure_native_omega_tool("resource-budgets")
+    result = subprocess.run(
+        [str(tool), *(str(a) for a in args)],
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(detail or "profile validation failed")
+    return result.stdout
+
+
+def validate_resource_budgets(startup):
     with tempfile.TemporaryDirectory() as tmp:
         payload = Path(tmp) / "startup.json"
         payload.write_text(json.dumps(startup), encoding="utf-8")
-        result = subprocess.run(
-            [str(tool), str(payload)],
-            cwd=REPO,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-        )
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip()
-        raise ValueError(detail or "resource budget validation failed")
+        stdout = _run_profile_tool(payload)
     parsed = {}
-    for line in result.stdout.splitlines():
+    for line in stdout.splitlines():
         if "=" in line:
             key, val = line.split("=", 1)
             parsed[key] = [int(item) for item in val.split(",")] if val else []
     if "channels" not in parsed or "cpu" not in parsed:
-        raise ValueError(f"unexpected resource-budgets output: {result.stdout!r}")
+        raise ValueError(f"unexpected resource-budgets output: {stdout!r}")
     return parsed["channels"], parsed["cpu"]
+
+
+def plan_startup_env(startup):
+    with tempfile.TemporaryDirectory() as tmp:
+        payload = Path(tmp) / "startup.json"
+        payload.write_text(json.dumps(startup), encoding="utf-8")
+        stdout = _run_profile_tool("--plan-startup", payload)
+    env = {}
+    for line in stdout.splitlines():
+        if "=" in line:
+            key, val = line.split("=", 1)
+            env[key] = val
+    return env
 
 
 def capture_artifact(source, directory):
@@ -205,9 +223,6 @@ def compose_omega_desktop(output, source_profile=None):
     return out_dir / out_name
 
 
-# The kernel contract's per-task caps: private pages fund frames; reader pages
-# pin other tasks' objects, and a matrix hub needs several objects' worth.
-PAGE_LIMITS = (("private_pages", 1024), ("shared_pages", 16384))
 def _run_qemu_helper(*args, check_exit_as_system_exit=False, quiet=False):
     tool = _ensure_native_omega_tool("qemu-runner")
     result = subprocess.run(
@@ -233,26 +248,26 @@ def report_program(trimmed):
 
 
 def program_images(profile_path, composition, release):
-    """The profile's programs as (parent object, trimmed ELF) pairs, in order.
-    Built program ELFs are trimmed to their loadable bytes beside the harness
-    output so the host lab can install them as objects of the first root."""
+    """The profile's programs as (parent object, built ELF, trimmed ELF) tuples."""
+    with tempfile.TemporaryDirectory() as tmp:
+        payload = Path(tmp) / "profile.json"
+        payload.write_text(json.dumps(composition), encoding="utf-8")
+        stdout = _run_profile_tool("--plan-programs", payload)
     installed = composition.get("startup", {}).get("programs", [])
+    stem = Path(profile_path).stem
     images = []
-    for index, program in enumerate(installed):
-        elf_trim.title_record(program.get("display_title"))
-        inside = program.get("inside")
-        if inside is not None and not (type(inside) is int and 0 <= inside < index):
-            raise ValueError("a program may only sit inside an earlier program")
-        if any(program.get(key) for key in ("argument", "framebuffer", "keyboard", "disk", "clock", "private_pages", "shared_pages", "ipc_channels", "cpu_budget_us")):
-            raise ValueError("store programs carry code only; roles and resources are chosen at launch")
-        parent = 0 if inside is None else inside + 1
-        if program.get("folder"):
-            # An empty object: a container other programs sit inside.
-            images.append((parent, None, BUILD / "programs" / Path(profile_path).stem / f"{index}-folder"))
+    for line in stdout.splitlines():
+        if not line:
             continue
-        built = program_build.image(program, release)
-        trimmed = BUILD / "programs" / Path(profile_path).stem / f"{index}-{program['package']}.elf"
-        images.append((parent, built, trimmed))
+        idx_s, parent_s, folder_s, pkg = line.split("\t")
+        index = int(idx_s)
+        parent = int(parent_s)
+        if folder_s == "1":
+            images.append((parent, None, BUILD / "programs" / stem / f"{index}-folder"))
+        else:
+            built = program_build.image(installed[index], release)
+            trimmed = BUILD / "programs" / stem / f"{index}-{pkg}.elf"
+            images.append((parent, built, trimmed))
     return images
 
 
@@ -262,53 +277,19 @@ def seeded_programs(profile_path, release):
     return [(parent, trimmed) for parent, _, trimmed in program_images(profile_path, composition, release)]
 
 
-def realm_source(program):
-    """A realm entry's source: a program package, or a directive the installer applies."""
-    directives = [key for key in ('folder', 'matrix_config', 'copy') if program.get(key)]
-    if 'package' in program:
-        if directives:
-            raise ValueError('a realm entry is either a program or one directive')
-        return None
-    if len(directives) != 1:
-        raise ValueError('a realm entry without a package needs exactly one directive')
-    if directives[0] == 'copy':
-        return '@copy=' + program['copy']
-    return '@' + directives[0].replace('_', '-')
-
-
 def realm_programs(profile_path, release):
-    """Named entries under each recognized stock user, independent of object IDs.
-
-    Each item pairs the entry's path with its source: a built program file, or
-    a directive string for an empty folder, a stock matrix configuration or a
-    subtree copy of an earlier entry.
-    """
-    composition = json.loads(Path(profile_path).read_text(encoding="utf-8"))
+    """Named entries under each recognized stock user, independent of object IDs."""
+    stdout = _run_profile_tool("--plan-realm", Path(profile_path).resolve())
+    stem = Path(profile_path).stem
     result = []
-    seen = set()
-    for i, program in enumerate(composition.get('startup', {}).get('realm_programs', [])):
-        name = program['path']
-        parts = name.split('/')
-        if any(not part or part in ('.', '..') or len(part.encode('utf-8')) > 32 for part in parts) or name in seen:
-            raise ValueError('realm program paths must be unique relative names')
-        if len(parts) > 1 and '/'.join(parts[:-1]) not in seen:
-            raise ValueError('a realm program must follow its installed parent')
-        if any(program.get(key) for key in ('argument', 'framebuffer', 'keyboard', 'disk', 'clock', 'private_pages', 'shared_pages', 'ipc_channels', 'cpu_budget_us')):
-            raise ValueError('realm programs carry code only; the owner grants resources')
-        source = realm_source(program)
-        if source is None:
-            elf_trim.title_record(program.get('display_title'))
-            source = BUILD / 'programs' / Path(profile_path).stem / f"realm-{i}-{program['package']}.elf"
-        elif source.startswith('@copy='):
-            origin = source[len('@copy='):]
-            if origin not in seen or name == origin:
-                raise ValueError('a realm copy must name an earlier, different entry')
-            # The installer enumerates the origin before writing, so a copy may
-            # land inside its origin's own subtree. The copy then carries every
-            # entry beneath the origin, so later entries may be placed inside it.
-            seen.update(name + path[len(origin):] for path in list(seen) if path.startswith(origin + '/'))
-        result.append((name, source))
-        seen.add(name)
+    for line in stdout.splitlines():
+        if not line:
+            continue
+        idx_s, name, kind, value = line.split("\t")
+        if kind == "dir":
+            result.append((name, value))
+        else:
+            result.append((name, BUILD / "programs" / stem / f"realm-{idx_s}-{value}.elf"))
     return result
 
 
@@ -486,57 +467,23 @@ def main():
     if not args.kernel_only and not args.smoke:
         startup = composition["startup"]
         try:
-            limits, cpu_limits = validate_resource_budgets(startup)
-        except ValueError as error:
-            parser.error(str(error))
-        environment["CATHEDRAL_CHANNEL_LIMITS"] = ",".join(map(str, limits))
-        environment["CATHEDRAL_CPU_LIMITS"] = ",".join(map(str, cpu_limits))
-        environment["CATHEDRAL_DYNAMIC_TASKS"] = str(startup.get("dynamic_tasks", 0))
-        for resource, limit in PAGE_LIMITS:
-            pages = startup["initial"].get(resource, 0)
-            if type(pages) is not int or not 0 <= pages <= limit:
-                parser.error(f"initial {resource} must be an integer in 0..{limit}")
-            environment[f"CATHEDRAL_INIT_{resource.upper()}"] = str(pages)
-        programs["init"] = startup["initial"]
-        environment["CATHEDRAL_INIT_CLOCK"] = "1" if startup["initial"].get("clock", False) else "0"
-        launches = startup.get("launches", [startup["launch"]] if startup.get("launch") else [])
-        environment["CATHEDRAL_LINKS"] = ",".join(f"{edge[0]}:{edge[1]}" for edge in startup.get("links", []))
-        images = startup.get("executables", [])
-        if not isinstance(images, list) or len(images) + len(launches) > 7:
-            parser.error("executable catalogue plus static launches must fit seven grants")
-        try:
+            environment.update(plan_startup_env(startup))
             installed = program_images(args.profile, composition, args.release)
         except ValueError as error:
             parser.error(str(error))
+        programs["init"] = startup["initial"]
+        launches = startup.get("launches", [startup["launch"]] if startup.get("launch") else [])
+        images = startup.get("executables", [])
         for index, program in enumerate(startup.get("realm_programs", [])):
             if "package" in program:
                 programs[f"realm_{index}"] = program
         for index, program in enumerate(startup.get("programs", [])):
             if "package" in program:
                 programs[f"program_{index}"] = program
-        environment["CATHEDRAL_IMAGE_COUNT"] = str(len(images))
         for index, image in enumerate(images):
-            if any(image.get(key) for key in ("framebuffer", "keyboard", "disk", "clock", "private_pages", "shared_pages", "ipc_channels", "cpu_budget_us")):
-                parser.error("catalogue executables carry code only; resources belong to process reservations")
-            argument = image.get("argument", 0)
-            if type(argument) is not int or not 0 <= argument < 2**64:
-                parser.error("executable argument must be a u64")
             programs[f"image_{index}"] = image
-            environment[f"CATHEDRAL_IMAGE_{index}_ARGUMENT"] = str(argument)
-        environment["CATHEDRAL_LAUNCH_COUNT"] = str(len(launches))
         for index, child in enumerate(launches):
             programs[f"launch_{index}"] = child
-            for resource in ("framebuffer", "keyboard", "disk", "clock"):
-                environment[f"CATHEDRAL_LAUNCH_{index}_{resource.upper()}"] = "1" if child.get(resource, False) else "0"
-            for resource, limit in PAGE_LIMITS:
-                pages = child.get(resource, 0)
-                if type(pages) is not int or not 0 <= pages <= limit:
-                    parser.error(f"{resource} must be an integer in 0..{limit}")
-                environment[f"CATHEDRAL_LAUNCH_{index}_{resource.upper()}"] = str(pages)
-            argument = child.get("argument", 0)
-            if type(argument) is not int or not 0 <= argument < 2**64:
-                parser.error("launch argument must be a u64")
-            environment[f"CATHEDRAL_LAUNCH_{index}_ARGUMENT"] = str(argument)
     profile = "release" if args.release else "debug"
     captured = {}
     built_cache = {}
