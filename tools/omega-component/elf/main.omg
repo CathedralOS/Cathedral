@@ -34,69 +34,46 @@ data WinBuf {
     bytes: [u8; 16384];
 }
 
-machine tokenize_argv(raw: @[u8], out: @mutable Args)
-reaches none terminates? {
+machine read_argv(out: @mutable Args)
+reaches |proc_auth|::ProcessArguments
+terminates? {
     out.count = 0;
-    let n: u64 = |e|::clamp_u64(raw.length, 4096);
-    copy_buf(raw, out, 0, n);
-    skip_ws(raw, 0, n, out)
-    machine copy_buf(raw: @[u8], out: @mutable Args, i: u64, n: u64)
-    requires i <= n && n <= raw.length && n <= 4096
-    terminates? {
-        transition i < n {
-            true -> step(raw, out, i, n),
-            false -> {}
+    load(out, 0, 0);
+
+    machine load(out: @mutable Args, idx: u64, pos: u64)
+    requires idx <= MAX_ARGS && pos <= 4096
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition idx < MAX_ARGS {
+            true -> read_one(out, idx, pos),
+            false -> finish(out, idx)
         }
     }
-    machine step(raw: @[u8], out: @mutable Args, i: u64, n: u64)
-    requires i < n && n <= raw.length && n <= 4096
-    terminates? {
-        out.buf[i] = raw[i];
-        copy_buf(raw, out, i + 1, n)
-    }
-    machine is_sep(c: u8) -> bool {
-        c == 32 || c == 9 || c == 10 || c == 13 || c == 0
-    }
-    machine skip_ws(raw: @[u8], pos: u64, n: u64, out: @mutable Args)
-    requires pos <= n && n <= raw.length && n <= 4096
-    terminates? {
-        transition pos < n && out.count < MAX_ARGS {
-            true -> check_ws(raw, pos, n, out),
-            false -> {}
+
+    machine read_one(out: @mutable Args, idx: u64, pos: u64)
+    requires idx < MAX_ARGS && pos <= 4096
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let res: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.buf[pos..4096]);
+        transition res {
+            |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, pos, length),
+            |args_svc|::ArgumentRead::End -> finish(out, idx),
+            _ -> finish(out, 0)
         }
     }
-    machine check_ws(raw: @[u8], pos: u64, n: u64, out: @mutable Args)
-    requires pos < n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
-    terminates? {
-        transition is_sep(raw[pos]) {
-            true -> skip_ws(raw, pos + 1, n, out),
-            false -> scan(raw, pos, pos, n, out)
-        }
+
+    machine store(out: @mutable Args, idx: u64, pos: u64, length: u64)
+    requires idx < MAX_ARGS && pos <= 4096
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let clen: u64 = |e|::clamp_u64(length, 4096 - pos);
+        out.starts[idx] = pos;
+        out.lens[idx] = clen;
+        load(out, idx + 1, pos + clen);
     }
-    machine scan(raw: @[u8], start: u64, cur: u64, n: u64, out: @mutable Args)
-    requires start <= cur && cur <= n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
-    terminates? {
-        transition cur < n {
-            true -> check_end(raw, start, cur, n, out),
-            false -> store(raw, start, cur, n, out)
-        }
-    }
-    machine check_end(raw: @[u8], start: u64, cur: u64, n: u64, out: @mutable Args)
-    requires start <= cur && cur < n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
-    terminates? {
-        transition is_sep(raw[cur]) {
-            true -> store(raw, start, cur, n, out),
-            false -> scan(raw, start, cur + 1, n, out)
-        }
-    }
-    machine store(raw: @[u8], start: u64, cur: u64, n: u64, out: @mutable Args)
-    requires start <= cur && cur <= n && n <= raw.length && n <= 4096 && out.count < MAX_ARGS
-    terminates? {
-        let idx: u64 = out.count;
-        out.starts[idx] = start;
-        out.lens[idx] = cur - start;
-        out.count = idx + 1;
-        skip_ws(raw, cur, n, out)
+
+    machine finish(out: @mutable Args, cnt: u64) {
+        out.count = cnt;
     }
 }
 
@@ -781,10 +758,8 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |e|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
     mutable a: Args;
-    tokenize_argv(@raw[0..n], @mutable a);
+    read_argv(@mutable a);
     let code: i32 = blocks? dispatch(@a);
     |proc_exit|::ProcessExit::exit_process(code);
 

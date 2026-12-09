@@ -195,9 +195,51 @@ terminates? {
 public machine read_os_argv(out: @mutable Argv)
 reaches |process_auth|::ProcessArguments
 terminates? {
-    mutable raw: [u8; 4096];
-    let len: u64 = |args_svc|::CommandLine::read_command_line(@mutable raw);
-    tokenize_cmdline(@raw[..], len, out);
+    out.buf_len = 0;
+    out.argc = 0;
+    load(out, 0, 0);
+
+    machine clamp_len(v: u64, lim: u64) -> u64
+    ensures result <= v && result <= lim {
+        transition v <= lim { true -> v, false -> lim }
+    }
+
+    machine load(out: @mutable Argv, idx: u64, pos: u64)
+    requires idx <= MAX_ARGS && pos <= MAX_ARG_BUF
+    reaches |process_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition idx < MAX_ARGS {
+            true -> read_one(out, idx, pos),
+            false -> finish(out, idx, pos)
+        }
+    }
+
+    machine read_one(out: @mutable Argv, idx: u64, pos: u64)
+    requires idx < MAX_ARGS && pos <= MAX_ARG_BUF
+    reaches |process_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx + 1, @mutable out.buf[pos..MAX_ARG_BUF]);
+        transition rd {
+            |args_svc|::ArgumentRead::Ok { length } -> store(out, idx, pos, length),
+            |args_svc|::ArgumentRead::End -> finish(out, idx, pos),
+            _ -> finish(out, 0, 0)
+        }
+    }
+
+    machine store(out: @mutable Argv, idx: u64, pos: u64, length: u64)
+    requires idx < MAX_ARGS && pos <= MAX_ARG_BUF
+    reaches |process_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let clen: u64 = clamp_len(length, MAX_ARG_BUF - pos);
+        out.starts[idx] = pos;
+        out.lens[idx] = clen;
+        load(out, idx + 1, pos + clen);
+    }
+
+    machine finish(out: @mutable Argv, cnt: u64, pos: u64) {
+        out.argc = cnt;
+        out.buf_len = pos;
+    }
 }
 
 public machine hex_nibble(c: u8) -> i32
