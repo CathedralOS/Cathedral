@@ -1,0 +1,493 @@
+// Pure-Omega path normalization, `build.omg` `location: "..."` extractor,
+// JSON string escaping, and self-tests for `tools/omega-component/packager`.
+
+use sha256.omg as sha;
+
+public const PATH_CAP: u64 = 4096;
+public const TEXT_CAP: u64 = 131072; // 128 KiB receipt/inputs ceiling
+public const MAX_LOCS: u64 = 64;
+
+public data PathBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+public data TextBuf {
+    bytes: [u8; 131072];
+    len: u64;
+}
+
+public data LocList {
+    starts: [u64; 64];
+    ends: [u64; 64];
+    count: u64;
+}
+
+public machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    match v <= hi { true -> v, false -> hi }
+}
+
+public machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates by a.length - i {
+        transition i < a.length {
+            true -> match a[i] == b[i] {
+                true -> walk(a, b, i + 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine starts_with(hay: @[u8], prefix: @[u8]) -> bool
+reaches none {
+    transition hay.length >= prefix.length {
+        true -> bytes_eq(@hay[0..prefix.length], prefix),
+        false -> false
+    }
+}
+
+public machine ends_with(hay: @[u8], suffix: @[u8]) -> bool
+reaches none {
+    transition hay.length >= suffix.length {
+        true -> bytes_eq(@hay[hay.length - suffix.length..hay.length], suffix),
+        false -> false
+    }
+}
+
+public machine contains_sub(hay: @[u8], needle: @[u8]) -> bool
+reaches none {
+    transition needle.length == 0 {
+        true -> true,
+        false -> match hay.length >= needle.length {
+            true -> walk(hay, needle, 0, hay.length - needle.length),
+            false -> false
+        }
+    }
+    machine walk(hay: @[u8], needle: @[u8], pos: u64, last: u64) -> bool
+    requires needle.length > 0 && hay.length >= needle.length && last == hay.length - needle.length && pos <= last
+    terminates by last - pos {
+        transition bytes_eq(@hay[pos..pos + needle.length], needle) {
+            true -> true,
+            false -> match pos < last {
+                true -> walk(hay, needle, pos + 1, last),
+                false -> false
+            }
+        }
+    }
+}
+
+public machine p_append(p: @mutable PathBuf, s: @[u8]) -> bool
+reaches none {
+    walk(p, s, 0)
+    machine walk(p: @mutable PathBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match p.len < PATH_CAP {
+                true -> {
+                    p.bytes[p.len] = s[i];
+                    p.len = p.len + 1;
+                    walk(p, s, i + 1)
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine p_join(dst: @mutable PathBuf, dir: @[u8], leaf: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    let ok1: bool = p_append(dst, dir);
+    let need_sep: bool = match dst.len > 0 && dst.len <= PATH_CAP {
+        true -> dst.bytes[dst.len - 1] != 47 && dst.bytes[dst.len - 1] != 92,
+        false -> false
+    };
+    let ok2: bool = match ok1 {
+        true -> match need_sep { true -> p_append(dst, "/"), false -> true },
+        false -> false
+    };
+    match ok2 { true -> p_append(dst, leaf), false -> false }
+}
+
+machine is_sep(b: u8) -> bool reaches none {
+    b == 47 || b == 92
+}
+
+// Normalize a host path by collapsing `.` and `..` segments and normalizing separators to `/`.
+// Preserves leading `/` (POSIX) or Windows drive prefix (`C:/`).
+public machine normalize_path(raw: @[u8], out: @mutable PathBuf) -> bool
+reaches none {
+    out.len = 0;
+    let has_drive: bool = raw.length >= 2 && raw[1] == 58;
+    let has_root: bool = !has_drive && raw.length >= 1 && is_sep(raw[0]);
+    let start: u64 = match has_drive {
+        true -> {
+            _ = p_append(out, @raw[0..2]);
+            match raw.length >= 3 && is_sep(raw[2]) {
+                true -> { _ = p_append(out, "/"); 3 },
+                false -> 2
+            }
+        },
+        false -> match has_root {
+            true -> { _ = p_append(out, "/"); 1 },
+            false -> 0
+        }
+    };
+    let floor_len: u64 = clamp_u64(out.len, PATH_CAP);
+    walk(raw, start, floor_len, out, raw.length)
+
+    machine walk(raw: @[u8], pos: u64, floor_len: u64, out: @mutable PathBuf, fuel: u64) -> bool
+    requires pos <= raw.length && floor_len <= PATH_CAP
+    terminates by fuel {
+        let p: u64 = skip_seps(raw, pos);
+        transition p < raw.length {
+            true -> match fuel > 0 {
+                true -> {
+                    let end: u64 = next_sep(raw, p + 1);
+                    let seg: @[u8] = @raw[p..end];
+                    let ok: bool = match bytes_eq(seg, ".") {
+                        true -> true,
+                        false -> match bytes_eq(seg, "..") {
+                            true -> pop_seg(out, floor_len),
+                            false -> push_seg(out, floor_len, seg)
+                        }
+                    };
+                    match ok {
+                        true -> walk(raw, end, floor_len, out, fuel - 1),
+                        false -> false
+                    }
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine skip_seps(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match is_sep(s[i]) {
+                true -> skip_seps(s, i + 1),
+                false -> i
+            },
+            false -> i
+        }
+    }
+
+    machine next_sep(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match is_sep(s[i]) {
+                true -> i,
+                false -> next_sep(s, i + 1)
+            },
+            false -> i
+        }
+    }
+
+    machine push_seg(out: @mutable PathBuf, floor_len: u64, seg: @[u8]) -> bool
+    requires floor_len <= PATH_CAP {
+        let cur: u64 = clamp_u64(out.len, PATH_CAP);
+        let need_slash: bool = cur > floor_len;
+        let o1: bool = match need_slash { true -> p_append(out, "/"), false -> true };
+        match o1 { true -> p_append(out, seg), false -> false }
+    }
+
+    machine pop_seg(out: @mutable PathBuf, floor_len: u64) -> bool
+    requires floor_len <= PATH_CAP {
+        let cur: u64 = clamp_u64(out.len, PATH_CAP);
+        transition cur > floor_len {
+            true -> {
+                out.len = find_prev_slash(@out.bytes, cur, floor_len);
+                true
+            },
+            false -> false
+        }
+    }
+
+    machine find_prev_slash(b: @[u8; 4096], i: u64, floor_len: u64) -> u64
+    requires i <= PATH_CAP && floor_len <= i
+    ensures result >= floor_len && result <= i
+    terminates by i - floor_len {
+        transition i > floor_len {
+            true -> match b[i - 1] == 47 {
+                true -> i - 1,
+                false -> find_prev_slash(b, i - 1, floor_len)
+            },
+            false -> floor_len
+        }
+    }
+}
+
+public machine is_within_dir(child: @[u8], parent: @[u8]) -> bool
+reaches none {
+    transition bytes_eq(child, parent) {
+        true -> true,
+        false -> match child.length > parent.length {
+            true -> starts_with(child, parent) && is_sep(child[parent.length]),
+            false -> false
+        }
+    }
+}
+
+// Extract all `location: "..."` string spans from a `build.omg` manifest.
+public machine extract_locations(src: @[u8], out: @mutable LocList)
+reaches none {
+    out.count = 0;
+    walk(src, 0, out, src.length);
+
+    machine walk(src: @[u8], pos: u64, out: @mutable LocList, fuel: u64)
+    requires pos <= src.length
+    terminates by fuel {
+        transition fuel > 0 {
+            true -> match src.length >= 9 {
+                true -> match pos <= src.length - 9 {
+                    true -> match bytes_eq(@src[pos..pos + 9], "location:") {
+                        true -> {
+                            let q0: u64 = skip_ws(src, pos + 9);
+                            match q0 < src.length {
+                                true -> match src[q0] == 34 {
+                                    true -> {
+                                        let q1: u64 = find_quote(src, q0 + 1);
+                                        match q1 < src.length {
+                                            true -> {
+                                                let c: u64 = out.count;
+                                                match c < MAX_LOCS {
+                                                    true -> {
+                                                        out.starts[c] = q0 + 1;
+                                                        out.ends[c] = q1;
+                                                        out.count = c + 1;
+                                                    },
+                                                    false -> {}
+                                                };
+                                                walk(src, q1 + 1, out, fuel - 1)
+                                            },
+                                            false -> {}
+                                        }
+                                    },
+                                    false -> walk(src, pos + 1, out, fuel - 1)
+                                },
+                                false -> {}
+                            }
+                        },
+                        false -> walk(src, pos + 1, out, fuel - 1)
+                    },
+                    false -> {}
+                },
+                false -> {}
+            },
+            false -> {}
+        }
+    }
+
+    machine skip_ws(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 32 || s[i] == 9 || s[i] == 10 || s[i] == 13 {
+                true -> skip_ws(s, i + 1),
+                false -> i
+            },
+            false -> i
+        }
+    }
+
+    machine find_quote(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length && result >= i
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 34 {
+                true -> i,
+                false -> find_quote(s, i + 1)
+            },
+            false -> i
+        }
+    }
+}
+
+public machine text_append(t: @mutable TextBuf, s: @[u8]) -> bool
+reaches none {
+    walk(t, s, 0)
+    machine walk(t: @mutable TextBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match t.len < TEXT_CAP {
+                true -> {
+                    t.bytes[t.len] = s[i];
+                    t.len = t.len + 1;
+                    walk(t, s, i + 1)
+                },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine text_append_byte(t: @mutable TextBuf, b: u8) -> bool
+reaches none {
+    match t.len < TEXT_CAP {
+        true -> { t.bytes[t.len] = b; t.len = t.len + 1; true },
+        false -> false
+    }
+}
+
+public machine text_append_posix_path(t: @mutable TextBuf, s: @[u8]) -> bool
+reaches none {
+    walk(t, s, 0)
+    machine walk(t: @mutable TextBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let c: u8 = match s[i] == 92 { true -> 47, false -> s[i] };
+                match text_append_byte(t, c) {
+                    true -> walk(t, s, i + 1),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine text_append_json_str(t: @mutable TextBuf, s: @[u8]) -> bool
+reaches none {
+    let o0: bool = text_append_byte(t, 34);
+    let o1: bool = match o0 { true -> walk(t, s, 0), false -> false };
+    match o1 { true -> text_append_byte(t, 34), false -> false }
+    machine walk(t: @mutable TextBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let b: u8 = s[i];
+                let ok: bool = match b {
+                    34 -> text_append(t, "\\\""),
+                    92 -> text_append(t, "\\\\"),
+                    10 -> text_append(t, "\\n"),
+                    13 -> text_append(t, "\\r"),
+                    9 -> text_append(t, "\\t"),
+                    _ -> text_append_byte(t, b)
+                };
+                match ok { true -> walk(t, s, i + 1), false -> false }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine format_u64(v: u64, out: @mutable [u8; 32]) -> u64
+reaches none
+ensures result <= 32 {
+    transition v == 0 {
+        true -> { out[0] = 48; 1 },
+        false -> {
+            mutable rev: [u8; 32];
+            let n: u64 = digits(v, @mutable rev, 0);
+            copy_rev(@rev, out, 0, n);
+            n
+        }
+    }
+    machine digits(x: u64, rev: @mutable [u8; 32], idx: u64) -> u64
+    requires idx <= 32
+    ensures result <= 32
+    terminates by 32 - idx {
+        transition x > 0 && idx < 32 {
+            true -> { rev[idx] = (48 + (x % 10)) as u8; digits(x / 10, rev, idx + 1) },
+            false -> idx
+        }
+    }
+    machine copy_rev(rev: @[u8; 32], dst: @mutable [u8; 32], i: u64, n: u64)
+    requires n <= 32 && i <= n
+    terminates by n - i {
+        transition i < n {
+            true -> { dst[i] = rev[n - 1 - i]; copy_rev(rev, dst, i + 1, n) },
+            false -> {}
+        }
+    }
+}
+
+public machine trim_start(s: @[u8]) -> u64
+reaches none
+ensures result <= s.length {
+    walk(s, 0)
+    machine walk(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == 32 || s[i] == 9 || s[i] == 10 || s[i] == 13 {
+                true -> walk(s, i + 1),
+                false -> i
+            },
+            false -> i
+        }
+    }
+}
+
+public machine trim_end(s: @[u8]) -> u64
+reaches none
+ensures result <= s.length {
+    walk(s, s.length)
+    machine walk(s: @[u8], n: u64) -> u64
+    requires n <= s.length
+    ensures result <= s.length
+    terminates by n {
+        transition n > 0 {
+            true -> match s[n - 1] == 32 || s[n - 1] == 9 || s[n - 1] == 10 || s[n - 1] == 13 {
+                true -> walk(s, n - 1),
+                false -> n
+            },
+            false -> 0
+        }
+    }
+}
+
+public machine run_self_tests() -> bool
+reaches none {
+    let d1: |sha|::DigestHex = |sha|::sha256_hex("abc");
+    let ok1: bool = bytes_eq(@d1.hex[..], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    mutable n1: PathBuf;
+    let ok2a: bool = normalize_path("/repo/source/dist/app/../../platform/lib/", @mutable n1);
+    let n1s: @[u8] = @n1.bytes[0..clamp_u64(n1.len, PATH_CAP)];
+    let ok2: bool = ok2a && bytes_eq(n1s, "/repo/source/platform/lib")
+        && is_within_dir(n1s, "/repo/source")
+        && !is_within_dir("/repo/source-other/x", "/repo/source")
+        && !is_within_dir("/repo/tools/x", "/repo/source");
+
+    mutable locs: LocList;
+    let sample: @[u8] = "Source::Path { location: \"../../platform/lib\" }\nSource::Path { location:   \"../other\" }";
+    extract_locations(sample, @mutable locs);
+    let ok3: bool = locs.count == 2
+        && locs.starts[0] < locs.ends[0] && locs.ends[0] <= sample.length
+        && bytes_eq(@sample[locs.starts[0]..locs.ends[0]], "../../platform/lib")
+        && locs.starts[1] < locs.ends[1] && locs.ends[1] <= sample.length
+        && bytes_eq(@sample[locs.starts[1]..locs.ends[1]], "../other");
+
+    mutable tb: TextBuf;
+    let ok4a: bool = text_append_json_str(@mutable tb, "a\\b\"c");
+    let ok4: bool = ok4a && bytes_eq(@tb.bytes[0..clamp_u64(tb.len, TEXT_CAP)], "\"a\\\\b\\\"c\"");
+
+    ok1 && ok2 && ok3 && ok4
+}
