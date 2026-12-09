@@ -369,6 +369,157 @@ class QemuRunnerTests(unittest.TestCase):
             self.assertEqual((out2 / "ovmf-code.fd").read_bytes(), b"EDK2-CODE")
             self.assertEqual((out2 / "ovmf-vars.fd").read_bytes(), b"EDK2-VARS")
 
+    def test_verify_compositor_and_pointer_ppm_and_matrix_desktop_serial(self) -> None:
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+        font = font_hex.read_text(encoding="utf-8").splitlines()
+
+        def render_scene(placements, pointer_extras=False):
+            w, h = 1024, 768
+            buf = bytearray(bytes.fromhex("101827") * (w * h))
+            def rect(x, y, rw, rh, rgb):
+                c = bytes.fromhex(rgb)
+                for row in range(y, y + rh):
+                    s = (row * w + x) * 3
+                    buf[s:s + rw * 3] = c * rw
+            for x, color, title in placements:
+                rect(x, 160, 256, 200, color)
+                rect(x + 48, 216, 64, 56, "779bea")
+                rect(x + 56, 224, 16, 16, "59d9cc")
+                for idx, ch in enumerate(title):
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                rect(x + 16 + idx * 6 + c, 172 + r, 1, 1, "ffffff")
+            if pointer_extras:
+                rect(281, 200, 12, 12, "101827")
+                for cx, cy, color, tag in ((281, 200, "ffffff", "1"), (321, 240, "ffd166", "2")):
+                    for r in range(8):
+                        for c in range(r // 2 + 1):
+                            rect(cx + c, cy + r, 1, 1, color)
+                    for r, bits in enumerate(bytes.fromhex(font[ord(tag) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                rect(cx + c, cy + 10 + r, 1, 1, color)
+            return b"P6\n1024 768\n255\n" + bytes(buf)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # 1. Compositor scene PASS + PNG emission + 1-pixel flip refusal
+            comp_ppm = root / "comp.ppm"
+            comp_png = root / "comp.png"
+            comp_raw = render_scene(((80, "e96f6f", "APP ONE"), (400, "79c99e", "APP TWO")), False)
+            comp_ppm.write_bytes(comp_raw)
+            subprocess.run(
+                [str(tool), "--verify-compositor-ppm", str(comp_ppm), str(font_hex), str(comp_png)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(comp_png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            bad_comp = bytearray(comp_raw)
+            bad_off = 16 + (172 * 1024 + 97) * 3
+            bad_comp[bad_off] ^= 1
+            comp_ppm.write_bytes(bytes(bad_comp))
+            res_bad = subprocess.run(
+                [str(tool), "--verify-compositor-ppm", str(comp_ppm), str(font_hex), "-"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("(97,172)", res_bad.stderr)
+
+            # 2. Pointer scene PASS + PNG emission + 1-pixel flip refusal
+            ptr_ppm = root / "ptr.ppm"
+            ptr_png = root / "ptr.png"
+            ptr_raw = render_scene(((80, "e96f6f", "APP ONE"), (240, "79c99e", "APP TWO")), True)
+            ptr_ppm.write_bytes(ptr_raw)
+            subprocess.run(
+                [str(tool), "--verify-pointer-ppm", str(ptr_ppm), str(font_hex), str(ptr_png)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(ptr_png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            bad_ptr = bytearray(ptr_raw)
+            bad_ptr[16 + (250 * 1024 + 322) * 3] ^= 1
+            ptr_ppm.write_bytes(bytes(bad_ptr))
+            res_ptr = subprocess.run(
+                [str(tool), "--verify-pointer-ppm", str(ptr_ppm), str(font_hex), "-"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_ptr.returncode, 0)
+            self.assertIn("(322,250)", res_ptr.stderr)
+
+            # 3. Matrix-desktop serial boot1, boot1-end (with INPUT_TRACE), and boot2
+            b1 = root / "boot1.log"
+            b1.write_text(
+                "\n".join([
+                    *["shared storage control established"] * 6,
+                    *["shared child control ready"] * 20,
+                    *["Colors probe: shared interaction and storage ready"] * 2,
+                    *["Colors probe: notification input wake ready"] * 2,
+                    "brokered startup and input wake ready",
+                    "focus click consumed before source loss",
+                    "source probe: shared ingress; owner operations denied",
+                    "source probe: consumed handoff denied",
+                    "stalled storage preserved sibling rendering",
+                    "source probe: tree retired; fresh driver source ready",
+                    *["shared root control ready"] * 4,
+                    *["shared bootstrap display ready"] * 4,
+                    "nested peer survived catalog revocation, provider replacement and sibling death",
+                    "nested sibling consumed pointer and keyboard and repainted during blocked persistence",
+                    "timeout, late reply and lost commit acknowledgement reconciled",
+                    "explicit tree recovery restored persisted apps",
+                    "atomic presentation, rejection and commit retry passed",
+                    "scoped cursor clipping, transparency, retained move and atomic publication passed",
+                    "subtree replacement cleared pixels and preserved sibling",
+                    "retained move without app repaint",
+                    "dynamic catalogue admission, rollback and pool reuse passed",
+                    "owned surface quotas, stale names, removal and subtree stacking passed",
+                    "physical admission exhaustion preserved sibling IPC and rendering",
+                    "sealed bitmap forwarding, clipping, replay and subtree reclamation passed",
+                    "private persisted colors, revoked writes, staged-work death and sibling recovery passed",
+                    "matrix app: nested key",
+                    "matrix app: sibling key",
+                    "INPUT_TRACE app-key 100 5000",
+                    "INPUT_TRACE app-painted 103 5420",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [str(tool), "--verify-matrix-desktop-serial", "boot1", "0", str(b1)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            res_p = subprocess.run(
+                [str(tool), "--verify-matrix-desktop-serial", "boot1", "1", str(b1)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_p.returncode, 0)  # missing capped spinner active
+
+            res_end = subprocess.run(
+                [str(tool), "--verify-matrix-desktop-serial", "boot1-end", "0", str(b1), "0", "0"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+            self.assertIn("Guest key handling through presentation: 30 ms elapsed, 420 us app CPU", res_end.stdout)
+
+            b2 = root / "boot2.log"
+            b2.write_text(
+                "\n".join([
+                    "shared storage control established",
+                    *["shared child control ready"] * 3,
+                    *["Colors probe: shared interaction and storage ready"] * 2,
+                    *["Colors probe: notification input wake ready"] * 2,
+                    "brokered startup and input wake ready",
+                    "shared root control ready",
+                    "shared bootstrap display ready",
+                    "persisted colors restored after reboot",
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [str(tool), "--verify-matrix-desktop-serial", "boot2", "0", str(b2)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,7 +1,6 @@
 """Drive the emulated PS/2 device through QMP; observe app delivery and actual scanout."""
 import time
 import capture
-import compositor_test
 from pathlib import Path
 
 
@@ -145,25 +144,17 @@ def read_scanout(stream, output):
 
 
 def screenshot(stream, output):
-    width, height, pixels = read_scanout(stream, output)
-    expected = compositor_test.expected_scene(((80, "e96f6f", "APP ONE"), (240, "79c99e", "APP TWO")))
-    def put(x, y, color):
-        offset = (y * width + x) * 3
-        expected[offset:offset + 3] = bytes.fromhex(color)
-    # App one's replacement has no marker; app two retains its final physical drag.
-    for y in range(200, 212):
-        for x in range(281, 293):
-            put(x, y, "101827")
-    font = (Path(__file__).resolve().parents[2] / "source/platform/libraries/bitmap-font/font.hex").read_text().splitlines()
-    for x, y, color, tag in ((281, 200, "ffffff", "1"), (321, 240, "ffd166", "2")):
-        for row in range(8):
-            for column in range(row // 2 + 1):
-                put(x + column, y + row, color)
-        for row, bits in enumerate(bytes.fromhex(font[ord(tag) - 32])):
-            for column in range(5):
-                if bits & (1 << (4 - column)):
-                    put(x + column, y + 10 + row, color)
-    if pixels != expected:
-        mismatch = next(i // 3 for i, (actual, wanted) in enumerate(zip(pixels, expected)) if actual != wanted)
-        raise RuntimeError(f"Pointer scanout mismatch at ({mismatch % width},{mismatch // width}); {output / 'display.ppm'}")
-    capture.save_png(output, width, height, pixels)
+    import subprocess
+    import omega_tool
+    ppm = output / "display.ppm"
+    png = output / "display.png"
+    font_hex = Path(__file__).resolve().parents[2] / "source/platform/libraries/bitmap-font/font.hex"
+    capture.command(stream, "screendump", {"filename": str(ppm)})
+    tool = omega_tool.ensure_native_tool("qemu-runner")
+    res = subprocess.run(
+        [str(tool), "--verify-pointer-ppm", str(ppm.resolve()), str(font_hex.resolve()), str(png.resolve())],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout).strip()
+        raise RuntimeError(detail or f"Pointer scanout mismatch; {ppm}")
