@@ -229,7 +229,7 @@ def run(source, cases):
                                harness.WORKSPACE / 'distribution/migrations/readable-labels.txt', True,
                                realm_programs=harness.realm_programs(profile, True))
         qemu = harness.find_qemu()
-        command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(folder / 'esp')]
+        command = [qemu, '-machine', 'q35', '-cpu', harness.QEMU_X86_64_CPU, '-accel', 'tcg', '-smp', '1', '-m', harness.guest_memory_mib(folder / 'esp')] + harness.QEMU_VIRTIO_TABLET_ARGS
         command += harness.firmware_args(qemu, folder)
         command += ['-drive', harness.QEMU_ESP_DRIVE, '-nic', 'none', '-monitor', 'none', '-no-reboot', '-display', 'none']
         command += disk_image.arguments(image)

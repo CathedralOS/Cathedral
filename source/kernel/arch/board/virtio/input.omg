@@ -1,0 +1,315 @@
+// Pure VirtIO 1.0 PCI capability policy, single-page split virtqueue geometry,
+// and Linux evdev absolute-tablet event accumulator (`reaches none`).
+// Spec reference: OASIS Virtual I/O Device (VIRTIO) Version 1.0/1.1 §§2.4, 3.1, 4.1, 5.8.
+
+public const CAP_COMMON_CFG: u8 = 1u8;
+public const CAP_NOTIFY_CFG: u8 = 2u8;
+public const CAP_ISR_CFG: u8 = 3u8;
+public const CAP_DEVICE_CFG: u8 = 4u8;
+public const CAP_PCI_CFG: u8 = 5u8;
+
+// VirtIO 1.0 device status flags (§2.1).
+public const STATUS_RESET: u8 = 0u8;
+public const STATUS_ACKNOWLEDGE: u8 = 1u8;
+public const STATUS_DRIVER: u8 = 2u8;
+public const STATUS_DRIVER_OK: u8 = 4u8;
+public const STATUS_FEATURES_OK: u8 = 8u8;
+public const STATUS_FAILED: u8 = 128u8;
+
+// Feature word 1 bit 0 = VIRTIO_F_VERSION_1 (bit 32).
+public const FEATURE_HI_VERSION_1: u32 = 1u32;
+
+// VirtIO PCI common configuration structure register offsets (§4.1.4.3).
+public const COMMON_DEVICE_FEATURE_SELECT: u32 = 0x00u32;
+public const COMMON_DEVICE_FEATURE: u32 = 0x04u32;
+public const COMMON_DRIVER_FEATURE_SELECT: u32 = 0x08u32;
+public const COMMON_DRIVER_FEATURE: u32 = 0x0Cu32;
+public const COMMON_NUM_QUEUES: u32 = 0x12u32;
+public const COMMON_DEVICE_STATUS: u32 = 0x14u32;
+public const COMMON_QUEUE_SELECT: u32 = 0x16u32;
+public const COMMON_QUEUE_SIZE: u32 = 0x18u32;
+public const COMMON_QUEUE_ENABLE: u32 = 0x1Cu32;
+public const COMMON_QUEUE_NOTIFY_OFF: u32 = 0x1Eu32;
+public const COMMON_QUEUE_DESC_LO: u32 = 0x20u32;
+public const COMMON_QUEUE_DESC_HI: u32 = 0x24u32;
+public const COMMON_QUEUE_DRIVER_LO: u32 = 0x28u32;
+public const COMMON_QUEUE_DRIVER_HI: u32 = 0x2Cu32;
+public const COMMON_QUEUE_DEVICE_LO: u32 = 0x30u32;
+public const COMMON_QUEUE_DEVICE_HI: u32 = 0x34u32;
+
+// VirtIO input device configuration offsets (§5.8.4).
+public const INPUT_CFG_SELECT: u32 = 0x00u32;
+public const INPUT_CFG_SUBSEL: u32 = 0x01u32;
+public const INPUT_CFG_SIZE: u32 = 0x02u32;
+public const INPUT_CFG_ABS_MIN: u32 = 0x08u32;
+public const INPUT_CFG_ABS_MAX: u32 = 0x0Cu32;
+public const INPUT_CFG_SELECT_ABS_INFO: u8 = 0x12u8;
+
+// Single 4 KiB page split virtqueue layout (up to 32 descriptors = 1792 bytes).
+//   0x000..0x200: 32 x 16-byte descriptors (16-byte aligned)
+//   0x200..0x246: avail ring (flags, idx, 32 x u16 ring) (2-byte aligned)
+//   0x400..0x506: used ring  (flags, idx, 32 x (u32 id, u32 len)) (4-byte aligned)
+//   0x600..0x700: 32 x 8-byte virtio_input_event buffers
+public const MAX_QUEUE_SIZE: u16 = 32u16;
+public const MIN_QUEUE_SIZE: u16 = 8u16;
+public const VQ_DESC_OFFSET: u64 = 0x000u64;
+public const VQ_AVAIL_OFFSET: u64 = 0x200u64;
+public const VQ_USED_OFFSET: u64 = 0x400u64;
+public const VQ_EVENTS_OFFSET: u64 = 0x600u64;
+public const EVENT_BYTES: u64 = 8u64;
+
+public const VIRTQ_DESC_F_WRITE: u16 = 2u16;
+public const VIRTQ_AVAIL_F_NO_INTERRUPT: u16 = 1u16;
+
+// Linux evdev event vocabulary used by virtio-input (§5.8.6).
+public const EV_SYN: u16 = 0u16;
+public const EV_KEY: u16 = 1u16;
+public const EV_ABS: u16 = 3u16;
+
+public const SYN_REPORT: u16 = 0u16;
+public const ABS_X: u16 = 0u16;
+public const ABS_Y: u16 = 1u16;
+public const BTN_LEFT: u16 = 0x110u16;
+public const BTN_RIGHT: u16 = 0x111u16;
+public const BTN_MIDDLE: u16 = 0x112u16;
+
+public const DEFAULT_ABS_MAX: u32 = 32767u32;
+
+// Discovered VirtIO 1.0 PCI capability locations (all accessed through the
+// standard VIRTIO_PCI_CAP_PCI_CFG capability window so 64-bit BARs never
+// require extra kernel page-table mappings).
+public data VirtioPciCaps [copy] {
+    has_common: bool;
+    common_bar: u8;
+    common_offset: u32;
+    common_length: u32;
+    has_notify: bool;
+    notify_bar: u8;
+    notify_offset: u32;
+    notify_length: u32;
+    notify_multiplier: u32;
+    has_device: bool;
+    device_bar: u8;
+    device_offset: u32;
+    device_length: u32;
+    has_pci_cfg: bool;
+    pci_cfg_cap_offset: u8;
+}
+
+public machine empty_caps() -> VirtioPciCaps reaches none {
+    VirtioPciCaps {
+        has_common: false,
+        common_bar: 0u8,
+        common_offset: 0u32,
+        common_length: 0u32,
+        has_notify: false,
+        notify_bar: 0u8,
+        notify_offset: 0u32,
+        notify_length: 0u32,
+        notify_multiplier: 0u32,
+        has_device: false,
+        device_bar: 0u8,
+        device_offset: 0u32,
+        device_length: 0u32,
+        has_pci_cfg: false,
+        pci_cfg_cap_offset: 0u8,
+    }
+}
+
+public machine record_pci_cap(
+    caps: @mutable VirtioPciCaps,
+    cap_off: u8,
+    cfg_type: u8,
+    cap_len: u8,
+    bar: u8,
+    bar_offset: u32,
+    region_len: u32,
+    extra_dword: u32
+) reaches none {
+    transition bar < 6u8 || cfg_type == CAP_PCI_CFG {
+        true -> apply(caps, cap_off, cfg_type, cap_len, bar, bar_offset, region_len, extra_dword),
+        _ -> done()
+    }
+
+    machine apply(
+        caps: @mutable VirtioPciCaps,
+        cap_off: u8,
+        cfg_type: u8,
+        cap_len: u8,
+        bar: u8,
+        bar_offset: u32,
+        region_len: u32,
+        extra_dword: u32
+    ) reaches none {
+        transition {
+            cfg_type == CAP_COMMON_CFG && cap_len >= 16u8 && region_len >= 56u32 && !caps.has_common -> set_common(caps, bar, bar_offset, region_len),
+            cfg_type == CAP_NOTIFY_CFG && cap_len >= 20u8 && region_len >= 2u32 && !caps.has_notify -> set_notify(caps, bar, bar_offset, region_len, extra_dword),
+            cfg_type == CAP_DEVICE_CFG && cap_len >= 16u8 && region_len >= 16u32 && !caps.has_device -> set_device(caps, bar, bar_offset, region_len),
+            cfg_type == CAP_PCI_CFG && cap_len >= 20u8 && cap_off >= 0x40u8 && cap_off <= 0xECu8 && !caps.has_pci_cfg -> set_pci_cfg(caps, cap_off),
+            _ -> done()
+        }
+    }
+
+    machine set_common(caps: @mutable VirtioPciCaps, bar: u8, off: u32, len: u32) reaches none {
+        caps.has_common = true;
+        caps.common_bar = bar;
+        caps.common_offset = off;
+        caps.common_length = len;
+    }
+
+    machine set_notify(caps: @mutable VirtioPciCaps, bar: u8, off: u32, len: u32, mul: u32) reaches none {
+        caps.has_notify = true;
+        caps.notify_bar = bar;
+        caps.notify_offset = off;
+        caps.notify_length = len;
+        caps.notify_multiplier = mul;
+    }
+
+    machine set_device(caps: @mutable VirtioPciCaps, bar: u8, off: u32, len: u32) reaches none {
+        caps.has_device = true;
+        caps.device_bar = bar;
+        caps.device_offset = off;
+        caps.device_length = len;
+    }
+
+    machine set_pci_cfg(caps: @mutable VirtioPciCaps, cap_off: u8) reaches none {
+        caps.has_pci_cfg = true;
+        caps.pci_cfg_cap_offset = cap_off;
+    }
+
+    machine done() reaches none {}
+}
+
+public machine caps_complete(caps: @VirtioPciCaps) -> bool reaches none {
+    caps.has_common && caps.has_notify && caps.has_device && caps.has_pci_cfg
+}
+
+// Choose a bounded power-of-2 queue size that fits inside our single 4 KiB page.
+public machine choose_queue_size(device_max: u16) -> u16
+ensures result == 0u16 || (result >= MIN_QUEUE_SIZE && result <= MAX_QUEUE_SIZE)
+reaches none {
+    transition {
+        device_max >= 32u16 -> (32u16),
+        device_max >= 16u16 -> (16u16),
+        device_max >= 8u16 -> (8u16),
+        _ -> (0u16)
+    }
+}
+
+// Compute the BAR-relative byte offset for notifying virtqueue `queue_notify_off`,
+// rejecting out-of-range offsets.
+public data NotifyOffsetOutcome [copy] {
+    case Ok(offset: u32);
+    case Invalid;
+}
+
+public machine notify_bar_offset(caps: @VirtioPciCaps, queue_notify_off: u16) -> NotifyOffsetOutcome reaches none {
+    let delta: u64 = (queue_notify_off as u64) * (caps.notify_multiplier as u64);
+    let end: u64 = delta + 2u64;
+    let total: u64 = (caps.notify_offset as u64) + delta;
+    transition caps.has_notify && end <= (caps.notify_length as u64) && total <= 0xfffffffcu64 {
+        true -> (NotifyOffsetOutcome::Ok { offset: total as u32 }),
+        _ -> (NotifyOffsetOutcome::Invalid)
+    }
+}
+
+// Sanitize a device-reported `ABS_X` / `ABS_Y` upper bound (falling back to
+// QEMU's standard 32767 if the device reports 0 or invalid size).
+public machine sanitize_abs_max(cfg_size: u8, abs_min: u32, abs_max: u32) -> u32
+ensures result >= 1u32 && result <= 65535u32
+reaches none {
+    transition cfg_size >= 8u8 && abs_min == 0u32 && abs_max >= 1u32 && abs_max <= 65535u32 {
+        true -> (abs_max),
+        _ -> (DEFAULT_ABS_MAX)
+    }
+}
+
+// Coherent evdev absolute tablet state updated incrementally by `EV_ABS` and
+// `EV_KEY` events and flushed as one atomic sample on `EV_SYN / SYN_REPORT`.
+public data TabletState [copy] {
+    x: u32;
+    y: u32;
+    max_x: u32;
+    max_y: u32;
+    buttons: u32;
+    dirty: bool;
+}
+
+public data TabletSample [copy] {
+    x: u32;
+    y: u32;
+    buttons: u32;
+}
+
+public data TabletEventOutcome [copy] {
+    case Pending;
+    case Sample(sample: TabletSample);
+}
+
+public machine tablet_state_new(max_x: u32, max_y: u32) -> TabletState
+requires max_x >= 1u32 && max_x <= 65535u32 && max_y >= 1u32 && max_y <= 65535u32
+reaches none {
+    TabletState {
+        x: 0u32,
+        y: 0u32,
+        max_x: max_x,
+        max_y: max_y,
+        buttons: 0u32,
+        dirty: false,
+    }
+}
+
+public machine feed_event(state: @mutable TabletState, ev_type: u16, ev_code: u16, ev_value: u32) -> TabletEventOutcome reaches none {
+    transition {
+        ev_type == EV_ABS && ev_code == ABS_X -> on_abs_x(state, ev_value),
+        ev_type == EV_ABS && ev_code == ABS_Y -> on_abs_y(state, ev_value),
+        ev_type == EV_KEY && ev_code == BTN_LEFT -> on_btn(state, 1u32, ev_value != 0u32),
+        ev_type == EV_KEY && ev_code == BTN_RIGHT -> on_btn(state, 2u32, ev_value != 0u32),
+        ev_type == EV_KEY && ev_code == BTN_MIDDLE -> on_btn(state, 4u32, ev_value != 0u32),
+        ev_type == EV_SYN && ev_code == SYN_REPORT -> on_syn(state),
+        _ -> (TabletEventOutcome::Pending)
+    }
+
+    machine clamp_u32(v: u32, hi: u32) -> u32 reaches none {
+        transition v <= hi { true -> (v), _ -> (hi) }
+    }
+
+    machine on_abs_x(state: @mutable TabletState, val: u32) -> TabletEventOutcome reaches none {
+        state.x = clamp_u32(val, state.max_x);
+        state.dirty = true;
+        TabletEventOutcome::Pending
+    }
+
+    machine on_abs_y(state: @mutable TabletState, val: u32) -> TabletEventOutcome reaches none {
+        state.y = clamp_u32(val, state.max_y);
+        state.dirty = true;
+        TabletEventOutcome::Pending
+    }
+
+    machine on_btn(state: @mutable TabletState, mask: u32, down: bool) -> TabletEventOutcome reaches none {
+        state.buttons = match down {
+            true -> (state.buttons | mask),
+            _ -> (state.buttons & (0xffffffffu32 ^ mask))
+        };
+        state.dirty = true;
+        TabletEventOutcome::Pending
+    }
+
+    machine on_syn(state: @mutable TabletState) -> TabletEventOutcome reaches none {
+        transition state.dirty {
+            true -> emit(state),
+            _ -> (TabletEventOutcome::Pending)
+        }
+    }
+
+    machine emit(state: @mutable TabletState) -> TabletEventOutcome reaches none {
+        state.dirty = false;
+        TabletEventOutcome::Sample {
+            sample: TabletSample {
+                x: state.x,
+                y: state.y,
+                buttons: state.buttons,
+            }
+        }
+    }
+}

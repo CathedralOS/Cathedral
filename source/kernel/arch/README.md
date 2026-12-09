@@ -22,6 +22,10 @@ Boot selects a concrete implementation from the two hardware owners:
   (`vmmouse.omg`), and COM2 serial aperture/IRQ3 policy (`serial.omg`), plus
   shared board register window validation (`board/registers.omg`) and CPU/board
   event vocabulary (`events.omg`).
+- [board/pci](board/pci/pci.omg) and [board/virtio](board/virtio/input.omg):
+  pure PCI Configuration Mechanism #1 (`0xCF8`/`0xCFC`) header/capability
+  decoders, VirtIO 1.0 PCI capability validation, single-page split virtqueue
+  geometry, and Linux evdev absolute-tablet event accumulation.
 - [board/virt](board/virt/README.md): QEMU `virt` RAM/MMIO identity windows,
   PL011 UART transmit-ready predicate, GICv2 timer PPI 27 routing/EOI register
   policies, and semihosting exit block encoding (`virt.omg`).

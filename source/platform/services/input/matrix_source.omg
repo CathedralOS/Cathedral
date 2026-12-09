@@ -16,6 +16,8 @@ public data MatrixSource [copy] {
     x: u64;
     y: u64;
     absolute_enabled: bool;
+    abs_max_x: u32;
+    abs_max_y: u32;
     mouse: |mouse|::Mouse;
     keys: |keyboard|::Decoder;
 }
@@ -65,9 +67,16 @@ reaches none {
         x: min_u64(40u64, width - 1u64),
         y: min_u64(40u64, height - 1u64),
         absolute_enabled: absolute_enabled,
+        abs_max_x: 32767u32,
+        abs_max_y: 32767u32,
         mouse: |mouse|::init(),
         keys: |keyboard|::init_source(),
     }
+}
+
+public machine matrix_source_set_absolute_range(src: @mutable MatrixSource, max_x: u32, max_y: u32) reaches none {
+    src.abs_max_x = max_x;
+    src.abs_max_y = max_y;
 }
 
 public machine matrix_source_initial_packet(src: @MatrixSource) -> [u64; 8] reaches none {
@@ -81,6 +90,34 @@ public machine matrix_source_attenuation_probes() -> [[u64; 8]; 3] reaches none 
         [|wire|::READ_PIXEL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64],
         [|wire|::BIND, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
     ]
+}
+
+// Feed one absolute tablet sample (from VirtIO-Input or another absolute
+// pointer transport) when absolute pointer mode is enabled.
+public machine matrix_source_feed_tablet(
+    src: @mutable MatrixSource,
+    raw_x: u32,
+    raw_y: u32,
+    buttons: u32
+) -> MatrixStep reaches none {
+    transition src.absolute_enabled {
+        true -> scale(src, raw_x, raw_y, buttons),
+        _ -> empty_step()
+    }
+    machine scale(src: @mutable MatrixSource, raw_x: u32, raw_y: u32, buttons: u32) -> MatrixStep reaches none {
+        let res: |absolute|::AbsoluteOutcome = |absolute|::scale_absolute(
+            raw_x, raw_y, src.abs_max_x, src.abs_max_y, buttons, src.width, src.height
+        );
+        transition res {
+            |absolute|::AbsoluteOutcome::Invalid -> empty_step(),
+            |absolute|::AbsoluteOutcome::Sample { sample } -> apply_abs(src, sample)
+        }
+    }
+    machine apply_abs(src: @mutable MatrixSource, s: |absolute|::AbsoluteSample) -> MatrixStep reaches none {
+        src.x = s.x;
+        src.y = s.y;
+        one_pkt(pointer_pkt(s.x, s.y, s.buttons as u64))
+    }
 }
 
 // Feed one VMware virtual mouse sample when absolute pointer mode is enabled.

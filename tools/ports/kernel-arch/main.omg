@@ -12,6 +12,8 @@ use {cathedral_arch}/board/pc/disk.omg as disk;
 use {cathedral_arch}/board/pc/keyboard.omg as kb;
 use {cathedral_arch}/board/pc/vmmouse.omg as vmm;
 use {cathedral_arch}/board/pc/serial.omg as ser;
+use {cathedral_arch}/board/pci/pci.omg as pci;
+use {cathedral_arch}/board/virtio/input.omg as vinput;
 use {cathedral_arch}/isa/x86_64/stacks.omg as stacks;
 use {cathedral_arch}/isa/x86_64/context.omg as ctx;
 use {cathedral_arch}/isa/x86_64/boot_policy.omg as bp;
@@ -717,6 +719,84 @@ machine test_x86_user_memory() -> u64 reaches none {
     }
 }
 
+machine test_pci_and_virtio_input() -> u64 reaches none {
+    let pci_ok: bool =
+        |pci|::config_address(0u8, 3u8, 0u8, 0x34u8) == 0x80001834u32
+        && |pci|::config_address(0u8, 3u8, 2u8, 0x15u8) == 0x80001a14u32
+        && |pci|::is_virtio_input_modern(0x10521af4u32)
+        && !|pci|::is_virtio_input_modern(0x10501af4u32)
+        && !|pci|::is_virtio_input_modern(0xffffffffu32)
+        && |pci|::has_capabilities(0x00100000u32)
+        && !|pci|::has_capabilities(0x00000007u32)
+        && |pci|::is_multifunction(0x00800000u32)
+        && !|pci|::is_multifunction(0x00000000u32)
+        && (|pci|::command_polled_mmio_dma(0x00100001u32) & 0xffffu32) == 0x0406u32
+        && |pci|::first_cap_offset(0x00000040u32) == 0x40u8
+        && |pci|::first_cap_offset(0x00000020u32) == 0u8;
+
+    mutable caps: |vinput|::VirtioPciCaps = |vinput|::empty_caps();
+    |vinput|::record_pci_cap(@mutable caps, 0x40u8, |vinput|::CAP_COMMON_CFG, 16u8, 4u8, 0x0000u32, 0x1000u32, 0u32);
+    |vinput|::record_pci_cap(@mutable caps, 0x50u8, |vinput|::CAP_NOTIFY_CFG, 20u8, 4u8, 0x3000u32, 0x1000u32, 4u32);
+    |vinput|::record_pci_cap(@mutable caps, 0x64u8, |vinput|::CAP_DEVICE_CFG, 16u8, 4u8, 0x2000u32, 0x1000u32, 0u32);
+    |vinput|::record_pci_cap(@mutable caps, 0x74u8, |vinput|::CAP_PCI_CFG, 20u8, 0u8, 0u32, 0u32, 0u32);
+    let caps_ok: bool =
+        |vinput|::caps_complete(@caps)
+        && caps.common_bar == 4u8 && caps.common_offset == 0u32
+        && caps.notify_bar == 4u8 && caps.notify_offset == 0x3000u32 && caps.notify_multiplier == 4u32
+        && caps.device_bar == 4u8 && caps.device_offset == 0x2000u32
+        && caps.pci_cfg_cap_offset == 0x74u8
+        && notify_ok(|vinput|::notify_bar_offset(@caps, 0u16), 0x3000u32)
+        && notify_ok(|vinput|::notify_bar_offset(@caps, 2u16), 0x3008u32)
+        && !notify_ok(|vinput|::notify_bar_offset(@caps, 2000u16), 0u32)
+        && |vinput|::choose_queue_size(64u16) == 32u16
+        && |vinput|::choose_queue_size(16u16) == 16u16
+        && |vinput|::choose_queue_size(4u16) == 0u16
+        && |vinput|::sanitize_abs_max(20u8, 0u32, 32767u32) == 32767u32
+        && |vinput|::sanitize_abs_max(0u8, 0u32, 0u32) == 32767u32;
+
+    mutable tab: |vinput|::TabletState = |vinput|::tablet_state_new(32767u32, 32767u32);
+    let e0: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_SYN, |vinput|::SYN_REPORT, 0u32);
+    let e1: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_ABS, |vinput|::ABS_X, 12345u32);
+    let e2: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_ABS, |vinput|::ABS_Y, 23456u32);
+    let e3: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_SYN, |vinput|::SYN_REPORT, 0u32);
+    let e4: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_KEY, |vinput|::BTN_LEFT, 1u32);
+    let e5: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_SYN, |vinput|::SYN_REPORT, 0u32);
+    let e6: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_KEY, |vinput|::BTN_LEFT, 0u32);
+    let e7: |vinput|::TabletEventOutcome = |vinput|::feed_event(@mutable tab, |vinput|::EV_SYN, |vinput|::SYN_REPORT, 0u32);
+    let tab_ok: bool =
+        is_pending(e0) && is_pending(e1) && is_pending(e2)
+        && is_sample(e3, 12345u32, 23456u32, 0u32)
+        && is_pending(e4)
+        && is_sample(e5, 12345u32, 23456u32, 1u32)
+        && is_pending(e6)
+        && is_sample(e7, 12345u32, 23456u32, 0u32);
+
+    transition {
+        !pci_ok -> (1401u64),
+        !caps_ok -> (1402u64),
+        !tab_ok -> (1403u64),
+        _ -> (0u64)
+    }
+
+    machine notify_ok(o: |vinput|::NotifyOffsetOutcome, want: u32) -> bool reaches none {
+        transition o {
+            |vinput|::NotifyOffsetOutcome::Ok { offset } -> (offset == want),
+            _ -> (false)
+        }
+    }
+
+    machine is_pending(o: |vinput|::TabletEventOutcome) -> bool reaches none {
+        transition o { |vinput|::TabletEventOutcome::Pending -> (true), _ -> (false) }
+    }
+
+    machine is_sample(o: |vinput|::TabletEventOutcome, wx: u32, wy: u32, wb: u32) -> bool reaches none {
+        transition o {
+            |vinput|::TabletEventOutcome::Sample { sample } -> (sample.x == wx && sample.y == wy && sample.buttons == wb),
+            _ -> (false)
+        }
+    }
+}
+
 machine run_all() -> u64 reaches none {
     let r1: u64 = test_pc_disk();
     let r2: u64 = test_pc_keyboard();
@@ -731,6 +811,7 @@ machine run_all() -> u64 reaches none {
     let r11: u64 = |aarch64_tests|::test_aarch64_context();
     let r12: u64 = |aarch64_tests|::test_aarch64_boot_policy();
     let r13: u64 = |aarch64_tests|::test_aarch64_user_memory();
+    let r14: u64 = test_pci_and_virtio_input();
     transition {
         r1 != 0u64 -> (r1),
         r2 != 0u64 -> (r2),
@@ -744,7 +825,8 @@ machine run_all() -> u64 reaches none {
         r10 != 0u64 -> (r10),
         r11 != 0u64 -> (r11),
         r12 != 0u64 -> (r12),
-        _ -> (r13)
+        r13 != 0u64 -> (r13),
+        _ -> (r14)
     }
 }
 

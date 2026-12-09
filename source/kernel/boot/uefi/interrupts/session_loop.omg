@@ -14,6 +14,7 @@ use runtime_state.omg as rstate;
 use serial.omg as serial_out;
 use session_memory.omg as smem;
 use session_spawn.omg as sspawn;
+use virtio_input.omg as vdrv;
 use {arch}/isa/x86_64/interrupts/fx_state.omg as fx;
 use {core_scheduler}/scheduler.omg as sch;
 use {core_scheduler}/shares.omg as shares;
@@ -356,6 +357,8 @@ machine dispatch_syscall(
     now: u64,
     now_us: u64,
     com2_irq_armed: @mutable bool,
+    virtio_vq_frame: u64,
+    virtio_drv: @mutable |vdrv|::VirtioInputDriver,
     empty_w: @|sess|::ReadinessWait
 ) -> SyscallDispatchResult
 requires pool.length == |aspace|::RAM_POOL_BYTES
@@ -369,7 +372,7 @@ reaches |assembly|::PortIo {
         |straps|::SyscallFamily::Notifications -> do_notifications(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
         |straps|::SyscallFamily::Diagnostics -> do_write(s, pool, pool_base, pml4, slot, a0, a1),
         |straps|::SyscallFamily::Ipc -> do_ipc(s, pool, pool_base, pml4, slot, num, a0, a1, a2, empty_w, now),
-        |straps|::SyscallFamily::Devices -> do_devices(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, com2_irq_armed),
+        |straps|::SyscallFamily::Devices -> do_devices(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, com2_irq_armed, virtio_vq_frame, virtio_drv),
         |straps|::SyscallFamily::Time -> do_time(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, now_us),
         |straps|::SyscallFamily::Tasks -> do_tasks(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
         |straps|::SyscallFamily::Memory -> from_outcome(|mdev|::session_memory_op(s, slot, num, a0, a1, a2), 0u64),
@@ -749,7 +752,7 @@ reaches |assembly|::PortIo {
         }
     }
 
-    // 6. Devices (COM2, PS/2, ATA PIO, Display Info)
+    // 6. Devices (COM2, PS/2, ATA PIO, VirtIO-Input Tablet, Display Info)
     machine do_devices(
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -761,7 +764,9 @@ reaches |assembly|::PortIo {
         a1: u64,
         a2: u64,
         now: u64,
-        com2_irq_armed: @mutable bool
+        com2_irq_armed: @mutable bool,
+        virtio_vq_frame: u64,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver
     ) -> SyscallDispatchResult
     requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
     reaches |assembly|::PortIo {
@@ -779,7 +784,7 @@ reaches |assembly|::PortIo {
             |mdev|::DeviceAction::DiskWriteReg { offset, value } -> exec_disk_write(offset, value),
             |mdev|::DeviceAction::DiskTransfer { is_write } -> exec_disk_xfer(pool, pool_base, pml4, a0, is_write),
             |mdev|::DeviceAction::KeyboardWrite { first, second } -> exec_kbd_write(first, second),
-            |mdev|::DeviceAction::VirtualPointer { command, param } -> dispatch_err(|user|::DENIED)
+            |mdev|::DeviceAction::VirtualPointer { command, param } -> exec_vptr(pool, pool_base, pml4, a2, command, param, virtio_vq_frame, virtio_drv)
         }
         machine maybe_poll_kbd(s: @mutable |sess|::Session, slot: u64, num: u64, now: u64) reaches |assembly|::PortIo {
             let is_read: bool = num == |user|::KEYBOARD_READ || num == |user|::KEYBOARD_READ_UNTIL;
@@ -875,6 +880,44 @@ reaches |assembly|::PortIo {
         }
         machine exec_kbd_write(first: u64, second: u64) -> SyscallDispatchResult reaches |assembly|::PortIo {
             from_reg_result(|hw|::keyboard_write_byte(first, second))
+        }
+        machine exec_vptr(
+            pool: @mutable [u8],
+            pool_base: u64,
+            pml4: u64,
+            va: u64,
+            cmd: u64,
+            param: u64,
+            vq_frame: u64,
+            drv: @mutable |vdrv|::VirtioInputDriver
+        ) -> SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo {
+            transition |vdrv|::dispatch_virtual_pointer(drv, pool, pool_base, vq_frame, cmd, param) {
+                |vdrv|::VptrReply::Ok { words } -> copy_reply(pool, pool_base, pml4, va, words),
+                |vdrv|::VptrReply::Err { code } -> dispatch_err(code)
+            }
+            machine copy_reply(pool: @mutable [u8], pool_base: u64, pml4: u64, va: u64, words: [u32; 4]) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none {
+                mutable buf: [u8; 16];
+                put_u32(@mutable buf, 0u64, words[0]);
+                put_u32(@mutable buf, 4u64, words[1]);
+                put_u32(@mutable buf, 8u64, words[2]);
+                put_u32(@mutable buf, 12u64, words[3]);
+                transition |aspace|::space_copy_to_user(pool, pool_base, pml4, va, @buf[0u64..16u64], 16u64) {
+                    true -> dispatch_ok(0u64),
+                    _ -> dispatch_err(|user|::BAD_ADDRESS)
+                }
+            }
+            machine put_u32(dst: @mutable [u8; 16], off: u64, v: u32)
+            requires off <= 12u64
+            reaches none {
+                dst[off] = (v & 0xffu32) as u8;
+                dst[off + 1u64] = ((v >> 8u32) & 0xffu32) as u8;
+                dst[off + 2u64] = ((v >> 16u32) & 0xffu32) as u8;
+                dst[off + 3u64] = ((v >> 24u32) & 0xffu32) as u8;
+            }
         }
     }
 
@@ -1020,6 +1063,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         state.has_framebuffer, state.framebuffer, @state.bundle,
         @mutable state.task_exec, state.fx_base_frame,
         state.region_table_frame, state.elf_stage_frame,
+        state.virtio_vq_frame, @mutable state.virtio_drv,
         @mutable state.fx_scratch, @mutable state.com2_irq_armed,
         state.tsc_origin, state.tsc_hz
     )
@@ -1039,6 +1083,8 @@ machine run_bundle_with_slices(
     fx_base_frame: u64,
     region_table_frame: u64,
     elf_stage_frame: u64,
+    virtio_vq_frame: u64,
+    virtio_drv: @mutable |vdrv|::VirtioInputDriver,
     fx_scratch: @mutable |fx|::FxSaveStorage,
     com2_irq_armed: @mutable bool,
     tsc_origin: u64,
@@ -1056,6 +1102,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             has_fb, fb, bundle,
             task_exec, fx_base_frame,
             region_table_frame, elf_stage_frame,
+            virtio_vq_frame, virtio_drv,
             fx_scratch, com2_irq_armed,
             tsc_origin, tsc_hz
         ),
@@ -1076,6 +1123,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         fx_base_frame: u64,
         region_table_frame: u64,
         elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
@@ -1097,8 +1146,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             _ -> enter_loop(
                 context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
                 has_fb, fb, bundle, task_exec, fx_base_frame,
-                region_table_frame, elf_stage_frame, fx_scratch, com2_irq_armed,
-                tsc_origin, tsc_hz
+                region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
+                fx_scratch, com2_irq_armed, tsc_origin, tsc_hz
             )
         }
     }
@@ -1117,6 +1166,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         fx_base_frame: u64,
         region_table_frame: u64,
         elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
@@ -1135,7 +1186,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         driver_loop(
             context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
             has_fb, fb, bundle, task_exec, fx_base_frame,
-            region_table_frame, elf_stage_frame, fx_scratch, @mutable fx_loaded_slot,
+            region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
+            fx_scratch, @mutable fx_loaded_slot,
             com2_irq_armed, @empty_w, tsc_origin, tsc_hz, false, 0u64, MAX_SESSION_TURNS
         )
     }
@@ -1154,6 +1206,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         fx_base_frame: u64,
         region_table_frame: u64,
         elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1175,7 +1229,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             true -> continue_driver(
                 context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
                 has_fb, fb, bundle, task_exec, fx_base_frame,
-                region_table_frame, elf_stage_frame, fx_scratch, fx_loaded_slot,
+                region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
+                fx_scratch, fx_loaded_slot,
                 com2_irq_armed, empty_w, tsc_origin, tsc_hz, has_scheduled, scheduled_slot, remaining - 1u64
             ),
             _ -> (false)
@@ -1196,6 +1251,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         fx_base_frame: u64,
         region_table_frame: u64,
         elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1216,7 +1273,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         let step: TurnStep = run_one_turn(
             context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
             has_fb, fb, bundle, task_exec, fx_base_frame,
-            region_table_frame, elf_stage_frame, fx_scratch, fx_loaded_slot,
+            region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
+            fx_scratch, fx_loaded_slot,
             com2_irq_armed, empty_w, tsc_origin, tsc_hz, has_scheduled, scheduled_slot
         );
         transition step.finished {
@@ -1224,7 +1282,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             _ -> driver_loop(
                 context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
                 has_fb, fb, bundle, task_exec, fx_base_frame,
-                region_table_frame, elf_stage_frame, fx_scratch, fx_loaded_slot,
+                region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
+                fx_scratch, fx_loaded_slot,
                 com2_irq_armed, empty_w, tsc_origin, tsc_hz, step.has_next, step.next_slot, remaining
             )
         }
@@ -1244,6 +1303,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         fx_base_frame: u64,
         region_table_frame: u64,
         elf_stage_frame: u64,
+        virtio_vq_frame: u64,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1262,6 +1323,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         transition has_scheduled && scheduled_slot < 31u64 {
             true -> run_slot(
                 context, s, pool, pool_base, task_exec, fx_base_frame,
+                virtio_vq_frame, virtio_drv,
                 fx_scratch, fx_loaded_slot, com2_irq_armed, empty_w, tsc_origin, tsc_hz, scheduled_slot
             ),
             _ -> boot_turn(
@@ -1485,6 +1547,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         pool_base: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         fx_base_frame: u64,
+        virtio_vq_frame: u64,
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1511,7 +1575,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         let now_us: u64 = |hw|::cpu_time_us(ticks, tsc_origin, tsc_hz);
 
         let sys_ev: |sch|::Event = handle_syscall_if_any(
-            s, pool, pool_base, task_exec, slot, vec, ticks, now_us, com2_irq_armed, empty_w
+            s, pool, pool_base, task_exec, slot, vec, ticks, now_us, com2_irq_armed, virtio_vq_frame, virtio_drv, empty_w
         );
         let cause: |straps|::SwitchCause = classify_trap_vec(vec, err, cr2, rip);
 
@@ -1568,13 +1632,15 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             ticks: u64,
             now_us: u64,
             com2_irq_armed: @mutable bool,
+            virtio_vq_frame: u64,
+            virtio_drv: @mutable |vdrv|::VirtioInputDriver,
             empty_w: @|sess|::ReadinessWait
         ) -> |sch|::Event
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
         reaches |assembly|::PortIo {
             let pml4: u64 = task_exec[slot].pml4_frame;
             transition vec == 128u64 && pml4 < |aspace|::RAM_POOL_FRAMES {
-                true -> run_sys(s, pool, pool_base, task_exec, slot, pml4, ticks, now_us, com2_irq_armed, empty_w),
+                true -> run_sys(s, pool, pool_base, task_exec, slot, pml4, ticks, now_us, com2_irq_armed, virtio_vq_frame, virtio_drv, empty_w),
                 _ -> (|sch|::Event::Continue)
             }
         }
@@ -1588,6 +1654,8 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             ticks: u64,
             now_us: u64,
             com2_irq_armed: @mutable bool,
+            virtio_vq_frame: u64,
+            virtio_drv: @mutable |vdrv|::VirtioInputDriver,
             empty_w: @|sess|::ReadinessWait
         ) -> |sch|::Event
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
@@ -1598,7 +1666,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             let a1: u64 = task_exec[slot].gprs[4];  // rsi
             let a2: u64 = task_exec[slot].gprs[3];  // rdx
             let res: SyscallDispatchResult = dispatch_syscall(
-                s, pool, pool_base, pml4, slot, num, a0, a1, a2, ticks, now_us, com2_irq_armed, empty_w
+                s, pool, pool_base, pml4, slot, num, a0, a1, a2, ticks, now_us, com2_irq_armed, virtio_vq_frame, virtio_drv, empty_w
             );
             apply_immediate(pool, pool_base, pml4, task_exec, slot, @res);
             res.event
