@@ -60,78 +60,45 @@ ensures result <= a && result <= b {
     }
 }
 
-machine tokenize_argv(raw: @[u8], out: @mutable Argv)
-reaches none
+machine read_argv(out: @mutable Argv)
+reaches |proc_auth|::ProcessArguments
 terminates? {
     out.count = 0;
-    walk(raw, 0, out)
-    machine walk(raw: @[u8], i: u64, out: @mutable Argv)
-    terminates? {
-        transition i < raw.length && out.count < MAX_ARGS {
-            true -> skip_ws(raw, i, out),
+    walk(0, out);
+
+    machine walk(idx: u64, out: @mutable Argv)
+    requires idx <= MAX_ARGS
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition idx < MAX_ARGS {
+            true -> step(idx, out),
             false -> {}
         }
     }
-    machine skip_ws(raw: @[u8], i: u64, out: @mutable Argv)
-    requires i < raw.length && out.count < MAX_ARGS
-    terminates? {
-        let ch: u8 = raw[i];
-        let idx: u64 = out.count;
-        transition ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13 {
-            true -> walk(raw, i + 1, out),
-            false -> start_tok(raw, i, out, idx)
-        }
-    }
-    machine start_tok(raw: @[u8], i: u64, out: @mutable Argv, idx: u64)
-    requires i < raw.length && idx < MAX_ARGS
-    terminates? {
-        out.items[idx].len = 0;
-        let quoted: bool = raw[i] == 34;
-        let next_i: u64 = match quoted { true -> i + 1, false -> i };
-        scan_tok(raw, next_i, quoted, out, idx)
-    }
-    machine scan_tok(raw: @[u8], i: u64, quoted: bool, out: @mutable Argv, idx: u64)
+
+    machine step(idx: u64, out: @mutable Argv)
     requires idx < MAX_ARGS
-    terminates? {
-        transition i < raw.length {
-            true -> step_tok(raw, i, quoted, out, idx),
-            false -> finish_tok(raw, i, out, idx)
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let rc: u64 = read_one(idx, out);
+        transition rc == 1 {
+            true -> walk(idx + 1, out),
+            false -> {}
         }
     }
-    machine step_tok(raw: @[u8], i: u64, quoted: bool, out: @mutable Argv, idx: u64)
-    requires i < raw.length && idx < MAX_ARGS
-    terminates? {
-        let ch: u8 = raw[i];
-        let done: bool = match quoted {
-            true -> ch == 34 || ch == 0,
-            false -> ch == 0 || ch == 32 || ch == 9 || ch == 10 || ch == 13
-        };
-        transition done {
-            true -> finish_tok(raw, i + 1, out, idx),
-            false -> push_char(raw, i, ch, quoted, out, idx)
-        }
-    }
-    machine push_char(raw: @[u8], i: u64, ch: u8, quoted: bool, out: @mutable Argv, idx: u64)
-    requires i < raw.length && idx < MAX_ARGS
-    terminates? {
-        let tl: u64 = out.items[idx].len;
-        transition tl < MAX_ARG_LEN {
-            true -> write_char(raw, i, ch, quoted, out, idx, tl),
-            false -> scan_tok(raw, i + 1, quoted, out, idx)
-        }
-    }
-    machine write_char(raw: @[u8], i: u64, ch: u8, quoted: bool, out: @mutable Argv, idx: u64, tl: u64)
-    requires i < raw.length && idx < MAX_ARGS && tl < MAX_ARG_LEN
-    terminates? {
-        out.items[idx].bytes[tl] = ch;
-        out.items[idx].len = tl + 1;
-        scan_tok(raw, i + 1, quoted, out, idx)
-    }
-    machine finish_tok(raw: @[u8], next_i: u64, out: @mutable Argv, idx: u64)
+
+    machine read_one(idx: u64, out: @mutable Argv) -> u64
     requires idx < MAX_ARGS
-    terminates? {
-        out.count = idx + 1;
-        walk(raw, next_i, out)
+    reaches |proc_auth|::ProcessArguments {
+        let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition rd {
+            |args_svc|::ArgumentRead::Ok { length } -> {
+                out.items[idx].len = |pk|::clamp_u64(length, MAX_ARG_LEN);
+                out.count = idx + 1;
+                1
+            },
+            _ -> 0
+        }
     }
 }
 
@@ -976,10 +943,8 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |pk|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
     mutable argv: Argv;
-    tokenize_argv(@raw[0..n], @mutable argv);
+    read_argv(@mutable argv);
     let code: i32 = blocks? dispatch(@argv);
     |proc_exit|::ProcessExit::exit_process(code);
 

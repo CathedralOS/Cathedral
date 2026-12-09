@@ -37,86 +37,45 @@ data CliOpts [copy] {
     log: Token;
 }
 
-machine tokenize_argv(raw: @[u8], out: @mutable Argv)
-reaches none
+machine read_argv(out: @mutable Argv)
+reaches |proc_auth|::ProcessArguments
 terminates? {
     out.count = 0;
-    skip_ws(raw, 0, out);
+    walk(0, out);
 
-    machine is_ws(c: u8) -> bool {
-        c == 32 || c == 9 || c == 10 || c == 13 || c == 0
-    }
-
-    machine skip_ws(raw: @[u8], pos: u64, out: @mutable Argv)
-    requires pos <= raw.length
-    terminates? {
-        transition pos < raw.length {
-            true -> chk_ws(raw, pos, out),
+    machine walk(idx: u64, out: @mutable Argv)
+    requires idx <= MAX_ARGS
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        transition idx < MAX_ARGS {
+            true -> step(idx, out),
             false -> {}
         }
     }
 
-    machine chk_ws(raw: @[u8], pos: u64, out: @mutable Argv)
-    requires pos < raw.length
-    terminates? {
-        transition is_ws(raw[pos]) {
-            true -> skip_ws(raw, pos + 1, out),
-            false -> start_tok(raw, pos, out)
-        }
-    }
-
-    machine start_tok(raw: @[u8], pos: u64, out: @mutable Argv)
-    requires pos < raw.length
-    terminates? {
-        let slot: u64 = out.count;
-        transition slot < MAX_ARGS {
-            true -> read_tok(raw, pos, slot, false, 0, out),
+    machine step(idx: u64, out: @mutable Argv)
+    requires idx < MAX_ARGS
+    reaches |proc_auth|::ProcessArguments
+    terminates by MAX_ARGS - idx {
+        let rc: u64 = read_one(idx, out);
+        transition rc == 1 {
+            true -> walk(idx + 1, out),
             false -> {}
         }
     }
 
-    machine read_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
-    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        transition pos < raw.length {
-            true -> step_tok(raw, pos, slot, in_q, tlen, out),
-            false -> finish_tok(raw, pos, slot, tlen, out)
+    machine read_one(idx: u64, out: @mutable Argv) -> u64
+    requires idx < MAX_ARGS
+    reaches |proc_auth|::ProcessArguments {
+        let rd: |args_svc|::ArgumentRead = |args_svc|::ProcessArgumentReader::read_argument(idx, @mutable out.items[idx].bytes[..]);
+        transition rd {
+            |args_svc|::ArgumentRead::Ok { length } -> {
+                out.items[idx].len = |tio|::clamp_u64(length, MAX_ARG_LEN);
+                out.count = idx + 1;
+                1
+            },
+            _ -> 0
         }
-    }
-
-    machine step_tok(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, out: @mutable Argv)
-    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        let c: u8 = raw[pos];
-        transition {
-            !in_q && is_ws(c) -> finish_tok(raw, pos, slot, tlen, out),
-            c == 34 -> read_tok(raw, pos + 1, slot, !in_q, tlen, out),
-            _ -> put_ch(raw, pos, slot, in_q, tlen, c, out)
-        }
-    }
-
-    machine put_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
-    requires pos < raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        transition tlen < MAX_ARG_LEN {
-            true -> store_ch(raw, pos, slot, in_q, tlen, c, out),
-            false -> read_tok(raw, pos + 1, slot, in_q, tlen, out)
-        }
-    }
-
-    machine store_ch(raw: @[u8], pos: u64, slot: u64, in_q: bool, tlen: u64, c: u8, out: @mutable Argv)
-    requires pos < raw.length && slot < MAX_ARGS && tlen < MAX_ARG_LEN
-    terminates? {
-        out.items[slot].bytes[tlen] = c;
-        read_tok(raw, pos + 1, slot, in_q, tlen + 1, out);
-    }
-
-    machine finish_tok(raw: @[u8], pos: u64, slot: u64, tlen: u64, out: @mutable Argv)
-    requires pos <= raw.length && slot < MAX_ARGS && tlen <= MAX_ARG_LEN
-    terminates? {
-        out.items[slot].len = tlen;
-        out.count = slot + 1;
-        skip_ws(raw, pos, out);
     }
 }
 
@@ -320,10 +279,8 @@ reaches |proc_auth|::ProcessArguments
     + |fs_auth|::FilesystemMetadataMutation
     + |fs_auth|::FilesystemNamespaceMutation
 terminates? {
-    mutable raw: [u8; 4096];
-    let n: u64 = |tio|::clamp_u64(|args_svc|::CommandLine::read_command_line(@mutable raw), 4096);
     mutable argv: Argv;
-    tokenize_argv(@raw[0..n], @mutable argv);
+    read_argv(@mutable argv);
     let opts: CliOpts = parse_opts(@argv);
     let code: i32 = blocks? dispatch(opts);
     |proc_exit|::ProcessExit::exit_process(code);
