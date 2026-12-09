@@ -10,11 +10,13 @@ Set `CATHEDRAL_OMEGA_EFI` to reuse a prebuilt UEFI image directly.
 import hashlib
 import os
 from pathlib import Path
+import platform
 import shutil
 import struct
 import subprocess
 
 import elf_trim
+import omega_tool
 
 REPO = Path(__file__).resolve().parents[2]
 KERNEL_ENTRY = REPO / "source/kernel/boot/uefi/build.omg"
@@ -23,15 +25,7 @@ DEFAULT_WORK = REPO / "build/boot-harness-rs/omega-kernel"
 PROFILE_UEFI_X64 = 5
 ENV_DESC = b"QEMU 8.2.2 q35 -cpu qemu64,+nx -m 256M -smp 1 TCG with OVMF.fd\n"
 
-
-def _omega_env():
-    env = os.environ.copy()
-    if "OMEGA_LIBRARY_ROOT" not in env:
-        repo = Path(os.environ.get("OMEGA_REPO", REPO.parent / "Omega"))
-        lib_root = repo / "source/library"
-        if lib_root.is_dir():
-            env["OMEGA_LIBRARY_ROOT"] = str(lib_root.resolve())
-    return env
+_omega_env = omega_tool.omega_env
 
 
 def kernel_source_digest() -> str:
@@ -68,14 +62,6 @@ def extract_psi_identity(psi_path: Path):
 
 
 def extract_install_op(data: bytes, opt_idx: int) -> int:
-    # Locate the `installed_interrupt_registrations` entry in the tail of the
-    # `PSITERM` module. Each `Registration` encodes:
-    #   machine: u64, operation: u64, installer: u64, service: u64,
-    #   registrar_boundary: u64, registrar: u32, registrar_owner: u32,
-    #   registrar_application: u32-len UTF-8, registrar_declaring_application: ...
-    # Both `registrar_application` and `registrar_declaring_application` contain
-    # the `BootstrapInterruptRegistrar` trait application, so pick the FIRST
-    # match in the tail window immediately preceding `PSIOPT`.
     window_start = max(0, opt_idx - 2_000_000)
     suffix = b"BootstrapInterruptRegistrar\\)\\)),arguments(),lifetimes())"
     hit = data.find(suffix, window_start, opt_idx)
@@ -86,6 +72,28 @@ def extract_install_op(data: bytes, opt_idx: int) -> int:
         raise RuntimeError("Malformed BootstrapInterruptRegistrar registration in terminal.psi")
     _machine_id, op_id = struct.unpack_from("<QQ", data, app_start - 52)
     return op_id
+
+
+def synthesize_records(psi_path: Path, boot_rec: Path, deliv_rec: Path) -> None:
+    """Synthesize `OMGINST1` bootstrap and interrupt-delivery assumption records."""
+    if platform.system() == "Linux":
+        tool = omega_tool.ensure_native_tool("omega-kernel")
+        result = subprocess.run(
+            [str(tool), "--synthesize", str(Path(psi_path).resolve()),
+             str(Path(boot_rec).resolve()), str(Path(deliv_rec).resolve())],
+            cwd=REPO,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout).strip()
+            raise RuntimeError(detail or f"omega-kernel --synthesize failed (exit {result.returncode})")
+        return
+    vocab, fp, opt_idx, data = extract_psi_identity(Path(psi_path))
+    install_op = extract_install_op(data, opt_idx)
+    Path(boot_rec).write_bytes(encode_omginst1(0, vocab, fp, 1, install_op))
+    Path(deliv_rec).write_bytes(encode_omginst1(1, vocab, fp, 1, install_op))
 
 
 def ensure_efi(work_dir: Path = DEFAULT_WORK) -> Path:
@@ -107,40 +115,53 @@ def ensure_efi(work_dir: Path = DEFAULT_WORK) -> Path:
     compiler = elf_trim._find_compiler()
     env = _omega_env()
     work.mkdir(parents=True, exist_ok=True)
-    psi_path = work / "terminal.psi"
-    boot_rec = work / "bootstrap.rec"
-    deliv_rec = work / "delivery.rec"
-
-    subprocess.run(
-        [compiler, "--emit-psi", str(psi_path), "--target", "uefi_x86_64", str(KERNEL_ENTRY)],
-        cwd=REPO,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        check=True,
-    )
-    vocab, fp, opt_idx, data = extract_psi_identity(psi_path)
-    install_op = extract_install_op(data, opt_idx)
-    boot_rec.write_bytes(encode_omginst1(0, vocab, fp, 1, install_op))
-    deliv_rec.write_bytes(encode_omginst1(1, vocab, fp, 1, install_op))
-
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
-    subprocess.run(
-        [
-            compiler,
-            "build",
-            "--bootstrap-assumptions", str(boot_rec),
-            "--interrupt-delivery-assumptions", str(deliv_rec),
-            "--build-dir", str(out_dir),
-            "--target", "uefi_x86_64",
-            str(KERNEL_ENTRY),
-        ],
-        cwd=REPO,
-        env=env,
-        stdin=subprocess.DEVNULL,
-        check=True,
-    )
+
+    if platform.system() == "Linux" and env.get("OMEGA_LIBRARY_ROOT"):
+        tool = omega_tool.ensure_native_tool("omega-kernel")
+        subprocess.run(
+            [
+                str(tool),
+                "--build",
+                str(Path(compiler).resolve()),
+                str(REPO),
+                str(work),
+                env["OMEGA_LIBRARY_ROOT"],
+            ],
+            cwd=REPO,
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+    else:
+        psi_path = work / "terminal.psi"
+        boot_rec = work / "bootstrap.rec"
+        deliv_rec = work / "delivery.rec"
+        subprocess.run(
+            [compiler, "--emit-psi", str(psi_path), "--target", "uefi_x86_64", str(KERNEL_ENTRY)],
+            cwd=REPO,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+        synthesize_records(psi_path, boot_rec, deliv_rec)
+        subprocess.run(
+            [
+                compiler,
+                "build",
+                "--bootstrap-assumptions", str(boot_rec),
+                "--interrupt-delivery-assumptions", str(deliv_rec),
+                "--build-dir", str(out_dir),
+                "--target", "uefi_x86_64",
+                str(KERNEL_ENTRY),
+            ],
+            cwd=REPO,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            check=True,
+        )
+
     if not efi.is_file():
         raise RuntimeError(f"Omega kernel build did not produce {efi}")
     stamp.write_text(expected + "\n", encoding="utf-8")
