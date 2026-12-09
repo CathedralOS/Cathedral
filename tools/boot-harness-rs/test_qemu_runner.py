@@ -811,6 +811,251 @@ class QemuRunnerTests(unittest.TestCase):
             self.assertTrue(capture.check_text(None, 20, 40, "0123456789abcde"))
             self.assertTrue(capture.check_wrapped_text(None, 20, 40, wrapped))
 
+    def test_run_compositor_and_matrix_desktop_suites_end_to_end(self) -> None:
+        """Pure-Omega --run-compositor-test and --run-matrix-desktop-test drive QMP, input, scanout, and serial end-to-end."""
+        import textwrap
+        import omega_tool
+        tool = omega_tool.ensure_native_tool("qemu-runner")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        # 1. --run-compositor-test positive + negative twin via mock QEMU
+        mock_comp = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            ppm_src = pathlib.Path(args[args.index("--ppm-src") + 1])
+            bad_serial = "--bad-serial" in args
+            serial = [
+                "Cathedral kernel: starting supplied initial program",
+                "Cathedral compositor: scopes nested clips atomic snapshots stale and foreign offers passed",
+                "Cathedral compositor: movement overlap and exposure redrawn from retained content",
+                "Cathedral compositor: client fault spin flood and replacement preserved peer progress",
+            ]
+            if not bad_serial:
+                serial.append("Cathedral compositor: provider replacement reconnected both surviving clients")
+            serial.append("Cathedral compositor: ready")
+            pathlib.Path("serial.log").write_text("\\n".join(serial) + "\\n", encoding="utf-8")
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    cmd = msg.get("execute")
+                    if cmd == "screendump":
+                        pathlib.Path(msg["arguments"]["filename"]).write_bytes(ppm_src.read_bytes())
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "quit":
+                        f.write(b'{"return": {}}\\n')
+                        break
+                    else:
+                        f.write(b'{"return": {}}\\n')
+        """)
+
+        # Build exact compositor scene PPM once
+        font = font_hex.read_text(encoding="utf-8").splitlines()
+        w, h = 1024, 768
+        comp_buf = bytearray(bytes.fromhex("101827") * (w * h))
+
+        def fill(buf: bytearray, x0: int, y0: int, rw: int, rh: int, hex_rgb: str) -> None:
+            rgb = bytes.fromhex(hex_rgb)
+            row_bytes = rgb * rw
+            for y in range(y0, y0 + rh):
+                off = (y * w + x0) * 3
+                buf[off:off + rw * 3] = row_bytes
+
+        for x, color, title in ((80, "e96f6f", "APP ONE"), (400, "79c99e", "APP TWO")):
+            fill(comp_buf, x, 160, 256, 200, color)
+            fill(comp_buf, x + 48, 216, 64, 56, "779bea")
+            fill(comp_buf, x + 56, 224, 16, 16, "59d9cc")
+            for idx, ch in enumerate(title):
+                for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                    for c in range(5):
+                        if bits & (1 << (4 - c)):
+                            fill(comp_buf, x + 16 + idx * 6 + c, 172 + r, 1, 1, "ffffff")
+
+        # 2. --run-matrix-desktop-test (boot1 + boot2) mock QEMU handling QMP abs/btn/key + screendump
+        mock_md = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            qmp_spec = args[args.index("-qmp") + 1]
+            port = int(qmp_spec.split(":")[2].split(",")[0])
+            phase = args[args.index("--phase") + 1]
+            bad_saved = "--bad-saved" in args
+            serial_path = pathlib.Path("serial.log")
+            if phase == "boot1":
+                serial_lines = [
+                    "Cathedral kernel: starting supplied initial program",
+                    "absolute pointer ready",
+                    *["shared storage control established"] * 6,
+                    *["shared child control ready"] * 20,
+                    *["Colors probe: shared interaction and storage ready"] * 2,
+                    *["Colors probe: notification input wake ready"] * 2,
+                    "brokered startup and input wake ready",
+                    "focus click consumed before source loss",
+                    "source probe: shared ingress; owner operations denied",
+                    "source probe: consumed handoff denied",
+                    "stalled storage preserved sibling rendering",
+                    "source probe: tree retired; fresh driver source ready",
+                    *["shared root control ready"] * 4,
+                    *["shared bootstrap display ready"] * 4,
+                    "nested peer survived catalog revocation, provider replacement and sibling death",
+                    "nested sibling consumed pointer and keyboard and repainted during blocked persistence",
+                    "timeout, late reply and lost commit acknowledgement reconciled",
+                    "explicit tree recovery restored persisted apps",
+                    "atomic presentation, rejection and commit retry passed",
+                    "scoped cursor clipping, transparency, retained move and atomic publication passed",
+                    "subtree replacement cleared pixels and preserved sibling",
+                    "retained move without app repaint",
+                    "dynamic catalogue admission, rollback and pool reuse passed",
+                    "owned surface quotas, stale names, removal and subtree stacking passed",
+                    "physical admission exhaustion preserved sibling IPC and rendering",
+                    "sealed bitmap forwarding, clipping, replay and subtree reclamation passed",
+                    "private persisted colors, revoked writes, staged-work death and sibling recovery passed",
+                    "Cathedral matrix desktop: ready",
+                ]
+                left_c, right_c = "315ca8", "2c8762"
+            else:
+                serial_lines = [
+                    "Cathedral kernel: starting supplied initial program",
+                    "shared storage control established",
+                    *["shared child control ready"] * 3,
+                    *["Colors probe: shared interaction and storage ready"] * 2,
+                    *["Colors probe: notification input wake ready"] * 2,
+                    "brokered startup and input wake ready",
+                    "shared root control ready",
+                    "shared bootstrap display ready",
+                    "persisted colors restored after reboot",
+                    "Cathedral matrix desktop: ready",
+                ]
+                left_c = "315ca8" if bad_saved else "d18b35"
+                right_c = "d18b35"
+            serial_path.write_text("\\n".join(serial_lines) + "\\n", encoding="utf-8")
+
+            focused = None
+            cur_x, cur_y = 40, 40
+
+            def write_ppm(path_str: str) -> None:
+                w, h = 1024, 768
+                buf = bytearray(bytes.fromhex("101827") * (w * h))
+                for x, y, c in [
+                    (140, 190, left_c), (510, 190, right_c),
+                    (316, 292, "ffcc44"), (316, 299, "7755dd"),
+                    (682, 292, "ffcc44"), (334, 292, "101827"),
+                    (334, 310, "101827"), (720, 360, "101827"),
+                ]:
+                    off = (y * w + x) * 3
+                    buf[off:off + 3] = bytes.fromhex(c)
+                pathlib.Path(path_str).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+                f = sock.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    msg = json.loads(raw.decode("utf-8"))
+                    cmd = msg.get("execute")
+                    if cmd == "screendump":
+                        write_ppm(msg["arguments"]["filename"])
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "input-send-event":
+                        for ev in msg["arguments"]["events"]:
+                            t, d = ev["type"], ev["data"]
+                            if t == "abs":
+                                if d["axis"] == "x":
+                                    cur_x = round(d["value"] * 1023 / 32767)
+                                else:
+                                    cur_y = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if 100 <= cur_x <= 320 and 150 <= cur_y <= 300:
+                                    focused = "nested"
+                                elif 480 <= cur_x <= 680 and 150 <= cur_y <= 300:
+                                    focused = "sibling"
+                                else:
+                                    focused = None
+                            elif t == "key" and d["down"] and d["key"]["data"] == "ret":
+                                if focused == "nested":
+                                    left_c = "d18b35"
+                                    with serial_path.open("a", encoding="utf-8") as sf:
+                                        sf.write("matrix app: nested key\\n")
+                                elif focused == "sibling":
+                                    right_c = "d18b35"
+                                    with serial_path.open("a", encoding="utf-8") as sf:
+                                        sf.write("matrix app: sibling key\\n")
+                        f.write(b'{"return": {}}\\n')
+                    elif cmd == "quit":
+                        f.write(b'{"return": {}}\\n')
+                        break
+                    else:
+                        f.write(b'{"return": {}}\\n')
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            comp_ppm = root / "comp_ref.ppm"
+            comp_ppm.write_bytes(b"P6\n1024 768\n255\n" + bytes(comp_buf))
+            comp_script = root / "mock_comp.py"
+            comp_script.write_text(mock_comp, encoding="utf-8")
+            md_script = root / "mock_md.py"
+            md_script.write_text(mock_md, encoding="utf-8")
+
+            # Compositor positive
+            out_c = root / "out_comp"
+            out_c.mkdir()
+            res_c = subprocess.run(
+                [str(tool), "--run-compositor-test", str(out_c), "10000", str(font_hex), "--",
+                 sys.executable, str(comp_script), "--ppm-src", str(comp_ppm)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(res_c.returncode, 0, res_c.stdout + res_c.stderr)
+            self.assertIn("PASS: compositor isolation/recovery markers and all 786432 scanout pixels", res_c.stdout)
+            self.assertEqual((out_c / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # Compositor negative (missing marker)
+            out_cb = root / "out_comp_bad"
+            out_cb.mkdir()
+            res_cb = subprocess.run(
+                [str(tool), "--run-compositor-test", str(out_cb), "10000", str(font_hex), "--",
+                 sys.executable, str(comp_script), "--ppm-src", str(comp_ppm), "--bad-serial"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_cb.returncode, 0)
+
+            # Matrix desktop boot1 positive
+            out_m1 = root / "out_md1"
+            out_m1.mkdir()
+            res_m1 = subprocess.run(
+                [str(tool), "--run-matrix-desktop-test", "boot1", "0", str(out_m1), "10000", "--",
+                 sys.executable, str(md_script), "--phase", "boot1"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(res_m1.returncode, 0, res_m1.stdout + res_m1.stderr)
+            self.assertIn("Nested key to verified scanout (pressure=False):", res_m1.stdout)
+            self.assertIn("PASS: matrix-owned desktop", res_m1.stdout)
+            self.assertEqual((out_m1 / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # Matrix desktop boot2 positive
+            out_m2 = root / "out_md2"
+            out_m2.mkdir()
+            res_m2 = subprocess.run(
+                [str(tool), "--run-matrix-desktop-test", "boot2", "0", str(out_m2), "10000", "--",
+                 sys.executable, str(md_script), "--phase", "boot2"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(res_m2.returncode, 0, res_m2.stdout + res_m2.stderr)
+            self.assertIn("PASS: both private app colors survived", res_m2.stdout)
+            self.assertEqual((out_m2 / "display.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # Matrix desktop boot2 negative (saved color lost)
+            out_m2b = root / "out_md2_bad"
+            out_m2b.mkdir()
+            res_m2b = subprocess.run(
+                [str(tool), "--run-matrix-desktop-test", "boot2", "0", str(out_m2b), "10000", "--",
+                 sys.executable, str(md_script), "--phase", "boot2", "--bad-saved"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(res_m2b.returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

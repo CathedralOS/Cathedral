@@ -14,11 +14,9 @@ import capture
 import disk_image
 import database_image
 import elf_trim
-import compositor_test
 import pointer_test
 import session_test
 import protocol_test
-import matrix_desktop_test
 import bundle_v2
 import omega_kernel
 import omega_tool
@@ -572,10 +570,11 @@ def main():
     # No console helper on Windows; --window explicitly opts into QEMU's GUI.
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     if args.matrix_desktop_test:
-        capture.run(command, output, args.timeout, creationflags, ready_marker="Cathedral matrix desktop: ready", verify=lambda stream, output, serial: matrix_desktop_test.verify(stream, output, serial, pressure=args.pressure))
+        timeout_ms = max(1, int(round(args.timeout * 1000)))
+        pressure_flag = "1" if args.pressure else "0"
+        _run_qemu_helper("--run-matrix-desktop-test", "boot1", pressure_flag, output.resolve(), timeout_ms, "--", *command)
         shutil.copyfile(output / "serial.log", output / "first-boot-serial.log")
-        capture.run(command, output, args.timeout, creationflags,
-                    ready_marker="Cathedral matrix desktop: ready", verify=matrix_desktop_test.verify_reboot)
+        _run_qemu_helper("--run-matrix-desktop-test", "boot2", "0", output.resolve(), timeout_ms, "--", *command)
         return 0
     if args.admission_test:
         protocol_test.run(command, output, args.timeout, creationflags, "Cathedral admission: executable capabilities, recursive funded pools, load rollback, stale grants and sibling survival passed")
@@ -596,7 +595,9 @@ def main():
         capture.run(command, output, args.timeout, creationflags, ready_marker="Cathedral pointer: ready", verify=pointer_test.verify)
         return 0
     if args.compositor_test:
-        capture.run(command, output, args.timeout, creationflags, ready_marker="Cathedral compositor: ready", verify=compositor_test.verify)
+        timeout_ms = max(1, int(round(args.timeout * 1000)))
+        font_hex = (REPO / "source/platform/libraries/bitmap-font/font.hex").resolve()
+        _run_qemu_helper("--run-compositor-test", output.resolve(), timeout_ms, font_hex, "--", *command)
         return 0
     if not args.smoke:
         tool = _ensure_native_omega_tool("qemu-runner")
