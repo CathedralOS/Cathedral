@@ -59,6 +59,38 @@ def synthesize_records(psi_path: Path, boot_rec: Path, deliv_rec: Path) -> None:
     )
 
 
+def db_receipt_plan(
+    sidecar: Path,
+    label_migration: Path | None,
+    app_close: bool,
+    spec_tsv: Path,
+    out_desired: Path,
+    out_known: Path,
+) -> bool:
+    """Return True if the sidecar receipt already matches the requested installation."""
+    mig = str(Path(label_migration).resolve()) if label_migration is not None else "-"
+    out = _run_kernel_tool(
+        "--db-receipt-plan",
+        Path(sidecar).resolve(),
+        mig,
+        "1" if app_close else "0",
+        Path(spec_tsv).resolve(),
+        Path(out_desired).resolve(),
+        Path(out_known).resolve(),
+    )
+    return out == "UNCHANGED"
+
+
+def db_receipt_commit(desired_json: Path, install_log: Path, sidecar: Path) -> None:
+    """Merge `REALM_PROGRAM` digests from `install_log` into `desired_json` and write `sidecar`."""
+    _run_kernel_tool(
+        "--db-receipt-commit",
+        Path(desired_json).resolve(),
+        Path(install_log).resolve(),
+        Path(sidecar).resolve(),
+    )
+
+
 def ensure_efi(work_dir: Path = DEFAULT_WORK) -> Path:
     prebuilt = os.environ.get("CATHEDRAL_OMEGA_EFI")
     if prebuilt:
