@@ -27,52 +27,87 @@ public data BucketOutcome [copy] {
     case Invalid;
 }
 
-public machine window_all(kind: u8) -> Window reaches none {
+public machine window_all(
+    kind: u8
+) -> Window
+    reaches none
+{
     Window { kind: kind, first: 0u8, last: 255u8 }
 }
 
 // Window `index` of `count` equal windows; `count` divides 256 (power of two in 1..=256).
-public machine window_of(kind: u8, index: u64, count: u64) -> Window
-requires count >= 1u64 && count <= 256u64 && index < count
-reaches none {
-    let span: u64 = 256u64 / count;
-    let first: u64 = index * span;
-    transition span >= 1u64 && first <= 255u64 && first + span - 1u64 <= 255u64 {
-        true -> make_window(kind, first, first + span - 1u64),
+public machine window_of(
+    kind: u8,
+    index: u64,
+    count: u64
+) -> Window
+    requires count >= 1u64 && count <= 256u64 && index < count
+    reaches none
+{
+    let buckets_per_window: u64 = 256u64 / count;
+    let first_bucket_index: u64 = index * buckets_per_window;
+    transition buckets_per_window >= 1u64 && first_bucket_index <= 255u64 && first_bucket_index + buckets_per_window - 1u64 <= 255u64 {
+        true -> make_window(kind, first_bucket_index, first_bucket_index + buckets_per_window - 1u64),
         _ -> (Window { kind: kind, first: 0u8, last: 255u8 })
     }
-    machine make_window(kind: u8, first: u64, last: u64) -> Window
-    requires first <= 255u64 && last <= 255u64
-    reaches none {
-        Window { kind: kind, first: first as u8, last: last as u8 }
+    machine make_window(
+        kind: u8,
+        first_bucket_index: u64,
+        last_bucket_index: u64
+    ) -> Window
+        requires first_bucket_index <= 255u64 && last_bucket_index <= 255u64
+        reaches none
+    {
+        Window {
+            kind: kind,
+            first: first_bucket_index as u8,
+            last: last_bucket_index as u8
+        }
     }
 }
 
 // Events hash by low byte of object number (suffix[7]); digests by first byte (suffix[0]).
-public machine bucket(kind: u8, suffix: @[u8]) -> BucketOutcome reaches none {
-    let n: u64 = suffix.length;
+public machine bucket(
+    kind: u8,
+    suffix: @[u8]
+) -> BucketOutcome
+    reaches none
+{
+    let suffix_length: u64 = suffix.length;
     transition {
-        kind == |records|::KIND_EVENT && n == 16u64 -> (BucketOutcome::Bucket { value: suffix[7] }),
-        (kind == |records|::KIND_MANIFEST || kind == |records|::KIND_CHUNK_INDEX) && n == 32u64 ->
-            (BucketOutcome::Bucket { value: suffix[0] }),
+        kind == |records|::KIND_EVENT && suffix_length == 16u64 -> (BucketOutcome::Bucket { value: suffix[7] }),
+        (kind == |records|::KIND_MANIFEST || kind == |records|::KIND_CHUNK_INDEX) && suffix_length == 32u64 -> (BucketOutcome::Bucket { value: suffix[0] }),
         _ -> (BucketOutcome::Invalid)
     }
 }
 
-public machine window_covers(window: @Window, suffix: @[u8]) -> bool reaches none {
-    let b: BucketOutcome = bucket(window.kind, suffix);
-    transition b {
+public machine window_covers(
+    window: @Window,
+    suffix: @[u8]
+) -> bool
+    reaches none
+{
+    let bucket_result: BucketOutcome = bucket(window.kind, suffix);
+    transition bucket_result {
         BucketOutcome::Invalid -> (false),
-        BucketOutcome::Bucket { value } -> (value >= window.first && value <= window.last)
+        BucketOutcome::Bucket { value as bucket_index } -> (bucket_index >= window.first && bucket_index <= window.last)
     }
 }
 
 // Digest kinds are key-ordered by bucket byte; event keys are ordered by object number.
-public machine window_ordered(window: @Window) -> bool reaches none {
+public machine window_ordered(
+    window: @Window
+) -> bool
+    reaches none
+{
     window.kind != |records|::KIND_EVENT
 }
 
 // Automatic maintenance triggers at half of ROOT_QUOTA.
-public machine should_collect_under_pressure(charged: u64) -> bool reaches none {
+public machine should_collect_under_pressure(
+    charged: u64
+) -> bool
+    reaches none
+{
     charged >= |records|::ROOT_QUOTA / 2u64 && charged <= |records|::ROOT_QUOTA
 }
