@@ -16,6 +16,8 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
+A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild. The harness also rebuilds when it cannot measure those inputs.
+
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
 
 
