@@ -1,0 +1,1777 @@
+// Policy-aware reference deletion, scoped erasure refusal, mandatory deletion audit,
+// and lost-reply reconciliation (DELETE and DELETE_STATUS) matching
+// wiki/spec/storage/deletion_and_erasure.md.
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {wire}/deletion.omg as del_wire;
+use {eng}/page.omg as eng_page;
+use {db}/error.omg as db_err;
+use {db}/records.omg as db_rec;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as db_ops;
+use store.omg as db_store;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data DeleteReply [copy] {
+    case Packet;
+    case Fatal(error: |db_err|::StoreError);
+}
+
+data DeleteOutcomeLookup [copy] {
+    case Found(record: |db_rec|::DeleteOutcomeRecord);
+    case NotFound;
+    case Err(error: |db_err|::StoreError);
+}
+
+data AuditLookup [copy] {
+    case Found(record: |db_rec|::DeleteAuditRecord);
+    case NotFound;
+    case Err(error: |db_err|::StoreError);
+}
+
+data ScopeCheck [copy] {
+    case Allowed;
+    case Refused(status: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+machine put_u64_le64(
+    out: @mutable [u8; 64],
+    off: u64,
+    v: u64
+)
+    requires off <= 56u64
+    reaches none
+{
+    out[off] = (v & 0xffu64) as u8;
+    out[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    out[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    out[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+    out[off + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+    out[off + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+    out[off + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+    out[off + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+}
+
+machine write_words(
+    out: @mutable [u8; 64],
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64,
+    w7: u64
+)
+    reaches none
+{
+    put_u64_le64(out, 0u64, w0);
+    put_u64_le64(out, 8u64, w1);
+    put_u64_le64(out, 16u64, w2);
+    put_u64_le64(out, 24u64, w3);
+    put_u64_le64(out, 32u64, w4);
+    put_u64_le64(out, 40u64, w5);
+    put_u64_le64(out, 48u64, w6);
+    put_u64_le64(out, 56u64, w7);
+}
+
+machine set_err(
+    out: @mutable [u8; 64],
+    status: u64
+) -> DeleteReply
+    reaches none
+{
+    write_words(out, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    DeleteReply::Packet
+}
+
+machine reply_from_error(
+    out: @mutable [u8; 64],
+    error: |db_err|::StoreError
+) -> DeleteReply
+    reaches none
+{
+    transition error {
+        |db_err|::StoreError::Invalid -> set_err(out, |abi_user|::INVALID_ARGUMENT),
+        |db_err|::StoreError::TooLarge -> set_err(out, |wire|::TOO_LARGE),
+        |db_err|::StoreError::Conflict -> set_err(out, |abi_user|::WOULD_BLOCK),
+        |db_err|::StoreError::Capacity -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::ReopenCapacity -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Missing -> set_err(out, |wire|::MISSING),
+        |db_err|::StoreError::NotEmpty -> set_err(out, |abi_user|::BUSY),
+        |db_err|::StoreError::Workspace -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Corrupt -> (DeleteReply::Fatal { error: |db_err|::StoreError::Corrupt }),
+        |db_err|::StoreError::Engine -> (DeleteReply::Fatal { error: |db_err|::StoreError::Engine })
+    }
+}
+
+machine read_u64_key(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    key: @[u8]
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable buf: [u8; 8];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, key, @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 0u64 }),
+        |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> parse_u64(@buf, len)
+    }
+    machine parse_u64(
+        buf: @[u8; 8],
+        len: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+    {
+        transition len == 8u64 {
+            true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@buf[..], 0u64) }),
+            _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+}
+
+machine lookup_delete_outcome(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    scope0: u64,
+    scope1: u64,
+    request_id: u64
+) -> DeleteOutcomeLookup
+    reaches none
+    blocks?
+    terminates?
+{
+    let dk: [u8; 26] = |db_rec|::delete_outcome_key(root, scope0, scope1, request_id);
+    mutable buf: [u8; 72];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @dk[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (DeleteOutcomeLookup::NotFound),
+        |eng|::GetOutcome::Err { error } -> (DeleteOutcomeLookup::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> decode_found(@buf, len)
+    }
+    machine decode_found(
+        buf: @[u8; 72],
+        len: u64
+    ) -> DeleteOutcomeLookup
+        reaches none
+    {
+        transition len <= 72u64 {
+            true -> wrap_dec(|db_rec|::decode_delete_outcome(@buf[0..len])),
+            _ -> (DeleteOutcomeLookup::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+    machine wrap_dec(
+        d: |db_rec|::DeleteOutcomeDecode
+    ) -> DeleteOutcomeLookup
+        reaches none
+    {
+        transition d {
+            |db_rec|::DeleteOutcomeDecode::Valid { record } -> (DeleteOutcomeLookup::Found { record: record }),
+            |db_rec|::DeleteOutcomeDecode::Err { error } -> (DeleteOutcomeLookup::Err { error: error })
+        }
+    }
+}
+
+machine lookup_audit_slot(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    slot: u8
+) -> AuditLookup
+    reaches none
+    blocks?
+    terminates?
+{
+    let ak: [u8; 3] = |db_rec|::delete_audit_key(root, slot);
+    mutable buf: [u8; 56];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ak[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (AuditLookup::NotFound),
+        |eng|::GetOutcome::Err { error } -> (AuditLookup::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> decode_found(@buf, len)
+    }
+    machine decode_found(
+        buf: @[u8; 56],
+        len: u64
+    ) -> AuditLookup
+        reaches none
+    {
+        transition len <= 56u64 {
+            true -> wrap_dec(|db_rec|::decode_delete_audit(@buf[0..len])),
+            _ -> (AuditLookup::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+    machine wrap_dec(
+        d: |db_rec|::DeleteAuditDecode
+    ) -> AuditLookup
+        reaches none
+    {
+        transition d {
+            |db_rec|::DeleteAuditDecode::Valid { record } -> (AuditLookup::Found { record: record }),
+            |db_rec|::DeleteAuditDecode::Err { error } -> (AuditLookup::Err { error: error })
+        }
+    }
+}
+
+// Enforce scopes for DELETE: target cannot be a scope root and must lie strictly
+// within every non-zero scope. Missing or foreign objects return identical DENIED.
+machine check_delete_scopes(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    scopes: @[u64; 2],
+    target: u64
+) -> ScopeCheck
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? loop_s(engine, gate, clock, vol, root, scopes, target, 0u64)
+
+    machine loop_s(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        target: u64,
+        si: u64
+    ) -> ScopeCheck
+        requires si <= 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition si < 2u64 {
+            true -> blocks? check_slot(engine, gate, clock, vol, root, scopes, target, si),
+            _ -> (ScopeCheck::Allowed)
+        }
+    }
+
+    machine check_slot(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        target: u64,
+        si: u64
+    ) -> ScopeCheck
+        requires si < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let scope: u64 = scopes[si];
+        transition {
+            scope == 0u64 -> blocks? loop_s(engine, gate, clock, vol, root, scopes, target, si + 1u64),
+            target == scope -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+            _ -> blocks? check_within(engine, gate, clock, vol, root, scopes, target, si, scope)
+        }
+    }
+
+    machine check_within(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        target: u64,
+        si: u64,
+        scope: u64
+    ) -> ScopeCheck
+        requires si < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let w: |db_ops|::BoolOutcome = blocks? |db_store|::store_within(engine, gate, clock, vol, root, target, scope);
+        transition w {
+            |db_ops|::BoolOutcome::Ok { value } -> blocks? after_within(engine, gate, clock, vol, root, scopes, target, si, value),
+            |db_ops|::BoolOutcome::Err { error } -> map_err(error)
+        }
+    }
+
+    machine after_within(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        target: u64,
+        si: u64,
+        inside: bool
+    ) -> ScopeCheck
+        requires si < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition inside {
+            true -> blocks? loop_s(engine, gate, clock, vol, root, scopes, target, si + 1u64),
+            _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
+        }
+    }
+
+    machine map_err(
+        error: |db_err|::StoreError
+    ) -> ScopeCheck
+        reaches none
+    {
+        transition error {
+            |db_err|::StoreError::Missing -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+            |db_err|::StoreError::Invalid -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+            |db_err|::StoreError::Corrupt -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Corrupt }),
+            |db_err|::StoreError::Engine -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Engine }),
+            _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
+        }
+    }
+}
+
+// Check whether any active retained reader pin holds `target_id`.
+machine has_active_pin(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    target_id: u64
+) -> |db_ops|::BoolOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? scan_pin(engine, gate, clock, vol, root, target_id, 0u8)
+
+    machine scan_pin(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        slot: u8
+    ) -> |db_ops|::BoolOutcome
+        requires slot <= |db_rec|::PIN_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition slot < |db_rec|::PIN_SLOTS {
+            true -> blocks? check_slot(engine, gate, clock, vol, root, target_id, slot),
+            _ -> (|db_ops|::BoolOutcome::Ok { value: false })
+        }
+    }
+
+    machine check_slot(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        slot: u8
+    ) -> |db_ops|::BoolOutcome
+        requires slot < |db_rec|::PIN_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pk: [u8; 3] = |db_rec|::pin_key(root, slot);
+        mutable buf: [u8; 64];
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @pk[..], @mutable buf[..]);
+        transition g {
+            |eng|::GetOutcome::NotFound -> blocks? scan_pin(engine, gate, clock, vol, root, target_id, slot + 1u8),
+            |eng|::GetOutcome::Err { error } -> (|db_ops|::BoolOutcome::Err { error: |db_ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::Found { len } -> blocks? decode_slot(engine, gate, clock, vol, root, target_id, slot, @buf, len)
+        }
+    }
+
+    machine decode_slot(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        slot: u8,
+        buf: @[u8; 64],
+        len: u64
+    ) -> |db_ops|::BoolOutcome
+        requires slot < |db_rec|::PIN_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition len <= 64u64 {
+            true -> blocks? inspect_pin(engine, gate, clock, vol, root, target_id, slot, |db_rec|::decode_pin(@buf[0..len])),
+            _ -> (|db_ops|::BoolOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine inspect_pin(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        slot: u8,
+        dec: |db_rec|::PinOutcome
+    ) -> |db_ops|::BoolOutcome
+        requires slot < |db_rec|::PIN_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition dec {
+            |db_rec|::PinOutcome::Err { error } -> (|db_ops|::BoolOutcome::Err { error: error }),
+            |db_rec|::PinOutcome::Valid { object } -> blocks? cmp_pin(engine, gate, clock, vol, root, target_id, slot, object.id)
+        }
+    }
+
+    machine cmp_pin(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        slot: u8,
+        pin_id: u64
+    ) -> |db_ops|::BoolOutcome
+        requires slot < |db_rec|::PIN_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition pin_id == target_id {
+            true -> (|db_ops|::BoolOutcome::Ok { value: true }),
+            _ -> blocks? scan_pin(engine, gate, clock, vol, root, target_id, slot + 1u8)
+        }
+    }
+}
+
+// Purge all KIND_EVENT history records for `(root, target_id, *)`, refunding quota
+// and returning the exact count of removed history records.
+machine purge_object_events(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    target_id: u64,
+    charged: @mutable |db_ops|::Charged
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let start_arr: [u8; 18] = |db_rec|::event_key(root, target_id, 0u64);
+    let start_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_arr[..]);
+    blocks? loop_purge(engine, gate, clock, vol, root, target_id, start_key, 0u64, charged)
+
+    machine loop_purge(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        cur_key: |eng_page|::KeyBuf,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> blocks? find_next(engine, gate, clock, vol, root, target_id, @cur_key, removed, charged),
+            _ -> (|db_ops|::U64Outcome::Ok { value: removed })
+        }
+    }
+
+    machine find_next(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        cur_key: @|eng_page|::KeyBuf,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        requires cur_key.len <= |eng_page|::MAX_KEY_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable found: |eng_page|::KeyBuf;
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_next_key_gte(engine, gate, clock, vol, @cur_key.bytes[0..cur_key.len], @mutable found);
+        transition g {
+            |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: removed }),
+            |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::Found { len } -> blocks? check_match(engine, gate, clock, vol, root, target_id, found, removed, charged)
+        }
+    }
+
+    machine check_match(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        found: |eng_page|::KeyBuf,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition found.len == 18u64 && found.bytes[0] == root && found.bytes[1] == |db_rec|::KIND_EVENT {
+            true -> blocks? check_id(engine, gate, clock, vol, root, target_id, found, removed, charged),
+            _ -> (|db_ops|::U64Outcome::Ok { value: removed })
+        }
+    }
+
+    machine check_id(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        found: |eng_page|::KeyBuf,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        requires found.len == 18u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let kid: u64 = |db_ops|::get_u64_be_slice(@found.bytes[0..18], 2u64);
+        transition kid == target_id {
+            true -> blocks? remove_and_continue(engine, gate, clock, vol, root, target_id, found, removed, charged),
+            _ -> (|db_ops|::U64Outcome::Ok { value: removed })
+        }
+    }
+
+    machine remove_and_continue(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        found: |eng_page|::KeyBuf,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        requires found.len == 18u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rem: |db_ops|::UnitOutcome = blocks? |db_ops|::remove_if_present(engine, gate, clock, vol, @found.bytes[0..18], charged);
+        transition rem {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? step_next(engine, gate, clock, vol, root, target_id, @found, removed, charged)
+        }
+    }
+
+    machine step_next(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        found: @|eng_page|::KeyBuf,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let next_removed: u64 = removed +% 1u64;
+        let nk: |db_ops|::NextKeyOutcome = |db_ops|::next_key_after(found);
+        transition nk {
+            |db_ops|::NextKeyOutcome::Exhausted -> (|db_ops|::U64Outcome::Ok { value: next_removed }),
+            |db_ops|::NextKeyOutcome::Ok { key } -> blocks? loop_purge(engine, gate, clock, vol, root, target_id, key, next_removed, charged)
+        }
+    }
+}
+
+// Record mandatory deletion audit entry (zero old file bytes) in a bounded 32-slot ring.
+machine write_delete_audit(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    target_id: u64,
+    deleted_rev: u64,
+    policy: u64,
+    events_removed: u64,
+    scope0: u64,
+    scope1: u64,
+    charged: @mutable |db_ops|::Charged
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let ask: [u8; 2] = |db_rec|::delete_audit_seq_key(root);
+    let cur: |db_ops|::U64Outcome = blocks? read_u64_key(engine, gate, clock, vol, @ask[..]);
+    transition cur {
+        |db_ops|::U64Outcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: error }),
+        |db_ops|::U64Outcome::Ok { value } ->
+            blocks? bump_audit(engine, gate, clock, vol, root, target_id, deleted_rev, policy, events_removed, scope0, scope1, value, charged)
+    }
+
+    machine bump_audit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        deleted_rev: u64,
+        policy: u64,
+        events_removed: u64,
+        scope0: u64,
+        scope1: u64,
+        cur_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur_seq == MAX_U64 {
+            true -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Capacity }),
+            _ ->
+                blocks? write_seq_and_entry(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    target_id,
+                    deleted_rev,
+                    policy,
+                    events_removed,
+                    scope0,
+                    scope1,
+                    cur_seq + 1u64,
+                    charged
+                )
+        }
+    }
+
+    machine write_seq_and_entry(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        deleted_rev: u64,
+        policy: u64,
+        events_removed: u64,
+        scope0: u64,
+        scope1: u64,
+        next_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        requires next_seq >= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ask: [u8; 2] = |db_rec|::delete_audit_seq_key(root);
+        mutable sbuf: [u8; 8];
+        |db_ops|::put_u64_le_slice(@mutable sbuf[..], 0u64, next_seq);
+        let r1: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @ask[..], @sbuf[..], charged);
+        transition r1 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? write_entry(engine, gate, clock, vol, root, target_id, deleted_rev, policy, events_removed, scope0, scope1, next_seq, charged)
+        }
+    }
+
+    machine write_entry(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target_id: u64,
+        deleted_rev: u64,
+        policy: u64,
+        events_removed: u64,
+        scope0: u64,
+        scope1: u64,
+        next_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        requires next_seq >= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let slot: u8 = ((next_seq - 1u64) % |db_rec|::DELETE_AUDIT_RETENTION) as u8;
+        let ak: [u8; 3] = |db_rec|::delete_audit_key(root, slot);
+        let rec: |db_rec|::DeleteAuditRecord = |db_rec|::DeleteAuditRecord {
+            audit_seq: next_seq,
+            object: target_id,
+            deleted_revision: deleted_rev,
+            policy: policy,
+            events_removed: events_removed,
+            scope0: scope0,
+            scope1: scope1
+        };
+        let abytes: [u8; 56] = |db_rec|::encode_delete_audit(@rec);
+        let r2: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @ak[..], @abytes[..], charged);
+        transition r2 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> (|db_ops|::U64Outcome::Ok { value: next_seq })
+        }
+    }
+}
+
+// Record funded, ring-retained durable deletion outcome for lost-reply reconciliation.
+machine write_delete_outcome(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    request_id: u64,
+    rec: @mutable |db_rec|::DeleteOutcomeRecord,
+    charged: @mutable |db_ops|::Charged
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let dsk: [u8; 2] = |db_rec|::delete_seq_key(root);
+    let sr: |db_ops|::U64Outcome = blocks? read_u64_key(engine, gate, clock, vol, @dsk[..]);
+    transition sr {
+        |db_ops|::U64Outcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+        |db_ops|::U64Outcome::Ok { value } -> blocks? bump_seq(engine, gate, clock, vol, root, request_id, rec, value, charged)
+    }
+
+    machine bump_seq(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @mutable |db_rec|::DeleteOutcomeRecord,
+        cur_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur_seq == MAX_U64 {
+            true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Capacity }),
+            _ -> blocks? evict_ring(engine, gate, clock, vol, root, request_id, rec, cur_seq + 1u64, charged)
+        }
+    }
+
+    machine evict_ring(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @mutable |db_rec|::DeleteOutcomeRecord,
+        next_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires next_seq >= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        rec.seq = next_seq;
+        let slot: u8 = ((next_seq - 1u64) % |db_rec|::DELETE_OUTCOME_RETENTION) as u8;
+        let rk: [u8; 3] = |db_rec|::delete_ring_key(root, slot);
+        mutable rbuf: [u8; 24];
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @rk[..], @mutable rbuf[..]);
+        transition g {
+            |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::NotFound -> blocks? write_ring_seq_rec(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, charged),
+            |eng|::GetOutcome::Found { len } -> blocks? decode_old(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, @rbuf, len, charged)
+        }
+    }
+
+    machine decode_old(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        rbuf: @[u8; 24],
+        len: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition len <= 24u64 {
+            true -> blocks? on_old(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, |db_rec|::decode_batch_ring(@rbuf[0..len]), charged),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine on_old(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        dec: |db_rec|::BatchRingDecode,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition dec {
+            |db_rec|::BatchRingDecode::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_rec|::BatchRingDecode::Valid { entry } -> blocks? remove_old(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, @entry, charged)
+        }
+    }
+
+    machine remove_old(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        old_entry: @|db_rec|::BatchRingEntry,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let old_dk: [u8; 26] = |db_rec|::delete_outcome_key(root, old_entry.scope0, old_entry.scope1, old_entry.request_id);
+        let rem: |db_ops|::UnitOutcome = blocks? |db_ops|::remove_if_present(engine, gate, clock, vol, @old_dk[..], charged);
+        transition rem {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_ring_seq_rec(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, charged)
+        }
+    }
+
+    machine write_ring_seq_rec(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rk: [u8; 3] = |db_rec|::delete_ring_key(root, slot);
+        let rbytes: [u8; 24] = |db_rec|::encode_batch_ring(@|db_rec|::BatchRingEntry { scope0: rec.scope0, scope1: rec.scope1, request_id: request_id, });
+        let r1: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @rk[..], @rbytes[..], charged);
+        transition r1 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_seq(engine, gate, clock, vol, root, request_id, rec, next_seq, charged)
+        }
+    }
+
+    machine write_seq(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        next_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let dsk: [u8; 2] = |db_rec|::delete_seq_key(root);
+        mutable sbuf: [u8; 8];
+        |db_ops|::put_u64_le_slice(@mutable sbuf[..], 0u64, next_seq);
+        let r2: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @dsk[..], @sbuf[..], charged);
+        transition r2 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_outcome(engine, gate, clock, vol, root, request_id, rec, charged)
+        }
+    }
+
+    machine write_outcome(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let dk: [u8; 26] = |db_rec|::delete_outcome_key(root, rec.scope0, rec.scope1, request_id);
+        let obytes: [u8; 72] = |db_rec|::encode_delete_outcome(rec);
+        blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @dk[..], @obytes[..], charged)
+    }
+}
+
+public machine handle_delete(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> DeleteReply
+    reaches none
+    blocks?
+    terminates?
+{
+    transition obj_handle != 0u64 || r.object == 0u64 || r.expected == 0u64 {
+        true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        _ -> blocks? check_replay_first(engine, gate, clock, vol, root, r, out_pkt)
+    }
+
+    machine reply_delete_ok(
+        out_pkt: @mutable [u8; 64],
+        legacy: bool,
+        request_id: u64,
+        rec: @|db_rec|::DeleteOutcomeRecord
+    ) -> DeleteReply
+        reaches none
+    {
+        transition legacy {
+            true -> zero_ok(out_pkt),
+            _ -> full_ok(out_pkt, request_id, rec)
+        }
+        machine zero_ok(
+            out_pkt: @mutable [u8; 64]
+        ) -> DeleteReply
+            reaches none
+        {
+            write_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+            DeleteReply::Packet
+        }
+        machine full_ok(
+            out_pkt: @mutable [u8; 64],
+            request_id: u64,
+            rec: @|db_rec|::DeleteOutcomeRecord
+        ) -> DeleteReply
+            reaches none
+        {
+            write_words(out_pkt, 0u64, request_id, rec.policy, rec.object, rec.revision, rec.events_removed, rec.audit_seq, rec.guarantees);
+            DeleteReply::Packet
+        }
+    }
+
+    machine check_replay_first(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.len != 0u64 {
+            true -> blocks? lookup_replay(engine, gate, clock, vol, root, r, out_pkt),
+            _ -> blocks? enforce_scopes(engine, gate, clock, vol, root, r, out_pkt)
+        }
+    }
+
+    machine lookup_replay(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: DeleteOutcomeLookup = blocks? lookup_delete_outcome(engine, gate, clock, vol, root, r.scopes[0u64], r.scopes[1u64], r.len);
+        transition lk {
+            DeleteOutcomeLookup::Err { error } -> reply_from_error(out_pkt, error),
+            DeleteOutcomeLookup::Found { record } -> check_replay_match(out_pkt, r, @record),
+            DeleteOutcomeLookup::NotFound -> blocks? enforce_scopes(engine, gate, clock, vol, root, r, out_pkt)
+        }
+    }
+
+    machine check_replay_match(
+        out_pkt: @mutable [u8; 64],
+        r: @|wire|::Request,
+        rec: @|db_rec|::DeleteOutcomeRecord
+    ) -> DeleteReply
+        reaches none
+    {
+        transition rec.object == r.object && rec.revision == r.expected && rec.policy == r.argument {
+            true -> reply_delete_ok(out_pkt, false, r.len, rec),
+            _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine enforce_scopes(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sc: ScopeCheck = blocks? check_delete_scopes(engine, gate, clock, vol, root, @r.scopes, r.object);
+        transition sc {
+            ScopeCheck::Refused { status } -> set_err(out_pkt, status),
+            ScopeCheck::Fatal { error } -> (DeleteReply::Fatal { error: error }),
+            ScopeCheck::Allowed -> blocks? check_policy(engine, gate, clock, vol, root, r, out_pkt)
+        }
+    }
+
+    machine check_policy(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            !|del_wire|::is_known_policy(r.argument) -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            !|del_wire|::is_supported_policy(r.argument) -> set_err(out_pkt, |del_wire|::UNSUPPORTED_POLICY),
+            _ -> blocks? begin_tx(engine, gate, clock, vol, root, r, out_pkt)
+        }
+    }
+
+    machine abort_reply(
+        engine: @mutable |eng|::Engine,
+        vol: @mutable |volume|::DiskVolume,
+        out_pkt: @mutable [u8; 64],
+        error: |db_err|::StoreError
+    ) -> DeleteReply
+        reaches none
+    {
+        _ = |eng|::engine_abort(engine, vol);
+        reply_from_error(out_pkt, error)
+    }
+
+    machine begin_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? check_head_tx(engine, gate, clock, vol, root, r, out_pkt)
+        }
+    }
+
+    machine check_head_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, r.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_rec|::HeadOutcome::Valid { head } -> blocks? check_rev_tx(engine, gate, clock, vol, root, r, @head, out_pkt)
+        }
+    }
+
+    machine check_rev_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition head.revision != r.expected {
+            true -> abort_reply(engine, vol, out_pkt, |db_err|::StoreError::Conflict),
+            _ -> blocks? check_empty_tx(engine, gate, clock, vol, root, r, head, out_pkt)
+        }
+    }
+
+    machine check_empty_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable one: [u64; 1];
+        let listed: |db_ops|::U64Outcome = blocks? |db_ops|::list_children(engine, gate, clock, vol, root, r.object, 0u64, @mutable one[..]);
+        transition listed {
+            |db_ops|::U64Outcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? guard_empty_tx(engine, gate, clock, vol, root, r, head, value, out_pkt)
+        }
+    }
+
+    machine guard_empty_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        child_count: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition child_count != 0u64 {
+            true -> abort_reply(engine, vol, out_pkt, |db_err|::StoreError::NotEmpty),
+            _ -> blocks? check_pin_conflict(engine, gate, clock, vol, root, r, head, out_pkt)
+        }
+    }
+
+    machine check_pin_conflict(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.argument == |del_wire|::DELETE_POLICY_NO_HISTORY {
+            true -> blocks? check_pinned(engine, gate, clock, vol, root, r, head, out_pkt),
+            _ -> blocks? load_quota_tx(engine, gate, clock, vol, root, r, head, out_pkt)
+        }
+    }
+
+    machine check_pinned(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p: |db_ops|::BoolOutcome = blocks? has_active_pin(engine, gate, clock, vol, root, r.object);
+        transition p {
+            |db_ops|::BoolOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::BoolOutcome::Ok { value } -> blocks? guard_pin(engine, gate, clock, vol, root, r, head, value, out_pkt)
+        }
+    }
+
+    machine guard_pin(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        pinned: bool,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition pinned {
+            true -> abort_reply(engine, vol, out_pkt, |db_err|::StoreError::NotEmpty),
+            _ -> blocks? load_quota_tx(engine, gate, clock, vol, root, r, head, out_pkt)
+        }
+    }
+
+    machine load_quota_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? clear_ref_tx(engine, gate, clock, vol, root, r, head, value, out_pkt)
+        }
+    }
+
+    machine clear_ref_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: q };
+        let c: |db_ops|::UnitOutcome = blocks? |db_ops|::clear_entry_meta(engine, gate, clock, vol, root, r.object, head.parent, @mutable charged);
+        transition c {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? remove_head_tx(engine, gate, clock, vol, root, r, head, @mutable charged, out_pkt)
+        }
+    }
+
+    machine remove_head_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hk: [u8; 10] = |db_rec|::head_key(root, r.object);
+        let rh: |db_ops|::UnitOutcome = blocks? |db_ops|::remove_if_present(engine, gate, clock, vol, @hk[..], charged);
+        transition rh {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? maybe_purge_history(engine, gate, clock, vol, root, r, head, charged, out_pkt)
+        }
+    }
+
+    machine maybe_purge_history(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.argument == |del_wire|::DELETE_POLICY_NO_HISTORY {
+            true -> blocks? do_purge(engine, gate, clock, vol, root, r, head, charged, out_pkt),
+            _ -> blocks? record_audit_tx(engine, gate, clock, vol, root, r, head, 0u64, charged, out_pkt)
+        }
+    }
+
+    machine do_purge(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pr: |db_ops|::U64Outcome = blocks? purge_object_events(engine, gate, clock, vol, root, r.object, charged);
+        transition pr {
+            |db_ops|::U64Outcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? record_audit_tx(engine, gate, clock, vol, root, r, head, value, charged, out_pkt)
+        }
+    }
+
+    machine record_audit_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        events_removed: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ar: |db_ops|::U64Outcome = blocks? write_delete_audit(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            r.object,
+            head.revision,
+            r.argument,
+            events_removed,
+            r.scopes[0u64],
+            r.scopes[1u64],
+            charged
+        );
+        transition ar {
+            |db_ops|::U64Outcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? maybe_record_outcome(engine, gate, clock, vol, root, r, head, events_removed, value, charged, out_pkt)
+        }
+    }
+
+    machine maybe_record_outcome(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        events_removed: u64,
+        audit_seq: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable rec: |db_rec|::DeleteOutcomeRecord = |db_rec|::DeleteOutcomeRecord {
+            seq: 0u64,
+            object: r.object,
+            revision: head.revision,
+            policy: r.argument,
+            events_removed: events_removed,
+            audit_seq: audit_seq,
+            guarantees: |del_wire|::guarantees_for_policy(r.argument),
+            scope0: r.scopes[0u64],
+            scope1: r.scopes[1u64]
+        };
+        transition r.len != 0u64 {
+            true -> blocks? store_outcome(engine, gate, clock, vol, root, r, @mutable rec, charged, out_pkt),
+            _ -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, r, @rec, charged.bytes, out_pkt)
+        }
+    }
+
+    machine store_outcome(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        rec: @mutable |db_rec|::DeleteOutcomeRecord,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wo: |db_ops|::UnitOutcome = blocks? write_delete_outcome(engine, gate, clock, vol, root, r.len, rec, charged);
+        transition wo {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, r, rec, charged.bytes, out_pkt)
+        }
+    }
+
+    machine write_quota_and_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        final_q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition wq {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? do_commit(engine, gate, clock, vol, r, rec, out_pkt)
+        }
+    }
+
+    machine do_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        r: @|wire|::Request,
+        rec: @|db_rec|::DeleteOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        let legacy: bool = r.argument == 0u64 && r.len == 0u64;
+        transition c {
+            |eng|::TxOutcome::Ok -> reply_delete_ok(out_pkt, legacy, r.len, rec),
+            |eng|::TxOutcome::Err { error } -> (DeleteReply::Fatal { error: |db_err|::StoreError::Engine })
+        }
+    }
+}
+
+public machine handle_delete_status(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> DeleteReply
+    reaches none
+    blocks?
+    terminates?
+{
+    transition obj_handle != 0u64 {
+        true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        _ -> blocks? dispatch_query(engine, gate, clock, vol, root, r, out_pkt)
+    }
+
+    machine dispatch_query(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            r.expected == 0u64 && r.object == 0u64 && r.argument == |del_wire|::DELETE_QUERY_CAPABILITIES && r.len == 0u64 ->
+                blocks? query_caps(engine, gate, clock, vol, root, out_pkt),
+            r.expected == 0u64 && r.object == 0u64 && r.argument == |del_wire|::DELETE_QUERY_AUDIT_SLOT && r.len < |db_rec|::DELETE_AUDIT_RETENTION ->
+                blocks? query_audit(engine, gate, clock, vol, root, r, out_pkt),
+            r.expected != 0u64 && r.len == 0u64 -> blocks? reconcile_delete(engine, gate, clock, vol, root, r, out_pkt),
+            _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine query_caps(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ask: [u8; 2] = |db_rec|::delete_audit_seq_key(root);
+        let sr: |db_ops|::U64Outcome = blocks? read_u64_key(engine, gate, clock, vol, @ask[..]);
+        transition sr {
+            |db_ops|::U64Outcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> emit_caps(out_pkt, value)
+        }
+    }
+
+    machine emit_caps(
+        out_pkt: @mutable [u8; 64],
+        audit_seq: u64
+    ) -> DeleteReply
+        reaches none
+    {
+        write_words(
+            out_pkt,
+            0u64,
+            |del_wire|::PROVIDER_SUPPORTED_POLICIES,
+            |del_wire|::ORDINARY_GUARANTEES,
+            |del_wire|::NO_HISTORY_GUARANTEES,
+            |del_wire|::CRYPTOGRAPHIC_GUARANTEES,
+            |del_wire|::DELETE_OUTCOME_RETENTION,
+            |del_wire|::DELETE_AUDIT_RETENTION,
+            audit_seq
+        );
+        DeleteReply::Packet
+    }
+
+    machine query_audit(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        requires r.len < |db_rec|::DELETE_AUDIT_RETENTION
+        reaches none
+        blocks?
+        terminates?
+    {
+        let al: AuditLookup = blocks? lookup_audit_slot(engine, gate, clock, vol, root, r.len as u8);
+        transition al {
+            AuditLookup::Err { error } -> reply_from_error(out_pkt, error),
+            AuditLookup::NotFound -> set_err(out_pkt, |wire|::MISSING),
+            AuditLookup::Found { record } -> check_audit_scope(out_pkt, r, @record)
+        }
+    }
+
+    machine check_audit_scope(
+        out_pkt: @mutable [u8; 64],
+        r: @|wire|::Request,
+        rec: @|db_rec|::DeleteAuditRecord
+    ) -> DeleteReply
+        reaches none
+    {
+        let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+        let same_scope: bool = r.scopes[0u64] == rec.scope0 && r.scopes[1u64] == rec.scope1;
+        transition unscoped || same_scope {
+            true -> emit_audit(out_pkt, rec),
+            _ -> set_err(out_pkt, |wire|::MISSING)
+        }
+    }
+
+    machine emit_audit(
+        out_pkt: @mutable [u8; 64],
+        rec: @|db_rec|::DeleteAuditRecord
+    ) -> DeleteReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, rec.audit_seq, rec.object, rec.deleted_revision, rec.policy, rec.events_removed, 0u64, 0u64);
+        DeleteReply::Packet
+    }
+
+    machine reconcile_delete(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: DeleteOutcomeLookup = blocks? lookup_delete_outcome(engine, gate, clock, vol, root, r.scopes[0u64], r.scopes[1u64], r.expected);
+        transition lk {
+            DeleteOutcomeLookup::Err { error } -> reply_from_error(out_pkt, error),
+            DeleteOutcomeLookup::NotFound -> blocks? reply_unknown(engine, gate, clock, vol, root, out_pkt),
+            DeleteOutcomeLookup::Found { record } -> reply_found(out_pkt, r, @record)
+        }
+    }
+
+    machine reply_unknown(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let dsk: [u8; 2] = |db_rec|::delete_seq_key(root);
+        let sr: |db_ops|::U64Outcome = blocks? read_u64_key(engine, gate, clock, vol, @dsk[..]);
+        transition sr {
+            |db_ops|::U64Outcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> emit_unknown(out_pkt, value)
+        }
+    }
+
+    machine emit_unknown(
+        out_pkt: @mutable [u8; 64],
+        cur_seq: u64
+    ) -> DeleteReply
+        reaches none
+    {
+        let min_ret: u64 = compute_min(cur_seq);
+        write_words(out_pkt, 0u64, |del_wire|::DELETE_STATE_UNKNOWN, cur_seq, min_ret, |del_wire|::DELETE_OUTCOME_RETENTION, 0u64, 0u64, 0u64);
+        DeleteReply::Packet
+    }
+
+    machine compute_min(
+        cur_seq: u64
+    ) -> u64
+        reaches none
+    {
+        transition {
+            cur_seq == 0u64 -> (0u64),
+            cur_seq > |db_rec|::DELETE_OUTCOME_RETENTION -> (cur_seq - |db_rec|::DELETE_OUTCOME_RETENTION + 1u64),
+            _ -> (1u64)
+        }
+    }
+
+    machine reply_found(
+        out_pkt: @mutable [u8; 64],
+        r: @|wire|::Request,
+        rec: @|db_rec|::DeleteOutcomeRecord
+    ) -> DeleteReply
+        reaches none
+    {
+        let mismatch: bool = r.object != 0u64 && (rec.object != r.object || rec.policy != r.argument);
+        transition mismatch {
+            true -> emit_mismatch(out_pkt, rec),
+            _ -> emit_committed(out_pkt, rec)
+        }
+    }
+
+    machine emit_mismatch(
+        out_pkt: @mutable [u8; 64],
+        rec: @|db_rec|::DeleteOutcomeRecord
+    ) -> DeleteReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, |del_wire|::DELETE_STATE_MISMATCH, rec.seq, 0u64, 0u64, 0u64, 0u64, 0u64);
+        DeleteReply::Packet
+    }
+
+    machine emit_committed(
+        out_pkt: @mutable [u8; 64],
+        rec: @|db_rec|::DeleteOutcomeRecord
+    ) -> DeleteReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, |del_wire|::DELETE_STATE_COMMITTED, rec.policy, rec.object, rec.revision, rec.events_removed, rec.audit_seq, rec.guarantees);
+        DeleteReply::Packet
+    }
+}

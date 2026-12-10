@@ -43,6 +43,7 @@ use {vol}/header.omg as vol_hdr;
 use {eng}/superblock.omg as superblock;
 use {db_fmt}/records.omg as db_rec;
 use {storage_c}/batch.omg as batch_wire;
+use {storage_c}/deletion.omg as del_wire;
 
 const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
 
@@ -762,7 +763,7 @@ terminates? {
     sp1[0] = sp1[0] ^ 1u8;
     let sb_neg: bool = |superblock|::superblock_select_into(@sp0, @sp1, @id_one.id, pages, @mutable picked) != 0u64;
 
-    transition parse_ok && hdr_pos && hdr_neg && sb_pos && sb_neg && batch_codec_self_test() && |lab|::lab_self_test() {
+    transition parse_ok && hdr_pos && hdr_neg && sb_pos && sb_neg && batch_codec_self_test() && deletion_codec_self_test() && |lab|::lab_self_test() {
         true -> pass_test(),
         _ -> fail("FAIL: volume-cli self-test failed")
     }
@@ -860,6 +861,99 @@ terminates? {
             _ -> false
         };
         pos_desc && neg_req && neg_flags && neg_dup && neg_big && pos_out && neg_out_trunc && pos_ring && neg_ring
+    }
+
+    machine deletion_codec_self_test() -> bool reaches none {
+        // 5a. Deletion policy & guarantee contract checks (positive + negative twins).
+        let pol_ok: bool = |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_ORDINARY)
+            && |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_NO_HISTORY)
+            && |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC)
+            && !|del_wire|::is_known_policy(3u64)
+            && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_ORDINARY)
+            && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_NO_HISTORY)
+            && !|del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC)
+            && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_ORDINARY) == |del_wire|::ORDINARY_GUARANTEES
+            && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_NO_HISTORY) == |del_wire|::NO_HISTORY_GUARANTEES
+            && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC) == 0u64
+            && |del_wire|::PROVIDER_SUPPORTED_POLICIES == 3u64;
+
+        // 5b. DeleteOutcomeRecord codec (positive + negative twins).
+        let drec: |db_rec|::DeleteOutcomeRecord = |db_rec|::DeleteOutcomeRecord {
+            seq: 11u64,
+            object: 6u64,
+            revision: 3u64,
+            policy: |del_wire|::DELETE_POLICY_NO_HISTORY,
+            events_removed: 3u64,
+            audit_seq: 2u64,
+            guarantees: |del_wire|::NO_HISTORY_GUARANTEES,
+            scope0: 3u64,
+            scope1: 0u64,
+        };
+        let dbytes: [u8; 72] = |db_rec|::encode_delete_outcome(@drec);
+        let pos_del_out: bool = match |db_rec|::decode_delete_outcome(@dbytes[..]) {
+            |db_rec|::DeleteOutcomeDecode::Valid { record } -> (
+                record.seq == 11u64 && record.object == 6u64 && record.revision == 3u64
+                    && record.policy == |del_wire|::DELETE_POLICY_NO_HISTORY
+                    && record.events_removed == 3u64 && record.audit_seq == 2u64
+                    && record.guarantees == |del_wire|::NO_HISTORY_GUARANTEES
+                    && record.scope0 == 3u64 && record.scope1 == 0u64
+            ),
+            _ -> false
+        };
+        let neg_del_trunc: bool = match |db_rec|::decode_delete_outcome(@dbytes[0..71]) {
+            |db_rec|::DeleteOutcomeDecode::Err { error } -> true,
+            _ -> false
+        };
+        mutable dbytes_bad: [u8; 72] = dbytes;
+        dbytes_bad[24] = 9u8; // invalid policy
+        let neg_del_pol: bool = match |db_rec|::decode_delete_outcome(@dbytes_bad[..]) {
+            |db_rec|::DeleteOutcomeDecode::Err { error } -> true,
+            _ -> false
+        };
+
+        // 5c. DeleteAuditRecord codec (positive + negative twins).
+        let arec: |db_rec|::DeleteAuditRecord = |db_rec|::DeleteAuditRecord {
+            audit_seq: 2u64,
+            object: 6u64,
+            deleted_revision: 3u64,
+            policy: |del_wire|::DELETE_POLICY_NO_HISTORY,
+            events_removed: 3u64,
+            scope0: 0u64,
+            scope1: 0u64,
+        };
+        let abytes: [u8; 56] = |db_rec|::encode_delete_audit(@arec);
+        let pos_aud: bool = match |db_rec|::decode_delete_audit(@abytes[..]) {
+            |db_rec|::DeleteAuditDecode::Valid { record } -> (
+                record.audit_seq == 2u64 && record.object == 6u64 && record.deleted_revision == 3u64
+                    && record.policy == |del_wire|::DELETE_POLICY_NO_HISTORY
+                    && record.events_removed == 3u64 && record.scope0 == 0u64
+            ),
+            _ -> false
+        };
+        let neg_aud_trunc: bool = match |db_rec|::decode_delete_audit(@abytes[0..55]) {
+            |db_rec|::DeleteAuditDecode::Err { error } -> true,
+            _ -> false
+        };
+        mutable abytes_bad: [u8; 56] = abytes;
+        abytes_bad[0] = 0u8; // audit_seq == 0 invalid
+        let neg_aud_zero: bool = match |db_rec|::decode_delete_audit(@abytes_bad[..]) {
+            |db_rec|::DeleteAuditDecode::Err { error } -> true,
+            _ -> false
+        };
+
+        // 5d. Key builders shape checks.
+        let dk: [u8; 26] = |db_rec|::delete_outcome_key(0u8, 3u64, 0u64, 505u64);
+        let rk: [u8; 3] = |db_rec|::delete_ring_key(0u8, 7u8);
+        let sk: [u8; 2] = |db_rec|::delete_seq_key(0u8);
+        let ak: [u8; 3] = |db_rec|::delete_audit_key(0u8, 1u8);
+        let ask: [u8; 2] = |db_rec|::delete_audit_seq_key(0u8);
+        let keys_ok: bool = dk[1] == |db_rec|::KIND_DELETE_OUTCOME
+            && rk[1] == |db_rec|::KIND_DELETE_RING && rk[2] == 7u8
+            && sk[1] == |db_rec|::KIND_DELETE_SEQ
+            && ak[1] == |db_rec|::KIND_DELETE_AUDIT && ak[2] == 1u8
+            && ask[1] == |db_rec|::KIND_DELETE_AUDIT_SEQ;
+
+        pol_ok && pos_del_out && neg_del_trunc && neg_del_pol && pos_aud && neg_aud_trunc && neg_aud_zero && keys_ok
     }
 
     machine pass_test() -> i32 reaches |process_auth|::StandardOutput {
