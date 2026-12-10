@@ -7,6 +7,9 @@ use {system}/filesystem_host.omg as paths;
 use qmp.omg;
 
 data Pattern {
+    frames: u64;
+    loud_frames: u64;
+    tone_frames: u64;
     sign: u64;
     width: u64;
     halves: u64;
@@ -20,6 +23,8 @@ machine sign(sample: u64) -> u64 {
 machine observe(s: @mutable Pattern, left: u64, right: u64) {
     let a: u64 = sign(left);
     let b: u64 = sign(right);
+    s.frames = s.frames +| 1;
+    s.loud_frames = s.loud_frames +| match a != 0 || b != 0 { true -> 1, false -> 0 };
     let current: u64 = match a == b { true -> a, false -> 0 };
     transition current != 0 && current == s.sign {
         true -> { s.width = s.width +| 1; },
@@ -27,27 +32,43 @@ machine observe(s: @mutable Pattern, left: u64, right: u64) {
             let valid: bool = current != 0 && s.sign != 0 && s.width >= 63 && s.width <= 65;
             s.halves = match valid { true -> s.halves +| 1, false -> 0 };
             s.longest = match s.longest < s.halves { true -> s.halves, false -> s.longest };
+            s.tone_frames = s.tone_frames +| match s.halves >= 16 { true -> s.width, false -> 0 };
             s.width = 1;
             s.sign = current;
         }
     }
 }
 
+machine verdict(s: @Pattern, declared_frames: u64, audible: bool) -> bool {
+    transition {
+        s.frames != declared_frames || s.frames < 4096 -> false,
+        audible -> (s.tone_frames >= s.frames / 4),
+        _ -> (s.longest < 16 && s.loud_frames <= s.frames / 100)
+    }
+}
+
 public machine self_test() -> bool {
     mutable tone: Pattern;
     mutable other: Pattern;
-    generate(@mutable tone, 64, 0);
-    generate(@mutable other, 48, 0);
-    tone.longest >= 16 && other.longest == 0
+    mutable quiet: Pattern;
+    mutable burst: Pattern;
+    generate(@mutable tone, 64, 8192, 0);
+    generate(@mutable other, 48, 8192, 0);
+    generate(@mutable quiet, 64, 0, 0);
+    generate(@mutable burst, 64, 1152, 0);
+    verdict(@tone, 8192, true) && !verdict(@tone, 8192, false)
+        && !verdict(@other, 8192, true) && !verdict(@other, 8192, false)
+        && verdict(@quiet, 8192, false) && !verdict(@burst, 8192, true)
+        && !verdict(@tone, 8193, true) && !verdict(@quiet, 8193, false)
 
-    machine generate(s: @mutable Pattern, half: u64, i: u64)
-    requires half > 0 && i <= 1600
-    terminates by 1600 - i {
-        transition i < 1600 {
+    machine generate(s: @mutable Pattern, half: u64, active: u64, i: u64)
+    requires half > 0 && i <= 8192
+    terminates by 8192 - i {
+        transition i < 8192 {
             true -> {
-                let value: u64 = match (i / half) % 2 == 0 { true -> 2048, false -> 63488 };
+                let value: u64 = match i < active { true -> match (i / half) % 2 == 0 { true -> 2048, false -> 63488 }, false -> 0 };
                 observe(s, value, value);
-                transition { _ -> generate(s, half, i + 1) }
+                transition { _ -> generate(s, half, active, i + 1) }
             },
             false -> {}
         }
@@ -119,7 +140,7 @@ reaches |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite + |fa|::Files
             true -> {
                 mutable pattern: Pattern;
                 mutable buf: [u8; 4096];
-                blocks? chunks(f, length, @mutable buf, @mutable pattern) && (pattern.longest >= 16) == audible
+                blocks? chunks(f, length, @mutable buf, @mutable pattern) && verdict(@pattern, length / 4, audible)
             },
             false -> false
         }
