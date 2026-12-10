@@ -93,12 +93,20 @@ objects, these additions allocate fresh object numbers. One hierarchy
 transaction covers names, code and budget changes, after a separate
 `.before-realm-programs.raw` backup.
 
-The installation sidecar records each addition's content manifest. A later update
-replaces only that exact previous manifest or already-current bytes. An existing
-custom entry blocks its path and descendants; a name alone never authorizes
-replacement. Losing the sidecar therefore leaves unrecognized older additions
-unchanged. The unchanged-install fast path excludes manifest receipts from the
-input fingerprint and does not open the disk.
+The native installer applies each named addition to the template and to every
+recognized stock user. It recognizes a user by a direct child of the stock
+Users folder whose Matrix manifest matches retained template history. Missing
+programs receive new object numbers. Existing siblings keep their numbers and
+chooser order. Named additions skip users with a private Matrix manifest.
+
+The `storage-lab install` command accepts a previous manifest for each named
+program. It accepts already-current content and replaces older bytes only when
+they match that manifest. A conflicting program in the template blocks
+that path and its descendants. A conflicting copy in an individual user stays
+pinned. The current native F5 harness supplies `-` for previous manifests.
+New names can therefore appear in existing stock users, while older or customized
+named programs with different content keep their bytes. The separate stock-copy
+migration above recognizes the legacy Matrix and launcher from template history.
 
 The migration raises only recognized old stock resource defaults: launcher pages
 48 to 64 and app pages/readers/surfaces `(32,4,6)` to `(80,64,9)`. It preserves the
