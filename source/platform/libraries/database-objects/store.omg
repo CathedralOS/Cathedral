@@ -2413,7 +2413,7 @@ machine read_contents(
         reaches none
     {
         mutable chunk_buffer: [u8; 4032];
-        chunk_loop(
+        read_remaining_chunks(
             engine,
             backing,
             root,
@@ -2620,50 +2620,97 @@ machine read_contents(
             _ -> (b)
         }
     }
-    machine chunk_loop(
+    machine read_remaining_chunks(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        head_len: u64,
-        m_buf: @[u8; 16689],
-        idx: u64,
-        end_idx: u64,
-        offset: u64,
-        end: u64,
-        chunk_buf: @mutable [u8; 4032],
-        out: @mutable [u8]
+        object_length: u64,
+        manifest_buffer: @[u8; 16689],
+        chunk_index: u64,
+        chunk_end_index_exclusive: u64,
+        read_offset: u64,
+        read_end_offset: u64,
+        chunk_buffer: @mutable [u8; 4032],
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires head_len <= |records|::MAX_BYTES && idx <= end_idx && end_idx <= 521u64 && offset < end && end <= head_len && end - offset == out.length
+        requires object_length <= |records|::MAX_BYTES
+            && chunk_index <= chunk_end_index_exclusive
+            && chunk_end_index_exclusive <= 521u64
+            && read_offset < read_end_offset
+            && read_end_offset <= object_length
+            && read_end_offset - read_offset == destination_bytes.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(end_idx)
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_end_index_exclusive)
     {
-        transition idx < end_idx {
-            true -> step_chunk(engine, backing, root, head_len, m_buf, idx, end_idx, offset, end, chunk_buf, out),
+        transition chunk_index < chunk_end_index_exclusive {
+            true ->
+                read_next_chunk(
+                    engine,
+                    backing,
+                    root,
+                    object_length,
+                    manifest_buffer,
+                    chunk_index,
+                    chunk_end_index_exclusive,
+                    read_offset,
+                    read_end_offset,
+                    chunk_buffer,
+                    destination_bytes
+                ),
             _ -> (|ops|::UnitOutcome::Ok)
         }
     }
-    machine step_chunk(
+    machine read_next_chunk(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        head_len: u64,
-        m_buf: @[u8; 16689],
-        idx: u64,
-        end_idx: u64,
-        offset: u64,
-        end: u64,
-        chunk_buf: @mutable [u8; 4032],
-        out: @mutable [u8]
+        object_length: u64,
+        manifest_buffer: @[u8; 16689],
+        chunk_index: u64,
+        chunk_end_index_exclusive: u64,
+        read_offset: u64,
+        read_end_offset: u64,
+        chunk_buffer: @mutable [u8; 4032],
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires head_len <= |records|::MAX_BYTES && idx < end_idx && end_idx <= 521u64 && offset < end && end <= head_len && end - offset == out.length
+        requires object_length <= |records|::MAX_BYTES
+            && chunk_index < chunk_end_index_exclusive
+            && chunk_end_index_exclusive <= 521u64
+            && read_offset < read_end_offset
+            && read_end_offset <= object_length
+            && read_end_offset - read_offset == destination_bytes.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(end_idx)
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_end_index_exclusive)
     {
-        let d: [u8; 32] = read_digest_from(m_buf, 17u64 + idx * 32u64);
-        let r: |ops|::UnitOutcome = fetch_and_copy_chunk(engine, backing, root, head_len, @d, idx, offset, end, chunk_buf, out);
-        transition r {
+        let expected_chunk_digest: [u8; 32] = read_digest_from(manifest_buffer, 17u64 + chunk_index * 32u64);
+        let chunk_read_result: |ops|::UnitOutcome = fetch_and_copy_chunk(
+            engine,
+            backing,
+            root,
+            object_length,
+            @expected_chunk_digest,
+            chunk_index,
+            read_offset,
+            read_end_offset,
+            chunk_buffer,
+            destination_bytes
+        );
+        transition chunk_read_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> chunk_loop(engine, backing, root, head_len, m_buf, idx + 1u64, end_idx, offset, end, chunk_buf, out)
+            |ops|::UnitOutcome::Ok ->
+                read_remaining_chunks(
+                    engine,
+                    backing,
+                    root,
+                    object_length,
+                    manifest_buffer,
+                    chunk_index + 1u64,
+                    chunk_end_index_exclusive,
+                    read_offset,
+                    read_end_offset,
+                    chunk_buffer,
+                    destination_bytes
+                )
         }
     }
 }
