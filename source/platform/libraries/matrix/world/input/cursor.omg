@@ -15,6 +15,13 @@ public data Cursor [copy] {
     inherited: bool;
     cycle: u64;
     mode: u64;
+    slot: u64;
+    queue: u64;
+    width: u64;
+    height: u64;
+    hotspot_x: u64;
+    hotspot_y: u64;
+    generation: u64;
 }
 public data Found [copy] {
     case Nothing;
@@ -22,51 +29,124 @@ public data Found [copy] {
 }
 // Owner observation of routing slot `index`; replacement or cancellation
 // invalidates whatever a renderer cached for the previous cycle.
-public machine cursor(world: @|level|::World, index: u64) -> Found {
+public machine cursor(
+    world: @|level|::World,
+    index: u64
+) -> Found {
     transition index < 4u64 {
         true -> checked(world, index),
         _ -> (Found::Nothing)
     }
-    machine checked(world: @|level|::World, index: u64) -> Found requires index < 4u64 {
-        transition |geometry|::valid_grant(world.parent) && |names|::valid(world.input.streams[index].id)
-            && !world.input.streams[index].retiring && world.input.streams[index].cursor_cycle != 0u64
-            && world.input.streams[index].pointed {
-            true -> targeted(world, index, target(world, index)),
+    machine checked(
+        world: @|level|::World,
+        index: u64
+    ) -> Found
+        requires index < 4u64
+    {
+        transition |geometry|::valid_grant(world.parent) && |names|::valid(world.input.streams[index].id) && !world.input.streams[index].retiring
+                && world.input.streams[index].cursor_cycle != 0u64 && world.input.streams[index].pointed {
+            true -> targeted(world, index, target (world, index)),
             _ -> (Found::Nothing)
         }
     }
-    machine targeted(world: @|level|::World, index: u64, target: u64) -> Found requires index < 4u64 {
+    machine targeted(
+        world: @|level|::World,
+        index: u64,
+        target: u64
+    ) -> Found
+        requires index < 4u64
+    {
         transition target != 0u64 && target <= 5u64 {
-            true -> resolved(world, index, target - 1u64),
+            true -> resolved(world, index, target -1u64),
             _ -> (found(world, index, |main|::CURSOR_DEFAULT))
         }
     }
-    machine resolved(world: @|level|::World, index: u64, slot: u64) -> Found requires index < 4u64 && slot < 5u64 {
-        transition world.children[slot].cursors[index] == |children|::HIDDEN_CURSOR {
-            true -> (found(world, index, |main|::CURSOR_HIDDEN)),
+    machine resolved(
+        world: @|level|::World,
+        index: u64,
+        slot: u64
+    ) -> Found
+        requires index < 4u64 && slot < 5u64
+    {
+        transition {
+            world.children[slot].cursors[index] == |children|::HIDDEN_CURSOR -> (found(world, index, |main|::CURSOR_HIDDEN)),
+            world.children[slot].cursors[index] == |children|::ASSET_CURSOR -> (found_asset(world, index, slot)),
             _ -> (found(world, index, |main|::CURSOR_DEFAULT))
         }
     }
 }
-machine found(world: @|level|::World, index: u64, mode: u64) -> Found requires index < 4u64 {
-    let seen: Cursor = Cursor { channel: world.input.streams[index].id.value, inherited: world.input.streams[index].id.inherited,
-        cycle: world.input.streams[index].cursor_cycle, mode: mode };
+machine found(
+    world: @|level|::World,
+    index: u64,
+    mode: u64
+) -> Found
+    requires index < 4u64
+{
+    let seen: Cursor = Cursor {
+        channel: world.input.streams[index].id.value,
+        inherited: world.input.streams[index].id.inherited,
+        cycle: world.input.streams[index].cursor_cycle,
+        mode: mode,
+        slot: 0u64,
+        queue: 0u64,
+        width: 0u64,
+        height: 0u64,
+        hotspot_x: 0u64,
+        hotspot_y: 0u64,
+        generation: 0u64
+    };
+    Found::Observed { seen: seen }
+}
+machine found_asset(
+    world: @|level|::World,
+    index: u64,
+    slot: u64
+) -> Found
+    requires index < 4u64 && slot < 5u64
+{
+    let meta: |children|::CursorAssetMeta = world.children[slot].cursor_assets[index];
+    let seen: Cursor = Cursor {
+        channel: world.input.streams[index].id.value,
+        inherited: world.input.streams[index].id.inherited,
+        cycle: world.input.streams[index].cursor_cycle,
+        mode: |main|::CURSOR_ASSET,
+        slot: slot,
+        queue: index,
+        width: meta.width,
+        height: meta.height,
+        hotspot_x: meta.hotspot_x,
+        hotspot_y: meta.hotspot_y,
+        generation: meta.generation
+    };
     Found::Observed { seen: seen }
 }
 // Slot plus one of the child this pointer currently addresses, or zero.
-machine target(world: @|level|::World, index: u64) -> u64 requires index < 4u64 {
+machine target(
+    world: @|level|::World,
+    index: u64
+) -> u64
+    requires index < 4u64
+{
     transition {
         world.input.streams[index].blocked -> (0u64),
         world.input.streams[index].buttons != 0u64 -> captured(world, world.input.streams[index].capture),
         _ -> (|level|::hit_pointer(world, world.input.streams[index].point_x, world.input.streams[index].point_y))
     }
-    machine captured(world: @|level|::World, capture: u64) -> u64 {
+    machine captured(
+        world: @|level|::World,
+        capture: u64
+    ) -> u64 {
         transition capture != 0u64 && capture <= 5u64 {
             true -> held(world, capture),
             _ -> (0u64)
         }
     }
-    machine held(world: @|level|::World, capture: u64) -> u64 requires capture >= 1u64 && capture <= 5u64 {
+    machine held(
+        world: @|level|::World,
+        capture: u64
+    ) -> u64
+        requires capture >= 1u64 && capture <= 5u64
+    {
         transition |geometry|::valid_grant(world.children[capture - 1u64].grant) {
             true -> (capture),
             _ -> (0u64)
@@ -74,12 +154,22 @@ machine target(world: @|level|::World, index: u64) -> u64 requires index < 4u64 
     }
 }
 // Owner lookup for a cursor renderer paired with an admitted producer's ordinal.
-public machine producer_cursor(world: @|level|::World, slot: u64, ordinal: u64) -> Found {
+public machine producer_cursor(
+    world: @|level|::World,
+    slot: u64,
+    ordinal: u64
+) -> Found {
     transition slot < 5u64 && ordinal < 4u64 {
         true -> granted(world, slot, ordinal),
         _ -> (Found::Nothing)
     }
-    machine granted(world: @|level|::World, slot: u64, ordinal: u64) -> Found requires slot < 5u64 && ordinal < 4u64 {
+    machine granted(
+        world: @|level|::World,
+        slot: u64,
+        ordinal: u64
+    ) -> Found
+        requires slot < 5u64 && ordinal < 4u64
+    {
         let name: |names|::Name = |names|::local(world.producers[slot].channels[ordinal]);
         let index: u64 = |input_main|::stream_of(@world.input, name);
         transition world.producers[slot].generation != 0u64 && ordinal < world.producers[slot].count {

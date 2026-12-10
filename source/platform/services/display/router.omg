@@ -38,9 +38,19 @@ public data PointerQueue [copy] {
     len: u64;
 }
 
+public data CursorAsset [copy] {
+    active: bool;
+    width: u64;
+    height: u64;
+    hotspot_x: u64;
+    hotspot_y: u64;
+    generation: u64;
+}
+
 public data Router [copy] {
     enabled: bool;
     physical_hidden: bool;
+    asset: CursorAsset;
     width: u64;
     height: u64;
     pointers: [Pointer; 2];
@@ -49,66 +59,115 @@ public data Router [copy] {
     epoch: u64;
 }
 
-machine empty_event() -> |pointer|::Event reaches none {
+machine empty_asset(
+) -> CursorAsset
+    reaches none
+{
+    (CursorAsset { active: false, width: 0u64, height: 0u64, hotspot_x: 0u64, hotspot_y: 0u64, generation: 0u64 })
+}
+
+machine empty_event(
+) -> |pointer|::Event
+    reaches none
+{
     (|pointer|::Event { pointer: 0u64, kind: 0u64, x: 0i64, y: 0i64, buttons: 0u8 })
 }
 
-machine empty_queue() -> PointerQueue reaches none {
+machine empty_queue(
+) -> PointerQueue
+    reaches none
+{
     mutable events: [|pointer|::Event; 8];
     (PointerQueue { events: events, len: 0u64 })
 }
 
-machine empty_pointer(x: u64, y: u64) -> Pointer reaches none {
-    (Pointer {
-        x: x,
-        y: y,
-        buttons: 0u8,
-        has_press: false,
-        press: 0u64,
-        has_capture: false,
-        capture: 0u64,
-        blocked: false
-    })
+machine empty_pointer(
+    x: u64,
+    y: u64
+) -> Pointer
+    reaches none
+{
+    (Pointer { x: x, y: y, buttons: 0u8, has_press: false, press: 0u64, has_capture: false, capture: 0u64, blocked: false })
 }
 
-machine empty_lease() -> Lease reaches none {
+machine empty_lease(
+) -> Lease
+    reaches none
+{
     (Lease { active: false, client: 0u64, incarnation: 0u64, epoch: 0u64 })
 }
 
-machine min_u64(a: u64, b: u64) -> u64 reaches none
-ensures result <= a && result <= b
+machine min_u64(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+    ensures result <= a && result <= b
 {
-    transition a <= b { true -> (a), false -> (b) }
+    transition a <= b {
+        true -> (a),
+        false -> (b)
+    }
 }
 
-machine sat_sub(a: u64, b: u64) -> u64 reaches none
-ensures result <= a
+machine sat_sub(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+    ensures result <= a
 {
-    transition a >= b { true -> (a - b), false -> (0u64) }
+    transition a >= b {
+        true -> (a - b),
+        false -> (0u64)
+    }
 }
 
-machine max_u64(a: u64, b: u64) -> u64 reaches none
-ensures result >= a && result >= b
+machine max_u64(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+    ensures result >= a && result >= b
 {
-    transition a >= b { true -> (a), false -> (b) }
+    transition a >= b {
+        true -> (a),
+        false -> (b)
+    }
 }
 
-machine clamp_u64(v: u64, lo: u64, hi: u64) -> u64 reaches none {
+machine clamp_u64(
+    v: u64,
+    lo: u64,
+    hi: u64
+) -> u64
+    reaches none
+{
     min_u64(max_u64(v, lo), hi)
 }
 
-machine clamp_delta(pos: u64, delta: i64, limit: u64) -> u64 reaches none
-requires limit >= 1u64 && limit <= MAX_I64_U64 && pos < limit
-ensures result < limit
+machine clamp_delta(
+    pos: u64,
+    delta: i64,
+    limit: u64
+) -> u64
+    reaches none
+    requires limit >= 1u64 && limit <= MAX_I64_U64 && pos < limit
+    ensures result < limit
 {
     let max_coord: u64 = limit - 1u64;
     transition delta >= 0i64 {
         true -> add_pos(pos, delta, max_coord),
         false -> sub_neg(pos, delta)
     }
-    machine add_pos(pos: u64, delta: i64, max_coord: u64) -> u64 reaches none
-    requires pos <= max_coord && delta >= 0i64
-    ensures result <= max_coord
+    machine add_pos(
+        pos: u64,
+        delta: i64,
+        max_coord: u64
+    ) -> u64
+        reaches none
+        requires pos <= max_coord && delta >= 0i64
+        ensures result <= max_coord
     {
         let d: u64 = delta as u64;
         let room: u64 = max_coord - pos;
@@ -117,17 +176,25 @@ ensures result < limit
             false -> (pos + d)
         }
     }
-    machine sub_neg(pos: u64, delta: i64) -> u64 reaches none
-    requires delta < 0i64
-    ensures result <= pos
+    machine sub_neg(
+        pos: u64,
+        delta: i64
+    ) -> u64
+        reaches none
+        requires delta < 0i64
+        ensures result <= pos
     {
         transition delta == -9223372036854775808i64 {
             true -> (0u64),
             false -> sub_bounded(pos, delta)
         }
-        machine sub_bounded(pos: u64, delta: i64) -> u64 reaches none
-        requires delta < 0i64 && delta > -9223372036854775808i64
-        ensures result <= pos
+        machine sub_bounded(
+            pos: u64,
+            delta: i64
+        ) -> u64
+            reaches none
+            requires delta < 0i64 && delta > - 9223372036854775808i64
+            ensures result <= pos
         {
             let mag: u64 = (0i64 - delta) as u64;
             transition mag >= pos {
@@ -138,22 +205,37 @@ ensures result < limit
     }
 }
 
-machine queue_push(q: @mutable PointerQueue, ev: |pointer|::Event) -> bool reaches none {
+machine queue_push(
+    q: @mutable PointerQueue,
+    ev: |pointer|::Event
+) -> bool
+    reaches none
+{
     let cur_len: u64 = q.len;
     transition cur_len <= MAX_QUEUE {
         true -> try_coalesce(q, cur_len, ev),
         false -> (false)
     }
-    machine try_coalesce(q: @mutable PointerQueue, cur_len: u64, ev: |pointer|::Event) -> bool reaches none
-    requires cur_len <= MAX_QUEUE
+    machine try_coalesce(
+        q: @mutable PointerQueue,
+        cur_len: u64,
+        ev: |pointer|::Event
+    ) -> bool
+        reaches none
+        requires cur_len <= MAX_QUEUE
     {
         transition cur_len > 0u64 && ev.kind == |pointer|::MOTION {
             true -> check_last(q, cur_len, ev),
             false -> append(q, cur_len, ev)
         }
     }
-    machine check_last(q: @mutable PointerQueue, cur_len: u64, ev: |pointer|::Event) -> bool reaches none
-    requires cur_len > 0u64 && cur_len <= MAX_QUEUE
+    machine check_last(
+        q: @mutable PointerQueue,
+        cur_len: u64,
+        ev: |pointer|::Event
+    ) -> bool
+        reaches none
+        requires cur_len > 0u64 && cur_len <= MAX_QUEUE
     {
         let last_idx: u64 = cur_len - 1u64;
         let last: |pointer|::Event = q.events[last_idx];
@@ -162,22 +244,37 @@ machine queue_push(q: @mutable PointerQueue, ev: |pointer|::Event) -> bool reach
             false -> append(q, cur_len, ev)
         }
     }
-    machine replace_last(q: @mutable PointerQueue, idx: u64, ev: |pointer|::Event) -> bool reaches none
-    requires idx < MAX_QUEUE
+    machine replace_last(
+        q: @mutable PointerQueue,
+        idx: u64,
+        ev: |pointer|::Event
+    ) -> bool
+        reaches none
+        requires idx < MAX_QUEUE
     {
         q.events[idx] = ev;
         (true)
     }
-    machine append(q: @mutable PointerQueue, cur_len: u64, ev: |pointer|::Event) -> bool reaches none
-    requires cur_len <= MAX_QUEUE
+    machine append(
+        q: @mutable PointerQueue,
+        cur_len: u64,
+        ev: |pointer|::Event
+    ) -> bool
+        reaches none
+        requires cur_len <= MAX_QUEUE
     {
         transition cur_len < MAX_QUEUE {
             true -> store(q, cur_len, ev),
             false -> (false)
         }
     }
-    machine store(q: @mutable PointerQueue, cur_len: u64, ev: |pointer|::Event) -> bool reaches none
-    requires cur_len < MAX_QUEUE
+    machine store(
+        q: @mutable PointerQueue,
+        cur_len: u64,
+        ev: |pointer|::Event
+    ) -> bool
+        reaches none
+        requires cur_len < MAX_QUEUE
     {
         q.events[cur_len] = ev;
         q.len = cur_len + 1u64;
@@ -185,31 +282,50 @@ machine queue_push(q: @mutable PointerQueue, ev: |pointer|::Event) -> bool reach
     }
 }
 
-machine queue_pop(q: @mutable PointerQueue) -> |pointer|::Event reaches none {
+machine queue_pop(
+    q: @mutable PointerQueue
+) -> |pointer|::Event
+    reaches none
+{
     let cur_len: u64 = q.len;
     transition cur_len > 0u64 && cur_len <= MAX_QUEUE {
         true -> take(q, cur_len),
         false -> empty_event()
     }
-    machine take(q: @mutable PointerQueue, cur_len: u64) -> |pointer|::Event reaches none
-    requires cur_len > 0u64 && cur_len <= MAX_QUEUE
+    machine take(
+        q: @mutable PointerQueue,
+        cur_len: u64
+    ) -> |pointer|::Event
+        reaches none
+        requires cur_len > 0u64 && cur_len <= MAX_QUEUE
     {
         let first: |pointer|::Event = q.events[0u64];
         shift_left(q, cur_len, 1u64);
         q.len = cur_len - 1u64;
         (first)
     }
-    machine shift_left(q: @mutable PointerQueue, cur_len: u64, i: u64) reaches none
-    requires cur_len <= MAX_QUEUE && i >= 1u64 && i <= MAX_QUEUE
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
+    machine shift_left(
+        q: @mutable PointerQueue,
+        cur_len: u64,
+        i: u64
+    )
+        reaches none
+        requires cur_len <= MAX_QUEUE && i >= 1u64 && i <= MAX_QUEUE
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
     {
         transition i < cur_len {
             true -> step_s(q, cur_len, i),
-            false -> {}
+            false -> {
+            }
         }
-        machine step_s(q: @mutable PointerQueue, cur_len: u64, i: u64) reaches none
-        requires cur_len <= MAX_QUEUE && i >= 1u64 && i < cur_len
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
+        machine step_s(
+            q: @mutable PointerQueue,
+            cur_len: u64,
+            i: u64
+        )
+            reaches none
+            requires cur_len <= MAX_QUEUE && i >= 1u64 && i < cur_len
+            terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
         {
             q.events[i - 1u64] = q.events[i];
             shift_left(q, cur_len, i + 1u64)
@@ -217,8 +333,12 @@ machine queue_pop(q: @mutable PointerQueue) -> |pointer|::Event reaches none {
     }
 }
 
-public machine router_new(width: u64, height: u64) -> Router reaches none
-requires width >= 1u64 && height >= 1u64 && width <= MAX_I64_U64 && height <= MAX_I64_U64
+public machine router_new(
+    width: u64,
+    height: u64
+) -> Router
+    reaches none
+    requires width >= 1u64 && height >= 1u64 && width <= MAX_I64_U64 && height <= MAX_I64_U64
 {
     let init_x: u64 = min_u64(40u64, width - 1u64);
     let init_y: u64 = min_u64(40u64, height - 1u64);
@@ -226,6 +346,7 @@ requires width >= 1u64 && height >= 1u64 && width <= MAX_I64_U64 && height <= MA
     (Router {
         enabled: false,
         physical_hidden: false,
+        asset: empty_asset(),
         width: width,
         height: height,
         pointers: [p, p],
@@ -235,30 +356,111 @@ requires width >= 1u64 && height >= 1u64 && width <= MAX_I64_U64 && height <= MA
     })
 }
 
-public machine router_hide_physical_cursor(router: @mutable Router, hidden: bool) reaches none {
+public machine router_hide_physical_cursor(
+    router: @mutable Router,
+    hidden: bool
+)
+    reaches none
+{
     router.physical_hidden = hidden;
+    router.asset = empty_asset();
 }
 
-public machine router_cursor_bounds(router: @Router) -> [|geometry|::Rect; 2] reaches none {
+public machine router_set_physical_asset(
+    router: @mutable Router,
+    width: u64,
+    height: u64,
+    hotspot_x: u64,
+    hotspot_y: u64,
+    generation: u64
+)
+    reaches none
+{
+    router.physical_hidden = false;
+    router.asset = CursorAsset {
+        active: true,
+        width: width,
+        height: height,
+        hotspot_x: hotspot_x,
+        hotspot_y: hotspot_y,
+        generation: generation
+    };
+}
+
+public machine router_cursor_bounds(
+    router: @Router
+) -> [|geometry|::Rect; 2]
+    reaches none
+{
     let p0: Pointer = router.pointers[0u64];
     let p1: Pointer = router.pointers[1u64];
     ([
-        |geometry|::Rect { x: p0.x, y: p0.y, w: min_u64(7u64, sat_sub(router.width, p0.x)), h: min_u64(17u64, sat_sub(router.height, p0.y)) },
-        |geometry|::Rect { x: p1.x, y: p1.y, w: min_u64(7u64, sat_sub(router.width, p1.x)), h: min_u64(17u64, sat_sub(router.height, p1.y)) }
+        physical_bounds(router, p0),
+        |geometry|::Rect {
+            x: p1.x,
+            y: p1.y,
+            w: min_u64(7u64, sat_sub(router.width, p1.x)),
+            h: min_u64(17u64, sat_sub(router.height, p1.y))
+        }
     ])
+    machine physical_bounds(
+        router: @Router,
+        p0: Pointer
+    ) -> |geometry|::Rect
+        reaches none
+    {
+        let a: CursorAsset = router.asset;
+        transition a.active && !router.physical_hidden && a.width >= 1u64 && a.height >= 1u64 && a.hotspot_x < a.width && a.hotspot_y < a.height {
+            true -> asset_bounds(router, p0, a),
+            false -> (|geometry|::Rect { x: p0.x, y: p0.y, w: min_u64(7u64, sat_sub(router.width, p0.x)), h: min_u64(17u64, sat_sub(router.height, p0.y)) })
+        }
+    }
+    machine asset_bounds(
+        router: @Router,
+        p0: Pointer,
+        a: CursorAsset
+    ) -> |geometry|::Rect
+        requires a.width >= 1u64 && a.height >= 1u64 && a.hotspot_x < a.width && a.hotspot_y < a.height
+        reaches none
+    {
+        let rx: u64 = sat_sub(p0.x, a.hotspot_x);
+        let ry: u64 = sat_sub(p0.y, a.hotspot_y);
+        let clip_l: u64 = sat_sub(a.hotspot_x, p0.x);
+        let clip_t: u64 = sat_sub(a.hotspot_y, p0.y);
+        let rem_w: u64 = sat_sub(a.width, clip_l);
+        let rem_h: u64 = sat_sub(a.height, clip_t);
+        |geometry|::Rect {
+            x: rx,
+            y: ry,
+            w: min_u64(rem_w, sat_sub(router.width, rx)),
+            h: min_u64(rem_h, sat_sub(router.height, ry))
+        }
+    }
 }
 
-machine covered_above(clients: @[|scene|::Client; 3], x: u64, y: u64, start: u64) -> bool reaches none
-requires start <= MAX_CLIENTS
-terminates by start -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+machine covered_above(
+    clients: @[|scene|::Client; 3],
+    x: u64,
+    y: u64,
+    start: u64
+) -> bool
+    reaches none
+    requires start <= MAX_CLIENTS
+    terminates by start -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
 {
     transition start < MAX_CLIENTS {
         true -> step(clients, x, y, start),
         false -> (false)
     }
-    machine step(clients: @[|scene|::Client; 3], x: u64, y: u64, start: u64) -> bool reaches none
-    requires start < MAX_CLIENTS
-    terminates by start -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    machine step(
+        clients: @[|scene|::Client; 3],
+        x: u64,
+        y: u64,
+        start: u64
+    ) -> bool
+        reaches none
+        requires start < MAX_CLIENTS
+        terminates by start -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
     {
         transition |scene|::client_pixel(@clients[start], x, y) {
             |scene|::PixelOutcome::Color { rgb } -> (true),
@@ -267,22 +469,45 @@ terminates by start -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
     }
 }
 
-public machine router_pixel(router: @Router, x: u64, y: u64, clients: @[|scene|::Client; 3]) -> |scene|::PixelOutcome reaches none {
+public machine router_pixel(
+    router: @Router,
+    x: u64,
+    y: u64,
+    clients: @[|scene|::Client; 3]
+) -> |scene|::PixelOutcome
+    reaches none
+{
     transition router.enabled {
         true -> walk(router, x, y, clients, 0u64, |scene|::PixelOutcome::Transparent),
         false -> (|scene|::PixelOutcome::Transparent)
     }
-    machine walk(router: @Router, x: u64, y: u64, clients: @[|scene|::Client; 3], id: u64, acc: |scene|::PixelOutcome) -> |scene|::PixelOutcome reaches none
-    requires id <= MAX_POINTERS
-    terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+    machine walk(
+        router: @Router,
+        x: u64,
+        y: u64,
+        clients: @[|scene|::Client; 3],
+        id: u64,
+        acc: |scene|::PixelOutcome
+    ) -> |scene|::PixelOutcome
+        reaches none
+        requires id <= MAX_POINTERS
+        terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
     {
         transition id < MAX_POINTERS {
             true -> check_one(router, x, y, clients, id, acc),
             false -> (acc)
         }
-        machine check_one(router: @Router, x: u64, y: u64, clients: @[|scene|::Client; 3], id: u64, acc: |scene|::PixelOutcome) -> |scene|::PixelOutcome reaches none
-        requires id < MAX_POINTERS
-        terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+        machine check_one(
+            router: @Router,
+            x: u64,
+            y: u64,
+            clients: @[|scene|::Client; 3],
+            id: u64,
+            acc: |scene|::PixelOutcome
+        ) -> |scene|::PixelOutcome
+            reaches none
+            requires id < MAX_POINTERS
+            terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
             let visible: bool = pointer_visible(router, x, y, clients, id);
             transition visible {
@@ -290,30 +515,56 @@ public machine router_pixel(router: @Router, x: u64, y: u64, clients: @[|scene|:
                 false -> walk(router, x, y, clients, id + 1u64, acc)
             }
         }
-        machine pointer_visible(router: @Router, x: u64, y: u64, clients: @[|scene|::Client; 3], id: u64) -> bool reaches none
-        requires id < MAX_POINTERS
+        machine pointer_visible(
+            router: @Router,
+            x: u64,
+            y: u64,
+            clients: @[|scene|::Client; 3],
+            id: u64
+        ) -> bool
+            reaches none
+            requires id < MAX_POINTERS
         {
             transition id == 0u64 {
-                true -> (!router.physical_hidden),
+                true -> (!router.physical_hidden && !router.asset.active),
                 false -> check_lease(router.lease, x, y, clients)
             }
-            machine check_lease(l: Lease, x: u64, y: u64, clients: @[|scene|::Client; 3]) -> bool reaches none {
+            machine check_lease(
+                l: Lease,
+                x: u64,
+                y: u64,
+                clients: @[|scene|::Client; 3]
+            ) -> bool
+                reaches none
+            {
                 transition l.active && l.client < MAX_CLIENTS {
                     true -> check_lease_client(l.client, x, y, clients),
                     false -> (false)
                 }
             }
-            machine check_lease_client(c: u64, x: u64, y: u64, clients: @[|scene|::Client; 3]) -> bool reaches none
-            requires c < MAX_CLIENTS
+            machine check_lease_client(
+                c: u64,
+                x: u64,
+                y: u64,
+                clients: @[|scene|::Client; 3]
+            ) -> bool
+                reaches none
+                requires c < MAX_CLIENTS
             {
-                (clients[c].visible
-                    && |geometry|::rect_contains(clients[c].scope, x, y)
-                    && !covered_above(clients, x, y, c + 1u64))
+                (clients[c].visible && |geometry|::rect_contains(clients[c].scope, x, y) && !covered_above(clients, x, y, c + 1u64))
             }
         }
-        machine test_shape(router: @Router, x: u64, y: u64, clients: @[|scene|::Client; 3], id: u64, acc: |scene|::PixelOutcome) -> |scene|::PixelOutcome reaches none
-        requires id < MAX_POINTERS
-        terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+        machine test_shape(
+            router: @Router,
+            x: u64,
+            y: u64,
+            clients: @[|scene|::Client; 3],
+            id: u64,
+            acc: |scene|::PixelOutcome
+        ) -> |scene|::PixelOutcome
+            reaches none
+            requires id < MAX_POINTERS
+            terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
             let p: Pointer = router.pointers[id];
             transition x >= p.x && y >= p.y {
@@ -321,9 +572,19 @@ public machine router_pixel(router: @Router, x: u64, y: u64, clients: @[|scene|:
                 false -> walk(router, x, y, clients, id + 1u64, acc)
             }
         }
-        machine eval_shape(router: @Router, x: u64, y: u64, clients: @[|scene|::Client; 3], id: u64, acc: |scene|::PixelOutcome, dx: u64, dy: u64) -> |scene|::PixelOutcome reaches none
-        requires id < MAX_POINTERS
-        terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+        machine eval_shape(
+            router: @Router,
+            x: u64,
+            y: u64,
+            clients: @[|scene|::Client; 3],
+            id: u64,
+            acc: |scene|::PixelOutcome,
+            dx: u64,
+            dy: u64
+        ) -> |scene|::PixelOutcome
+            reaches none
+            requires id < MAX_POINTERS
+            terminates by id -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
             let arrow: bool = dy < 8u64 && dx <= dy / 2u64;
             let tag: bool = hit_tag(id, dx, dy);
@@ -332,23 +593,40 @@ public machine router_pixel(router: @Router, x: u64, y: u64, clients: @[|scene|:
                 false -> walk(router, x, y, clients, id + 1u64, acc)
             }
         }
-        machine hit_tag(id: u64, dx: u64, dy: u64) -> bool reaches none
-        requires id < MAX_POINTERS
+        machine hit_tag(
+            id: u64,
+            dx: u64,
+            dy: u64
+        ) -> bool
+            reaches none
+            requires id < MAX_POINTERS
         {
             transition dx < 5u64 && dy >= 10u64 && dy < 17u64 {
                 true -> check_glyph(id, dx, dy - 10u64),
                 false -> (false)
             }
-            machine check_glyph(id: u64, dx: u64, gy: u64) -> bool reaches none
-            requires id < MAX_POINTERS && dx < 5u64 && gy < 7u64
+            machine check_glyph(
+                id: u64,
+                dx: u64,
+                gy: u64
+            ) -> bool
+                reaches none
+                requires id < MAX_POINTERS && dx < 5u64 && gy < 7u64
             {
                 let ch: u8 = (49u64 + id) as u8; // '1' or '2'
                 let g: [u8; 7] = |font|::glyph(ch);
                 |font|::pixel(@g, dx, gy)
             }
         }
-        machine cursor_color(id: u64) -> u32 reaches none {
-            transition id == 0u64 { true -> (0xffffffu32), false -> (0xffd166u32) }
+        machine cursor_color(
+            id: u64
+        ) -> u32
+            reaches none
+        {
+            transition id == 0u64 {
+                true -> (0xffffffu32),
+                false -> (0xffd166u32)
+            }
         }
     }
 }
@@ -358,25 +636,44 @@ data HitOutcome [copy] {
     case Miss;
 }
 
-machine router_hit(router: @Router, id: u64, x: u64, y: u64, clients: @[|scene|::Client; 3]) -> HitOutcome reaches none
-requires id < MAX_POINTERS
+machine router_hit(
+    router: @Router,
+    id: u64,
+    x: u64,
+    y: u64,
+    clients: @[|scene|::Client; 3]
+) -> HitOutcome
+    reaches none
+    requires id < MAX_POINTERS
 {
     let raw: HitOutcome = top_hit(clients, x, y, 2u64);
     transition raw {
         HitOutcome::Miss -> (HitOutcome::Miss),
         HitOutcome::Hit { client } -> filter_lease(router, id, client)
     }
-    machine top_hit(clients: @[|scene|::Client; 3], x: u64, y: u64, idx: u64) -> HitOutcome reaches none
-    requires idx < MAX_CLIENTS
-    terminates by idx -> |nat|::Nat::Descending
+    machine top_hit(
+        clients: @[|scene|::Client; 3],
+        x: u64,
+        y: u64,
+        idx: u64
+    ) -> HitOutcome
+        reaches none
+        requires idx < MAX_CLIENTS
+        terminates by idx -> |nat|::Nat::Descending
     {
         transition |scene|::client_hit(@clients[idx], x, y) {
             true -> (HitOutcome::Hit { client: idx }),
             false -> next_lower(clients, x, y, idx)
         }
-        machine next_lower(clients: @[|scene|::Client; 3], x: u64, y: u64, idx: u64) -> HitOutcome reaches none
-        requires idx < MAX_CLIENTS
-        terminates by idx -> |nat|::Nat::Descending
+        machine next_lower(
+            clients: @[|scene|::Client; 3],
+            x: u64,
+            y: u64,
+            idx: u64
+        ) -> HitOutcome
+            reaches none
+            requires idx < MAX_CLIENTS
+            terminates by idx -> |nat|::Nat::Descending
         {
             transition idx > 0u64 {
                 true -> top_hit(clients, x, y, idx - 1u64),
@@ -384,7 +681,13 @@ requires id < MAX_POINTERS
             }
         }
     }
-    machine filter_lease(router: @Router, id: u64, client: u64) -> HitOutcome reaches none {
+    machine filter_lease(
+        router: @Router,
+        id: u64,
+        client: u64
+    ) -> HitOutcome
+        reaches none
+    {
         transition id == 0u64 || (router.lease.active && router.lease.client == client) {
             true -> (HitOutcome::Hit { client: client }),
             false -> (HitOutcome::Miss)
@@ -392,8 +695,15 @@ requires id < MAX_POINTERS
     }
 }
 
-machine build_event(router: @Router, client: u64, id: u64, kind: u64, clients: @[|scene|::Client; 3]) -> |pointer|::Event reaches none
-requires client < MAX_CLIENTS && id < MAX_POINTERS
+machine build_event(
+    router: @Router,
+    client: u64,
+    id: u64,
+    kind: u64,
+    clients: @[|scene|::Client; 3]
+) -> |pointer|::Event
+    reaches none
+    requires client < MAX_CLIENTS && id < MAX_POINTERS
 {
     let p: Pointer = router.pointers[id];
     let scope: |geometry|::Rect = clients[client].scope;
@@ -401,52 +711,86 @@ requires client < MAX_CLIENTS && id < MAX_POINTERS
         true -> (|pointer|::Event { pointer: id, kind: kind, x: 0i64, y: 0i64, buttons: event_buttons(kind, p.buttons) }),
         false -> build_clamped(id, kind, p, scope)
     }
-    machine build_clamped(id: u64, kind: u64, p: Pointer, scope: |geometry|::Rect) -> |pointer|::Event reaches none
-    requires scope.w >= 1u64 && scope.h >= 1u64 && scope.w <= MAX_I64_U64 && scope.h <= MAX_I64_U64
+    machine build_clamped(
+        id: u64,
+        kind: u64,
+        p: Pointer,
+        scope: |geometry|::Rect
+    ) -> |pointer|::Event
+        reaches none
+        requires scope.w >= 1u64 && scope.h >= 1u64 && scope.w <= MAX_I64_U64 && scope.h <= MAX_I64_U64
     {
         let rx: u64 = min_u64(sat_sub(p.x, scope.x), scope.w - 1u64);
         let ry: u64 = min_u64(sat_sub(p.y, scope.y), scope.h - 1u64);
-        (|pointer|::Event {
-            pointer: id,
-            kind: kind,
-            x: rx as i64,
-            y: ry as i64,
-            buttons: p.buttons
-        })
+        (|pointer|::Event { pointer: id, kind: kind, x: rx as i64, y: ry as i64, buttons: p.buttons })
     }
-    machine event_buttons(kind: u64, buttons: u8) -> u8 reaches none {
-        transition kind == |pointer|::CANCEL { true -> (0u8), false -> (buttons) }
+    machine event_buttons(
+        kind: u64,
+        buttons: u8
+    ) -> u8
+        reaches none
+    {
+        transition kind == |pointer|::CANCEL {
+            true -> (0u8),
+            false -> (buttons)
+        }
     }
 }
 
-machine router_deliver(router: @mutable Router, client: u64, id: u64, kind: u64, clients: @[|scene|::Client; 3]) reaches none
-requires client < MAX_CLIENTS && id < MAX_POINTERS
+machine router_deliver(
+    router: @mutable Router,
+    client: u64,
+    id: u64,
+    kind: u64,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+    requires client < MAX_CLIENTS && id < MAX_POINTERS
 {
     let ev: |pointer|::Event = build_event(router, client, id, kind, clients);
     mutable q: PointerQueue = router.queues[client];
     let pushed: bool = queue_push(@mutable q, ev);
     router.queues[client] = q;
     transition pushed {
-        true -> {},
+        true -> {
+        },
         false -> overflow_client(router, client, clients)
     }
-    machine overflow_client(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3]) reaches none
-    requires client < MAX_CLIENTS
+    machine overflow_client(
+        router: @mutable Router,
+        client: u64,
+        clients: @[|scene|::Client; 3]
+    )
+        reaches none
+        requires client < MAX_CLIENTS
     {
         router.queues[client] = empty_queue();
         cancel_for_overflow(router, client, clients, 0u64)
     }
-    machine cancel_for_overflow(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3], pid: u64) reaches none
-    requires client < MAX_CLIENTS && pid <= MAX_POINTERS
-    terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+    machine cancel_for_overflow(
+        router: @mutable Router,
+        client: u64,
+        clients: @[|scene|::Client; 3],
+        pid: u64
+    )
+        reaches none
+        requires client < MAX_CLIENTS && pid <= MAX_POINTERS
+        terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
     {
         transition pid < MAX_POINTERS {
             true -> step_ov(router, client, clients, pid),
-            false -> {}
+            false -> {
+            }
         }
-        machine step_ov(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3], pid: u64) reaches none
-        requires client < MAX_CLIENTS && pid < MAX_POINTERS
-        terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+        machine step_ov(
+            router: @mutable Router,
+            client: u64,
+            clients: @[|scene|::Client; 3],
+            pid: u64
+        )
+            reaches none
+            requires client < MAX_CLIENTS && pid < MAX_POINTERS
+            terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
             mutable p: Pointer = router.pointers[pid];
             transition p.has_press && p.press == client {
@@ -454,9 +798,16 @@ requires client < MAX_CLIENTS && id < MAX_POINTERS
                 false -> enqueue_cancel(router, client, clients, pid)
             }
         }
-        machine clear_press(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3], pid: u64, p: Pointer) reaches none
-        requires client < MAX_CLIENTS && pid < MAX_POINTERS
-        terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+        machine clear_press(
+            router: @mutable Router,
+            client: u64,
+            clients: @[|scene|::Client; 3],
+            pid: u64,
+            p: Pointer
+        )
+            reaches none
+            requires client < MAX_CLIENTS && pid < MAX_POINTERS
+            terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
             mutable next_p: Pointer = p;
             next_p.has_press = false;
@@ -468,9 +819,15 @@ requires client < MAX_CLIENTS && id < MAX_POINTERS
             router.pointers[pid] = next_p;
             enqueue_cancel(router, client, clients, pid)
         }
-        machine enqueue_cancel(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3], pid: u64) reaches none
-        requires client < MAX_CLIENTS && pid < MAX_POINTERS
-        terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
+        machine enqueue_cancel(
+            router: @mutable Router,
+            client: u64,
+            clients: @[|scene|::Client; 3],
+            pid: u64
+        )
+            reaches none
+            requires client < MAX_CLIENTS && pid < MAX_POINTERS
+            terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
             let cancel_ev: |pointer|::Event = build_event(router, client, pid, |pointer|::CANCEL, clients);
             mutable q: PointerQueue = router.queues[client];
@@ -481,8 +838,13 @@ requires client < MAX_CLIENTS && id < MAX_POINTERS
     }
 }
 
-machine router_cancel(router: @mutable Router, id: u64, clients: @[|scene|::Client; 3]) reaches none
-requires id < MAX_POINTERS
+machine router_cancel(
+    router: @mutable Router,
+    id: u64,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+    requires id < MAX_POINTERS
 {
     let old_p: Pointer = router.pointers[id];
     let had_owner: bool = old_p.has_press;
@@ -496,17 +858,34 @@ requires id < MAX_POINTERS
     next_p.blocked = true;
     router.pointers[id] = next_p;
     walk_clients(router, id, had_owner, owner, clients, 0u64)
-    machine walk_clients(router: @mutable Router, id: u64, had_owner: bool, owner: u64, clients: @[|scene|::Client; 3], c: u64) reaches none
-    requires id < MAX_POINTERS && c <= MAX_CLIENTS
-    terminates by c -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+    machine walk_clients(
+        router: @mutable Router,
+        id: u64,
+        had_owner: bool,
+        owner: u64,
+        clients: @[|scene|::Client; 3],
+        c: u64
+    )
+        reaches none
+        requires id < MAX_POINTERS && c <= MAX_CLIENTS
+        terminates by c -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
     {
         transition c < MAX_CLIENTS {
             true -> step_c(router, id, had_owner, owner, clients, c),
-            false -> {}
+            false -> {
+            }
         }
-        machine step_c(router: @mutable Router, id: u64, had_owner: bool, owner: u64, clients: @[|scene|::Client; 3], c: u64) reaches none
-        requires id < MAX_POINTERS && c < MAX_CLIENTS
-        terminates by c -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
+        machine step_c(
+            router: @mutable Router,
+            id: u64,
+            had_owner: bool,
+            owner: u64,
+            clients: @[|scene|::Client; 3],
+            c: u64
+        )
+            reaches none
+            requires id < MAX_POINTERS && c < MAX_CLIENTS
+            terminates by c -> |nat|::Nat::IncreasingTo(MAX_CLIENTS)
         {
             mutable q: PointerQueue = router.queues[c];
             let prev_len: u64 = q.len;
@@ -515,32 +894,62 @@ requires id < MAX_POINTERS
             maybe_send_cancel(router, id, had_owner, owner, prev_len, new_len, clients, c);
             walk_clients(router, id, had_owner, owner, clients, c + 1u64)
         }
-        machine maybe_send_cancel(router: @mutable Router, id: u64, had_owner: bool, owner: u64, prev_len: u64, new_len: u64, clients: @[|scene|::Client; 3], c: u64) reaches none
-        requires id < MAX_POINTERS && c < MAX_CLIENTS
+        machine maybe_send_cancel(
+            router: @mutable Router,
+            id: u64,
+            had_owner: bool,
+            owner: u64,
+            prev_len: u64,
+            new_len: u64,
+            clients: @[|scene|::Client; 3],
+            c: u64
+        )
+            reaches none
+            requires id < MAX_POINTERS && c < MAX_CLIENTS
         {
             transition (had_owner && owner == c) || prev_len != new_len {
                 true -> router_deliver(router, c, id, |pointer|::CANCEL, clients),
-                false -> {}
+                false -> {
+                }
             }
         }
     }
-    machine filter_queue(q: @mutable PointerQueue, id: u64) -> u64 reaches none {
+    machine filter_queue(
+        q: @mutable PointerQueue,
+        id: u64
+    ) -> u64
+        reaches none
+    {
         let cur_len: u64 = q.len;
         transition cur_len <= MAX_QUEUE {
             true -> compact(q, id, cur_len, 0u64, 0u64),
             false -> (cur_len)
         }
-        machine compact(q: @mutable PointerQueue, id: u64, cur_len: u64, i: u64, out_len: u64) -> u64 reaches none
-        requires cur_len <= MAX_QUEUE && i <= cur_len && out_len <= i
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
+        machine compact(
+            q: @mutable PointerQueue,
+            id: u64,
+            cur_len: u64,
+            i: u64,
+            out_len: u64
+        ) -> u64
+            reaches none
+            requires cur_len <= MAX_QUEUE && i <= cur_len && out_len <= i
+            terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
         {
             transition i < cur_len {
                 true -> check_ev(q, id, cur_len, i, out_len),
                 false -> finish_c(q, out_len)
             }
-            machine check_ev(q: @mutable PointerQueue, id: u64, cur_len: u64, i: u64, out_len: u64) -> u64 reaches none
-            requires cur_len <= MAX_QUEUE && i < cur_len && out_len <= i
-            terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
+            machine check_ev(
+                q: @mutable PointerQueue,
+                id: u64,
+                cur_len: u64,
+                i: u64,
+                out_len: u64
+            ) -> u64
+                reaches none
+                requires cur_len <= MAX_QUEUE && i < cur_len && out_len <= i
+                terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
             {
                 let ev: |pointer|::Event = q.events[i];
                 transition ev.pointer != id {
@@ -548,14 +957,27 @@ requires id < MAX_POINTERS
                     false -> compact(q, id, cur_len, i + 1u64, out_len)
                 }
             }
-            machine keep(q: @mutable PointerQueue, id: u64, cur_len: u64, i: u64, out_len: u64, ev: |pointer|::Event) -> u64 reaches none
-            requires cur_len <= MAX_QUEUE && i < cur_len && out_len <= i
-            terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
+            machine keep(
+                q: @mutable PointerQueue,
+                id: u64,
+                cur_len: u64,
+                i: u64,
+                out_len: u64,
+                ev: |pointer|::Event
+            ) -> u64
+                reaches none
+                requires cur_len <= MAX_QUEUE && i < cur_len && out_len <= i
+                terminates by i -> |nat|::Nat::IncreasingTo(MAX_QUEUE)
             {
                 q.events[out_len] = ev;
                 compact(q, id, cur_len, i + 1u64, out_len + 1u64)
             }
-            machine finish_c(q: @mutable PointerQueue, out_len: u64) -> u64 reaches none {
+            machine finish_c(
+                q: @mutable PointerQueue,
+                out_len: u64
+            ) -> u64
+                reaches none
+            {
                 q.len = out_len;
                 (out_len)
             }
@@ -563,8 +985,16 @@ requires id < MAX_POINTERS
     }
 }
 
-machine router_update(router: @mutable Router, id: u64, x: u64, y: u64, buttons: u8, clients: @[|scene|::Client; 3]) reaches none
-requires id < MAX_POINTERS
+machine router_update(
+    router: @mutable Router,
+    id: u64,
+    x: u64,
+    y: u64,
+    buttons: u8,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+    requires id < MAX_POINTERS
 {
     let old: Pointer = router.pointers[id];
     mutable p: Pointer = old;
@@ -575,23 +1005,45 @@ requires id < MAX_POINTERS
         true -> unblock_if_released(router, id, p, buttons),
         false -> active_update(router, id, old, p, x, y, buttons, clients)
     }
-    machine unblock_if_released(router: @mutable Router, id: u64, p: Pointer, buttons: u8) reaches none
-    requires id < MAX_POINTERS
+    machine unblock_if_released(
+        router: @mutable Router,
+        id: u64,
+        p: Pointer,
+        buttons: u8
+    )
+        reaches none
+        requires id < MAX_POINTERS
     {
         transition buttons == 0u8 {
             true -> clear_blocked(router, id, p),
-            false -> {}
+            false -> {
+            }
         }
-        machine clear_blocked(router: @mutable Router, id: u64, p: Pointer) reaches none
-        requires id < MAX_POINTERS
+        machine clear_blocked(
+            router: @mutable Router,
+            id: u64,
+            p: Pointer
+        )
+            reaches none
+            requires id < MAX_POINTERS
         {
             mutable np: Pointer = p;
             np.blocked = false;
             router.pointers[id] = np;
         }
     }
-    machine active_update(router: @mutable Router, id: u64, old: Pointer, p: Pointer, x: u64, y: u64, buttons: u8, clients: @[|scene|::Client; 3]) reaches none
-    requires id < MAX_POINTERS
+    machine active_update(
+        router: @mutable Router,
+        id: u64,
+        old: Pointer,
+        p: Pointer,
+        x: u64,
+        y: u64,
+        buttons: u8,
+        clients: @[|scene|::Client; 3]
+    )
+        reaches none
+        requires id < MAX_POINTERS
     {
         let hit: HitOutcome = router_hit(router, id, x, y, clients);
         mutable np: Pointer = p;
@@ -603,54 +1055,103 @@ requires id < MAX_POINTERS
         deliver_if_hit(router, id, target, kind, clients);
         maybe_release_press(router, id, buttons)
     }
-    machine maybe_set_press(old: Pointer, p: Pointer, buttons: u8, hit: HitOutcome) -> Pointer reaches none {
+    machine maybe_set_press(
+        old: Pointer,
+        p: Pointer,
+        buttons: u8,
+        hit: HitOutcome
+    ) -> Pointer
+        reaches none
+    {
         transition old.buttons == 0u8 && buttons != 0u8 {
             true -> assign_press(p, hit),
             false -> (p)
         }
-        machine assign_press(p: Pointer, hit: HitOutcome) -> Pointer reaches none {
+        machine assign_press(
+            p: Pointer,
+            hit: HitOutcome
+        ) -> Pointer
+            reaches none
+        {
             mutable np: Pointer = p;
             transition hit {
                 HitOutcome::Hit { client } -> set_p(np, client),
                 HitOutcome::Miss -> clear_p(np)
             }
         }
-        machine set_p(p: Pointer, client: u64) -> Pointer reaches none {
+        machine set_p(
+            p: Pointer,
+            client: u64
+        ) -> Pointer
+            reaches none
+        {
             mutable np: Pointer = p;
             np.has_press = true;
             np.press = client;
             (np)
         }
-        machine clear_p(p: Pointer) -> Pointer reaches none {
+        machine clear_p(
+            p: Pointer
+        ) -> Pointer
+            reaches none
+        {
             mutable np: Pointer = p;
             np.has_press = false;
             np.press = 0u64;
             (np)
         }
     }
-    machine choose_target(old: Pointer, np: Pointer, buttons: u8, hit: HitOutcome) -> HitOutcome reaches none {
+    machine choose_target(
+        old: Pointer,
+        np: Pointer,
+        buttons: u8,
+        hit: HitOutcome
+    ) -> HitOutcome
+        reaches none
+    {
         transition old.buttons != 0u8 || buttons != 0u8 {
             true -> pressed_target(old, np, buttons, hit),
             false -> (hit)
         }
-        machine pressed_target(old: Pointer, np: Pointer, buttons: u8, hit: HitOutcome) -> HitOutcome reaches none {
+        machine pressed_target(
+            old: Pointer,
+            np: Pointer,
+            buttons: u8,
+            hit: HitOutcome
+        ) -> HitOutcome
+            reaches none
+        {
             transition np.has_capture || buttons != old.buttons {
                 true -> press_as_hit(np),
                 false -> press_matching_hit(np, hit)
             }
         }
-        machine press_as_hit(np: Pointer) -> HitOutcome reaches none {
+        machine press_as_hit(
+            np: Pointer
+        ) -> HitOutcome
+            reaches none
+        {
             transition np.has_press {
                 true -> (HitOutcome::Hit { client: np.press }),
                 false -> (HitOutcome::Miss)
             }
         }
-        machine press_matching_hit(np: Pointer, hit: HitOutcome) -> HitOutcome reaches none {
+        machine press_matching_hit(
+            np: Pointer,
+            hit: HitOutcome
+        ) -> HitOutcome
+            reaches none
+        {
             transition hit {
                 HitOutcome::Hit { client } -> match_c(np, client),
                 HitOutcome::Miss -> (HitOutcome::Miss)
             }
-            machine match_c(np: Pointer, client: u64) -> HitOutcome reaches none {
+            machine match_c(
+                np: Pointer,
+                client: u64
+            ) -> HitOutcome
+                reaches none
+            {
                 transition np.has_press && np.press == client {
                     true -> (HitOutcome::Hit { client: client }),
                     false -> (HitOutcome::Miss)
@@ -658,34 +1159,68 @@ requires id < MAX_POINTERS
             }
         }
     }
-    machine choose_kind(buttons: u8, old_buttons: u8) -> u64 reaches none {
-        transition buttons != old_buttons { true -> (|pointer|::BUTTONS), false -> (|pointer|::MOTION) }
+    machine choose_kind(
+        buttons: u8,
+        old_buttons: u8
+    ) -> u64
+        reaches none
+    {
+        transition buttons != old_buttons {
+            true -> (|pointer|::BUTTONS),
+            false -> (|pointer|::MOTION)
+        }
     }
-    machine deliver_if_hit(router: @mutable Router, id: u64, target: HitOutcome, kind: u64, clients: @[|scene|::Client; 3]) reaches none
-    requires id < MAX_POINTERS
+    machine deliver_if_hit(
+        router: @mutable Router,
+        id: u64,
+        target: HitOutcome,
+        kind: u64,
+        clients: @[|scene|::Client; 3]
+    )
+        reaches none
+        requires id < MAX_POINTERS
     {
         transition target {
             HitOutcome::Hit { client } -> deliver_checked(router, client, id, kind, clients),
-            HitOutcome::Miss -> {}
+            HitOutcome::Miss -> {
+            }
         }
-        machine deliver_checked(router: @mutable Router, client: u64, id: u64, kind: u64, clients: @[|scene|::Client; 3]) reaches none
-        requires id < MAX_POINTERS
+        machine deliver_checked(
+            router: @mutable Router,
+            client: u64,
+            id: u64,
+            kind: u64,
+            clients: @[|scene|::Client; 3]
+        )
+            reaches none
+            requires id < MAX_POINTERS
         {
             transition client < MAX_CLIENTS {
                 true -> router_deliver(router, client, id, kind, clients),
-                false -> {}
+                false -> {
+                }
             }
         }
     }
-    machine maybe_release_press(router: @mutable Router, id: u64, buttons: u8) reaches none
-    requires id < MAX_POINTERS
+    machine maybe_release_press(
+        router: @mutable Router,
+        id: u64,
+        buttons: u8
+    )
+        reaches none
+        requires id < MAX_POINTERS
     {
         transition buttons == 0u8 {
             true -> clear_after_release(router, id),
-            false -> {}
+            false -> {
+            }
         }
-        machine clear_after_release(router: @mutable Router, id: u64) reaches none
-        requires id < MAX_POINTERS
+        machine clear_after_release(
+            router: @mutable Router,
+            id: u64
+        )
+            reaches none
+            requires id < MAX_POINTERS
         {
             mutable np: Pointer = router.pointers[id];
             np.has_press = false;
@@ -697,22 +1232,38 @@ requires id < MAX_POINTERS
     }
 }
 
-machine clamp_lease(router: @mutable Router, clients: @[|scene|::Client; 3]) reaches none {
+machine clamp_lease(
+    router: @mutable Router,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+{
     let l: Lease = router.lease;
     transition l.active && l.client < MAX_CLIENTS {
         true -> clamp_active(router, l.client, clients),
-        false -> {}
+        false -> {
+        }
     }
-    machine clamp_active(router: @mutable Router, c: u64, clients: @[|scene|::Client; 3]) reaches none
-    requires c < MAX_CLIENTS
+    machine clamp_active(
+        router: @mutable Router,
+        c: u64,
+        clients: @[|scene|::Client; 3]
+    )
+        reaches none
+        requires c < MAX_CLIENTS
     {
         let r: |geometry|::Rect = clients[c].scope;
         transition r.w >= 1u64 && r.h >= 1u64 && r.x <= MAX_U64 - r.w && r.y <= MAX_U64 - r.h {
             true -> apply(router, r),
-            false -> {}
+            false -> {
+            }
         }
-        machine apply(router: @mutable Router, r: |geometry|::Rect) reaches none
-        requires r.w >= 1u64 && r.h >= 1u64 && r.x <= MAX_U64 - r.w && r.y <= MAX_U64 - r.h
+        machine apply(
+            router: @mutable Router,
+            r: |geometry|::Rect
+        )
+            reaches none
+            requires r.w >= 1u64 && r.h >= 1u64 && r.x <= MAX_U64 - r.w && r.y <= MAX_U64 - r.h
         {
             let max_x: u64 = (r.x + r.w) - 1u64;
             let max_y: u64 = (r.y + r.h) - 1u64;
@@ -724,7 +1275,13 @@ machine clamp_lease(router: @mutable Router, clients: @[|scene|::Client; 3]) rea
     }
 }
 
-public machine router_enable(router: @mutable Router, enabled: bool, clients: @[|scene|::Client; 3]) reaches none {
+public machine router_enable(
+    router: @mutable Router,
+    enabled: bool,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+{
     router_cancel(router, 0u64, clients);
     router_cancel(router, 1u64, clients);
     router.lease = empty_lease();
@@ -732,13 +1289,26 @@ public machine router_enable(router: @mutable Router, enabled: bool, clients: @[
     router.physical_hidden = false;
 }
 
-public machine router_lease(router: @mutable Router, client: u64, grant: bool, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none {
+public machine router_lease(
+    router: @mutable Router,
+    client: u64,
+    grant: bool,
+    clients: @[|scene|::Client; 3]
+) -> |hosting|::TokenOutcome
+    reaches none
+{
     transition client < MAX_CLIENTS && router.enabled {
         true -> check_client(router, client, grant, clients),
         false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
     }
-    machine check_client(router: @mutable Router, client: u64, grant: bool, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none
-    requires client < MAX_CLIENTS
+    machine check_client(
+        router: @mutable Router,
+        client: u64,
+        grant: bool,
+        clients: @[|scene|::Client; 3]
+    ) -> |hosting|::TokenOutcome
+        reaches none
+        requires client < MAX_CLIENTS
     {
         let c: |scene|::Client = clients[client];
         let l: Lease = router.lease;
@@ -748,8 +1318,15 @@ public machine router_lease(router: @mutable Router, client: u64, grant: bool, c
             false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine do_lease(router: @mutable Router, client: u64, grant: bool, c: |scene|::Client, clients: @[|scene|::Client; 3]) -> |hosting|::TokenOutcome reaches none
-    requires client < MAX_CLIENTS
+    machine do_lease(
+        router: @mutable Router,
+        client: u64,
+        grant: bool,
+        c: |scene|::Client,
+        clients: @[|scene|::Client; 3]
+    ) -> |hosting|::TokenOutcome
+        reaches none
+        requires client < MAX_CLIENTS
     {
         router_cancel(router, 1u64, clients);
         router.lease = empty_lease();
@@ -759,47 +1336,89 @@ public machine router_lease(router: @mutable Router, client: u64, grant: bool, c
             true -> check_ep(router, client, c, clients, ep)
         }
     }
-    machine check_ep(router: @mutable Router, client: u64, c: |scene|::Client, clients: @[|scene|::Client; 3], ep: u64) -> |hosting|::TokenOutcome reaches none
-    requires client < MAX_CLIENTS
+    machine check_ep(
+        router: @mutable Router,
+        client: u64,
+        c: |scene|::Client,
+        clients: @[|scene|::Client; 3],
+        ep: u64
+    ) -> |hosting|::TokenOutcome
+        reaches none
+        requires client < MAX_CLIENTS
     {
         transition ep < MAX_U64 && c.scope.x <= MAX_U64 - 24u64 && c.scope.y <= MAX_U64 - 24u64 {
             true -> mint(router, client, c, clients, ep),
             false -> (|hosting|::TokenOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine mint(router: @mutable Router, client: u64, c: |scene|::Client, clients: @[|scene|::Client; 3], ep: u64) -> |hosting|::TokenOutcome reaches none
-    requires client < MAX_CLIENTS && ep < MAX_U64 && c.scope.x <= MAX_U64 - 24u64 && c.scope.y <= MAX_U64 - 24u64
+    machine mint(
+        router: @mutable Router,
+        client: u64,
+        c: |scene|::Client,
+        clients: @[|scene|::Client; 3],
+        ep: u64
+    ) -> |hosting|::TokenOutcome
+        reaches none
+        requires client < MAX_CLIENTS && ep < MAX_U64 && c.scope.x <= MAX_U64 - 24u64 && c.scope.y <= MAX_U64 - 24u64
     {
         let next_ep: u64 = ep + 1u64;
         router.epoch = next_ep;
-        router.lease = Lease { active: true, client: client, incarnation: c.incarnation, epoch: next_ep };
+        router.lease = Lease {
+            active: true,
+            client: client,
+            incarnation: c.incarnation,
+            epoch: next_ep
+        };
         router.pointers[1u64] = empty_pointer(c.scope.x + 24u64, c.scope.y + 24u64);
         clamp_lease(router, clients);
         (|hosting|::TokenOutcome::Ok { token: next_ep })
     }
 }
 
-public machine router_drive(router: @mutable Router, client: u64, epoch: u64, x: u64, y: u64, buttons: u8, clients: @[|scene|::Client; 3]) -> |scene|::StatusOutcome reaches none {
+public machine router_drive(
+    router: @mutable Router,
+    client: u64,
+    epoch: u64,
+    x: u64,
+    y: u64,
+    buttons: u8,
+    clients: @[|scene|::Client; 3]
+) -> |scene|::StatusOutcome
+    reaches none
+{
     let l: Lease = router.lease;
     transition client < MAX_CLIENTS && l.active && l.client == client && l.epoch == epoch {
         true -> check_client(router, client, l, x, y, buttons, clients),
         false -> (|scene|::StatusOutcome::Err { code: |user|::DENIED })
     }
-    machine check_client(router: @mutable Router, client: u64, l: Lease, x: u64, y: u64, buttons: u8, clients: @[|scene|::Client; 3]) -> |scene|::StatusOutcome reaches none
-    requires client < MAX_CLIENTS
+    machine check_client(
+        router: @mutable Router,
+        client: u64,
+        l: Lease,
+        x: u64,
+        y: u64,
+        buttons: u8,
+        clients: @[|scene|::Client; 3]
+    ) -> |scene|::StatusOutcome
+        reaches none
+        requires client < MAX_CLIENTS
     {
         let c: |scene|::Client = clients[client];
-        transition l.incarnation == c.incarnation
-            && c.visible
-            && c.scope.w >= 1u64 && c.scope.h >= 1u64
-            && c.scope.x <= MAX_U64 - c.scope.w && c.scope.y <= MAX_U64 - c.scope.h
-        {
+        transition l.incarnation == c.incarnation && c.visible && c.scope.w >= 1u64 && c.scope.h >= 1u64 && c.scope.x <= MAX_U64 - c.scope.w && c.scope.y <= MAX_U64 - c.scope.h {
             true -> apply(router, c.scope, x, y, buttons, clients),
             false -> (|scene|::StatusOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine apply(router: @mutable Router, scope: |geometry|::Rect, x: u64, y: u64, buttons: u8, clients: @[|scene|::Client; 3]) -> |scene|::StatusOutcome reaches none
-    requires scope.w >= 1u64 && scope.h >= 1u64 && scope.x <= MAX_U64 - scope.w && scope.y <= MAX_U64 - scope.h
+    machine apply(
+        router: @mutable Router,
+        scope: |geometry|::Rect,
+        x: u64,
+        y: u64,
+        buttons: u8,
+        clients: @[|scene|::Client; 3]
+    ) -> |scene|::StatusOutcome
+        reaches none
+        requires scope.w >= 1u64 && scope.h >= 1u64 && scope.x <= MAX_U64 - scope.w && scope.y <= MAX_U64 - scope.h
     {
         let max_x: u64 = (scope.x + scope.w) - 1u64;
         let max_y: u64 = (scope.y + scope.h) - 1u64;
@@ -808,41 +1427,94 @@ public machine router_drive(router: @mutable Router, client: u64, epoch: u64, x:
         router_update(router, 1u64, wx, wy, buttons, clients);
         (|scene|::StatusOutcome::Ok)
     }
-    machine add_clamped(base: u64, off: u64, hi: u64) -> u64 reaches none {
+    machine add_clamped(
+        base: u64,
+        off: u64,
+        hi: u64
+    ) -> u64
+        reaches none
+    {
         transition base <= hi {
             true -> do_add(base, off, hi),
             false -> (base)
         }
-        machine do_add(base: u64, off: u64, hi: u64) -> u64 reaches none
-        requires base <= hi
+        machine do_add(
+            base: u64,
+            off: u64,
+            hi: u64
+        ) -> u64
+            reaches none
+            requires base <= hi
         {
             let room: u64 = hi - base;
-            transition off >= room { true -> (hi), false -> (base + off) }
+            transition off >= room {
+                true -> (hi),
+                false -> (base + off)
+            }
         }
     }
 }
 
-public machine router_device(router: @mutable Router, dx: i64, dy: i64, buttons: u8, reset: bool, clients: @[|scene|::Client; 3]) reaches none {
+public machine router_device(
+    router: @mutable Router,
+    dx: i64,
+    dy: i64,
+    buttons: u8,
+    reset: bool,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+{
     transition router.enabled {
         true -> handle(router, dx, dy, buttons, reset, clients),
-        false -> {}
+        false -> {
+        }
     }
-    machine handle(router: @mutable Router, dx: i64, dy: i64, buttons: u8, reset: bool, clients: @[|scene|::Client; 3]) reaches none {
+    machine handle(
+        router: @mutable Router,
+        dx: i64,
+        dy: i64,
+        buttons: u8,
+        reset: bool,
+        clients: @[|scene|::Client; 3]
+    )
+        reaches none
+    {
         transition reset {
             true -> router_cancel(router, 0u64, clients),
             false -> move_phys(router, dx, dy, buttons, clients)
         }
     }
-    machine move_phys(router: @mutable Router, dx: i64, dy: i64, buttons: u8, clients: @[|scene|::Client; 3]) reaches none {
+    machine move_phys(
+        router: @mutable Router,
+        dx: i64,
+        dy: i64,
+        buttons: u8,
+        clients: @[|scene|::Client; 3]
+    )
+        reaches none
+    {
         let p: Pointer = router.pointers[0u64];
         let w: u64 = router.width;
         let h: u64 = router.height;
         transition w >= 1u64 && h >= 1u64 && w <= MAX_I64_U64 && h <= MAX_I64_U64 && p.x < w && p.y < h {
             true -> apply(router, p.x, p.y, w, h, dx, dy, buttons, clients),
-            false -> {}
+            false -> {
+            }
         }
-        machine apply(router: @mutable Router, px: u64, py: u64, w: u64, h: u64, dx: i64, dy: i64, buttons: u8, clients: @[|scene|::Client; 3]) reaches none
-        requires w >= 1u64 && h >= 1u64 && w <= MAX_I64_U64 && h <= MAX_I64_U64 && px < w && py < h
+        machine apply(
+            router: @mutable Router,
+            px: u64,
+            py: u64,
+            w: u64,
+            h: u64,
+            dx: i64,
+            dy: i64,
+            buttons: u8,
+            clients: @[|scene|::Client; 3]
+        )
+            reaches none
+            requires w >= 1u64 && h >= 1u64 && w <= MAX_I64_U64 && h <= MAX_I64_U64 && px < w && py < h
         {
             let nx: u64 = clamp_delta(px, dx, w);
             let ny: u64 = clamp_delta(py, dy, h);
@@ -851,17 +1523,35 @@ public machine router_device(router: @mutable Router, dx: i64, dy: i64, buttons:
     }
 }
 
-public machine router_source_lost(router: @mutable Router, clients: @[|scene|::Client; 3]) reaches none {
+public machine router_source_lost(
+    router: @mutable Router,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+{
     router_cancel(router, 0u64, clients)
 }
 
-public machine router_capture(router: @mutable Router, client: u64, id: u64, take: bool) -> |scene|::StatusOutcome reaches none {
+public machine router_capture(
+    router: @mutable Router,
+    client: u64,
+    id: u64,
+    take: bool
+) -> |scene|::StatusOutcome
+    reaches none
+{
     transition id < MAX_POINTERS {
         true -> check_cap(router, client, id, take),
         false -> (|scene|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT })
     }
-    machine check_cap(router: @mutable Router, client: u64, id: u64, take: bool) -> |scene|::StatusOutcome reaches none
-    requires id < MAX_POINTERS
+    machine check_cap(
+        router: @mutable Router,
+        client: u64,
+        id: u64,
+        take: bool
+    ) -> |scene|::StatusOutcome
+        reaches none
+        requires id < MAX_POINTERS
     {
         let p: Pointer = router.pointers[id];
         let can_release: bool = take || (p.has_capture && p.capture == client);
@@ -870,8 +1560,15 @@ public machine router_capture(router: @mutable Router, client: u64, id: u64, tak
             false -> (|scene|::StatusOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine set_cap(router: @mutable Router, client: u64, id: u64, take: bool, p: Pointer) -> |scene|::StatusOutcome reaches none
-    requires id < MAX_POINTERS
+    machine set_cap(
+        router: @mutable Router,
+        client: u64,
+        id: u64,
+        take: bool,
+        p: Pointer
+    ) -> |scene|::StatusOutcome
+        reaches none
+        requires id < MAX_POINTERS
     {
         mutable np: Pointer = p;
         np.has_capture = take;
@@ -879,13 +1576,25 @@ public machine router_capture(router: @mutable Router, client: u64, id: u64, tak
         router.pointers[id] = np;
         (|scene|::StatusOutcome::Ok)
     }
-    machine cap_client(take: bool, client: u64) -> u64 reaches none {
-        transition take { true -> (client), false -> (0u64) }
+    machine cap_client(
+        take: bool,
+        client: u64
+    ) -> u64
+        reaches none
+    {
+        transition take {
+            true -> (client),
+            false -> (0u64)
+        }
     }
 }
 
-public machine router_next(router: @mutable Router, client: u64) -> |pointer|::Event reaches none
-requires client < MAX_CLIENTS
+public machine router_next(
+    router: @mutable Router,
+    client: u64
+) -> |pointer|::Event
+    reaches none
+    requires client < MAX_CLIENTS
 {
     mutable q: PointerQueue = router.queues[client];
     let ev: |pointer|::Event = queue_pop(@mutable q);
@@ -893,20 +1602,33 @@ requires client < MAX_CLIENTS
     (ev)
 }
 
-public machine router_state(router: @Router, id: u64) -> [u64; 6] reaches none
-requires id < MAX_POINTERS
+public machine router_state(
+    router: @Router,
+    id: u64
+) -> [u64; 6]
+    reaches none
+    requires id < MAX_POINTERS
 {
     let p: Pointer = router.pointers[id];
     let cap_word: u64 = cap_val(p);
     let lease_word: u64 = lease_val(id, router.lease);
     ([0u64, p.x, p.y, p.buttons as u64, cap_word, lease_word])
-    machine cap_val(p: Pointer) -> u64 reaches none {
+    machine cap_val(
+        p: Pointer
+    ) -> u64
+        reaches none
+    {
         transition p.has_capture && p.capture < MAX_CLIENTS {
             true -> (p.capture + 1u64),
             false -> (0u64)
         }
     }
-    machine lease_val(id: u64, l: Lease) -> u64 reaches none {
+    machine lease_val(
+        id: u64,
+        l: Lease
+    ) -> u64
+        reaches none
+    {
         transition id == 1u64 && l.active {
             true -> (l.epoch),
             false -> (0u64)
@@ -914,47 +1636,83 @@ requires id < MAX_POINTERS
     }
 }
 
-public machine router_scope_lost(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3]) reaches none {
+public machine router_scope_lost(
+    router: @mutable Router,
+    client: u64,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+{
     check_id(router, client, clients, 0u64);
     check_id(router, client, clients, 1u64);
     let l: Lease = router.lease;
     transition l.active && l.client == client {
         true -> clear_l(router),
-        false -> {}
+        false -> {
+        }
     }
-    machine check_id(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3], id: u64) reaches none
-    requires id < MAX_POINTERS
+    machine check_id(
+        router: @mutable Router,
+        client: u64,
+        clients: @[|scene|::Client; 3],
+        id: u64
+    )
+        reaches none
+        requires id < MAX_POINTERS
     {
         let p: Pointer = router.pointers[id];
         let l: Lease = router.lease;
         transition (p.has_press && p.press == client) || (id == 1u64 && l.active && l.client == client) {
             true -> router_cancel(router, id, clients),
-            false -> {}
+            false -> {
+            }
         }
     }
-    machine clear_l(router: @mutable Router) reaches none {
+    machine clear_l(
+        router: @mutable Router
+    )
+        reaches none
+    {
         router.lease = empty_lease();
     }
 }
 
-public machine router_client_lost(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3]) reaches none
-requires client < MAX_CLIENTS
+public machine router_client_lost(
+    router: @mutable Router,
+    client: u64,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+    requires client < MAX_CLIENTS
 {
     router_scope_lost(router, client, clients);
     router.queues[client] = empty_queue();
 }
 
-public machine router_moved(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3]) reaches none {
+public machine router_moved(
+    router: @mutable Router,
+    client: u64,
+    clients: @[|scene|::Client; 3]
+)
+    reaches none
+{
     check_m(router, client, clients, 0u64);
     check_m(router, client, clients, 1u64);
     clamp_lease(router, clients)
-    machine check_m(router: @mutable Router, client: u64, clients: @[|scene|::Client; 3], id: u64) reaches none
-    requires id < MAX_POINTERS
+    machine check_m(
+        router: @mutable Router,
+        client: u64,
+        clients: @[|scene|::Client; 3],
+        id: u64
+    )
+        reaches none
+        requires id < MAX_POINTERS
     {
         let p: Pointer = router.pointers[id];
         transition p.has_press && p.press == client {
             true -> router_cancel(router, id, clients),
-            false -> {}
+            false -> {
+            }
         }
     }
 }
