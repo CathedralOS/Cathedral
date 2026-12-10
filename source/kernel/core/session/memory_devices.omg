@@ -37,6 +37,9 @@ public machine session_memory_op(
         number == |user|::MEMORY_PRIVATE_ADDRESS -> op_priv_addr(s, slot, first),
         number == |user|::MEMORY_ADDRESS -> op_addr(s, slot, first),
         number == |user|::MEMORY_PAGES -> op_pages(s, slot, first),
+        number == |user|::MEMORY_SHARE_MUTABLE -> op_share_mutable(s, slot, first),
+        number == |user|::MEMORY_MAP_SHARED -> op_map_fast(s, slot, number, first, true),
+        number == |user|::MEMORY_MAP_OBJECT -> op_map_fast(s, slot, number, first, false),
         number == |user|::MEMORY_ALLOCATE && (first == 0u64 || first > |kmem|::MAX_PAGES) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
         _ -> enqueue_mem(s, slot, number, first, second)
     }
@@ -79,6 +82,72 @@ public machine session_memory_op(
             requires idx < |regions|::MAX_REGIONS
             reaches none {
                 |sess|::syscall_ok(s.regions.entries[idx].pages, |sch|::Event::Continue)
+            }
+        }
+    }
+    machine op_share_mutable(s: @mutable |sess|::Session, slot: u64, handle: u64) -> |sess|::SyscallOutcome reaches none {
+        transition |regions|::regions_share_mutable(@mutable s.regions, slot, handle) {
+            |regions|::RegionIndexOutcome::Ok { index } -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
+            |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code)
+        }
+    }
+    machine op_map_fast(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        number: u64,
+        handle: u64,
+        is_mutable: bool
+    ) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        transition |regions|::regions_access(@s.regions, slot, handle) {
+            |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
+            |regions|::RegionIndexOutcome::Ok { index } -> check_idx(s, slot, number, handle, index, is_mutable)
+        }
+        machine check_idx(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            number: u64,
+            handle: u64,
+            idx: u64,
+            is_mutable: bool
+        ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none {
+            transition idx < |regions|::MAX_REGIONS {
+                true -> check_mode(s, slot, number, handle, idx, is_mutable),
+                _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
+            }
+        }
+        machine check_mode(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            number: u64,
+            handle: u64,
+            idx: u64,
+            is_mutable: bool
+        ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |regions|::MAX_REGIONS
+        reaches none {
+            let reg: |regions|::Region = s.regions.entries[idx];
+            let allowed: bool = match is_mutable { true -> reg.shared_mutable, _ -> reg.sealed };
+            transition allowed {
+                true -> check_existing(s, slot, number, handle),
+                _ -> |sess|::syscall_err(|user|::DENIED)
+            }
+        }
+        machine check_existing(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            number: u64,
+            handle: u64
+        ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none {
+            transition |regions|::regions_mapped(@s.regions, slot, handle) {
+                |regions|::MappedOutcome::Err { code } -> |sess|::syscall_err(code),
+                |regions|::MappedOutcome::Some { slot as mslot } -> slot_addr_checked(mslot),
+                |regions|::MappedOutcome::None -> enqueue_mem(s, slot, number, handle, 0u64)
             }
         }
     }

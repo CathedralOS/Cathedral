@@ -101,8 +101,8 @@ machine turn(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now
     blocks? |lifecycle|::retire_pending(gate, context, now);
     let retired: u64 = blocks? |presentation|::flush_turn(gate, context);
     blocks? |recovery|::step(gate, context, now);
-    let settled: u64 = blocks? |jobs|::step(gate, context, now);
     let commanded: u64 = blocks? |commands|::step(gate, context, now);
+    let settled: u64 = blocks? |jobs|::step(gate, context, now);
     blocks? |lifecycle|::open_controls(gate, context, now);
     let relayed: u64 = blocks? |forward|::step(gate, context, now);
     let sourced: u64 = blocks? |source|::step(gate, context, now);
@@ -146,10 +146,28 @@ machine parked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, n
     |lifecycle|::watch(context, 3u64, @mutable set, now);
     |lifecycle|::watch(context, 4u64, @mutable set, now);
     |storage|::watch(context, @mutable set);
+    context.wake_handle = 0u64;
     let status: u64 = blocks? |waiting|::wait(gate, @set);
+    record_wake(context, @set, status);
     transition status < |kernel|::ERROR_BASE || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
         true -> blocks? serve(gate, context),
         _ -> blocks? cleanup(gate, context, 404u64)
+    }
+    machine record_wake(context: @mutable |shared_state|::State, set: @|waiting|::Set, status: u64) {
+        let turns: u64 = context.fast_turns;
+        transition status < set.count && set.count <= 48u64 && turns < 4u64 {
+            true -> hinted(context, set, status, turns),
+            _ -> full_sweep(context)
+        }
+    }
+    machine hinted(context: @mutable |shared_state|::State, set: @|waiting|::Set, index: u64, turns: u64) requires index < 48u64 && turns < 4u64 {
+        let pos: u64 = index * 2u64 + 1u64;
+        context.wake_handle = set.records[pos];
+        context.fast_turns = turns + 1u64;
+    }
+    machine full_sweep(context: @mutable |shared_state|::State) {
+        context.wake_handle = 0u64;
+        context.fast_turns = 0u64;
     }
 }
 machine park_ticks(context: @|shared_state|::State) -> u64

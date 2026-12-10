@@ -738,15 +738,53 @@ reaches none blocks? terminates? {
 
     machine install_fallback(gate: @|kernel|::Gate, root_peer: @mutable |conn|::Peer, clock: u64) -> u64
     reaches none blocks? terminates? {
+        blocks? try_fallback(gate, root_peer, clock, 10u64)
+    }
+
+    machine try_fallback(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        remaining: u64
+    ) -> u64
+    reaches none blocks? terminates? {
         let fb: [u64; 8] = |protocol|::route(
             [|protocol|::LAUNCHER_FALLBACK, 1u64, |protocol|::RECOVERY_LAUNCHER, 0u64, 0u64, 0u64, 0u64, 0u64],
             1u64
         );
         let s3: u64 = blocks? request_status(gate, root_peer, clock, @fb);
-        transition s3 == 0u64 {
-            true -> blocks? configure_user(gate, root_peer, clock),
+        transition {
+            s3 == 0u64 -> blocks? configure_user(gate, root_peer, clock),
+            (s3 == |kernel|::TIMED_OUT || s3 == |kernel|::BUSY) && remaining > 0u64 ->
+                blocks? pause_fallback(gate, root_peer, clock, remaining - 1u64),
             _ -> (s3)
         }
+    }
+
+    machine pause_fallback(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        remaining: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? idle_fallback(gate, root_peer, clock, remaining, |time|::after(value, |protocol|::IDLE_TICKS)),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+
+    machine idle_fallback(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        remaining: u64,
+        deadline: u64
+    ) -> u64
+    reaches none blocks? terminates? {
+        let ignored: u64 = blocks? |control|::idle(gate, root_peer, deadline);
+        blocks? try_fallback(gate, root_peer, clock, remaining)
     }
 
     machine configure_user(gate: @|kernel|::Gate, root_peer: @mutable |conn|::Peer, clock: u64) -> u64

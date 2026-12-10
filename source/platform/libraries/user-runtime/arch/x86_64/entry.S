@@ -3,9 +3,22 @@
 .intel_syntax noprefix
 .section .text._start,"ax",@progbits
 .global _start
+.equ CATHEDRAL_MAP_CACHE_BASE, 0x0000008000307800
+.equ CATHEDRAL_MAP_CACHE_MASK, 63
+
 _start:
     xor ebp, ebp
     cld
+    // Reserve the top 2048 bytes of the initial stack [USER_STACK_TOP - 2048 .. USER_STACK_TOP)
+    // for a 64-slot direct-mapped per-task handle mapping cache (32 bytes/slot:
+    // handle, kind, base_va, total_bytes). Preserve rdi/rsi and rsp % 16.
+    sub rsp, 2048
+    mov rax, CATHEDRAL_MAP_CACHE_BASE
+    mov ecx, 256
+.Lzero_map_cache:
+    mov qword ptr [rax + rcx*8 - 8], 0
+    dec ecx
+    jnz .Lzero_map_cache
     lea rdx, [rip + cathedral_kernel_gate]
     call omega_app_step
     mov rdi, rax
@@ -280,13 +293,50 @@ cathedral_memory_allocate:
     xor edx, edx
     int 0x80
     ret
+// Per-task direct-mapped handle mapping cache stored at CATHEDRAL_MAP_CACHE_BASE
+// (64 slots x 32 bytes: [0]=handle, [8]=kind, [16]=base_va, [24]=total_bytes).
+// Kinds: 1 = shared_read, 2 = shared_write (also valid for shared_read),
+//        3 = sealed object read, 4 = private writable allocation.
+// Every local state transition (share/release/freeze/seal/unmap) invalidates the
+// matching handle slot, and the single execution lane prevents concurrent transitions.
+.macro map_cache_invalidate_rdi
+    test rdi, rdi
+    jz .Lmc_inv_done\@
+    mov rcx, rdi
+    and rcx, CATHEDRAL_MAP_CACHE_MASK
+    shl rcx, 5
+    mov rdx, CATHEDRAL_MAP_CACHE_BASE
+    add rcx, rdx
+    cmp qword ptr [rcx], rdi
+    jne .Lmc_inv_done\@
+    mov qword ptr [rcx], 0
+.Lmc_inv_done\@:
+.endm
+
+.macro map_cache_store_r8 kind
+    test r8, r8
+    jz .Lmc_st_done\@
+    mov rsi, r8
+    and rsi, CATHEDRAL_MAP_CACHE_MASK
+    shl rsi, 5
+    mov rdi, CATHEDRAL_MAP_CACHE_BASE
+    add rsi, rdi
+    mov qword ptr [rsi + 16], rax
+    mov qword ptr [rsi + 24], rdx
+    mov qword ptr [rsi + 8], \kind
+    mov qword ptr [rsi], r8
+.Lmc_st_done\@:
+.endm
+
 cathedral_memory_share:
+    map_cache_invalidate_rdi
     mov eax, 82                      // MEMORY_SHARE_MUTABLE
     xor esi, esi
     xor edx, edx
     int 0x80
     ret
 cathedral_memory_release:
+    map_cache_invalidate_rdi
     mov eax, 29                      // MEMORY_RELEASE
     xor esi, esi
     xor edx, edx
@@ -294,10 +344,9 @@ cathedral_memory_release:
     ret
 
 // Borrow only the private destination/source array, never the shared mapping.
-// Authenticate the current handle and full word span on EVERY call. No retained
-// address can outlive release or alias a reused mapping slot. INT 80 preserves
-// every register except RAX. The current kernel has one execution lane per task.
-// These checked calls are deliberately a first adapter, not a fast mapping API.
+// Authenticate the current handle and full word span via the kernel on cache
+// miss and serve subsequent accesses to the same live mapping from the per-task
+// cache, invalidated on every local share/release/freeze/seal/unmap.
 .macro shared_words write, sealed=0
     mov r8, rdi                     // local memory authority
     mov r9, rsi                     // first word
@@ -307,9 +356,44 @@ cathedral_memory_release:
     jz .Linvalid\@
     cmp r11, 8
     ja .Linvalid\@
+    test r8, r8
+    jz .Lslow\@
+    mov rsi, r8
+    and rsi, CATHEDRAL_MAP_CACHE_MASK
+    shl rsi, 5
+    mov rdx, CATHEDRAL_MAP_CACHE_BASE
+    add rsi, rdx
+    cmp qword ptr [rsi], r8
+    jne .Lslow\@
+    mov rax, qword ptr [rsi + 8]
+    .if \sealed
+        cmp rax, 3
+        jne .Lslow\@
+    .elseif \write
+        cmp rax, 2
+        jne .Lslow\@
+    .else
+        cmp rax, 1
+        je .Lhit\@
+        cmp rax, 2
+        jne .Lslow\@
+    .endif
+.Lhit\@:
+    mov rax, qword ptr [rsi + 24]    // total_bytes
+    shr rax, 3                       // total_words
+    mov rcx, r9
+    add rcx, r11
+    jc .Linvalid\@
+    cmp rcx, rax
+    ja .Linvalid\@
+    mov rax, qword ptr [rsi + 16]    // base_va
+    jmp .Lcopy\@
+.Lslow\@:
     .if \write
         // Only an owner can return BUSY (already shared OR frozen). MAP_SHARED
         // below additionally rejects frozen objects. A reader returns DENIED.
+        mov rdi, r8
+        map_cache_invalidate_rdi
         mov eax, 82                  // MEMORY_SHARE_MUTABLE
         xor esi, esi
         xor edx, edx
@@ -329,12 +413,15 @@ cathedral_memory_release:
     js .Ldone\@
     cmp rax, 512
     ja .Linvalid\@
-    shl rax, 9                      // 512 words/page
+    shl rax, 12                      // total_bytes = pages * 4096
+    mov rdx, rax
+    shr rax, 3                       // total_words = pages * 512
     mov rcx, r9
     add rcx, r11
     jc .Linvalid\@
     cmp rcx, rax
     ja .Linvalid\@
+    push rdx                         // preserve total_bytes across int 0x80
     .if \sealed
         mov eax, 60                  // MEMORY_MAP_OBJECT
     .else
@@ -344,8 +431,17 @@ cathedral_memory_release:
     xor esi, esi
     xor edx, edx
     int 0x80
+    pop rdx
     test rax, rax
     js .Ldone\@
+    .if \sealed
+        map_cache_store_r8 3
+    .elseif \write
+        map_cache_store_r8 2
+    .else
+        map_cache_store_r8 1
+    .endif
+.Lcopy\@:
     lea rax, [rax + r9*8]
     xor ecx, ecx
 .Lword\@:
@@ -551,9 +647,9 @@ cathedral_object_receive:
     int 0x80
     finish_packet 1
 
-// Copy one bounded chunk into a live private allocation. Reauthenticate mode
-// and the entire physical span on every call; no mapped address escapes. The
-// single execution lane prevents local release/seal between validation and copy.
+// Copy one bounded chunk into a live private allocation. Authenticate mode and
+// span via the kernel on cache miss and serve subsequent chunks from the
+// per-task cache, invalidated on every local share/release/freeze/seal/unmap.
 cathedral_private_write:
     test rcx, rcx
     jz .Lprivate_invalid
@@ -563,6 +659,26 @@ cathedral_private_write:
     mov r9, rsi                      // byte offset
     mov r10, rdx                     // borrowed source
     mov r11, rcx                     // exact byte count
+    test r8, r8
+    jz .Lprivate_slow
+    mov rsi, r8
+    and rsi, CATHEDRAL_MAP_CACHE_MASK
+    shl rsi, 5
+    mov rdx, CATHEDRAL_MAP_CACHE_BASE
+    add rsi, rdx
+    cmp qword ptr [rsi], r8
+    jne .Lprivate_slow
+    cmp qword ptr [rsi + 8], 4
+    jne .Lprivate_slow
+    mov rcx, r9
+    add rcx, r11
+    jc .Lprivate_invalid
+    cmp rcx, qword ptr [rsi + 24]
+    ja .Lprivate_invalid
+    mov rax, qword ptr [rsi + 16]
+    jmp .Lprivate_copy
+.Lprivate_slow:
+    mov rdi, r8
     xor esi, esi
     xor edx, edx
     mov eax, 32                      // MEMORY_PAGES
@@ -577,11 +693,17 @@ cathedral_private_write:
     jc .Lprivate_invalid
     cmp rcx, rax
     ja .Lprivate_invalid
+    push rax                         // preserve total_bytes across int 0x80
     mov rdi, r8
+    xor esi, esi
+    xor edx, edx
     mov eax, 88                      // MEMORY_PRIVATE_ADDRESS
     int 0x80
+    pop rdx
     test rax, rax
     js .Lprivate_done
+    map_cache_store_r8 4
+.Lprivate_copy:
     lea rdi, [rax + r9]
     mov rsi, r10
     mov rcx, r11
@@ -596,6 +718,7 @@ cathedral_private_write:
 // Freeze first, then remove the caller's alias. Failure leaves custody with the
 // caller, which must release even if the first phase already sealed the object.
 cathedral_object_freeze:
+    map_cache_invalidate_rdi
     xor esi, esi
     xor edx, edx
     mov eax, 59                      // MEMORY_FREEZE
@@ -1105,6 +1228,27 @@ cathedral_object_read_pixels:
     ja .Lobj_px_invalid
     test r9, 3
     jnz .Lobj_px_invalid
+    test r8, r8
+    jz .Lobj_px_slow
+    mov rsi, r8
+    and rsi, CATHEDRAL_MAP_CACHE_MASK
+    shl rsi, 5
+    mov rdx, CATHEDRAL_MAP_CACHE_BASE
+    add rsi, rdx
+    cmp qword ptr [rsi], r8
+    jne .Lobj_px_slow
+    cmp qword ptr [rsi + 8], 3
+    jne .Lobj_px_slow
+    mov rcx, r11
+    shl rcx, 2                       // copy_bytes = count * 4
+    add rcx, r9
+    jc .Lobj_px_invalid
+    cmp rcx, qword ptr [rsi + 24]
+    ja .Lobj_px_invalid
+    mov rax, qword ptr [rsi + 16]
+    jmp .Lobj_px_copy
+.Lobj_px_slow:
+    mov rdi, r8
     mov eax, 32                      // MEMORY_PAGES
     xor esi, esi
     xor edx, edx
@@ -1120,13 +1264,17 @@ cathedral_object_read_pixels:
     jc .Lobj_px_invalid
     cmp rcx, rax
     ja .Lobj_px_invalid
+    push rax                         // preserve total_bytes across int 0x80
     mov eax, 60                      // MEMORY_MAP_OBJECT
     mov rdi, r8
     xor esi, esi
     xor edx, edx
     int 0x80
+    pop rdx
     test rax, rax
     js .Lobj_px_done
+    map_cache_store_r8 3
+.Lobj_px_copy:
     lea rsi, [rax + r9]
     mov rdi, r10
     mov rcx, r11
@@ -1188,7 +1336,8 @@ cathedral_legacy_shared_read_bytes:
     ret
 
 // Copy one bounded byte range from a sealed read-only memory object into a
-// private caller array. Reauthenticates handle, length, and mapping on every call.
+// private caller array. Authenticates via the kernel on cache miss and serves
+// subsequent reads from the per-task mapping cache.
 cathedral_object_read_bytes:
     test rcx, rcx
     jz .Lobj_read_invalid
@@ -1198,6 +1347,26 @@ cathedral_object_read_bytes:
     mov r9, rsi                      // byte offset
     mov r10, rdx                     // borrowed destination [u8; 4096]
     mov r11, rcx                     // exact byte count
+    test r8, r8
+    jz .Lobj_read_slow
+    mov rsi, r8
+    and rsi, CATHEDRAL_MAP_CACHE_MASK
+    shl rsi, 5
+    mov rdx, CATHEDRAL_MAP_CACHE_BASE
+    add rsi, rdx
+    cmp qword ptr [rsi], r8
+    jne .Lobj_read_slow
+    cmp qword ptr [rsi + 8], 3
+    jne .Lobj_read_slow
+    mov rcx, r9
+    add rcx, r11
+    jc .Lobj_read_invalid
+    cmp rcx, qword ptr [rsi + 24]
+    ja .Lobj_read_invalid
+    mov rax, qword ptr [rsi + 16]
+    jmp .Lobj_read_copy
+.Lobj_read_slow:
+    mov rdi, r8
     xor esi, esi
     xor edx, edx
     mov eax, 32                      // MEMORY_PAGES
@@ -1212,13 +1381,17 @@ cathedral_object_read_bytes:
     jc .Lobj_read_invalid
     cmp rcx, rax
     ja .Lobj_read_invalid
+    push rax                         // preserve total_bytes across int 0x80
     mov rdi, r8
     xor esi, esi
     xor edx, edx
     mov eax, 60                      // MEMORY_MAP_OBJECT
     int 0x80
+    pop rdx
     test rax, rax
     js .Lobj_read_done
+    map_cache_store_r8 3
+.Lobj_read_copy:
     lea rsi, [rax + r9]
     mov rdi, r10
     mov rcx, r11
@@ -1240,6 +1413,26 @@ cathedral_private_write_bytes:
     mov r9, rsi                      // byte offset
     mov r10, rdx                     // borrowed source [u8; 4096]
     mov r11, rcx                     // exact byte count
+    test r8, r8
+    jz .Lpriv_wb_slow
+    mov rsi, r8
+    and rsi, CATHEDRAL_MAP_CACHE_MASK
+    shl rsi, 5
+    mov rdx, CATHEDRAL_MAP_CACHE_BASE
+    add rsi, rdx
+    cmp qword ptr [rsi], r8
+    jne .Lpriv_wb_slow
+    cmp qword ptr [rsi + 8], 4
+    jne .Lpriv_wb_slow
+    mov rcx, r9
+    add rcx, r11
+    jc .Lpriv_wb_invalid
+    cmp rcx, qword ptr [rsi + 24]
+    ja .Lpriv_wb_invalid
+    mov rax, qword ptr [rsi + 16]
+    jmp .Lpriv_wb_copy
+.Lpriv_wb_slow:
+    mov rdi, r8
     xor esi, esi
     xor edx, edx
     mov eax, 32                      // MEMORY_PAGES
@@ -1254,13 +1447,17 @@ cathedral_private_write_bytes:
     jc .Lpriv_wb_invalid
     cmp rcx, rax
     ja .Lpriv_wb_invalid
+    push rax                         // preserve total_bytes across int 0x80
     mov rdi, r8
     xor esi, esi
     xor edx, edx
     mov eax, 88                      // MEMORY_PRIVATE_ADDRESS
     int 0x80
+    pop rdx
     test rax, rax
     js .Lpriv_wb_done
+    map_cache_store_r8 4
+.Lpriv_wb_copy:
     lea rdi, [rax + r9]
     mov rsi, r10
     mov rcx, r11
@@ -1289,6 +1486,7 @@ cathedral_task_executable:
     ret
 
 cathedral_legacy_shared_seal:
+    map_cache_invalidate_rdi
     mov eax, 30                      // MEMORY_SEAL
     xor edx, edx
     int 0x80
@@ -2013,6 +2211,7 @@ cathedral_spin_forever:
     jmp cathedral_spin_forever
 
 cathedral_memory_unmap_object:
+    map_cache_invalidate_rdi
     xor esi, esi
     xor edx, edx
     mov eax, 61                      // MEMORY_UNMAP_OBJECT

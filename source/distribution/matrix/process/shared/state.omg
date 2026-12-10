@@ -233,6 +233,8 @@ public data State {
     reservations: [u64; 5];
     // Ended child reservations deferred on kernel BUSY while frames remain charged.
     releasing: [u64; 5];
+    // True after child retirement or image release until returned launches are swept clean.
+    sweep_pending: bool;
     funding: [|resources_funding|::Funding; 5];
     // Workspace app instances and active selection.
     catalogue: |catalogue|::Catalogue;
@@ -288,8 +290,26 @@ public data State {
     cursors: [Sent; 4];
     styled: bool;
     style: u64;
+    // Wake handle from the most recent parked() wait (0 means full poll sweep).
+    wake_handle: u64;
+    fast_turns: u64;
     // Test-only probe configuration and state; flags == 0 in ordinary builds.
     probe: |probe|::ProbeState;
+}
+// True when a ready server listener can skip its non-blocking poll syscall on a
+// wake-hinted turn because another handle woke parked(). Never skips opening
+// listeners, partial frames, or held grants.
+public machine server_idle_on_wake(context: @State, listener: @|main|::Server) -> bool {
+    let h: u64 = context.wake_handle;
+    h != 0u64 && listener.ready && !listener.peer.partial && !listener.peer.has_frame
+        && listener.peer.grant == 0u64 && listener.peer.receiver != h && listener.peer.bell.wait != h
+}
+// True when a client peer can skip its non-blocking poll syscall on a
+// wake-hinted turn because another handle woke parked().
+public machine peer_idle_on_wake(context: @State, peer: @|connection_main|::Peer) -> bool {
+    let h: u64 = context.wake_handle;
+    h != 0u64 && !peer.partial && !peer.has_frame && peer.grant == 0u64
+        && peer.receiver != h && peer.bell.wait != h
 }
 // Cursor preference accepted by the parent (view epoch, cancel cycle, channel, mode).
 public data Sent [copy] {
