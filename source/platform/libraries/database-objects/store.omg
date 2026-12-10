@@ -3704,195 +3704,267 @@ public machine store_copy_tree_named(
     machine copy_all(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
-        parent: u64,
+        root_namespace: u8,
+        source_root_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        src_heads: @[|records|::Head; 64],
-        total: u64
+        source_node_ids: @[u64; 64],
+        source_node_heads: @[|records|::Head; 64],
+        source_node_count: u64
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        transition total >= 1u64 && total <= 64u64 {
-            true -> load_q(engine, backing, root, source, parent, copy_name, src_ids, src_heads, total),
+        transition source_node_count >= 1u64 && source_node_count <= 64u64 {
+            true ->
+                load_copy_quota(
+                    engine,
+                    backing,
+                    root_namespace,
+                    source_root_id,
+                    destination_parent_id,
+                    copy_name,
+                    source_node_ids,
+                    source_node_heads,
+                    source_node_count
+                ),
             _ -> abort_obj(engine, |error|::StoreError::Corrupt)
         }
     }
-    machine load_q(
+    machine load_copy_quota(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
-        parent: u64,
+        root_namespace: u8,
+        source_root_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        src_heads: @[|records|::Head; 64],
-        total: u64
+        source_node_ids: @[u64; 64],
+        source_node_heads: @[|records|::Head; 64],
+        source_node_count: u64
     ) -> |ops|::ObjectOutcome
-        requires total >= 1u64 && total <= 64u64
+        requires source_node_count >= 1u64 && source_node_count <= 64u64
         reaches none
     {
-        let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
-        transition qr {
+        let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root_namespace);
+        transition quota_read_result {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
-            |ops|::U64Outcome::Ok { value } -> run_copy(engine, backing, root, source, parent, copy_name, src_ids, src_heads, total, value)
+            |ops|::U64Outcome::Ok { value } ->
+                run_copy(
+                    engine,
+                    backing,
+                    root_namespace,
+                    source_root_id,
+                    destination_parent_id,
+                    copy_name,
+                    source_node_ids,
+                    source_node_heads,
+                    source_node_count,
+                    value
+                )
         }
     }
     machine run_copy(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
-        parent: u64,
+        root_namespace: u8,
+        source_root_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        src_heads: @[|records|::Head; 64],
-        total: u64,
-        q: u64
+        source_node_ids: @[u64; 64],
+        source_node_heads: @[|records|::Head; 64],
+        source_node_count: u64,
+        initial_charged_bytes: u64
     ) -> |ops|::ObjectOutcome
-        requires total >= 1u64 && total <= 64u64
+        requires source_node_count >= 1u64 && source_node_count <= 64u64
         reaches none
     {
-        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
-        mutable copy_ids: [u64; 64];
-        let zero_d: [u8; 32];
-        let dummy_obj: |records|::Object = |records|::Object {
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: initial_charged_bytes };
+        mutable copied_node_ids: [u64; 64];
+        let zero_manifest_digest: [u8; 32];
+        let empty_root_object: |records|::Object = |records|::Object {
             id: 0u64,
-            head: |records|::Head { revision: 0u64, manifest: zero_d, len: 0u64, parent: 0u64 }
+            head: |records|::Head {
+                revision: 0u64,
+                manifest: zero_manifest_digest,
+                len: 0u64,
+                parent: 0u64
+            }
         };
-        let res: |ops|::ObjectOutcome = copy_loop(
+        let tree_copy_result: |ops|::ObjectOutcome = copy_loop(
             engine,
             backing,
-            root,
-            source,
-            parent,
+            root_namespace,
+            source_root_id,
+            destination_parent_id,
             copy_name,
-            src_ids,
-            src_heads,
-            @mutable copy_ids,
+            source_node_ids,
+            source_node_heads,
+            @mutable copied_node_ids,
             0u64,
-            total,
-            dummy_obj,
+            source_node_count,
+            empty_root_object,
             @mutable charged
         );
-        transition res {
+        transition tree_copy_result {
             |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::ObjectOutcome::Ok { object } -> commit_copy(engine, backing, root, object, charged.bytes)
+            |ops|::ObjectOutcome::Ok { object } -> commit_copy(engine, backing, root_namespace, object, charged.bytes)
         }
     }
     machine copy_loop(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
-        parent: u64,
+        root_namespace: u8,
+        source_root_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        src_heads: @[|records|::Head; 64],
-        copy_ids: @mutable [u64; 64],
-        idx: u64,
-        total: u64,
-        first: |records|::Object,
+        source_node_ids: @[u64; 64],
+        source_node_heads: @[|records|::Head; 64],
+        copied_node_ids: @mutable [u64; 64],
+        copy_node_index: u64,
+        source_node_count: u64,
+        copied_root_object: |records|::Object,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-        requires idx <= total && total >= 1u64 && total <= 64u64
+        requires copy_node_index <= source_node_count && source_node_count >= 1u64 && source_node_count <= 64u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by copy_node_index -> |nat|::Nat::IncreasingTo(source_node_count)
     {
-        transition idx < total {
-            true -> step_copy(engine, backing, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx, total, first, charged),
-            _ -> (|ops|::ObjectOutcome::Ok { object: first })
+        transition copy_node_index < source_node_count {
+            true ->
+                step_copy(
+                    engine,
+                    backing,
+                    root_namespace,
+                    source_root_id,
+                    destination_parent_id,
+                    copy_name,
+                    source_node_ids,
+                    source_node_heads,
+                    copied_node_ids,
+                    copy_node_index,
+                    source_node_count,
+                    copied_root_object,
+                    charged
+                ),
+            _ -> (|ops|::ObjectOutcome::Ok { object: copied_root_object })
         }
     }
     machine step_copy(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
-        parent: u64,
+        root_namespace: u8,
+        source_root_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        src_heads: @[|records|::Head; 64],
-        copy_ids: @mutable [u64; 64],
-        idx: u64,
-        total: u64,
-        first: |records|::Object,
+        source_node_ids: @[u64; 64],
+        source_node_heads: @[|records|::Head; 64],
+        copied_node_ids: @mutable [u64; 64],
+        copy_node_index: u64,
+        source_node_count: u64,
+        copied_root_object: |records|::Object,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-        requires idx < total && total >= 1u64 && total <= 64u64
+        requires copy_node_index < source_node_count && source_node_count >= 1u64 && source_node_count <= 64u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by copy_node_index -> |nat|::Nat::IncreasingTo(source_node_count)
     {
-        let r: |ops|::ObjectOutcome = copy_one_node(
+        let node_copy_result: |ops|::ObjectOutcome = copy_one_node(
             engine,
             backing,
-            root,
-            source,
-            parent,
+            root_namespace,
+            source_root_id,
+            destination_parent_id,
             copy_name,
-            src_ids,
-            copy_ids,
-            idx,
-            src_ids[idx],
-            src_heads[idx],
+            source_node_ids,
+            copied_node_ids,
+            copy_node_index,
+            source_node_ids[copy_node_index],
+            source_node_heads[copy_node_index],
             charged
         );
-        transition r {
+        transition node_copy_result {
             |ops|::ObjectOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
             |ops|::ObjectOutcome::Ok { object } ->
-                record_and_next(engine, backing, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx, total, first, object, charged)
+                record_copy_and_advance(
+                    engine,
+                    backing,
+                    root_namespace,
+                    source_root_id,
+                    destination_parent_id,
+                    copy_name,
+                    source_node_ids,
+                    source_node_heads,
+                    copied_node_ids,
+                    copy_node_index,
+                    source_node_count,
+                    copied_root_object,
+                    object,
+                    charged
+                )
         }
     }
-    machine record_and_next(
+    machine record_copy_and_advance(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
-        parent: u64,
+        root_namespace: u8,
+        source_root_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        src_heads: @[|records|::Head; 64],
-        copy_ids: @mutable [u64; 64],
-        idx: u64,
-        total: u64,
-        first: |records|::Object,
-        cur: |records|::Object,
+        source_node_ids: @[u64; 64],
+        source_node_heads: @[|records|::Head; 64],
+        copied_node_ids: @mutable [u64; 64],
+        copy_node_index: u64,
+        source_node_count: u64,
+        copied_root_object: |records|::Object,
+        copied_node: |records|::Object,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-        requires idx < total && total >= 1u64 && total <= 64u64
+        requires copy_node_index < source_node_count && source_node_count >= 1u64 && source_node_count <= 64u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by copy_node_index -> |nat|::Nat::IncreasingTo(source_node_count)
     {
-        copy_ids[idx] = cur.id;
-        let next_first: |records|::Object = pick_first(idx == 0u64, cur, first);
-        copy_loop(engine, backing, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx + 1u64, total, next_first, charged)
+        copied_node_ids[copy_node_index] = copied_node.id;
+        let next_copied_root_object: |records|::Object = select_copied_root_object(copy_node_index == 0u64, copied_node, copied_root_object);
+        copy_loop(
+            engine,
+            backing,
+            root_namespace,
+            source_root_id,
+            destination_parent_id,
+            copy_name,
+            source_node_ids,
+            source_node_heads,
+            copied_node_ids,
+            copy_node_index + 1u64,
+            source_node_count,
+            next_copied_root_object,
+            charged
+        )
     }
-    machine pick_first(
-        is_zero: bool,
-        cur: |records|::Object,
-        prev: |records|::Object
+    machine select_copied_root_object(
+        is_first_copy: bool,
+        copied_node: |records|::Object,
+        previous_root_object: |records|::Object
     ) -> |records|::Object
         reaches none
     {
-        transition is_zero {
-            true -> (cur),
-            _ -> (prev)
+        transition is_first_copy {
+            true -> (copied_node),
+            _ -> (previous_root_object)
         }
     }
     machine commit_copy(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        object: |records|::Object,
-        final_q: u64
+        root_namespace: u8,
+        copied_root_object: |records|::Object,
+        final_charged_bytes: u64
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let rq: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
-        transition rq {
+        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_charged_bytes);
+        transition quota_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, object)
+            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, copied_root_object)
         }
     }
 }
