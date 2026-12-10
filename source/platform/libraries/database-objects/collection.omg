@@ -1368,241 +1368,263 @@ machine validate_chunks_in_window(
     }
 }
 
-// Sweep unmarked records of `win` into `retired`, up to PASS_RECORDS (8).
+// Sweep unmarked records of `collection_window` into `retired`, up to PASS_RECORDS (8).
 machine sweep_window(
     engine: @|eng|::Engine,
     backing: @[u8],
-    root: u8,
-    win: |window|::Window,
+    root_id: u8,
+    collection_window: |window|::Window,
     marks: @MarkSet,
     retired: @mutable RetiredList
 ) -> SweepOutcome
     reaches none
 {
-    let sk: |eng_page|::KeyBuf = make_start_key(root, win);
-    scan_loop(engine, backing, root, win, marks, retired, sk, 0u64)
+    let start_key: |eng_page|::KeyBuf = make_start_key(root_id, collection_window);
+    scan_loop(engine, backing, root_id, collection_window, marks, retired, start_key, 0u64)
 
     machine make_start_key(
-        root: u8,
-        win: |window|::Window
+        root_id: u8,
+        collection_window: |window|::Window
     ) -> |eng_page|::KeyBuf
         reaches none
     {
-        transition |window|::window_ordered(@win) {
-            true -> start_ordered(root, win.kind, win.first),
-            _ -> start_unordered(root, win.kind)
+        transition |window|::window_ordered(@collection_window) {
+            true -> start_ordered(root_id, collection_window.kind, collection_window.first),
+            _ -> start_unordered(root_id, collection_window.kind)
         }
     }
     machine start_ordered(
-        root: u8,
+        root_id: u8,
         kind: u8,
-        first: u8
+        first_bucket: u8
     ) -> |eng_page|::KeyBuf
         reaches none
     {
-        let arr: [u8; 3] = [root, kind, first];
-        |eng_page|::key_from_slice(@arr[..])
+        let start_key_bytes: [u8; 3] = [root_id, kind, first_bucket];
+        |eng_page|::key_from_slice(@start_key_bytes[..])
     }
     machine start_unordered(
-        root: u8,
+        root_id: u8,
         kind: u8
     ) -> |eng_page|::KeyBuf
         reaches none
     {
-        let arr: [u8; 2] = [root, kind];
-        |eng_page|::key_from_slice(@arr[..])
+        let start_key_bytes: [u8; 2] = [root_id, kind];
+        |eng_page|::key_from_slice(@start_key_bytes[..])
     }
     machine scan_one(
         engine: @|eng|::Engine,
         backing: @[u8],
-        cur_key: |eng_page|::KeyBuf
+        scan_key: |eng_page|::KeyBuf
     ) -> |eng|::ScanOutcome
         reaches none
     {
-        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
-            true -> (|eng|::engine_next_key_gte(engine, backing, @cur_key.bytes[0..cur_key.len])),
+        transition scan_key.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> (|eng|::engine_next_key_gte(engine, backing, @scan_key.bytes[0..scan_key.len])),
             _ -> (|eng|::ScanOutcome::Exhausted)
         }
     }
     machine scan_loop(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        cur_key: |eng_page|::KeyBuf,
-        inspected: u64
+        scan_key: |eng_page|::KeyBuf,
+        inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires inspected <= |records|::ROOT_QUOTA
+        requires inspected_record_bytes <= |records|::ROOT_QUOTA
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let s: |eng|::ScanOutcome = scan_one(engine, backing, cur_key);
-        transition s {
+        let scan_result: |eng|::ScanOutcome = scan_one(engine, backing, scan_key);
+        transition scan_result {
             |eng|::ScanOutcome::Exhausted -> (SweepOutcome::Done { spent: false }),
             |eng|::ScanOutcome::Err { error } -> (SweepOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len } -> check_entry(engine, backing, root, win, marks, retired, key, len, inspected)
+            |eng|::ScanOutcome::Entry { key, len } -> check_entry(engine, backing, root_id, collection_window, marks, retired, key, len, inspected_record_bytes)
         }
     }
     machine check_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        vlen: u64,
-        inspected: u64
+        record_key: |eng_page|::KeyBuf,
+        value_length: u64,
+        inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires inspected <= |records|::ROOT_QUOTA
+        requires inspected_record_bytes <= |records|::ROOT_QUOTA
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let ordered: bool = |window|::window_ordered(@win);
-        transition k.len < 3u64 || k.len > |eng_page|::MAX_KEY_BYTES || k.bytes[0] != root || k.bytes[1] != win.kind || (ordered && k.bytes[2] > win.last) {
+        let ordered: bool = |window|::window_ordered(@collection_window);
+        transition record_key.len < 3u64 || record_key.len > |eng_page|::MAX_KEY_BYTES || record_key.bytes[0] != root_id || record_key.bytes[1] != collection_window.kind
+                || (ordered && record_key.bytes[2] > collection_window.last) {
             true -> (SweepOutcome::Done { spent: false }),
-            _ -> charge_inspected(engine, backing, root, win, marks, retired, k, vlen, inspected)
+            _ -> charge_inspected(engine, backing, root_id, collection_window, marks, retired, record_key, value_length, inspected_record_bytes)
         }
     }
     machine charge_inspected(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        vlen: u64,
-        inspected: u64
+        record_key: |eng_page|::KeyBuf,
+        value_length: u64,
+        inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires inspected <= |records|::ROOT_QUOTA && k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires inspected_record_bytes <= |records|::ROOT_QUOTA && record_key.len >= 3u64 && record_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        transition vlen > |records|::ROOT_QUOTA || k.len > |records|::ROOT_QUOTA - vlen {
+        transition value_length > |records|::ROOT_QUOTA || record_key.len > |records|::ROOT_QUOTA - value_length {
             true -> (SweepOutcome::Err { error: |error|::StoreError::Corrupt }),
-            _ -> check_quota_cap(engine, backing, root, win, marks, retired, k, k.len + vlen, inspected)
+            _ -> check_quota_cap(engine, backing, root_id, collection_window, marks, retired, record_key, record_key.len + value_length, inspected_record_bytes)
         }
     }
     machine check_quota_cap(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        delta: u64,
-        inspected: u64
+        record_key: |eng_page|::KeyBuf,
+        record_byte_length: u64,
+        inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires inspected <= |records|::ROOT_QUOTA && delta >= 3u64 && delta <= |records|::ROOT_QUOTA && k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires inspected_record_bytes <= |records|::ROOT_QUOTA
+            && record_byte_length >= 3u64
+            && record_byte_length <= |records|::ROOT_QUOTA
+            && record_key.len >= 3u64
+            && record_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        transition inspected > |records|::ROOT_QUOTA - delta {
+        transition inspected_record_bytes > |records|::ROOT_QUOTA - record_byte_length {
             true -> (SweepOutcome::Err { error: |error|::StoreError::Corrupt }),
-            _ -> check_strict_advance(engine, backing, root, win, marks, retired, k, inspected, inspected + delta)
+            _ ->
+                check_strict_advance(
+                    engine,
+                    backing,
+                    root_id,
+                    collection_window,
+                    marks,
+                    retired,
+                    record_key,
+                    inspected_record_bytes,
+                    inspected_record_bytes + record_byte_length
+                )
         }
     }
     machine check_strict_advance(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        inspected: u64,
-        next_ins: u64
+        record_key: |eng_page|::KeyBuf,
+        inspected_record_bytes: u64,
+        next_inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires inspected <= |records|::ROOT_QUOTA && next_ins <= |records|::ROOT_QUOTA && k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires inspected_record_bytes <= |records|::ROOT_QUOTA
+            && next_inspected_record_bytes <= |records|::ROOT_QUOTA
+            && record_key.len >= 3u64
+            && record_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        transition next_ins > inspected {
-            true -> filter_key(engine, backing, root, win, marks, retired, k, next_ins),
+        transition next_inspected_record_bytes > inspected_record_bytes {
+            true -> filter_key(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes),
             _ -> (SweepOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine filter_key(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        next_inspected: u64
+        record_key: |eng_page|::KeyBuf,
+        next_inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires next_inspected <= |records|::ROOT_QUOTA && k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires next_inspected_record_bytes <= |records|::ROOT_QUOTA && record_key.len >= 3u64 && record_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
-        terminates by next_inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by next_inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let suffix: @[u8] = @k.bytes[2..k.len];
-        let keep: bool = !|window|::window_covers(@win, suffix) || mark_contains(marks, suffix);
+        let suffix: @[u8] = @record_key.bytes[2..record_key.len];
+        let keep: bool = !|window|::window_covers(@collection_window, suffix) || mark_contains(marks, suffix);
         transition keep {
-            true -> advance(engine, backing, root, win, marks, retired, k, next_inspected),
-            _ -> try_retire(engine, backing, root, win, marks, retired, k, next_inspected)
+            true -> advance(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes),
+            _ -> try_retire(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes)
         }
     }
     machine try_retire(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        next_inspected: u64
+        record_key: |eng_page|::KeyBuf,
+        next_inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires next_inspected <= |records|::ROOT_QUOTA && k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires next_inspected_record_bytes <= |records|::ROOT_QUOTA && record_key.len >= 3u64 && record_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
-        terminates by next_inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by next_inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
         transition retired.len >= |window|::PASS_RECORDS {
             true -> (SweepOutcome::Done { spent: true }),
-            _ -> push_retired(engine, backing, root, win, marks, retired, k, next_inspected)
+            _ -> push_retired(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes)
         }
     }
     machine push_retired(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        next_inspected: u64
+        record_key: |eng_page|::KeyBuf,
+        next_inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires next_inspected <= |records|::ROOT_QUOTA && retired.len < |window|::PASS_RECORDS && k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires next_inspected_record_bytes <= |records|::ROOT_QUOTA
+            && retired.len < |window|::PASS_RECORDS
+            && record_key.len >= 3u64
+            && record_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
-        terminates by next_inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by next_inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let pos: u64 = retired.len;
-        retired.keys[pos] = k;
-        retired.len = pos + 1u64;
-        advance(engine, backing, root, win, marks, retired, k, next_inspected)
+        let retired_index: u64 = retired.len;
+        retired.keys[retired_index] = record_key;
+        retired.len = retired_index + 1u64;
+        advance(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes)
     }
     machine advance(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
         retired: @mutable RetiredList,
-        k: |eng_page|::KeyBuf,
-        next_inspected: u64
+        record_key: |eng_page|::KeyBuf,
+        next_inspected_record_bytes: u64
     ) -> SweepOutcome
-        requires next_inspected <= |records|::ROOT_QUOTA
+        requires next_inspected_record_bytes <= |records|::ROOT_QUOTA
         reaches none
-        terminates by next_inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by next_inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let nk: |ops|::NextKeyOutcome = |ops|::next_key_after(@k);
-        transition nk {
+        let next_key_result: |ops|::NextKeyOutcome = |ops|::next_key_after(@record_key);
+        transition next_key_result {
             |ops|::NextKeyOutcome::Exhausted -> (SweepOutcome::Done { spent: false }),
-            |ops|::NextKeyOutcome::Ok { key } -> scan_loop(engine, backing, root, win, marks, retired, key, next_inspected)
+            |ops|::NextKeyOutcome::Ok { key } -> scan_loop(engine, backing, root_id, collection_window, marks, retired, key, next_inspected_record_bytes)
         }
     }
 }
