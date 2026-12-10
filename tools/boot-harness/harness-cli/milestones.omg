@@ -98,34 +98,38 @@ machine starts_with_at(
 }
 
 public machine find_sub(
-    hay: @[u8],
+    haystack: @[u8],
     start: u64,
     needle: @[u8]
 ) -> Span
-    requires start <= hay.length
+    requires start <= haystack.length
     reaches none
-    ensures !result.found || (result.start >= start && result.start <= result.end && result.end <= hay.length)
+    ensures !result.found || (result.start >= start && result.start <= result.end && result.end <= haystack.length)
 {
-    transition needle.length <= hay.length - start {
-        true -> walk(hay, start, needle),
+    transition needle.length <= haystack.length - start {
+        true -> scan_candidate_offsets(haystack, start, needle),
         false -> Span { found: false, start: 0, end: 0 }
     }
-    machine walk(
-        hay: @[u8],
-        pos: u64,
+    machine scan_candidate_offsets(
+        haystack: @[u8],
+        candidate_offset: u64,
         needle: @[u8]
     ) -> Span
-        requires pos <= hay.length
-        terminates by hay.length - pos
-        ensures !result.found || (result.start >= pos && result.start <= result.end && result.end <= hay.length)
+        requires candidate_offset <= haystack.length
+        terminates by haystack.length - candidate_offset
+        ensures !result.found || (result.start >= candidate_offset && result.start <= result.end && result.end <= haystack.length)
     {
-        transition needle.length <= hay.length - pos {
+        transition needle.length <= haystack.length - candidate_offset {
             true ->
-                match starts_with_at(hay, pos, needle) {
-                    true -> Span { found: true, start: pos, end: pos + needle.length },
+                match starts_with_at(haystack, candidate_offset, needle) {
+                    true -> Span {
+                            found: true,
+                            start: candidate_offset,
+                            end: candidate_offset + needle.length
+                        },
                     false ->
-                        match pos < hay.length {
-                            true -> walk(hay, pos + 1, needle),
+                        match candidate_offset < haystack.length {
+                            true -> scan_candidate_offsets(haystack, candidate_offset + 1, needle),
                             false -> Span { found: false, start: 0, end: 0 }
                         }
                 },
@@ -137,58 +141,66 @@ public machine find_sub(
 // Match `(?:^|\n)<marker>\r?\n` starting at or after `from`.
 machine find_line_marker(
     data: @[u8],
-    from: u64,
+    search_start: u64,
     marker: @[u8]
 ) -> Span
-    requires from <= data.length
+    requires search_start <= data.length
     reaches none
-    ensures !result.found || (result.start >= from && result.start <= result.end && result.end <= data.length)
+    ensures !result.found || (result.start >= search_start && result.start <= result.end && result.end <= data.length)
 {
-    walk(data, from, from, marker)
-    machine walk(
+    scan_line_marker_offsets(data, search_start, search_start, marker)
+    machine scan_line_marker_offsets(
         data: @[u8],
-        from: u64,
-        pos: u64,
+        search_start: u64,
+        candidate_offset: u64,
         marker: @[u8]
     ) -> Span
-        requires from <= pos && pos <= data.length
-        terminates by data.length - pos
-        ensures !result.found || (result.start >= from && result.start <= result.end && result.end <= data.length)
+        requires search_start <= candidate_offset && candidate_offset <= data.length
+        terminates by data.length - candidate_offset
+        ensures !result.found || (result.start >= search_start && result.start <= result.end && result.end <= data.length)
     {
-        transition pos < data.length {
+        transition candidate_offset < data.length {
             true -> {
-                let at_bol: bool = pos == from || data [pos - 1] == 10;
-                match at_bol && marker.length <= data.length - pos && starts_with_at(data, pos, marker) {
+                let at_line_start: bool = candidate_offset == search_start || data [candidate_offset - 1] == 10;
+                match at_line_start && marker.length <= data.length - candidate_offset && starts_with_at(data, candidate_offset, marker) {
                     true -> {
-                        let eol: Span = check_eol(data, pos, pos + marker.length);
-                        match eol.found {
-                            true -> eol,
-                            false -> walk(data, from, pos + 1, marker)
+                        let marker_line: Span = match_line_ending(data, candidate_offset, candidate_offset + marker.length);
+                        match marker_line.found {
+                            true -> marker_line,
+                            false -> scan_line_marker_offsets(data, search_start, candidate_offset + 1, marker)
                         }
                     },
-                    false -> walk(data, from, pos + 1, marker)
+                    false -> scan_line_marker_offsets(data, search_start, candidate_offset + 1, marker)
                 }
             },
             false -> Span { found: false, start: 0, end: 0 }
         }
     }
 
-    machine check_eol(
+    machine match_line_ending(
         data: @[u8],
-        st: u64,
-        after: u64
+        marker_start: u64,
+        line_ending_offset: u64
     ) -> Span
-        requires st <= after && after <= data.length
+        requires marker_start <= line_ending_offset && line_ending_offset <= data.length
         reaches none
-        ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length)
+        ensures !result.found || (result.start == marker_start && result.start <= result.end && result.end <= data.length)
     {
-        transition after < data.length {
+        transition line_ending_offset < data.length {
             true ->
-                match data [after] == 10 {
-                    true -> Span { found: true, start: st, end: after + 1 },
+                match data [line_ending_offset] == 10 {
+                    true -> Span {
+                            found: true,
+                            start: marker_start,
+                            end: line_ending_offset + 1
+                        },
                     false ->
-                        match data [after] == 13 && after + 1 < data.length && data [after + 1] == 10 {
-                            true -> Span { found: true, start: st, end: after + 2 },
+                        match data [line_ending_offset] == 13 && line_ending_offset + 1 < data.length && data [line_ending_offset + 1] == 10 {
+                            true -> Span {
+                                    found: true,
+                                    start: marker_start,
+                                    end: line_ending_offset + 2
+                                },
                             false -> Span { found: false, start: 0, end: 0 }
                         }
                 },
