@@ -581,3 +581,193 @@ reaches none {
         false -> false
     }
 }
+
+// Patch a 144-byte `CTHIMP03` service-import header in-place for the
+// `desktop-service-imports` (`undeclared`) or `-incompatible` tests.
+public machine patch_cthimp03_record(rec: @mutable [u8; 144], incompatible: bool) -> bool
+reaches none {
+    let ok_sig: bool = rec[0] == 67 && rec[1] == 84 && rec[2] == 72 && rec[3] == 73
+        && rec[4] == 77 && rec[5] == 80 && rec[6] == 48 && rec[7] == 51
+        && rec[48] == 2 && rec[49] == 0 && rec[50] == 0 && rec[51] == 0
+        && rec[52] == 0 && rec[53] == 0 && rec[54] == 0 && rec[55] == 0;
+    transition ok_sig {
+        true -> match incompatible {
+            false -> {
+                rec[8] = 1;
+                zero_range(rec, 48, 144);
+                true
+            },
+            true -> {
+                zero_range(rec, 56, 72);
+                rec[56] = 2;
+                rec[64] = 2;
+                true
+            }
+        },
+        false -> false
+    }
+
+    machine zero_range(rec: @mutable [u8; 144], i: u64, end_pos: u64)
+    requires i <= end_pos && end_pos <= 144
+    terminates by end_pos - i {
+        transition i < end_pos {
+            true -> {
+                rec[i] = 0;
+                zero_range(rec, i + 1, end_pos)
+            },
+            false -> {}
+        }
+    }
+}
+
+data ScanState [copy] {
+    count: u64;
+    found_off: u64;
+}
+
+public machine patch_cthimp03_file(path: @[u8], incompatible: bool) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_and_patch(path, incompatible),
+        false -> false
+    }
+
+    machine open_and_patch(path: @[u8], incompatible: bool) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        let opts: |fs|::OpenOptions = |fs|::OpenOptions {
+            read: true, write: true, append: false, truncate: false, create: false, create_new: false
+        };
+        match blocks? |fs|::Filesystem::open_with(path as + |paths|::Path, opts) {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? scan_and_apply(@file, incompatible);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            _ -> false
+        }
+    }
+
+    machine scan_and_apply(f: @|fs|::File, incompatible: bool) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable buf: [u8; 16392];
+        mutable st: ScanState = ScanState { count: 0, found_off: 0 };
+        let ok_s: bool = blocks? scan_loop(f, @mutable buf, 0, 0, @mutable st);
+        transition ok_s && st.count == 1 && st.found_off <= 0x0000ffffffff0000 {
+            true -> {
+                mutable rec: [u8; 144];
+                match blocks? read_exact_at($f, @mutable rec, 0, st.found_off) {
+                    true -> match patch_cthimp03_record(@mutable rec, incompatible) {
+                        true -> blocks? write_exact_at($f, @rec, 0, st.found_off),
+                        false -> false
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine scan_loop(
+        f: @|fs|::File, buf: @mutable [u8; 16392], carry: u64, file_pos: u64, st: @mutable ScanState
+    ) -> bool
+    requires carry <= 7
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        match blocks? |fs|::Filesystem::read($f, @mutable buf[carry..(carry + 16384)], 16384) {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> match count <= 16384 && file_pos <= 0x0000ffffffff0000 {
+                    true -> {
+                        let total: u64 = carry + count;
+                        let base_off: u64 = match file_pos >= carry { true -> file_pos - carry, false -> 0 };
+                        scan_chunk(buf, 0, total, base_off, st);
+                        let next_carry: u64 = match total >= 7 { true -> 7, false -> total };
+                        copy_tail(buf, total - next_carry, 0, next_carry);
+                        blocks? scan_loop(f, buf, next_carry, file_pos + count, st)
+                    },
+                    false -> false
+                }
+            },
+            _ -> false
+        }
+    }
+
+    machine scan_chunk(buf: @[u8; 16392], i: u64, total: u64, base_off: u64, st: @mutable ScanState)
+    requires total <= 16391 && i <= total && base_off <= 0x0000ffffffff0000
+    terminates by total - i {
+        transition i + 8 <= total {
+            true -> {
+                let hit: bool = buf[i] == 67 && buf[i + 1] == 84 && buf[i + 2] == 72 && buf[i + 3] == 73
+                    && buf[i + 4] == 77 && buf[i + 5] == 80 && buf[i + 6] == 48 && buf[i + 7] == 51;
+                match hit {
+                    true -> {
+                        st.count = match st.count < 100 { true -> st.count + 1, false -> st.count };
+                        st.found_off = base_off + i;
+                    },
+                    false -> {}
+                };
+                scan_chunk(buf, i + 1, total, base_off, st)
+            },
+            false -> {}
+        }
+    }
+
+    machine copy_tail(buf: @mutable [u8; 16392], src: u64, i: u64, n: u64)
+    requires n <= 7 && i <= n && src <= 16391 && src + n <= 16391
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                buf[i] = buf[src + i];
+                copy_tail(buf, src, i + 1, n)
+            },
+            false -> {}
+        }
+    }
+
+    machine read_exact_at(f: |fs|::File, dst: @mutable [u8; 144], got: u64, off: u64) -> bool
+    requires got <= 144 && off <= 0x0000ffffffff0000
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        transition got < 144 {
+            true -> {
+                let rem: u64 = 144 - got;
+                let pos: i64 = (off + got) as i64;
+                match blocks? |fs|::Filesystem::read_at(f, @mutable dst[got..144], rem, pos) {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= rem {
+                        true -> blocks? read_exact_at(f, dst, got + count, off),
+                        false -> false
+                    },
+                    _ -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine write_exact_at(f: |fs|::File, src: @[u8; 144], done: u64, off: u64) -> bool
+    requires done <= 144 && off <= 0x0000ffffffff0000
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        transition done < 144 {
+            true -> {
+                let rem: u64 = 144 - done;
+                let pos: i64 = (off + done) as i64;
+                match blocks? |fs|::Filesystem::write_at(f, @src[done..144], pos) {
+                    |fs|::IoResult::Ok { count } -> match count > 0 && count <= rem {
+                        true -> blocks? write_exact_at(f, src, done + count, off),
+                        false -> false
+                    },
+                    _ -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+

@@ -664,7 +664,7 @@ reaches none {
 }
 
 machine stage_disk_volume(
-    repo: @[u8], out_dir: @[u8], plan: @EntryPlan, tp: @ToolPaths,
+    repo: @[u8], out_dir: @[u8], mode: @[u8], plan: @EntryPlan, tp: @ToolPaths,
     persistent_disk: bool, write_verify: bool, res: @mutable StageResult
 ) -> bool
 blocks? terminates?
@@ -677,12 +677,12 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         false -> |u|::p_join(out_dir, "guest.raw", @mutable disk_p)
     };
     transition ok_dp {
-        true -> blocks? prepare_disk(repo, out_dir, |u|::pslice(@disk_p), plan, tp, persistent_disk, write_verify, res),
+        true -> blocks? prepare_disk(repo, out_dir, mode, |u|::pslice(@disk_p), plan, tp, persistent_disk, write_verify, res),
         false -> false
     }
 
     machine prepare_disk<'a>(
-        repo: @[u8], out_dir: @[u8], disk_p: @'a [u8], plan: @EntryPlan, tp: @ToolPaths,
+        repo: @[u8], out_dir: @[u8], mode: @[u8], disk_p: @'a [u8], plan: @EntryPlan, tp: @ToolPaths,
         persistent_disk: bool, write_verify: bool, res: @mutable StageResult
     ) -> bool
     blocks? terminates?
@@ -693,17 +693,32 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             true -> true,
             false -> blocks? |u|::remove_file_if_exists(disk_p)
         };
+        let is_lab: bool = |u|::bytes_eq(mode, "database-test")
+            || |u|::bytes_eq(mode, "objects-test")
+            || |u|::bytes_eq(mode, "objects-retention-test");
         let exists: bool = rm_ok && (blocks? |u|::is_regular_file(disk_p));
         let fmt_ok: bool = match exists {
             true -> true,
-            false -> rm_ok && (blocks? run_format_guarded(repo, |u|::pslice(@tp.volume_cli), disk_p))
+            false -> rm_ok && match is_lab {
+                true -> {
+                    let sz: @'a [u8] = match |u|::bytes_eq(mode, "database-test") {
+                        true -> "4194304",
+                        false -> "33554432"
+                    };
+                    mutable exp_p: |u|::PathBuf;
+                    (blocks? run_format_lab(repo, |u|::pslice(@tp.volume_cli), disk_p, sz))
+                        && |u|::p_join(out_dir, "expected.raw", @mutable exp_p)
+                        && (blocks? |u|::copy_file(disk_p, |u|::pslice(@exp_p)))
+                },
+                false -> blocks? run_format_guarded(repo, |u|::pslice(@tp.volume_cli), disk_p)
+            }
         };
         transition fmt_ok {
             true -> {
                 res.has_disk = true;
                 let ok_set: bool = |u|::p_set(@mutable res.disk_path, disk_p);
                 match ok_set && (plan.prog_count > 0 || plan.realm_count > 0) {
-                    true -> blocks? seed_programs(repo, out_dir, disk_p, plan, tp, write_verify, res),
+                    true -> blocks? seed_programs(repo, out_dir, mode, disk_p, plan, tp, write_verify, res),
                     false -> ok_set
                 }
             },
@@ -719,8 +734,16 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..]) == 0
     }
 
+    machine run_format_lab<'a>(repo: @[u8], vcli: @[u8], disk_p: @'a [u8], size_str: @'a [u8]) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 4] = ["format-lab", disk_p, size_str, "1"];
+        blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..]) == 0
+    }
+
     machine seed_programs(
-        repo: @[u8], out_dir: @[u8], disk_p: @[u8], plan: @EntryPlan, tp: @ToolPaths,
+        repo: @[u8], out_dir: @[u8], mode: @[u8], disk_p: @[u8], plan: @EntryPlan, tp: @ToolPaths,
         write_verify: bool, res: @mutable StageResult
     ) -> bool
     blocks? terminates?
@@ -732,7 +755,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             && (blocks? |u|::ensure_dir(|u|::pslice(@prog_dir)));
         let np: u64 = |u|::clamp_u64(plan.prog_count, MAX_PROG);
         let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
-        let ok_tp: bool = ok_pd && (blocks? trim_progs(repo, out_dir, plan, tp, 0, np));
+        let ok_tp: bool = ok_pd && (blocks? trim_progs(repo, out_dir, mode, plan, tp, 0, np));
         let ok_tr: bool = ok_tp && (blocks? trim_realms(repo, out_dir, plan, tp, 0, nr));
         transition ok_tr {
             true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, write_verify, res),
@@ -741,13 +764,13 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     }
 
     machine trim_progs(
-        repo: @[u8], out_dir: @[u8], plan: @EntryPlan, tp: @ToolPaths, i: u64, n: u64
+        repo: @[u8], out_dir: @[u8], mode: @[u8], plan: @EntryPlan, tp: @ToolPaths, i: u64, n: u64
     ) -> bool
     requires i <= n && n <= MAX_PROG
     blocks? terminates?
     reaches |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         transition i < n {
             true -> {
                 mutable dst: |u|::PathBuf;
@@ -755,12 +778,21 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 let ok_one: bool = match plan.progs[i].is_folder {
                     true -> trimmed_item_path(out_dir, "prog-", i, @mutable dst)
                         && (blocks? |u|::write_file(|u|::pslice(@dst), "")),
-                    false -> trimmed_item_path(out_dir, "prog-", i, @mutable dst)
-                        && user_elf_path(repo, dslice(@plan.progs[i].dir), @mutable src)
-                        && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(@dst), tslice(@plan.progs[i].title), tp))
+                    false -> {
+                        let ok_t: bool = trimmed_item_path(out_dir, "prog-", i, @mutable dst)
+                            && user_elf_path(repo, dslice(@plan.progs[i].dir), @mutable src)
+                            && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(@dst), tslice(@plan.progs[i].title), tp));
+                        let is_notes: bool = |u|::bytes_eq(dslice(@plan.progs[i].dir), "distribution/applications/notes/native");
+                        let need_undef: bool = is_notes && |u|::bytes_eq(mode, "desktop-service-imports");
+                        let need_inc: bool = is_notes && |u|::bytes_eq(mode, "desktop-service-imports-incompatible");
+                        ok_t && match need_undef || need_inc {
+                            true -> blocks? |u|::patch_cthimp03_file(|u|::pslice(@dst), need_inc),
+                            false -> true
+                        }
+                    }
                 };
                 match ok_one {
-                    true -> blocks? trim_progs(repo, out_dir, plan, tp, i + 1, n),
+                    true -> blocks? trim_progs(repo, out_dir, mode, plan, tp, i + 1, n),
                     false -> false
                 }
             },
@@ -994,7 +1026,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 transition ok_pack {
                     true -> {
                         let ok_d: bool = match plan.has_disk {
-                            true -> blocks? stage_disk_volume(repo, out_dir, plan, tp, persistent_disk, |u|::bytes_eq(mode, "desktop"), res),
+                            true -> blocks? stage_disk_volume(repo, out_dir, mode, plan, tp, persistent_disk, |u|::bytes_eq(mode, "desktop"), res),
                             false -> true
                         };
                         res.ok = ok_d;
@@ -1044,5 +1076,18 @@ reaches none {
     ) && |u|::bytes_eq(dslice(@plan.realms[0].val), "distribution/applications/omega-ui/native-trace");
     // Negative twin: unknown record tag must fail.
     let ok2: bool = !parse_entries_tsv("bogus\tx\n", 0, @mutable plan);
-    ok1 && ok_ui && ok2
+    // CTHIMP03 service-import patching positive/negative tests.
+    mutable rec1: [u8; 144];
+    rec1[0] = 67; rec1[1] = 84; rec1[2] = 72; rec1[3] = 73;
+    rec1[4] = 77; rec1[5] = 80; rec1[6] = 48; rec1[7] = 51;
+    rec1[8] = 2; rec1[48] = 2; rec1[60] = 9;
+    let ok_p1: bool = |u|::patch_cthimp03_record(@mutable rec1, false) && rec1[8] == 1 && rec1[48] == 0 && rec1[60] == 0;
+    mutable rec2: [u8; 144];
+    rec2[0] = 67; rec2[1] = 84; rec2[2] = 72; rec2[3] = 73;
+    rec2[4] = 77; rec2[5] = 80; rec2[6] = 48; rec2[7] = 51;
+    rec2[48] = 2;
+    let ok_p2: bool = |u|::patch_cthimp03_record(@mutable rec2, true) && rec2[56] == 2 && rec2[64] == 2;
+    mutable rec_bad: [u8; 144];
+    let ok_p3: bool = !|u|::patch_cthimp03_record(@mutable rec_bad, false);
+    ok1 && ok_ui && ok2 && ok_p1 && ok_p2 && ok_p3
 }
