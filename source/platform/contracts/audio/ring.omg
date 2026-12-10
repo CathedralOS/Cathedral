@@ -1,0 +1,112 @@
+// Caller-funded shared mutable sample ring layout and fail-closed untrusted
+// header validation (`CTHAUD1`).
+//
+// Layout across `pages` (`3..=9`) 4 KiB pages:
+//   - Page 0 (words 0..511): ring header in words 0..7
+//       word[0] = RING_MAGIC ("CTHAUD1\0" LE)
+//       word[1] = format (FORMAT_S16LE_48K_STEREO = 1)
+//       word[2] = capacity_frames ((pages - 1) * 1024)
+//       word[3] = write_pos (monotonically increasing frame counter; UNTRUSTED)
+//       word[4] = flags (bit 0 = EOS, bit 1 = PAUSED)
+//       word[5] = seq (publication sequence counter)
+//       word[6] = client_gain_q16 (clamped 0..=65536; never overrides policy)
+//       word[7] = reserved
+//   - Pages 1..(pages-1) (starting at word index 512): circular stereo S16LE
+//     frames (`capacity_frames` frames = `(pages - 1) * 512` u64 words).
+//
+// The consumer (final mixer) keeps `read_pos` strictly in its own private
+// state so a hostile writer can never forge `read_pos` or enlarge its mapping.
+
+use format.omg as fmt;
+
+public const RING_MAGIC: u64 = 0x0031445541485443u64; // "CTHAUD1\0" LE
+public const RING_DATA_OFFSET: u64 = 4096u64;
+public const RING_DATA_WORD_OFFSET: u64 = 512u64;
+public const MIN_RING_PAGES: u64 = 3u64;
+public const MAX_RING_PAGES: u64 = 9u64;
+public const DEFAULT_RING_PAGES: u64 = 5u64; // 1 header + 4 sample pages = 4096 frames
+
+public const RING_FLAG_EOS: u64 = 1u64;
+public const RING_FLAG_PAUSED: u64 = 2u64;
+
+public const MALFORMED_MAGIC: u64 = 1u64;
+public const MALFORMED_FORMAT: u64 = 2u64;
+public const MALFORMED_CAPACITY: u64 = 3u64;
+public const MALFORMED_ROLLBACK: u64 = 4u64;
+public const MALFORMED_OVERRUN: u64 = 5u64;
+
+public data RingHeaderCheck [copy] {
+    case Valid(avail_frames: u64, write_pos: u64, flags: u64, gain_q16: u64);
+    case Malformed(reason: u64);
+}
+
+public machine ring_capacity_frames(
+    pages: u64
+) -> u64
+    requires pages >= MIN_RING_PAGES && pages <= MAX_RING_PAGES
+    ensures result >= 2048u64 && result <= 8192u64
+    reaches none
+{
+    (pages - 1u64) * |fmt|::PERIOD_FRAMES
+}
+
+public machine encode_ring_header(
+    pages: u64,
+    write_pos: u64,
+    flags: u64,
+    seq: u64,
+    client_gain_q16: u64
+) -> [u64; 8]
+    requires pages >= MIN_RING_PAGES && pages <= MAX_RING_PAGES
+    reaches none
+{
+    let cap: u64 = ring_capacity_frames(pages);
+    [
+        RING_MAGIC,
+        |fmt|::FORMAT_S16LE_48K_STEREO,
+        cap,
+        write_pos,
+        flags,
+        seq,
+        |fmt|::clamp_gain(client_gain_q16),
+        0u64
+    ]
+}
+
+// Snapshot and validate an untrusted producer header against the mixer's own
+// trusted `pages` and `read_pos`. Rejects forged magic/format/capacity,
+// backward `write_pos` rollbacks, and forged overrun lengths exceeding capacity.
+public machine validate_ring_header(
+    hdr: @[u64; 8],
+    pages: u64,
+    read_pos: u64
+) -> RingHeaderCheck
+    requires pages >= MIN_RING_PAGES && pages <= MAX_RING_PAGES
+    reaches none
+{
+    let cap: u64 = ring_capacity_frames(pages);
+    let w: u64 = hdr[3];
+    transition {
+        hdr[0] != RING_MAGIC -> (RingHeaderCheck::Malformed { reason: MALFORMED_MAGIC }),
+        hdr[1] != |fmt|::FORMAT_S16LE_48K_STEREO -> (RingHeaderCheck::Malformed { reason: MALFORMED_FORMAT }),
+        hdr[2] != cap -> (RingHeaderCheck::Malformed { reason: MALFORMED_CAPACITY }),
+        w < read_pos -> (RingHeaderCheck::Malformed { reason: MALFORMED_ROLLBACK }),
+        _ -> check_span(hdr, cap, read_pos, w)
+    }
+
+    machine check_span(
+        hdr: @[u64; 8],
+        cap: u64,
+        read_pos: u64,
+        w: u64
+    ) -> RingHeaderCheck
+        requires w >= read_pos
+        reaches none
+    {
+        let diff: u64 = w - read_pos;
+        transition diff > cap {
+            true -> (RingHeaderCheck::Malformed { reason: MALFORMED_OVERRUN }),
+            _ -> (RingHeaderCheck::Valid { avail_frames: diff, write_pos: w, flags: hdr[4], gain_q16: |fmt|::clamp_gain(hdr[6]), })
+        }
+    }
+}

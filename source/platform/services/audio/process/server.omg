@@ -1,0 +1,1852 @@
+// Platform audio service runtime process.
+//
+// Holds NO hardware device authority (verifies `DEVICE_HANDLE` fails closed).
+// Connects to the userspace AC'97 audio driver over link 0 using a caller-funded
+// 4-page shared output ring, serves control requests on links 1/2 and client/
+// Matrix requests on links 3/4, reads directly from each admitted client's
+// read-only shared sample ring into the single final mixer, applies hierarchical
+// ancestor policy without per-ancestor sample copies, and optionally runs a
+// genuine non-linear combined-bus DSP node.
+
+use {audio_contracts}/format.omg as afmt;
+use {audio_contracts}/protocol.omg as aproto;
+use {audio_contracts}/ring.omg as aring;
+use {audio_service}/dsp.omg as adsp;
+use {audio_service}/mixer.omg as amix;
+use {kernel_contracts}/user.omg as uabi;
+use {omega}/language/core/math/nat.omg;
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rtm;
+use {runtime}/memory/main.omg as rmem;
+use {runtime}/time.omg;
+
+const MIX_PERIOD_TICKS: u64 = 2u64; // 20 ms at 100 Hz PIT clock (~1024 frames @ 48 kHz)
+const OUTPUT_RING_PAGES: u64 = 4u64;
+
+public AudioServiceProvider satisfies |entry|::Program {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? run_service(gate)
+    }
+}
+
+data ServiceRuntime {
+    mixer: |amix|::MixerState;
+    mix_buf: [i32; 2048];
+    dsp_buf: [i32; 2048];
+    out_words: [u64; 512];
+    output_ring: |rmem|::Writer;
+    drv_tx: u64;
+    drv_rx: u64;
+    ctrl_rx: u64;
+    ctrl_tx: u64;
+    ctrl_sh_rx: u64;
+    client_rx: u64;
+    client_tx: u64;
+    client_sh_rx: u64;
+    clock_h: u64;
+    next_out_slot: u64;
+    next_mix_tick: u64;
+    hw_submitted: u64;
+    hw_played: u64;
+    hw_civ: u64;
+    hw_sr: u64;
+    hw_status: u64;
+    hw_pinned: u64;
+    hw_underruns: u64;
+    dev_denied_ok: bool;
+}
+
+machine is_err(
+    v: u64
+) -> bool
+    reaches none
+{
+    v >= |kernel|::ERROR_BASE
+}
+
+machine send_words(
+    gate: @|kernel|::Gate,
+    ep: u64,
+    words: @[u64; 8]
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::send(gate, ep, words, 64u64)
+}
+
+machine reply_err(
+    gate: @|kernel|::Gate,
+    ep: u64,
+    code: u64
+) -> u64
+    reaches none
+{
+    let w: [u64; 8] = [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    send_words(gate, ep, @w)
+}
+
+machine read_tick(
+    gate: @|kernel|::Gate,
+    clk: u64
+) -> u64
+    reaches none
+{
+    transition |time|::read(gate, clk) {
+        |time|::Tick::Read { value } -> (value),
+        |time|::Tick::Failed { code } -> (0u64)
+    }
+}
+
+machine read_cpu_us(
+    gate: @|kernel|::Gate,
+    clk: u64
+) -> u64
+    reaches none
+{
+    mutable buf: [u64; 8];
+    let rc: u64 = |kernel|::Kernel::cpu_read(gate, clk, @mutable buf);
+    transition is_err(rc) {
+        true -> (0u64),
+        _ -> (buf[0])
+    }
+}
+
+machine zero_accum(
+    buf: @mutable [i32; 2048]
+)
+    reaches none
+{
+    step(buf, 0u64);
+    machine step(
+        buf: @mutable [i32; 2048],
+        i: u64
+    )
+        requires i <= 2048u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(2048u64)
+    {
+        transition i < 2048u64 {
+            true -> clear_one(buf, i),
+            _ -> done()
+        }
+    }
+    machine clear_one(
+        buf: @mutable [i32; 2048],
+        i: u64
+    )
+        requires i < 2048u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(2048u64)
+    {
+        buf[i] = 0i32;
+        step(buf, i + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine add_sat(
+    a: i32,
+    b: i32
+) -> i32
+    reaches none
+{
+    let s: i64 = (a as i64) + (b as i64);
+    transition {
+        s > 262144i64 -> (262144i32),
+        s < -262144i64 -> (-262144i32),
+        _ -> (s as i32)
+    }
+}
+
+// Mix `take` stereo frames (rounded to whole 2-frame u64 words; odd frames handled
+// safely) from caller-funded read-only shared ring `handle` into `dst_buf`.
+machine mix_stream_frames(
+    gate: @|kernel|::Gate,
+    handle: u64,
+    cap_frames: u64,
+    start_pos: u64,
+    take: u64,
+    gain_q16: u64,
+    dst: @mutable [i32; 2048]
+)
+    requires cap_frames >= 2048u64 && cap_frames <= 8192u64 && take <= |afmt|::PERIOD_FRAMES
+    reaches none
+    blocks?
+{
+    let reader: |rmem|::Reader = |rmem|::Reader { handle: handle };
+    let cap_words: u64 = cap_frames / 2u64; // 1024..4096 words
+    let total_words: u64 = take / 2u64; // 0..512 words
+    let start_word_in_ring: u64 = ((start_pos % cap_frames) / 2u64) % cap_words;
+    blocks? step_words(gate, @reader, cap_words, start_word_in_ring, total_words, gain_q16, dst, 0u64);
+
+    machine step_words(
+        gate: @|kernel|::Gate,
+        reader: @|rmem|::Reader,
+        cap_words: u64,
+        ring_off: u64,
+        total_words: u64,
+        gain_q16: u64,
+        dst: @mutable [i32; 2048],
+        done_words: u64
+    )
+        requires cap_words >= 1024u64 && cap_words <= 4096u64 && ring_off < cap_words && total_words <= 512u64 && done_words <= total_words
+        reaches none
+        blocks?
+        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+    {
+        transition done_words < total_words {
+            true -> blocks? read_batch(gate, reader, cap_words, ring_off, total_words, gain_q16, dst, done_words),
+            _ -> done()
+        }
+    }
+
+    machine read_batch(
+        gate: @|kernel|::Gate,
+        reader: @|rmem|::Reader,
+        cap_words: u64,
+        ring_off: u64,
+        total_words: u64,
+        gain_q16: u64,
+        dst: @mutable [i32; 2048],
+        done_words: u64
+    )
+        requires cap_words >= 1024u64 && cap_words <= 4096u64 && ring_off < cap_words && total_words <= 512u64 && done_words < total_words
+        reaches none
+        blocks?
+        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+    {
+        let rem: u64 = total_words - done_words;
+        let to_end: u64 = cap_words - ring_off;
+        let n0: u64 = min_u64(rem, to_end);
+        let n: u64 = min_u64(n0, 8u64);
+        transition n >= 1u64 && n <= 8u64 && n <= rem && n <= to_end {
+            true -> blocks? do_read(gate, reader, cap_words, ring_off, total_words, gain_q16, dst, done_words, n),
+            _ -> done()
+        }
+    }
+
+    machine min_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= a && result <= b
+        reaches none
+    {
+        transition a <= b {
+            true -> (a),
+            _ -> (b)
+        }
+    }
+
+    machine do_read(
+        gate: @|kernel|::Gate,
+        reader: @|rmem|::Reader,
+        cap_words: u64,
+        ring_off: u64,
+        total_words: u64,
+        gain_q16: u64,
+        dst: @mutable [i32; 2048],
+        done_words: u64,
+        n: u64
+    )
+        requires cap_words >= 1024u64
+            && cap_words <= 4096u64
+            && ring_off < cap_words
+            && total_words <= 512u64
+            && done_words < total_words
+            && n >= 1u64
+            && n <= 8u64
+            && n <= total_words - done_words
+            && n <= cap_words - ring_off
+        reaches none
+        blocks?
+        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+    {
+        mutable words: [u64; 8];
+        let rc: u64 = blocks? |rmem|::read(gate, reader, |aring|::RING_DATA_WORD_OFFSET + ring_off, @mutable words, n);
+        transition rc == 0u64 {
+            true -> blocks? accum_and_next(gate, reader, cap_words, ring_off, total_words, gain_q16, dst, done_words, n, @words),
+            _ -> done()
+        }
+    }
+
+    machine accum_and_next(
+        gate: @|kernel|::Gate,
+        reader: @|rmem|::Reader,
+        cap_words: u64,
+        ring_off: u64,
+        total_words: u64,
+        gain_q16: u64,
+        dst: @mutable [i32; 2048],
+        done_words: u64,
+        n: u64,
+        words: @[u64; 8]
+    )
+        requires cap_words >= 1024u64
+            && cap_words <= 4096u64
+            && ring_off < cap_words
+            && total_words <= 512u64
+            && done_words < total_words
+            && n >= 1u64
+            && n <= 8u64
+            && n <= total_words - done_words
+            && n <= cap_words - ring_off
+        reaches none
+        blocks?
+        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+    {
+        accum_words(words, n, done_words, gain_q16, dst, 0u64);
+        let next_off: u64 = wrap_off(ring_off + n, cap_words);
+        blocks? step_words(gate, reader, cap_words, next_off, total_words, gain_q16, dst, done_words + n)
+    }
+
+    machine wrap_off(
+        v: u64,
+        cap: u64
+    ) -> u64
+        requires cap >= 1024u64 && v <= cap
+        ensures result < cap
+        reaches none
+    {
+        transition v == cap {
+            true -> (0u64),
+            _ -> (v)
+        }
+    }
+
+    machine accum_words(
+        words: @[u64; 8],
+        n: u64,
+        base_word: u64,
+        gain_q16: u64,
+        dst: @mutable [i32; 2048],
+        k: u64
+    )
+        requires base_word <= 512u64 && n <= 8u64 && k <= n
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition k < n {
+            true -> accum_one(words, n, base_word, gain_q16, dst, k),
+            _ -> done()
+        }
+    }
+
+    machine accum_one(
+        words: @[u64; 8],
+        n: u64,
+        base_word: u64,
+        gain_q16: u64,
+        dst: @mutable [i32; 2048],
+        k: u64
+    )
+        requires base_word <= 512u64 && n <= 8u64 && k < n
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(n)
+    {
+        let w: u64 = words[k];
+        let s0: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w), gain_q16);
+        let s1: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w >> 16u64), gain_q16);
+        let s2: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w >> 32u64), gain_q16);
+        let s3: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w >> 48u64), gain_q16);
+        let wi: u64 = base_word + k;
+        maybe_put4(dst, wi, s0, s1, s2, s3);
+        accum_words(words, n, base_word, gain_q16, dst, k + 1u64)
+    }
+
+    machine maybe_put4(
+        dst: @mutable [i32; 2048],
+        wi: u64,
+        s0: i32,
+        s1: i32,
+        s2: i32,
+        s3: i32
+    )
+        reaches none
+    {
+        transition wi < 512u64 {
+            true -> put4(dst, wi, s0, s1, s2, s3),
+            _ -> done()
+        }
+        machine put4(
+            dst: @mutable [i32; 2048],
+            wi: u64,
+            s0: i32,
+            s1: i32,
+            s2: i32,
+            s3: i32
+        )
+            requires wi < 512u64
+            reaches none
+        {
+            let base_s: u64 = wi * 4u64;
+            dst[base_s] = add_sat(dst[base_s], s0);
+            dst[base_s + 1u64] = add_sat(dst[base_s + 1u64], s1);
+            dst[base_s + 2u64] = add_sat(dst[base_s + 2u64], s2);
+            dst[base_s + 3u64] = add_sat(dst[base_s + 3u64], s3);
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine pack_mix_to_words(
+    mix: @[i32; 2048],
+    out: @mutable [u64; 512]
+)
+    reaches none
+{
+    step(mix, out, 0u64);
+    machine step(
+        mix: @[i32; 2048],
+        out: @mutable [u64; 512],
+        w: u64
+    )
+        requires w <= 512u64
+        reaches none
+        terminates by w -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        transition w < 512u64 {
+            true -> pack_one(mix, out, w),
+            _ -> done()
+        }
+    }
+    machine pack_one(
+        mix: @[i32; 2048],
+        out: @mutable [u64; 512],
+        w: u64
+    )
+        requires w < 512u64
+        reaches none
+        terminates by w -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        let base: u64 = w * 4u64;
+        let l0: i32 = |afmt|::saturate_i32_to_i16(mix[base]);
+        let r0: i32 = |afmt|::saturate_i32_to_i16(mix[base + 1u64]);
+        let l1: i32 = |afmt|::saturate_i32_to_i16(mix[base + 2u64]);
+        let r1: i32 = |afmt|::saturate_i32_to_i16(mix[base + 3u64]);
+        out[w] = |afmt|::pack_two_frames(l0, r0, l1, r1);
+        step(mix, out, w + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine write_output_slot(
+    gate: @|kernel|::Gate,
+    writer: @|rmem|::Writer,
+    slot: u64,
+    words: @[u64; 512]
+) -> u64
+    requires slot < 4u64
+    reaches none
+    blocks?
+{
+    let base: u64 = slot * |afmt|::PERIOD_WORDS;
+    blocks? step(gate, writer, base, words, 0u64)
+
+    machine step(
+        gate: @|kernel|::Gate,
+        writer: @|rmem|::Writer,
+        base: u64,
+        words: @[u64; 512],
+        off: u64
+    ) -> u64
+        requires base <= 1536u64 && off <= 512u64
+        reaches none
+        blocks?
+        terminates by off -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        transition off <= 504u64 {
+            true -> blocks? write_8(gate, writer, base, words, off),
+            _ -> (0u64)
+        }
+    }
+
+    machine write_8(
+        gate: @|kernel|::Gate,
+        writer: @|rmem|::Writer,
+        base: u64,
+        words: @[u64; 512],
+        off: u64
+    ) -> u64
+        requires base <= 1536u64 && off <= 504u64
+        reaches none
+        blocks?
+        terminates by off -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        let chunk: [u64; 8] = [
+            words[off],
+            words[off + 1u64],
+            words[off + 2u64],
+            words[off + 3u64],
+            words[off + 4u64],
+            words[off + 5u64],
+            words[off + 6u64],
+            words[off + 7u64]
+        ];
+        let rc: u64 = blocks? |rmem|::write(gate, writer, base + off, @chunk, 8u64);
+        transition rc != 0u64 {
+            true -> (rc),
+            _ -> blocks? step(gate, writer, base, words, off + 8u64)
+        }
+    }
+}
+
+machine mix_and_submit_period(
+    gate: @|kernel|::Gate,
+    rt: @mutable ServiceRuntime
+) -> u64
+    reaches none
+    blocks?
+{
+    let t0: u64 = read_cpu_us(gate, rt.clock_h);
+    zero_accum(@mutable rt.mix_buf);
+    maybe_zero_dsp(rt);
+    blocks? mix_all_streams(gate, rt, 0u64);
+    maybe_run_dsp(rt);
+    pack_mix_to_words(@rt.mix_buf, @mutable rt.out_words);
+    let slot: u64 = rt.next_out_slot & 3u64;
+    let wrc: u64 = blocks? write_output_slot(gate, @rt.output_ring, slot, @rt.out_words);
+    let t1: u64 = read_cpu_us(gate, rt.clock_h);
+    let elapsed: u64 = match t1 >= t0 {
+        true -> (t1 - t0),
+        _ -> (0u64)
+    };
+    rt.mixer.last_mix_work_us = elapsed;
+    rt.mixer.total_mix_work_us = rt.mixer.total_mix_work_us +% elapsed;
+    rt.mixer.periods_mixed = rt.mixer.periods_mixed +% 1u64;
+    rt.next_out_slot = rt.next_out_slot +% 1u64;
+    transition wrc != 0u64 {
+        true -> (wrc),
+        _ -> blocks? submit_to_driver(gate, rt, slot)
+    }
+
+    machine maybe_zero_dsp(
+        rt: @mutable ServiceRuntime
+    )
+        reaches none
+    {
+        transition rt.mixer.dsp.enabled {
+            true -> zero_accum(@mutable rt.dsp_buf),
+            _ -> done()
+        }
+    }
+
+    machine maybe_run_dsp(
+        rt: @mutable ServiceRuntime
+    )
+        reaches none
+    {
+        transition rt.mixer.dsp.enabled {
+            true -> |adsp|::process_bus_into_mix(@mutable rt.mixer.dsp, @rt.dsp_buf, @mutable rt.mix_buf),
+            _ -> done()
+        }
+    }
+
+    machine mix_all_streams(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64
+    )
+        requires i <= |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        transition i < |amix|::MAX_STREAMS {
+            true -> blocks? mix_one(gate, rt, i),
+            _ -> done()
+        }
+    }
+
+    machine mix_one(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64
+    )
+        requires i < |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        transition rt.mixer.streams[i].active {
+            true -> blocks? process_active(gate, rt, i),
+            _ -> blocks? mix_all_streams(gate, rt, i + 1u64)
+        }
+    }
+
+    machine process_active(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64
+    )
+        requires i < |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        let st: |amix|::StreamSlot = rt.mixer.streams[i];
+        let reader: |rmem|::Reader = |rmem|::Reader { handle: st.handle };
+        mutable hdr: [u64; 8];
+        let rc: u64 = blocks? |rmem|::read(gate, @reader, 0u64, @mutable hdr, 8u64);
+        transition rc == 0u64 && st.pages >= |aring|::MIN_RING_PAGES && st.pages <= |aring|::MAX_RING_PAGES {
+            true -> blocks? check_hdr(gate, rt, i, st, @hdr),
+            _ -> blocks? mark_malformed(gate, rt, i)
+        }
+    }
+
+    machine mark_malformed(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64
+    )
+        requires i < |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        rt.mixer.streams[i].malformed = rt.mixer.streams[i].malformed +% 1u64;
+        rt.mixer.total_malformed = rt.mixer.total_malformed +% 1u64;
+        blocks? mix_all_streams(gate, rt, i + 1u64)
+    }
+
+    machine check_hdr(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64,
+        st: |amix|::StreamSlot,
+        hdr: @[u64; 8]
+    )
+        requires i < |amix|::MAX_STREAMS && st.pages >= |aring|::MIN_RING_PAGES && st.pages <= |aring|::MAX_RING_PAGES
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        transition |aring|::validate_ring_header(hdr, st.pages, st.read_pos) {
+            |aring|::RingHeaderCheck::Malformed { reason } -> blocks? mark_malformed(gate, rt, i),
+            |aring|::RingHeaderCheck::Valid { avail_frames, write_pos, flags, gain_q16 } -> blocks? consume_stream(gate, rt, i, st, avail_frames, flags)
+        }
+    }
+
+    machine consume_stream(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64,
+        st: |amix|::StreamSlot,
+        avail_frames: u64,
+        flags: u64
+    )
+        requires i < |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        let take: u64 = match avail_frames <= |afmt|::PERIOD_FRAMES {
+            true -> (avail_frames),
+            _ -> (|afmt|::PERIOD_FRAMES)
+        };
+        let is_eos: bool = (flags & |aring|::RING_FLAG_EOS) != 0u64;
+        let is_ring_paused: bool = (flags & |aring|::RING_FLAG_PAUSED) != 0u64;
+        maybe_underrun(rt, i, take < |afmt|::PERIOD_FRAMES && !is_eos && !st.paused && !is_ring_paused);
+        let eff: |amix|::EffectivePolicy = |amix|::mixer_effective_policy(@rt.mixer, i);
+        let audible: bool = take > 0u64 && !eff.muted && !is_ring_paused && eff.gain_q16 > 0u64 && st.capacity_frames >= 2048u64 && st.capacity_frames <= 8192u64;
+        blocks? maybe_mix_samples(gate, rt, st, take, eff.gain_q16, audible);
+        rt.mixer.streams[i].read_pos = st.read_pos +% take;
+        rt.mixer.streams[i].consumed_frames = st.consumed_frames +% take;
+        blocks? mix_all_streams(gate, rt, i + 1u64)
+    }
+
+    machine maybe_underrun(
+        rt: @mutable ServiceRuntime,
+        i: u64,
+        ur: bool
+    )
+        requires i < |amix|::MAX_STREAMS
+        reaches none
+    {
+        transition ur {
+            true -> inc_ur(rt, i),
+            _ -> done()
+        }
+        machine inc_ur(
+            rt: @mutable ServiceRuntime,
+            i: u64
+        )
+            requires i < |amix|::MAX_STREAMS
+            reaches none
+        {
+            rt.mixer.streams[i].underruns = rt.mixer.streams[i].underruns +% 1u64;
+            rt.mixer.total_underruns = rt.mixer.total_underruns +% 1u64;
+        }
+    }
+
+    machine maybe_mix_samples(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        st: |amix|::StreamSlot,
+        take: u64,
+        gain_q16: u64,
+        audible: bool
+    )
+        requires take <= |afmt|::PERIOD_FRAMES
+        reaches none
+        blocks?
+    {
+        transition audible && st.capacity_frames >= 2048u64 && st.capacity_frames <= 8192u64 {
+            true -> blocks? route_samples(gate, rt, st, take, gain_q16),
+            _ -> done()
+        }
+    }
+
+    machine route_samples(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        st: |amix|::StreamSlot,
+        take: u64,
+        gain_q16: u64
+    )
+        requires take <= |afmt|::PERIOD_FRAMES && st.capacity_frames >= 2048u64 && st.capacity_frames <= 8192u64
+        reaches none
+        blocks?
+    {
+        let to_dsp: bool = rt.mixer.dsp.enabled && !st.is_system && |aproto|::scope_matches(st.owner_scope, rt.mixer.dsp.target_scope, rt.mixer.dsp.scope_mask);
+        transition to_dsp {
+            true -> blocks? mix_stream_frames(gate, st.handle, st.capacity_frames, st.read_pos, take, gain_q16, @mutable rt.dsp_buf),
+            _ -> blocks? mix_stream_frames(gate, st.handle, st.capacity_frames, st.read_pos, take, gain_q16, @mutable rt.mix_buf)
+        }
+    }
+
+    machine submit_to_driver(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        slot: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let req: [u64; 8] = [
+            |aproto|::DRV_SUBMIT_PERIOD,
+            slot,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s1: u64 = send_words(gate, rt.drv_tx, @req);
+        transition is_err(s1) {
+            true -> (s1),
+            _ -> blocks? wait_ack(gate, rt)
+        }
+    }
+
+    machine wait_ack(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable rep: [u64; 8];
+        let r1: u64 = blocks? |kernel|::Kernel::receive(gate, rt.drv_rx, @mutable rep);
+        transition is_err(r1) || rep[0] != 0u64 {
+            true -> (|uabi|::IO_ERROR),
+            _ -> {
+                rt.hw_submitted = rep[1];
+                rt.hw_played = rep[2];
+                rt.hw_civ = rep[3];
+                rt.hw_sr = rep[4];
+                rt.hw_underruns = rep[5];
+                0u64
+            }
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine release_handle_list(
+    gate: @|kernel|::Gate,
+    list: @[u64; 8],
+    count: u64
+)
+    requires count <= 8u64
+    reaches none
+    blocks?
+{
+    blocks? step(gate, list, count, 0u64);
+    machine step(
+        gate: @|kernel|::Gate,
+        list: @[u64; 8],
+        count: u64,
+        i: u64
+    )
+        requires count <= 8u64 && i <= count
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition i < count {
+            true -> blocks? rel_one(gate, list, count, i),
+            _ -> done()
+        }
+    }
+    machine rel_one(
+        gate: @|kernel|::Gate,
+        list: @[u64; 8],
+        count: u64,
+        i: u64
+    )
+        requires count <= 8u64 && i < count
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        let h: u64 = list[i];
+        transition h != 0u64 {
+            true -> blocks? do_r(gate, list, count, i, h),
+            _ -> blocks? step(gate, list, count, i + 1u64)
+        }
+    }
+    machine do_r(
+        gate: @|kernel|::Gate,
+        list: @[u64; 8],
+        count: u64,
+        i: u64,
+        h: u64
+    )
+        requires count <= 8u64 && i < count
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        _ = blocks? |kernel|::Kernel::memory_release(gate, h);
+        blocks? step(gate, list, count, i + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine handle_shared_open(
+    gate: @|kernel|::Gate,
+    rt: @mutable ServiceRuntime,
+    sh_rx: u64,
+    rep_tx: u64,
+    is_ctrl: bool
+)
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::shared_receive(gate, sh_rx, @mutable pkt);
+    transition is_err(rc) {
+        true -> done(),
+        _ -> blocks? process_open(gate, rt, rep_tx, is_ctrl, @pkt)
+    }
+
+    machine process_open(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        pkt: @[u64; 10]
+    )
+        reaches none
+        blocks?
+    {
+        let mem_h: u64 = pkt[1];
+        let op: u64 = pkt[2];
+        let pages: u64 = pkt[3];
+        let client_gain: u64 = pkt[4];
+        let owner_scope: u64 = pkt[5];
+        let is_sys_op: bool = op == |aproto|::AUDIO_SYSTEM_OPEN;
+        let is_cli_op: bool = op == |aproto|::AUDIO_OPEN_STREAM;
+        transition {
+            is_sys_op && !is_ctrl -> blocks? reject_open(gate, ep, mem_h, |uabi|::DENIED),
+            !is_sys_op && !is_cli_op -> blocks? reject_open(gate, ep, mem_h, |uabi|::INVALID_ARGUMENT),
+            mem_h == 0u64 -> blocks? reject_open(gate, ep, 0u64, |uabi|::INVALID_ARGUMENT),
+            _ -> blocks? verify_pages(gate, rt, ep, is_sys_op, mem_h, pages, client_gain, owner_scope)
+        }
+    }
+
+    machine verify_pages(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_sys: bool,
+        mem_h: u64,
+        pages: u64,
+        client_gain: u64,
+        owner_scope: u64
+    )
+        reaches none
+        blocks?
+    {
+        let actual: u64 = |kernel|::Kernel::memory_pages(gate, mem_h);
+        transition actual == pages && pages >= |aring|::MIN_RING_PAGES && pages <= |aring|::MAX_RING_PAGES {
+            true -> blocks? admit_stream(gate, rt, ep, is_sys, mem_h, pages, client_gain, owner_scope),
+            _ -> blocks? reject_open(gate, ep, mem_h, |uabi|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine admit_stream(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_sys: bool,
+        mem_h: u64,
+        pages: u64,
+        client_gain: u64,
+        owner_scope: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition |amix|::mixer_open(@mutable rt.mixer, owner_scope, is_sys, mem_h, pages, client_gain) {
+            |amix|::OpenOutcome::Err { code } -> blocks? reject_open(gate, ep, mem_h, code),
+            |amix|::OpenOutcome::Ok { stream_id, slot_idx } -> reply_open(gate, ep, stream_id, pages)
+        }
+    }
+
+    machine reply_open(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        sid: u64,
+        pages: u64
+    )
+        reaches none
+    {
+        let rep: [u64; 8] = [
+            0u64,
+            sid,
+            |afmt|::FORMAT_S16LE_48K_STEREO,
+            |afmt|::PERIOD_FRAMES,
+            pages,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_words(gate, ep, @rep);
+    }
+
+    machine reject_open(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        mem_h: u64,
+        code: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition mem_h != 0u64 {
+            true -> blocks? rel_and_rep(gate, ep, mem_h, code),
+            _ -> only_rep(gate, ep, code)
+        }
+        machine rel_and_rep(
+            gate: @|kernel|::Gate,
+            ep: u64,
+            mem_h: u64,
+            code: u64
+        )
+            reaches none
+            blocks?
+        {
+            _ = blocks? |kernel|::Kernel::memory_release(gate, mem_h);
+            _ = reply_err(gate, ep, code);
+        }
+        machine only_rep(
+            gate: @|kernel|::Gate,
+            ep: u64,
+            code: u64
+        )
+            reaches none
+        {
+            _ = reply_err(gate, ep, code);
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Returns true when AUDIO_SHUTDOWN was requested on control link.
+machine handle_ipc_req(
+    gate: @|kernel|::Gate,
+    rt: @mutable ServiceRuntime,
+    req_rx: u64,
+    rep_tx: u64,
+    is_ctrl: bool
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable words: [u64; 8];
+    let rc: u64 = blocks? |kernel|::Kernel::receive(gate, req_rx, @mutable words);
+    transition is_err(rc) {
+        true -> (false),
+        _ -> blocks? dispatch(gate, rt, rep_tx, is_ctrl, @words)
+    }
+
+    machine dispatch(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let op: u64 = w[0];
+        transition {
+            op == |aproto|::AUDIO_STREAM_CONTROL -> do_stream_ctrl(gate, rt, ep, is_ctrl, w),
+            op == |aproto|::AUDIO_STREAM_STATUS -> do_stream_status(gate, rt, ep, is_ctrl, w),
+            op == |aproto|::AUDIO_STREAM_CLOSE -> blocks? do_stream_close(gate, rt, ep, is_ctrl, w),
+            op == |aproto|::AUDIO_NOTIFY_WRITE -> do_notify(gate, ep),
+            op == |aproto|::AUDIO_POLICY_SET -> do_policy_set(gate, rt, ep, is_ctrl, w),
+            op == |aproto|::AUDIO_POLICY_REVOKE -> blocks? do_policy_revoke(gate, rt, ep, is_ctrl, w),
+            op == |aproto|::AUDIO_DRIVER_METRICS -> blocks? do_metrics(gate, rt, ep, is_ctrl),
+            op == |aproto|::AUDIO_DSP_SET -> do_dsp_set(gate, rt, ep, is_ctrl, w),
+            op == |aproto|::AUDIO_TEST_STALE_DMA -> blocks? do_test_stale_dma(gate, rt, ep, is_ctrl),
+            op == |aproto|::AUDIO_STEP_MIX -> blocks? do_step_mix(gate, rt, ep, is_ctrl, w[1]),
+            op == |aproto|::AUDIO_SHUTDOWN -> do_shutdown(gate, ep, is_ctrl),
+            _ -> do_unknown(gate, ep)
+        }
+    }
+
+    machine do_stream_ctrl(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        let rc: u64 = |amix|::mixer_control(@mutable rt.mixer, w[1], w[4], is_ctrl, w[2], w[3] != 0u64);
+        let rep: [u64; 8] = [rc, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_words(gate, ep, @rep);
+        false
+    }
+
+    machine do_stream_status(
+        gate: @|kernel|::Gate,
+        rt: @ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        transition |amix|::mixer_status(@rt.mixer, w[1], w[2], is_ctrl) {
+            |amix|::StatusOutcome::Err { code } -> send_err_false(gate, ep, code),
+            |amix|::StatusOutcome::Ok { consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted } ->
+                send_st(gate, ep, consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted)
+        }
+        machine send_st(
+            gate: @|kernel|::Gate,
+            ep: u64,
+            c: u64,
+            u: u64,
+            mf: u64,
+            st: u64,
+            g: u64,
+            m: u64
+        ) -> bool
+            reaches none
+        {
+            let rep: [u64; 8] = [0u64, c, u, st, g, m, mf, 0u64];
+            _ = send_words(gate, ep, @rep);
+            false
+        }
+    }
+
+    machine do_stream_close(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition |amix|::mixer_close(@mutable rt.mixer, w[1], w[2], is_ctrl) {
+            |amix|::CloseOutcome::Err { code } -> send_err_false(gate, ep, code),
+            |amix|::CloseOutcome::Ok { handle } -> blocks? rel_and_ok(gate, ep, handle)
+        }
+        machine rel_and_ok(
+            gate: @|kernel|::Gate,
+            ep: u64,
+            h: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            _ = blocks? |kernel|::Kernel::memory_release(gate, h);
+            let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+            _ = send_words(gate, ep, @rep);
+            false
+        }
+    }
+
+    machine do_notify(
+        gate: @|kernel|::Gate,
+        ep: u64
+    ) -> bool
+        reaches none
+    {
+        let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_words(gate, ep, @rep);
+        false
+    }
+
+    machine do_policy_set(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        transition !is_ctrl {
+            true -> send_err_false(gate, ep, |uabi|::DENIED),
+            _ -> apply_pol(gate, rt, ep, w)
+        }
+        machine apply_pol(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            ep: u64,
+            w: @[u64; 8]
+        ) -> bool
+            reaches none
+        {
+            let rc: u64 = |amix|::mixer_policy_set(@mutable rt.mixer, w[1], w[2], w[3], w[4] != 0u64);
+            let rep: [u64; 8] = [rc, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+            _ = send_words(gate, ep, @rep);
+            false
+        }
+    }
+
+    machine do_policy_revoke(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition !is_ctrl {
+            true -> send_err_false(gate, ep, |uabi|::DENIED),
+            _ -> blocks? apply_rev(gate, rt, ep, w)
+        }
+        machine apply_rev(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            ep: u64,
+            w: @[u64; 8]
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable handles: [u64; 8];
+            let cnt: u64 = |amix|::mixer_policy_revoke(@mutable rt.mixer, w[1], w[2], @mutable handles);
+            blocks? release_handle_list(gate, @handles, cnt);
+            let rep: [u64; 8] = [0u64, cnt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+            _ = send_words(gate, ep, @rep);
+            false
+        }
+    }
+
+    machine do_metrics(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition !is_ctrl {
+            true -> send_err_false(gate, ep, |uabi|::DENIED),
+            _ -> blocks? query_and_reply(gate, rt, ep)
+        }
+        machine query_and_reply(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            ep: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            let q: [u64; 8] = [
+                |aproto|::DRV_METRICS,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ];
+            _ = send_words(gate, rt.drv_tx, @q);
+            mutable dr: [u64; 8];
+            let r: u64 = blocks? |kernel|::Kernel::receive(gate, rt.drv_rx, @mutable dr);
+            maybe_update_hw(rt, !is_err(r) && dr[0] == 0u64, @dr);
+            let dev_ok: u64 = match rt.dev_denied_ok {
+                true -> 1u64,
+                _ -> 0u64
+            };
+            // Pack status/metrics cleanly:
+            // [0]=0, [1]=periods_mixed, [2]=hw_played, [3]=total_underruns,
+            // [4]=total_malformed, [5]=total_mix_work_us, [6]=dsp.bus_copies,
+            // [7]=packed(hw_civ | (hw_pinned<<8) | (hw_status<<16) | (active_streams<<24) | (dev_ok<<32) | (hw_underruns<<40))
+            let packed: u64 = (rt.hw_civ & 0xFFu64) | ((rt.hw_pinned & 0xFFu64) << 8u64) | ((rt.hw_status & 0xFFu64) << 16u64) | ((|amix|::mixer_active_count(@rt.mixer) & 0xFFu64) << 24u64) | (dev_ok << 32u64) | ((rt.hw_underruns & 0xFFFFu64) << 40u64);
+            let rep: [u64; 8] = [
+                0u64,
+                rt.mixer.periods_mixed,
+                rt.hw_played,
+                rt.mixer.total_underruns,
+                rt.mixer.total_malformed,
+                rt.mixer.total_mix_work_us,
+                rt.mixer.dsp.bus_copies,
+                packed
+            ];
+            _ = send_words(gate, ep, @rep);
+            false
+        }
+        machine maybe_update_hw(
+            rt: @mutable ServiceRuntime,
+            ok: bool,
+            dr: @[u64; 8]
+        )
+            reaches none
+        {
+            transition ok {
+                true -> update_hw(rt, dr),
+                _ -> done_m()
+            }
+        }
+        machine update_hw(
+            rt: @mutable ServiceRuntime,
+            dr: @[u64; 8]
+        )
+            reaches none
+        {
+            rt.hw_submitted = dr[1];
+            rt.hw_played = dr[2];
+            rt.hw_civ = dr[3];
+            rt.hw_sr = dr[4];
+            rt.hw_status = dr[5];
+            rt.hw_pinned = dr[6];
+            rt.hw_underruns = dr[7];
+        }
+        machine done_m()
+            reaches none
+        {
+        }
+    }
+
+    machine do_dsp_set(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        transition !is_ctrl {
+            true -> send_err_false(gate, ep, |uabi|::DENIED),
+            _ -> {
+                |amix|::mixer_dsp_set(@mutable rt.mixer, w[1] != 0u64, w[2], w[3], w[4]);
+                let rep: [u64; 8] = [
+                    0u64,
+                    rt.mixer.dsp.bus_copies,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64
+                ];
+                _ = send_words(gate, ep, @rep);
+                false
+            }
+        }
+    }
+
+    machine do_test_stale_dma(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition !is_ctrl {
+            true -> send_err_false(gate, ep, |uabi|::DENIED),
+            _ -> blocks? forward_stale(gate, rt, ep)
+        }
+        machine forward_stale(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            ep: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            let q: [u64; 8] = [
+                |aproto|::DRV_TEST_STALE_DMA,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ];
+            _ = send_words(gate, rt.drv_tx, @q);
+            mutable rep: [u64; 8];
+            let r: u64 = blocks? |kernel|::Kernel::receive(gate, rt.drv_rx, @mutable rep);
+            let status: u64 = match is_err(r) {
+                true -> (|uabi|::IO_ERROR),
+                _ -> (rep[0])
+            };
+            let out: [u64; 8] = [status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+            _ = send_words(gate, ep, @out);
+            false
+        }
+    }
+
+    machine do_step_mix(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        ep: u64,
+        is_ctrl: bool,
+        count: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition !is_ctrl {
+            true -> send_err_false(gate, ep, |uabi|::DENIED),
+            _ -> blocks? run_steps(gate, rt, ep, clamp_16(count))
+        }
+        machine clamp_16(
+            v: u64
+        ) -> u64
+            ensures result <= 16u64
+            reaches none
+        {
+            transition v <= 16u64 {
+                true -> (v),
+                _ -> (16u64)
+            }
+        }
+        machine run_steps(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            ep: u64,
+            n: u64
+        ) -> bool
+            requires n <= 16u64
+            reaches none
+            blocks?
+        {
+            let rc: u64 = blocks? loop_s(gate, rt, 0u64, n);
+            let rep: [u64; 8] = [
+                rc,
+                rt.mixer.periods_mixed,
+                rt.hw_played,
+                rt.mixer.last_mix_work_us,
+                rt.mixer.dsp.bus_copies,
+                0u64,
+                0u64,
+                0u64
+            ];
+            _ = send_words(gate, ep, @rep);
+            false
+        }
+        machine loop_s(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            i: u64,
+            n: u64
+        ) -> u64
+            requires i <= n && n <= 16u64
+            reaches none
+            blocks?
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            transition i < n {
+                true -> blocks? one_s(gate, rt, i, n),
+                _ -> (0u64)
+            }
+        }
+        machine one_s(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            i: u64,
+            n: u64
+        ) -> u64
+            requires i < n && n <= 16u64
+            reaches none
+            blocks?
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            let rc: u64 = blocks? mix_and_submit_period(gate, rt);
+            transition rc != 0u64 {
+                true -> (rc),
+                _ -> blocks? loop_s(gate, rt, i + 1u64, n)
+            }
+        }
+    }
+
+    machine do_shutdown(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        is_ctrl: bool
+    ) -> bool
+        reaches none
+    {
+        transition !is_ctrl {
+            true -> send_err_false(gate, ep, |uabi|::DENIED),
+            _ -> {
+                let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+                _ = send_words(gate, ep, @rep);
+                true
+            }
+        }
+    }
+
+    machine do_unknown(
+        gate: @|kernel|::Gate,
+        ep: u64
+    ) -> bool
+        reaches none
+    {
+        send_err_false(gate, ep, |uabi|::INVALID_ARGUMENT)
+    }
+
+    machine send_err_false(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        code: u64
+    ) -> bool
+        reaches none
+    {
+        _ = reply_err(gate, ep, code);
+        false
+    }
+}
+
+public machine run_service(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Verify least privilege: Audio Service must NOT hold AC'97 hardware lease.
+    let probe_dev: u64 = blocks? |kernel|::Kernel::device_op(gate, 0u64, 0u64, 0u64, 0u64);
+    let dev_denied_ok: bool = probe_dev == |uabi|::BAD_HANDLE;
+
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    let ctrl_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let ctrl_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition is_err(ctrl_rx) || is_err(ctrl_tx) {
+        true -> (|uabi|::BAD_HANDLE),
+        _ -> blocks? read_env(gate, clk, ctrl_rx, ctrl_tx, dev_denied_ok)
+    }
+
+    machine read_env(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        dev_denied_ok: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |rtm|::start(gate) {
+            |rtm|::Startup::Ready { environment } -> blocks? check_env(gate, clk, ctrl_rx, ctrl_tx, @environment, dev_denied_ok),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine check_env(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        env: @|rtm|::Environment,
+        dev_denied_ok: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition env.count == 5u64 {
+            true ->
+                blocks? recv_client_sh(
+                    gate,
+                    clk,
+                    env.endpoints[0],
+                    env.endpoints[1],
+                    ctrl_rx,
+                    ctrl_tx,
+                    env.endpoints[2],
+                    env.endpoints[3],
+                    env.endpoints[4],
+                    dev_denied_ok
+                ),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine recv_client_sh(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        drv_tx: u64,
+        drv_rx: u64,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        ctrl_sh_rx: u64,
+        client_rx: u64,
+        client_tx: u64,
+        dev_denied_ok: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable pkt: [u64; 10];
+        let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable pkt);
+        transition is_err(rc) || pkt[1] == 0u64 {
+            true -> (|uabi|::IO_ERROR),
+            _ -> blocks? alloc_output(gate, clk, drv_tx, drv_rx, ctrl_rx, ctrl_tx, ctrl_sh_rx, client_rx, client_tx, pkt[1], dev_denied_ok)
+        }
+    }
+
+    machine alloc_output(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        drv_tx: u64,
+        drv_rx: u64,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        ctrl_sh_rx: u64,
+        client_rx: u64,
+        client_tx: u64,
+        client_sh_rx: u64,
+        dev_denied_ok: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |rmem|::allocate(gate, OUTPUT_RING_PAGES) {
+            |rmem|::Allocation::Failed { code } -> (code),
+            |rmem|::Allocation::Ready { writer } ->
+                blocks? handshake_driver(gate, clk, drv_tx, drv_rx, ctrl_rx, ctrl_tx, ctrl_sh_rx, client_rx, client_tx, client_sh_rx, writer, dev_denied_ok)
+        }
+    }
+
+    machine handshake_driver(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        drv_tx: u64,
+        drv_rx: u64,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        ctrl_sh_rx: u64,
+        client_rx: u64,
+        client_tx: u64,
+        client_sh_rx: u64,
+        writer: |rmem|::Writer,
+        dev_denied_ok: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable pkt: [u64; 10];
+        pkt[0] = 64u64;
+        pkt[1] = writer.handle;
+        pkt[2] = |aproto|::DRV_SETUP_RING;
+        pkt[3] = OUTPUT_RING_PAGES;
+        let s1: u64 = |kernel|::Kernel::shared_send(gate, drv_tx, @pkt);
+        mutable ack: [u64; 8];
+        let r1: u64 = blocks? |kernel|::Kernel::receive(gate, drv_rx, @mutable ack);
+        transition is_err(s1) || is_err(r1) || ack[0] != 0u64 {
+            true -> blocks? fail_init(gate, writer),
+            _ -> blocks? start_runtime(gate, clk, drv_tx, drv_rx, ctrl_rx, ctrl_tx, ctrl_sh_rx, client_rx, client_tx, client_sh_rx, writer, dev_denied_ok)
+        }
+    }
+
+    machine fail_init(
+        gate: @|kernel|::Gate,
+        writer: |rmem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable w: |rmem|::Writer = writer;
+        _ = blocks? |rmem|::release_writer(gate, @mutable w);
+        |uabi|::IO_ERROR
+    }
+
+    machine start_runtime(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        drv_tx: u64,
+        drv_rx: u64,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        ctrl_sh_rx: u64,
+        client_rx: u64,
+        client_tx: u64,
+        client_sh_rx: u64,
+        writer: |rmem|::Writer,
+        dev_denied_ok: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable rt: ServiceRuntime;
+        |amix|::mixer_init(@mutable rt.mixer);
+        rt.output_ring = writer;
+        rt.drv_tx = drv_tx;
+        rt.drv_rx = drv_rx;
+        rt.ctrl_rx = ctrl_rx;
+        rt.ctrl_tx = ctrl_tx;
+        rt.ctrl_sh_rx = ctrl_sh_rx;
+        rt.client_rx = client_rx;
+        rt.client_tx = client_tx;
+        rt.client_sh_rx = client_sh_rx;
+        rt.clock_h = clk;
+        rt.next_out_slot = 0u64;
+        rt.next_mix_tick = read_tick(gate, clk) +% MIX_PERIOD_TICKS;
+        rt.hw_submitted = 0u64;
+        rt.hw_played = 0u64;
+        rt.hw_civ = 0u64;
+        rt.hw_sr = 0u64;
+        rt.hw_status = 0u64;
+        rt.hw_pinned = 0u64;
+        rt.hw_underruns = 0u64;
+        rt.dev_denied_ok = dev_denied_ok;
+        blocks? event_loop(gate, @mutable rt);
+        blocks? shutdown_all(gate, @mutable rt);
+        0u64
+    }
+
+    machine event_loop(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable recs: [u64; 96];
+        recs[0] = |uabi|::WAIT_IPC;
+        recs[1] = rt.ctrl_rx;
+        recs[2] = |uabi|::WAIT_IPC;
+        recs[3] = rt.ctrl_sh_rx;
+        recs[4] = |uabi|::WAIT_IPC;
+        recs[5] = rt.client_rx;
+        recs[6] = |uabi|::WAIT_IPC;
+        recs[7] = rt.client_sh_rx;
+        let now: u64 = read_tick(gate, rt.clock_h);
+        let dl: u64 = match now < rt.next_mix_tick {
+            true -> (rt.next_mix_tick),
+            _ -> (now +% 1u64)
+        };
+        let wres: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, 4u64, dl);
+        let quit: bool = blocks? handle_wake(gate, rt, wres);
+        transition quit {
+            true -> done_ev(),
+            _ -> blocks? check_timer_and_continue(gate, rt)
+        }
+    }
+
+    machine handle_wake(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        wres: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let crx: u64 = rt.ctrl_rx;
+        let ctx: u64 = rt.ctrl_tx;
+        let csh: u64 = rt.ctrl_sh_rx;
+        let lrx: u64 = rt.client_rx;
+        let ltx: u64 = rt.client_tx;
+        let lsh: u64 = rt.client_sh_rx;
+        transition {
+            wres == 0u64 -> blocks? handle_ipc_req(gate, rt, crx, ctx, true),
+            wres == 1u64 -> blocks? open_and_cont(gate, rt, csh, ctx, true),
+            wres == 2u64 -> blocks? handle_ipc_req(gate, rt, lrx, ltx, false),
+            wres == 3u64 -> blocks? open_and_cont(gate, rt, lsh, ltx, false),
+            _ -> (false)
+        }
+        machine open_and_cont(
+            gate: @|kernel|::Gate,
+            rt: @mutable ServiceRuntime,
+            sh_rx: u64,
+            rep_tx: u64,
+            is_ctrl: bool
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            blocks? handle_shared_open(gate, rt, sh_rx, rep_tx, is_ctrl);
+            false
+        }
+    }
+
+    machine check_timer_and_continue(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let now: u64 = read_tick(gate, rt.clock_h);
+        let has_streams: bool = |amix|::mixer_active_count(@rt.mixer) > 0u64;
+        transition has_streams && now >= rt.next_mix_tick {
+            true -> blocks? do_periodic_mix(gate, rt, now),
+            _ -> blocks? event_loop(gate, rt)
+        }
+    }
+
+    machine do_periodic_mix(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        now: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        _ = blocks? mix_and_submit_period(gate, rt);
+        rt.next_mix_tick = now +% MIX_PERIOD_TICKS;
+        blocks? event_loop(gate, rt)
+    }
+
+    machine shutdown_all(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime
+    )
+        reaches none
+        blocks?
+    {
+        // Release every open stream's read handle.
+        blocks? drop_all_streams(gate, rt, 0u64);
+        // Tell AC'97 driver to halt DMA, detach, and exit cleanly.
+        let bye: [u64; 8] = [
+            |aproto|::DRV_SHUTDOWN,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_words(gate, rt.drv_tx, @bye);
+        mutable ack: [u64; 8];
+        _ = blocks? |kernel|::Kernel::receive(gate, rt.drv_rx, @mutable ack);
+        _ = blocks? |rmem|::release_writer(gate, @mutable rt.output_ring);
+    }
+
+    machine drop_all_streams(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64
+    )
+        requires i <= |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        transition i < |amix|::MAX_STREAMS {
+            true -> blocks? drop_one(gate, rt, i),
+            _ -> done_ev()
+        }
+    }
+
+    machine drop_one(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64
+    )
+        requires i < |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        let st: |amix|::StreamSlot = rt.mixer.streams[i];
+        rt.mixer.streams[i] = |amix|::empty_stream();
+        transition st.active && st.handle != 0u64 {
+            true -> blocks? rel_s(gate, rt, i, st.handle),
+            _ -> blocks? drop_all_streams(gate, rt, i + 1u64)
+        }
+    }
+
+    machine rel_s(
+        gate: @|kernel|::Gate,
+        rt: @mutable ServiceRuntime,
+        i: u64,
+        h: u64
+    )
+        requires i < |amix|::MAX_STREAMS
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+    {
+        _ = blocks? |kernel|::Kernel::memory_release(gate, h);
+        blocks? drop_all_streams(gate, rt, i + 1u64)
+    }
+
+    machine done_ev()
+        reaches none
+    {
+    }
+}

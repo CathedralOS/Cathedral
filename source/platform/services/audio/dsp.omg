@@ -1,0 +1,150 @@
+// Genuine non-linear combined-bus DSP transformation (1-pole low-pass filter
+// + soft-clipping knee at +/-10000).
+//
+// Because soft-clipping is non-linear (`dsp(A + B) != dsp(A) + dsp(B)`),
+// policy-only ancestor flattening cannot substitute for this node: a real
+// intermediate bus buffer must be materialized ONLY when this DSP node is
+// attached.
+
+use {audio_contracts}/format.omg as afmt;
+use {omega}/language/core/math/nat.omg;
+
+public const SOFTCLIP_KNEE: i32 = 10000i32;
+
+public data BusDspState [copy] {
+    enabled: bool;
+    target_scope: u64;
+    scope_mask: u64;
+    mode: u64;
+    lp_l: i32;
+    lp_r: i32;
+    processed_periods: u64;
+    bus_copies: u64;
+}
+
+public machine dsp_empty(
+) -> BusDspState
+    reaches none
+{
+    BusDspState {
+        enabled: false,
+        target_scope: 0u64,
+        scope_mask: 0u64,
+        mode: 0u64,
+        lp_l: 0i32,
+        lp_r: 0i32,
+        processed_periods: 0u64,
+        bus_copies: 0u64
+    }
+}
+
+public machine softclip_sample(
+    x: i32
+) -> i32
+    ensures result >= -32768i32 && result <= 32767i32
+    reaches none
+{
+    let clamped: i32 = |afmt|::saturate_i32_to_i16(x);
+    transition {
+        clamped > SOFTCLIP_KNEE -> clip_pos(clamped),
+        clamped < -SOFTCLIP_KNEE -> clip_neg(clamped),
+        _ -> (clamped)
+    }
+
+    machine clip_pos(
+        v: i32
+    ) -> i32
+        requires v > SOFTCLIP_KNEE && v <= 32767i32
+        ensures result >= -32768i32 && result <= 32767i32
+        reaches none
+    {
+        let excess: i32 = v - SOFTCLIP_KNEE;
+        SOFTCLIP_KNEE + (excess / 4i32)
+    }
+
+    machine clip_neg(
+        v: i32
+    ) -> i32
+        requires v < -SOFTCLIP_KNEE && v >= -32768i32
+        ensures result >= -32768i32 && result <= 32767i32
+        reaches none
+    {
+        let excess: i32 = (-SOFTCLIP_KNEE) - v;
+        (-SOFTCLIP_KNEE) - (excess / 4i32)
+    }
+}
+
+// Process a materialized 1024-frame stereo combined bus (`2048` i32 samples)
+// through the non-linear soft-clipper + 1-pole low-pass filter and add the
+// result into the final mix accumulator.
+public machine process_bus_into_mix(
+    dsp: @mutable BusDspState,
+    bus: @[i32; 2048],
+    mix: @mutable [i32; 2048]
+)
+    reaches none
+{
+    step(dsp, bus, mix, 0u64);
+    dsp.processed_periods = dsp.processed_periods +% 1u64;
+    dsp.bus_copies = dsp.bus_copies +% 1u64;
+
+    machine step(
+        dsp: @mutable BusDspState,
+        bus: @[i32; 2048],
+        mix: @mutable [i32; 2048],
+        frame: u64
+    )
+        requires frame <= |afmt|::PERIOD_FRAMES
+        reaches none
+        terminates by frame -> |nat|::Nat::IncreasingTo(|afmt|::PERIOD_FRAMES)
+    {
+        transition frame < |afmt|::PERIOD_FRAMES {
+            true -> one_frame(dsp, bus, mix, frame),
+            _ -> done()
+        }
+    }
+
+    machine one_frame(
+        dsp: @mutable BusDspState,
+        bus: @[i32; 2048],
+        mix: @mutable [i32; 2048],
+        frame: u64
+    )
+        requires frame < |afmt|::PERIOD_FRAMES
+        reaches none
+        terminates by frame -> |nat|::Nat::IncreasingTo(|afmt|::PERIOD_FRAMES)
+    {
+        let li: u64 = frame * 2u64;
+        let ri: u64 = li + 1u64;
+        let cl: i32 = softclip_sample(bus[li]);
+        let cr: i32 = softclip_sample(bus[ri]);
+        let prev_l: i32 = |afmt|::saturate_i32_to_i16(dsp.lp_l);
+        let prev_r: i32 = |afmt|::saturate_i32_to_i16(dsp.lp_r);
+        let yl: i32 = ((prev_l * 3i32) + cl) / 4i32;
+        let yr: i32 = ((prev_r * 3i32) + cr) / 4i32;
+        dsp.lp_l = yl;
+        dsp.lp_r = yr;
+        mix[li] = add_sat_i32(mix[li], yl);
+        mix[ri] = add_sat_i32(mix[ri], yr);
+        step(dsp, bus, mix, frame + 1u64)
+    }
+
+    machine add_sat_i32(
+        a: i32,
+        b: i32
+    ) -> i32
+        reaches none
+    {
+        let sum: i64 = (a as i64) + (b as i64);
+        transition {
+            sum > 262144i64 -> (262144i32),
+            sum < -262144i64 -> (-262144i32),
+            _ -> (sum as i32)
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

@@ -7,6 +7,7 @@
 // carved physical RAM extents via `Run`, keeping stack usage under ~15 KiB on
 // UEFI's 128 KiB boot stack.
 
+use ac97_hw.omg as ac97;
 use address_space.omg as aspace;
 use bundle_v2.omg as bv2;
 use virtio_input.omg as vdrv;
@@ -53,6 +54,7 @@ public data KernelWorkState {
     elf_stage_frame: u64;
     virtio_vq_frame: u64;
     virtio_drv: |vdrv|::VirtioInputDriver;
+    ac97_drv: |ac97|::Ac97Driver;
     free_bitmap: [u64; 256];
     fx_scratch: |fx|::FxSaveStorage;
     bundle: |bv2|::ParsedBundle;
@@ -65,7 +67,10 @@ public data KernelWorkState {
     tsc_hz: u64;
 }
 
-public machine empty_task_exec() -> TaskExecState reaches none {
+public machine empty_task_exec(
+) -> TaskExecState
+    reaches none
+{
     let gprs: [u64; 15];
     TaskExecState {
         active: false,
@@ -74,14 +79,18 @@ public machine empty_task_exec() -> TaskExecState reaches none {
         rip: 0u64,
         rflags: USER_INITIAL_RFLAGS,
         rsp: 0u64,
-        gprs: gprs,
+        gprs: gprs
     }
 }
 
-public machine fx_slot_offset(fx_base_frame: u64, slot: u64) -> u64
-requires fx_base_frame <= |aspace|::RAM_POOL_FRAMES - FX_POOL_FRAMES && slot < 32u64
-ensures result <= |aspace|::RAM_POOL_BYTES - 512u64
-reaches none {
+public machine fx_slot_offset(
+    fx_base_frame: u64,
+    slot: u64
+) -> u64
+    requires fx_base_frame <= |aspace|::RAM_POOL_FRAMES - FX_POOL_FRAMES && slot < 32u64
+    ensures result <= |aspace|::RAM_POOL_BYTES - 512u64
+    reaches none
+{
     fx_base_frame * |aspace|::PAGE_SIZE + slot * 512u64
 }
 
@@ -93,10 +102,11 @@ public machine region_get_list_frame_plus1(
     region_table_frame: u64,
     region_idx: u64
 ) -> u64
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
-    && region_idx < |kmem|::MAX_REGIONS
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+        && region_idx < |kmem|::MAX_REGIONS
+    reaches none
+{
     |aspace|::read_u64_le(pool, region_table_frame * |aspace|::PAGE_SIZE + region_idx * 8u64)
 }
 
@@ -106,10 +116,11 @@ public machine region_set_list_frame_plus1(
     region_idx: u64,
     val: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
-    && region_idx < |kmem|::MAX_REGIONS
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+        && region_idx < |kmem|::MAX_REGIONS
+    reaches none
+{
     |aspace|::write_u64_le(pool, region_table_frame * |aspace|::PAGE_SIZE + region_idx * 8u64, val);
 }
 
@@ -118,10 +129,9 @@ public machine region_get_page_frame(
     list_frame: u64,
     page_idx: u64
 ) -> u64
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && list_frame < |aspace|::RAM_POOL_FRAMES
-    && page_idx < 512u64
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && list_frame < |aspace|::RAM_POOL_FRAMES && page_idx < 512u64
+    reaches none
+{
     |aspace|::read_u64_le(pool, list_frame * |aspace|::PAGE_SIZE + page_idx * 8u64)
 }
 
@@ -131,10 +141,9 @@ public machine region_set_page_frame(
     page_idx: u64,
     frame: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && list_frame < |aspace|::RAM_POOL_FRAMES
-    && page_idx < 512u64
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && list_frame < |aspace|::RAM_POOL_FRAMES && page_idx < 512u64
+    reaches none
+{
     |aspace|::write_u64_le(pool, list_frame * |aspace|::PAGE_SIZE + page_idx * 8u64, frame);
 }
 
@@ -146,10 +155,9 @@ public machine reserve_prefix_frames(
     count: u64,
     zero_start: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && count <= |aspace|::RAM_POOL_FRAMES
-    && zero_start <= count
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && count <= |aspace|::RAM_POOL_FRAMES && zero_start <= count
+    reaches none
+{
     step(bitmap, pool, count, zero_start, 0u64);
 
     machine step(
@@ -159,12 +167,10 @@ reaches none {
         zero_start: u64,
         i: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && count <= |aspace|::RAM_POOL_FRAMES
-        && zero_start <= count
-        && i <= count
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && count <= |aspace|::RAM_POOL_FRAMES && zero_start <= count && i <= count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
         transition i < count {
             true -> mark(bitmap, pool, count, zero_start, i),
             _ -> done()
@@ -178,12 +184,10 @@ reaches none {
         zero_start: u64,
         i: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && count <= |aspace|::RAM_POOL_FRAMES
-        && zero_start <= count
-        && i < count
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(count) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && count <= |aspace|::RAM_POOL_FRAMES && zero_start <= count && i < count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
         let w: u64 = i / 64u64;
         let b: u64 = i % 64u64;
         bitmap[w] = bitmap[w] | (1u64 << b);
@@ -191,14 +195,22 @@ reaches none {
         step(bitmap, pool, count, zero_start, i + 1u64)
     }
 
-    machine maybe_zero(pool: @mutable [u8], frame: u64, do_it: bool)
-    requires pool.length == |aspace|::RAM_POOL_BYTES && frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+    machine maybe_zero(
+        pool: @mutable [u8],
+        frame: u64,
+        do_it: bool
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         transition do_it {
             true -> |aspace|::zero_frame(pool, frame),
             _ -> done()
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }

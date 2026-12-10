@@ -1,0 +1,774 @@
+// Bounded 8-stream final audio mixer and hierarchical ancestor policy table.
+//
+// Policy-only ancestor Matrices register `(target_scope, scope_mask, gain_q16,
+// muted)` rules applied directly during final mixing with zero per-ancestor
+// sample copies or submix buffers. Reserved OS system streams (`is_system =
+// true`) cannot be muted, attenuated, controlled, or revoked by ordinary
+// clients or ordinary ancestor rules.
+
+use dsp.omg as adsp;
+use {audio_contracts}/format.omg as afmt;
+use {audio_contracts}/protocol.omg as aproto;
+use {audio_contracts}/ring.omg as aring;
+use {kernel_contracts}/user.omg as uabi;
+use {omega}/language/core/math/nat.omg;
+
+public const MAX_STREAMS: u64 = 8u64;
+public const MAX_POLICY_RULES: u64 = 16u64;
+
+public data StreamSlot [copy] {
+    active: bool;
+    is_system: bool;
+    stream_id: u64;
+    owner_scope: u64;
+    handle: u64;
+    pages: u64;
+    capacity_frames: u64;
+    read_pos: u64;
+    client_gain_q16: u64;
+    paused: bool;
+    underruns: u64;
+    malformed: u64;
+    consumed_frames: u64;
+}
+
+public data PolicyRule [copy] {
+    active: bool;
+    target_scope: u64;
+    scope_mask: u64;
+    gain_q16: u64;
+    muted: bool;
+}
+
+public data EffectivePolicy [copy] {
+    gain_q16: u64;
+    muted: bool;
+}
+
+public data OpenOutcome [copy] {
+    case Ok(stream_id: u64, slot_idx: u64);
+    case Err(code: u64);
+}
+
+public data CloseOutcome [copy] {
+    case Ok(handle: u64);
+    case Err(code: u64);
+}
+
+public data StatusOutcome [copy] {
+    case Ok(consumed_frames: u64, underruns: u64, malformed: u64, state: u64, eff_gain_q16: u64, eff_muted: u64);
+    case Err(code: u64);
+}
+
+public data MixerState {
+    streams: [StreamSlot; 8];
+    rules: [PolicyRule; 16];
+    dsp: |adsp|::BusDspState;
+    next_stream_id: u64;
+    periods_mixed: u64;
+    total_underruns: u64;
+    total_malformed: u64;
+    total_mix_work_us: u64;
+    last_mix_work_us: u64;
+}
+
+public machine empty_stream(
+) -> StreamSlot
+    reaches none
+{
+    StreamSlot {
+        active: false,
+        is_system: false,
+        stream_id: 0u64,
+        owner_scope: 0u64,
+        handle: 0u64,
+        pages: 0u64,
+        capacity_frames: 0u64,
+        read_pos: 0u64,
+        client_gain_q16: |afmt|::GAIN_UNITY,
+        paused: false,
+        underruns: 0u64,
+        malformed: 0u64,
+        consumed_frames: 0u64
+    }
+}
+
+public machine empty_rule(
+) -> PolicyRule
+    reaches none
+{
+    PolicyRule {
+        active: false,
+        target_scope: 0u64,
+        scope_mask: 0u64,
+        gain_q16: |afmt|::GAIN_UNITY,
+        muted: false
+    }
+}
+
+public machine mixer_init(
+    m: @mutable MixerState
+)
+    reaches none
+{
+    m.dsp = |adsp|::dsp_empty();
+    m.next_stream_id = 1u64;
+    m.periods_mixed = 0u64;
+    m.total_underruns = 0u64;
+    m.total_malformed = 0u64;
+    m.total_mix_work_us = 0u64;
+    m.last_mix_work_us = 0u64;
+    clear_s(m, 0u64);
+    clear_r(m, 0u64);
+
+    machine clear_s(
+        m: @mutable MixerState,
+        i: u64
+    )
+        requires i <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        transition i < MAX_STREAMS {
+            true -> step_s(m, i),
+            _ -> done()
+        }
+    }
+    machine step_s(
+        m: @mutable MixerState,
+        i: u64
+    )
+        requires i < MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        m.streams[i] = empty_stream();
+        clear_s(m, i + 1u64)
+    }
+
+    machine clear_r(
+        m: @mutable MixerState,
+        i: u64
+    )
+        requires i <= MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        transition i < MAX_POLICY_RULES {
+            true -> step_r(m, i),
+            _ -> done()
+        }
+    }
+    machine step_r(
+        m: @mutable MixerState,
+        i: u64
+    )
+        requires i < MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        m.rules[i] = empty_rule();
+        clear_r(m, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine mixer_active_count(
+    m: @MixerState
+) -> u64
+    ensures result <= MAX_STREAMS
+    reaches none
+{
+    count_loop(m, 0u64, 0u64)
+
+    machine count_loop(
+        m: @MixerState,
+        i: u64,
+        acc: u64
+    ) -> u64
+        requires i <= MAX_STREAMS && acc <= i
+        ensures result <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        transition i < MAX_STREAMS {
+            true -> step_c(m, i, acc),
+            _ -> (acc)
+        }
+    }
+    machine step_c(
+        m: @MixerState,
+        i: u64,
+        acc: u64
+    ) -> u64
+        requires i < MAX_STREAMS && acc <= i
+        ensures result <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        let next: u64 = match m.streams[i].active {
+            true -> acc + 1u64,
+            _ -> acc
+        };
+        count_loop(m, i + 1u64, next)
+    }
+}
+
+public machine mixer_open(
+    m: @mutable MixerState,
+    owner_scope: u64,
+    is_system: bool,
+    handle: u64,
+    pages: u64,
+    client_gain_q16: u64
+) -> OpenOutcome
+    reaches none
+{
+    transition pages < |aring|::MIN_RING_PAGES || pages > |aring|::MAX_RING_PAGES || handle == 0u64 {
+        true -> (OpenOutcome::Err { code: |uabi|::INVALID_ARGUMENT }),
+        _ -> find_free(m, owner_scope, is_system, handle, pages, |afmt|::clamp_gain(client_gain_q16), 0u64)
+    }
+
+    machine find_free(
+        m: @mutable MixerState,
+        owner_scope: u64,
+        is_system: bool,
+        handle: u64,
+        pages: u64,
+        gain: u64,
+        i: u64
+    ) -> OpenOutcome
+        requires pages >= |aring|::MIN_RING_PAGES && pages <= |aring|::MAX_RING_PAGES && i <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        transition i < MAX_STREAMS {
+            true -> check_slot(m, owner_scope, is_system, handle, pages, gain, i),
+            _ -> (OpenOutcome::Err { code: |uabi|::NO_MEMORY })
+        }
+    }
+
+    machine check_slot(
+        m: @mutable MixerState,
+        owner_scope: u64,
+        is_system: bool,
+        handle: u64,
+        pages: u64,
+        gain: u64,
+        i: u64
+    ) -> OpenOutcome
+        requires pages >= |aring|::MIN_RING_PAGES && pages <= |aring|::MAX_RING_PAGES && i < MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        transition !m.streams[i].active {
+            true -> commit(m, owner_scope, is_system, handle, pages, gain, i),
+            _ -> find_free(m, owner_scope, is_system, handle, pages, gain, i + 1u64)
+        }
+    }
+
+    machine commit(
+        m: @mutable MixerState,
+        owner_scope: u64,
+        is_system: bool,
+        handle: u64,
+        pages: u64,
+        gain: u64,
+        i: u64
+    ) -> OpenOutcome
+        requires pages >= |aring|::MIN_RING_PAGES && pages <= |aring|::MAX_RING_PAGES && i < MAX_STREAMS
+        reaches none
+    {
+        let sid: u64 = m.next_stream_id;
+        m.next_stream_id = sid +% 1u64;
+        m.streams[i] = StreamSlot {
+            active: true,
+            is_system: is_system,
+            stream_id: sid,
+            owner_scope: owner_scope,
+            handle: handle,
+            pages: pages,
+            capacity_frames: |aring|::ring_capacity_frames(pages),
+            read_pos: 0u64,
+            client_gain_q16: gain,
+            paused: false,
+            underruns: 0u64,
+            malformed: 0u64,
+            consumed_frames: 0u64
+        };
+        OpenOutcome::Ok { stream_id: sid, slot_idx: i }
+    }
+}
+
+machine find_stream_by_id(
+    m: @MixerState,
+    stream_id: u64
+) -> u64
+    ensures result <= MAX_STREAMS
+    reaches none
+{
+    scan(m, stream_id, 0u64)
+
+    machine scan(
+        m: @MixerState,
+        sid: u64,
+        i: u64
+    ) -> u64
+        requires i <= MAX_STREAMS
+        ensures result <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        transition i < MAX_STREAMS {
+            true -> chk(m, sid, i),
+            _ -> (MAX_STREAMS)
+        }
+    }
+    machine chk(
+        m: @MixerState,
+        sid: u64,
+        i: u64
+    ) -> u64
+        requires i < MAX_STREAMS
+        ensures result <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        transition m.streams[i].active && m.streams[i].stream_id == sid {
+            true -> (i),
+            _ -> scan(m, sid, i + 1u64)
+        }
+    }
+}
+
+machine caller_authorized(
+    st: StreamSlot,
+    owner_scope: u64,
+    is_system_caller: bool
+) -> bool
+    reaches none
+{
+    transition {
+        st.is_system -> (is_system_caller),
+        is_system_caller -> (true),
+        _ -> (st.owner_scope == owner_scope)
+    }
+}
+
+public machine mixer_control(
+    m: @mutable MixerState,
+    stream_id: u64,
+    owner_scope: u64,
+    is_system_caller: bool,
+    gain_q16: u64,
+    paused: bool
+) -> u64
+    reaches none
+{
+    let idx: u64 = find_stream_by_id(m, stream_id);
+    transition idx < MAX_STREAMS {
+        true -> apply(m, idx, owner_scope, is_system_caller, gain_q16, paused),
+        _ -> (|uabi|::DENIED)
+    }
+
+    machine apply(
+        m: @mutable MixerState,
+        idx: u64,
+        owner_scope: u64,
+        is_system_caller: bool,
+        gain_q16: u64,
+        paused: bool
+    ) -> u64
+        requires idx < MAX_STREAMS
+        reaches none
+    {
+        transition caller_authorized(m.streams[idx], owner_scope, is_system_caller) {
+            true -> commit(m, idx, gain_q16, paused),
+            _ -> (|uabi|::DENIED)
+        }
+    }
+
+    machine commit(
+        m: @mutable MixerState,
+        idx: u64,
+        gain_q16: u64,
+        paused: bool
+    ) -> u64
+        requires idx < MAX_STREAMS
+        reaches none
+    {
+        m.streams[idx].client_gain_q16 = |afmt|::clamp_gain(gain_q16);
+        m.streams[idx].paused = paused;
+        0u64
+    }
+}
+
+public machine mixer_effective_policy(
+    m: @MixerState,
+    idx: u64
+) -> EffectivePolicy
+    requires idx < MAX_STREAMS
+    reaches none
+{
+    let st: StreamSlot = m.streams[idx];
+    transition st.is_system {
+        true -> (EffectivePolicy { gain_q16: st.client_gain_q16, muted: st.paused }),
+        _ -> fold_rules(m, st.owner_scope, st.client_gain_q16, st.paused, 0u64)
+    }
+
+    machine fold_rules(
+        m: @MixerState,
+        scope: u64,
+        gain: u64,
+        muted: bool,
+        i: u64
+    ) -> EffectivePolicy
+        requires i <= MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        transition i < MAX_POLICY_RULES {
+            true -> step_r(m, scope, gain, muted, i),
+            _ -> (EffectivePolicy { gain_q16: gain, muted: muted })
+        }
+    }
+
+    machine step_r(
+        m: @MixerState,
+        scope: u64,
+        gain: u64,
+        muted: bool,
+        i: u64
+    ) -> EffectivePolicy
+        requires i < MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        let r: PolicyRule = m.rules[i];
+        let hit: bool = r.active && |aproto|::scope_matches(scope, r.target_scope, r.scope_mask);
+        let ng: u64 = match hit {
+            true -> |afmt|::combine_gain(gain, r.gain_q16),
+            _ -> gain
+        };
+        let nm: bool = muted || (hit && r.muted);
+        fold_rules(m, scope, ng, nm, i + 1u64)
+    }
+}
+
+public machine mixer_status(
+    m: @MixerState,
+    stream_id: u64,
+    owner_scope: u64,
+    is_system_caller: bool
+) -> StatusOutcome
+    reaches none
+{
+    let idx: u64 = find_stream_by_id(m, stream_id);
+    transition idx < MAX_STREAMS {
+        true -> check_auth(m, idx, owner_scope, is_system_caller),
+        _ -> (StatusOutcome::Err { code: |uabi|::DENIED })
+    }
+
+    machine check_auth(
+        m: @MixerState,
+        idx: u64,
+        owner_scope: u64,
+        is_system_caller: bool
+    ) -> StatusOutcome
+        requires idx < MAX_STREAMS
+        reaches none
+    {
+        let st: StreamSlot = m.streams[idx];
+        transition caller_authorized(st, owner_scope, is_system_caller) {
+            true -> build_ok(m, idx, st),
+            _ -> (StatusOutcome::Err { code: |uabi|::DENIED })
+        }
+    }
+
+    machine build_ok(
+        m: @MixerState,
+        idx: u64,
+        st: StreamSlot
+    ) -> StatusOutcome
+        requires idx < MAX_STREAMS
+        reaches none
+    {
+        let eff: EffectivePolicy = mixer_effective_policy(m, idx);
+        let state: u64 = match st.paused {
+            true -> |aproto|::STREAM_STATE_PAUSED,
+            _ -> |aproto|::STREAM_STATE_ACTIVE
+        };
+        let muted_u: u64 = match eff.muted {
+            true -> 1u64,
+            _ -> 0u64
+        };
+        StatusOutcome::Ok {
+            consumed_frames: st.consumed_frames,
+            underruns: st.underruns,
+            malformed: st.malformed,
+            state: state,
+            eff_gain_q16: eff.gain_q16,
+            eff_muted: muted_u
+        }
+    }
+}
+
+public machine mixer_close(
+    m: @mutable MixerState,
+    stream_id: u64,
+    owner_scope: u64,
+    is_system_caller: bool
+) -> CloseOutcome
+    reaches none
+{
+    let idx: u64 = find_stream_by_id(m, stream_id);
+    transition idx < MAX_STREAMS {
+        true -> check_auth(m, idx, owner_scope, is_system_caller),
+        _ -> (CloseOutcome::Err { code: |uabi|::DENIED })
+    }
+
+    machine check_auth(
+        m: @mutable MixerState,
+        idx: u64,
+        owner_scope: u64,
+        is_system_caller: bool
+    ) -> CloseOutcome
+        requires idx < MAX_STREAMS
+        reaches none
+    {
+        let st: StreamSlot = m.streams[idx];
+        transition caller_authorized(st, owner_scope, is_system_caller) {
+            true -> drop_slot(m, idx, st.handle),
+            _ -> (CloseOutcome::Err { code: |uabi|::DENIED })
+        }
+    }
+
+    machine drop_slot(
+        m: @mutable MixerState,
+        idx: u64,
+        h: u64
+    ) -> CloseOutcome
+        requires idx < MAX_STREAMS
+        reaches none
+    {
+        m.streams[idx] = empty_stream();
+        CloseOutcome::Ok { handle: h }
+    }
+}
+
+public machine mixer_policy_set(
+    m: @mutable MixerState,
+    target_scope: u64,
+    scope_mask: u64,
+    gain_q16: u64,
+    muted: bool
+) -> u64
+    reaches none
+{
+    transition scope_mask == 0u64 {
+        true -> (|uabi|::INVALID_ARGUMENT),
+        _ -> upsert(m, target_scope & scope_mask, scope_mask, |afmt|::clamp_gain(gain_q16), muted, 0u64, MAX_POLICY_RULES)
+    }
+
+    machine upsert(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        gain: u64,
+        muted: bool,
+        i: u64,
+        free_slot: u64
+    ) -> u64
+        requires i <= MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        transition i < MAX_POLICY_RULES {
+            true -> probe(m, target, mask, gain, muted, i, free_slot),
+            _ -> commit_free(m, target, mask, gain, muted, free_slot)
+        }
+    }
+
+    machine probe(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        gain: u64,
+        muted: bool,
+        i: u64,
+        free_slot: u64
+    ) -> u64
+        requires i < MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        let r: PolicyRule = m.rules[i];
+        transition r.active && r.target_scope == target && r.scope_mask == mask {
+            true -> write_slot(m, target, mask, gain, muted, i),
+            _ -> next_probe(m, target, mask, gain, muted, i, pick_free(free_slot, i, !r.active))
+        }
+    }
+
+    machine pick_free(
+        cur: u64,
+        i: u64,
+        is_free: bool
+    ) -> u64
+        requires cur <= MAX_POLICY_RULES && i < MAX_POLICY_RULES
+        ensures result <= MAX_POLICY_RULES
+        reaches none
+    {
+        transition cur == MAX_POLICY_RULES && is_free {
+            true -> (i),
+            _ -> (cur)
+        }
+    }
+
+    machine next_probe(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        gain: u64,
+        muted: bool,
+        i: u64,
+        free_slot: u64
+    ) -> u64
+        requires i < MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        upsert(m, target, mask, gain, muted, i + 1u64, free_slot)
+    }
+
+    machine commit_free(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        gain: u64,
+        muted: bool,
+        free_slot: u64
+    ) -> u64
+        requires free_slot <= MAX_POLICY_RULES
+        reaches none
+    {
+        transition free_slot < MAX_POLICY_RULES {
+            true -> write_slot(m, target, mask, gain, muted, free_slot),
+            _ -> (|uabi|::NO_MEMORY)
+        }
+    }
+
+    machine write_slot(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        gain: u64,
+        muted: bool,
+        slot: u64
+    ) -> u64
+        requires slot < MAX_POLICY_RULES
+        reaches none
+    {
+        m.rules[slot] = PolicyRule {
+            active: true,
+            target_scope: target,
+            scope_mask: mask,
+            gain_q16: gain,
+            muted: muted
+        };
+        0u64
+    }
+}
+
+// Revoke every non-system stream matching `(target_scope, scope_mask)`, writing
+// retired handles into `out_handles` and returning the count to release.
+public machine mixer_policy_revoke(
+    m: @mutable MixerState,
+    target_scope: u64,
+    scope_mask: u64,
+    out_handles: @mutable [u64; 8]
+) -> u64
+    ensures result <= MAX_STREAMS
+    reaches none
+{
+    sweep(m, target_scope, scope_mask, out_handles, 0u64, 0u64)
+
+    machine sweep(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        out_h: @mutable [u64; 8],
+        i: u64,
+        cnt: u64
+    ) -> u64
+        requires i <= MAX_STREAMS && cnt <= i
+        ensures result <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        transition i < MAX_STREAMS {
+            true -> check_one(m, target, mask, out_h, i, cnt),
+            _ -> (cnt)
+        }
+    }
+
+    machine check_one(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        out_h: @mutable [u64; 8],
+        i: u64,
+        cnt: u64
+    ) -> u64
+        requires i < MAX_STREAMS && cnt <= i
+        ensures result <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        let st: StreamSlot = m.streams[i];
+        let hit: bool = st.active && !st.is_system && |aproto|::scope_matches(st.owner_scope, target, mask);
+        transition hit {
+            true -> retire_one(m, target, mask, out_h, i, cnt, st.handle),
+            _ -> sweep(m, target, mask, out_h, i + 1u64, cnt)
+        }
+    }
+
+    machine retire_one(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        out_h: @mutable [u64; 8],
+        i: u64,
+        cnt: u64,
+        h: u64
+    ) -> u64
+        requires i < MAX_STREAMS && cnt <= i
+        ensures result <= MAX_STREAMS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+    {
+        m.streams[i] = empty_stream();
+        out_h[cnt] = h;
+        sweep(m, target, mask, out_h, i + 1u64, cnt + 1u64)
+    }
+}
+
+public machine mixer_dsp_set(
+    m: @mutable MixerState,
+    enabled: bool,
+    target_scope: u64,
+    scope_mask: u64,
+    mode: u64
+)
+    reaches none
+{
+    m.dsp.enabled = enabled;
+    m.dsp.target_scope = target_scope & scope_mask;
+    m.dsp.scope_mask = scope_mask;
+    m.dsp.mode = mode;
+    m.dsp.lp_l = 0i32;
+    m.dsp.lp_r = 0i32;
+}

@@ -1,0 +1,123 @@
+// Canonical baseline PCM audio format and pure saturating S16LE sample math
+// for Cathedral shared-buffer audio playback (wiki/spec/human_surface/audio.md).
+
+public const FORMAT_S16LE_48K_STEREO: u64 = 1u64;
+public const SAMPLE_RATE_HZ: u64 = 48000u64;
+public const CHANNELS: u64 = 2u64;
+public const BYTES_PER_SAMPLE: u64 = 2u64;
+public const BYTES_PER_FRAME: u64 = 4u64;
+public const PERIOD_FRAMES: u64 = 1024u64; // 21.33 ms at 48 kHz
+public const PERIOD_SAMPLES: u64 = 2048u64; // 1024 stereo frames = 2048 i16 samples
+public const PERIOD_BYTES: u64 = 4096u64; // 1 page
+public const PERIOD_WORDS: u64 = 512u64; // 512 x u64 words = 4096 bytes
+public const GAIN_UNITY: u64 = 65536u64; // Q16.16 = 1.0
+
+public machine clamp_gain(
+    g: u64
+) -> u64
+    ensures result <= GAIN_UNITY
+    reaches none
+{
+    transition g <= GAIN_UNITY {
+        true -> (g),
+        _ -> (GAIN_UNITY)
+    }
+}
+
+public machine combine_gain(
+    a: u64,
+    b: u64
+) -> u64
+    ensures result <= GAIN_UNITY
+    reaches none
+{
+    let ca: u64 = clamp_gain(a);
+    let cb: u64 = clamp_gain(b);
+    (ca * cb) >> 16u64
+}
+
+// Decode a signed 16-bit little-endian sample stored in the low 16 bits of `raw`.
+public machine decode_i16(
+    raw: u64
+) -> i32
+    ensures result >= -32768i32 && result <= 32767i32
+    reaches none
+{
+    let u: u64 = raw % 65536u64;
+    transition u >= 32768u64 {
+        true -> ((u as i32) - 65536i32),
+        _ -> (u as i32)
+    }
+}
+
+// Apply Q16.16 gain (`0..=65536`) to a signed 16-bit sample without overflow.
+public machine apply_gain_i16(
+    sample: i32,
+    gain_q16: u64
+) -> i32
+    requires sample >= -32768i32 && sample <= 32767i32
+    ensures result >= -32768i32 && result <= 32767i32
+    reaches none
+{
+    let g: u64 = clamp_gain(gain_q16);
+    let prod: i64 = (sample as i64) * (g as i64);
+    let scaled: i64 = prod / 65536i64;
+    clamp_i64_to_i16(scaled)
+}
+
+public machine clamp_i64_to_i16(
+    v: i64
+) -> i32
+    ensures result >= -32768i32 && result <= 32767i32
+    reaches none
+{
+    transition {
+        v > 32767i64 -> (32767i32),
+        v < -32768i64 -> (-32768i32),
+        _ -> (v as i32)
+    }
+}
+
+public machine saturate_i32_to_i16(
+    v: i32
+) -> i32
+    ensures result >= -32768i32 && result <= 32767i32
+    reaches none
+{
+    transition {
+        v > 32767i32 -> (32767i32),
+        v < -32768i32 -> (-32768i32),
+        _ -> (v)
+    }
+}
+
+// Encode a signed 16-bit sample into its two's-complement low 16 bits.
+public machine encode_i16(
+    s: i32
+) -> u64
+    requires s >= -32768i32 && s <= 32767i32
+    ensures result <= 0xFFFFu64
+    reaches none
+{
+    transition s < 0i32 {
+        true -> ((s + 65536i32) as u64),
+        _ -> (s as u64)
+    }
+}
+
+// Pack two stereo S16LE frames (4 x i16 samples: l0, r0, l1, r1) into one u64 word.
+public machine pack_two_frames(
+    l0: i32,
+    r0: i32,
+    l1: i32,
+    r1: i32
+) -> u64
+    requires l0 >= -32768i32 && l0 <= 32767i32 && r0 >= -32768i32 && r0 <= 32767i32 && l1 >= -32768i32 && l1 <= 32767i32 && r1 >= -32768i32 && r1 <= 32767i32
+    reaches none
+{
+    let w0: u64 = encode_i16(l0);
+    let w1: u64 = encode_i16(r0);
+    let w2: u64 = encode_i16(l1);
+    let w3: u64 = encode_i16(r1);
+    w0 | (w1 << 16u64) | (w2 << 32u64) | (w3 << 48u64)
+}

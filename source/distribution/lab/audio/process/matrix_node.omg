@@ -1,0 +1,819 @@
+// Policy-only Matrix audio intermediaries (`root-matrix` and `nested-matrix`).
+//
+// Structurally proves the hierarchy rule (wiki/spec/human_surface/audio.md):
+// neither Matrix ever maps a child's shared sample buffer, never calls
+// `shared_read` or `shared_write`, and allocates zero submix buffers. They
+// stamp the child's hierarchical `owner_scope` nibble and forward the read-only
+// shared handle directly upstream via `IPC_SEND_SHARED`, dropping their local
+// handle immediately after forwarding.
+
+use {audio_contracts}/protocol.omg as aproto;
+use {kernel_contracts}/user.omg as uabi;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rtm;
+
+data MatrixStats [copy] {
+    forwarded_opens: u64;
+    forwarded_ctrl: u64;
+    sample_copies: u64;
+    revoked_mask: u64;
+}
+
+data RootLinks [copy] {
+    up_tx: u64;
+    up_rx: u64;
+    up_sh_tx: u64;
+    own_rx: u64;
+    own_tx: u64;
+    s1_rx: u64;
+    s1_tx: u64;
+    s1_sh_rx: u64;
+    s2_rx: u64;
+    s2_tx: u64;
+    s2_sh_rx: u64;
+}
+
+data NestedLinks [copy] {
+    up_tx: u64;
+    up_rx: u64;
+    up_sh_tx: u64;
+    own_rx: u64;
+    own_tx: u64;
+    s1_rx: u64;
+    s1_tx: u64;
+    s1_sh_rx: u64;
+}
+
+machine is_err(
+    v: u64
+) -> bool
+    reaches none
+{
+    v >= |kernel|::ERROR_BASE
+}
+
+machine send_w(
+    gate: @|kernel|::Gate,
+    ep: u64,
+    w: @[u64; 8]
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::send(gate, ep, w, 64u64)
+}
+
+machine recv_ep(
+    gate: @|kernel|::Gate,
+    own_rx: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, own_rx, @mutable pkt);
+    transition is_err(rc) || pkt[1] == 0u64 {
+        true -> (|uabi|::IO_ERROR),
+        _ -> (pkt[1])
+    }
+}
+
+machine forward_shared_open(
+    gate: @|kernel|::Gate,
+    child_sh_rx: u64,
+    child_rep_tx: u64,
+    up_sh_tx: u64,
+    up_rep_rx: u64,
+    slot_id: u64,
+    st: @mutable MatrixStats
+)
+    requires slot_id >= 1u64 && slot_id <= 15u64
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let r: u64 = blocks? |kernel|::Kernel::shared_receive(gate, child_sh_rx, @mutable pkt);
+    transition is_err(r) {
+        true -> done(),
+        _ -> blocks? check_and_fwd(gate, child_rep_tx, up_sh_tx, up_rep_rx, slot_id, st, @mutable pkt)
+    }
+
+    machine check_and_fwd(
+        gate: @|kernel|::Gate,
+        child_rep_tx: u64,
+        up_sh_tx: u64,
+        up_rep_rx: u64,
+        slot_id: u64,
+        st: @mutable MatrixStats,
+        pkt: @mutable [u64; 10]
+    )
+        requires slot_id >= 1u64 && slot_id <= 15u64
+        reaches none
+        blocks?
+    {
+        let mem_h: u64 = pkt[1];
+        let revoked: bool = (st.revoked_mask & (1u64 << slot_id)) != 0u64;
+        transition revoked || mem_h == 0u64 {
+            true -> blocks? deny_open(gate, child_rep_tx, mem_h),
+            _ -> blocks? do_fwd(gate, child_rep_tx, up_sh_tx, up_rep_rx, slot_id, st, pkt, mem_h)
+        }
+    }
+
+    machine deny_open(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        mem_h: u64
+    )
+        reaches none
+        blocks?
+    {
+        blocks? maybe_rel(gate, mem_h);
+        let rep: [u64; 8] = [|uabi|::DENIED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, ep, @rep);
+    }
+
+    machine do_fwd(
+        gate: @|kernel|::Gate,
+        child_rep_tx: u64,
+        up_sh_tx: u64,
+        up_rep_rx: u64,
+        slot_id: u64,
+        st: @mutable MatrixStats,
+        pkt: @mutable [u64; 10],
+        mem_h: u64
+    )
+        requires slot_id >= 1u64 && slot_id <= 15u64
+        reaches none
+        blocks?
+    {
+        // Stamp hierarchical owner_scope without mapping or reading any sample!
+        pkt[5] = |aproto|::scope_push(pkt[5], slot_id);
+        let s1: u64 = |kernel|::Kernel::shared_send(gate, up_sh_tx, pkt);
+        // Drop local read handle immediately — zero retained mapping or copies!
+        blocks? maybe_rel(gate, mem_h);
+        st.forwarded_opens = st.forwarded_opens +% 1u64;
+        transition is_err(s1) {
+            true -> reply_err(gate, child_rep_tx, s1),
+            _ -> blocks? relay_reply(gate, child_rep_tx, up_rep_rx)
+        }
+    }
+
+    machine relay_reply(
+        gate: @|kernel|::Gate,
+        child_rep_tx: u64,
+        up_rep_rx: u64
+    )
+        reaches none
+        blocks?
+    {
+        mutable rep: [u64; 8];
+        let r2: u64 = blocks? |kernel|::Kernel::receive(gate, up_rep_rx, @mutable rep);
+        transition is_err(r2) {
+            true -> reply_err(gate, child_rep_tx, r2),
+            _ -> send_ok(gate, child_rep_tx, @rep)
+        }
+    }
+
+    machine send_ok(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        rep: @[u64; 8]
+    )
+        reaches none
+    {
+        _ = send_w(gate, ep, rep);
+    }
+
+    machine reply_err(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        code: u64
+    )
+        reaches none
+    {
+        let rep: [u64; 8] = [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, ep, @rep);
+    }
+
+    machine maybe_rel(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition h != 0u64 {
+            true -> blocks? rel_one(gate, h),
+            _ -> done()
+        }
+        machine rel_one(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+            blocks?
+        {
+            _ = blocks? |kernel|::Kernel::memory_release(gate, h);
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine forward_ipc_req(
+    gate: @|kernel|::Gate,
+    child_rx: u64,
+    child_tx: u64,
+    up_tx: u64,
+    up_rx: u64,
+    slot_id: u64,
+    st: @mutable MatrixStats
+)
+    requires slot_id >= 1u64 && slot_id <= 15u64
+    reaches none
+    blocks?
+{
+    mutable w: [u64; 8];
+    let r: u64 = blocks? |kernel|::Kernel::receive(gate, child_rx, @mutable w);
+    transition is_err(r) {
+        true -> done(),
+        _ -> blocks? stamp_and_fwd(gate, child_tx, up_tx, up_rx, slot_id, st, @mutable w)
+    }
+
+    machine stamp_and_fwd(
+        gate: @|kernel|::Gate,
+        child_tx: u64,
+        up_tx: u64,
+        up_rx: u64,
+        slot_id: u64,
+        st: @mutable MatrixStats,
+        w: @mutable [u64; 8]
+    )
+        requires slot_id >= 1u64 && slot_id <= 15u64
+        reaches none
+        blocks?
+    {
+        let op: u64 = w[0];
+        // Stamp owner_scope field for stream ops (word 4 for CONTROL, word 2 for STATUS/CLOSE/NOTIFY).
+        stamp_scope(w, op, slot_id);
+        let s1: u64 = send_w(gate, up_tx, w);
+        st.forwarded_ctrl = st.forwarded_ctrl +% 1u64;
+        transition is_err(s1) {
+            true -> send_err(gate, child_tx, s1),
+            _ -> blocks? relay(gate, child_tx, up_rx)
+        }
+    }
+
+    machine stamp_scope(
+        w: @mutable [u64; 8],
+        op: u64,
+        slot_id: u64
+    )
+        requires slot_id >= 1u64 && slot_id <= 15u64
+        reaches none
+    {
+        transition {
+            op == |aproto|::AUDIO_STREAM_CONTROL -> set_w4(w, slot_id),
+            op == |aproto|::AUDIO_STREAM_STATUS || op == |aproto|::AUDIO_STREAM_CLOSE || op == |aproto|::AUDIO_NOTIFY_WRITE -> set_w2(w, slot_id),
+            _ -> done()
+        }
+        machine set_w4(
+            w: @mutable [u64; 8],
+            slot_id: u64
+        )
+            requires slot_id >= 1u64 && slot_id <= 15u64
+            reaches none
+        {
+            w[4] = |aproto|::scope_push(w[4], slot_id);
+        }
+        machine set_w2(
+            w: @mutable [u64; 8],
+            slot_id: u64
+        )
+            requires slot_id >= 1u64 && slot_id <= 15u64
+            reaches none
+        {
+            w[2] = |aproto|::scope_push(w[2], slot_id);
+        }
+    }
+
+    machine relay(
+        gate: @|kernel|::Gate,
+        child_tx: u64,
+        up_rx: u64
+    )
+        reaches none
+        blocks?
+    {
+        mutable rep: [u64; 8];
+        let r2: u64 = blocks? |kernel|::Kernel::receive(gate, up_rx, @mutable rep);
+        transition is_err(r2) {
+            true -> send_err(gate, child_tx, r2),
+            _ -> send_ok(gate, child_tx, @rep)
+        }
+    }
+
+    machine send_ok(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        rep: @[u64; 8]
+    )
+        reaches none
+    {
+        _ = send_w(gate, ep, rep);
+    }
+
+    machine send_err(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        code: u64
+    )
+        reaches none
+    {
+        let rep: [u64; 8] = [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, ep, @rep);
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Handle owner control on a Matrix node (metrics / slot revoke flag / shutdown).
+// Returns true on shutdown.
+machine handle_owner_cmd(
+    gate: @|kernel|::Gate,
+    own_rx: u64,
+    own_tx: u64,
+    st: @mutable MatrixStats
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable w: [u64; 8];
+    let r: u64 = blocks? |kernel|::Kernel::receive(gate, own_rx, @mutable w);
+    transition is_err(r) {
+        true -> (true),
+        _ -> dispatch(gate, own_tx, st, @w)
+    }
+
+    machine dispatch(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        st: @mutable MatrixStats,
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        let op: u64 = w[0];
+        transition {
+            op == |aproto|::MATRIX_AUDIO_METRICS -> rep_metrics(gate, ep, st),
+            op == |aproto|::MATRIX_AUDIO_REVOKE -> do_rev(gate, ep, st, w[1]),
+            op == |aproto|::MATRIX_AUDIO_SHUTDOWN -> do_shut(gate, ep),
+            _ -> rep_err(gate, ep)
+        }
+    }
+
+    machine rep_metrics(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        st: @MatrixStats
+    ) -> bool
+        reaches none
+    {
+        let rep: [u64; 8] = [
+            0u64,
+            st.forwarded_opens,
+            st.forwarded_ctrl,
+            st.sample_copies,
+            st.revoked_mask,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_w(gate, ep, @rep);
+        false
+    }
+
+    machine do_rev(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        st: @mutable MatrixStats,
+        slot_id: u64
+    ) -> bool
+        reaches none
+    {
+        transition slot_id >= 1u64 && slot_id <= 15u64 {
+            true -> set_rev(gate, ep, st, slot_id),
+            _ -> rep_err(gate, ep)
+        }
+        machine set_rev(
+            gate: @|kernel|::Gate,
+            ep: u64,
+            st: @mutable MatrixStats,
+            slot_id: u64
+        ) -> bool
+            requires slot_id >= 1u64 && slot_id <= 15u64
+            reaches none
+        {
+            st.revoked_mask = st.revoked_mask | (1u64 << slot_id);
+            let rep: [u64; 8] = [0u64, st.revoked_mask, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+            _ = send_w(gate, ep, @rep);
+            false
+        }
+    }
+
+    machine do_shut(
+        gate: @|kernel|::Gate,
+        ep: u64
+    ) -> bool
+        reaches none
+    {
+        let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, ep, @rep);
+        true
+    }
+
+    machine rep_err(
+        gate: @|kernel|::Gate,
+        ep: u64
+    ) -> bool
+        reaches none
+    {
+        let rep: [u64; 8] = [
+            |uabi|::INVALID_ARGUMENT,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_w(gate, ep, @rep);
+        false
+    }
+}
+
+// Root Matrix: owner=(bootstrap 0/1), env=[up_tx, up_rx, up_sh_tx, s1_rx, s1_tx],
+// plus 4 endpoints over own_rx: [s1_sh_rx, s2_rx, s2_tx, s2_sh_rx].
+public machine run_root_matrix(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let own_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let own_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition is_err(own_rx) || is_err(own_tx) {
+        true -> (|uabi|::BAD_HANDLE),
+        _ -> blocks? read_env(gate, own_rx, own_tx)
+    }
+
+    machine read_env(
+        gate: @|kernel|::Gate,
+        own_rx: u64,
+        own_tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |rtm|::start(gate) {
+            |rtm|::Startup::Ready { environment } -> blocks? setup(gate, own_rx, own_tx, @environment),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine setup(
+        gate: @|kernel|::Gate,
+        own_rx: u64,
+        own_tx: u64,
+        env: @|rtm|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition env.count == 5u64 {
+            true -> blocks? recv_rest(gate, own_rx, own_tx, env),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine recv_rest(
+        gate: @|kernel|::Gate,
+        own_rx: u64,
+        own_tx: u64,
+        env: @|rtm|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s1_sh_rx: u64 = blocks? recv_ep(gate, own_rx);
+        let s2_rx: u64 = blocks? recv_ep(gate, own_rx);
+        let s2_tx: u64 = blocks? recv_ep(gate, own_rx);
+        let s2_sh_rx: u64 = blocks? recv_ep(gate, own_rx);
+        transition is_err(s1_sh_rx) || is_err(s2_rx) || is_err(s2_tx) || is_err(s2_sh_rx) {
+            true -> (|uabi|::IO_ERROR),
+            _ ->
+                blocks? serve_root(
+                    gate,
+                    RootLinks {
+                        up_tx: env.endpoints[0],
+                        up_rx: env.endpoints[1],
+                        up_sh_tx: env.endpoints[2],
+                        own_rx: own_rx,
+                        own_tx: own_tx,
+                        s1_rx: env.endpoints[3],
+                        s1_tx: env.endpoints[4],
+                        s1_sh_rx: s1_sh_rx,
+                        s2_rx: s2_rx,
+                        s2_tx: s2_tx,
+                        s2_sh_rx: s2_sh_rx
+                    }
+                )
+        }
+    }
+
+    machine serve_root(
+        gate: @|kernel|::Gate,
+        lk: RootLinks
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: MatrixStats = MatrixStats {
+            forwarded_opens: 0u64,
+            forwarded_ctrl: 0u64,
+            sample_copies: 0u64,
+            revoked_mask: 0u64
+        };
+        blocks? loop_r(gate, @lk, @mutable st);
+        0u64
+    }
+
+    machine loop_r(
+        gate: @|kernel|::Gate,
+        lk: @RootLinks,
+        st: @mutable MatrixStats
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable recs: [u64; 96];
+        recs[0] = |uabi|::WAIT_IPC;
+        recs[1] = lk.own_rx;
+        recs[2] = |uabi|::WAIT_IPC;
+        recs[3] = lk.s1_rx;
+        recs[4] = |uabi|::WAIT_IPC;
+        recs[5] = lk.s1_sh_rx;
+        recs[6] = |uabi|::WAIT_IPC;
+        recs[7] = lk.s2_rx;
+        recs[8] = |uabi|::WAIT_IPC;
+        recs[9] = lk.s2_sh_rx;
+        let w: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, 5u64, |uabi|::MAX_INTERVAL);
+        let quit: bool = blocks? on_wake(gate, lk, st, w);
+        transition quit {
+            true -> done_r(),
+            _ -> blocks? loop_r(gate, lk, st)
+        }
+    }
+
+    machine on_wake(
+        gate: @|kernel|::Gate,
+        lk: @RootLinks,
+        st: @mutable MatrixStats,
+        w: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition {
+            w == 0u64 -> blocks? handle_owner_cmd(gate, lk.own_rx, lk.own_tx, st),
+            w == 1u64 -> blocks? fwd_ipc(gate, lk.s1_rx, lk.s1_tx, lk.up_tx, lk.up_rx, 1u64, st),
+            w == 2u64 -> blocks? fwd_sh(gate, lk.s1_sh_rx, lk.s1_tx, lk.up_sh_tx, lk.up_rx, 1u64, st),
+            w == 3u64 -> blocks? fwd_ipc(gate, lk.s2_rx, lk.s2_tx, lk.up_tx, lk.up_rx, 2u64, st),
+            w == 4u64 -> blocks? fwd_sh(gate, lk.s2_sh_rx, lk.s2_tx, lk.up_sh_tx, lk.up_rx, 2u64, st),
+            _ -> (false)
+        }
+        machine fwd_ipc(
+            gate: @|kernel|::Gate,
+            crx: u64,
+            ctx: u64,
+            utx: u64,
+            urx: u64,
+            slot: u64,
+            st: @mutable MatrixStats
+        ) -> bool
+            requires slot >= 1u64 && slot <= 15u64
+            reaches none
+            blocks?
+        {
+            blocks? forward_ipc_req(gate, crx, ctx, utx, urx, slot, st);
+            false
+        }
+        machine fwd_sh(
+            gate: @|kernel|::Gate,
+            csh: u64,
+            ctx: u64,
+            ush: u64,
+            urx: u64,
+            slot: u64,
+            st: @mutable MatrixStats
+        ) -> bool
+            requires slot >= 1u64 && slot <= 15u64
+            reaches none
+            blocks?
+        {
+            blocks? forward_shared_open(gate, csh, ctx, ush, urx, slot, st);
+            false
+        }
+    }
+
+    machine done_r()
+        reaches none
+    {
+    }
+}
+
+// Nested Matrix: owner=(bootstrap 0/1), env=[up_tx, up_rx, up_sh_tx, s1_rx, s1_tx],
+// plus 1 endpoint over own_rx: [s1_sh_rx].
+public machine run_nested_matrix(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let own_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let own_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition is_err(own_rx) || is_err(own_tx) {
+        true -> (|uabi|::BAD_HANDLE),
+        _ -> blocks? read_env(gate, own_rx, own_tx)
+    }
+
+    machine read_env(
+        gate: @|kernel|::Gate,
+        own_rx: u64,
+        own_tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |rtm|::start(gate) {
+            |rtm|::Startup::Ready { environment } -> blocks? setup(gate, own_rx, own_tx, @environment),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine setup(
+        gate: @|kernel|::Gate,
+        own_rx: u64,
+        own_tx: u64,
+        env: @|rtm|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition env.count == 5u64 {
+            true -> blocks? recv_rest(gate, own_rx, own_tx, env),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine recv_rest(
+        gate: @|kernel|::Gate,
+        own_rx: u64,
+        own_tx: u64,
+        env: @|rtm|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s1_sh_rx: u64 = blocks? recv_ep(gate, own_rx);
+        transition is_err(s1_sh_rx) {
+            true -> (|uabi|::IO_ERROR),
+            _ ->
+                blocks? serve_nested(
+                    gate,
+                    NestedLinks {
+                        up_tx: env.endpoints[0],
+                        up_rx: env.endpoints[1],
+                        up_sh_tx: env.endpoints[2],
+                        own_rx: own_rx,
+                        own_tx: own_tx,
+                        s1_rx: env.endpoints[3],
+                        s1_tx: env.endpoints[4],
+                        s1_sh_rx: s1_sh_rx
+                    }
+                )
+        }
+    }
+
+    machine serve_nested(
+        gate: @|kernel|::Gate,
+        lk: NestedLinks
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: MatrixStats = MatrixStats {
+            forwarded_opens: 0u64,
+            forwarded_ctrl: 0u64,
+            sample_copies: 0u64,
+            revoked_mask: 0u64
+        };
+        blocks? loop_n(gate, @lk, @mutable st);
+        0u64
+    }
+
+    machine loop_n(
+        gate: @|kernel|::Gate,
+        lk: @NestedLinks,
+        st: @mutable MatrixStats
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable recs: [u64; 96];
+        recs[0] = |uabi|::WAIT_IPC;
+        recs[1] = lk.own_rx;
+        recs[2] = |uabi|::WAIT_IPC;
+        recs[3] = lk.s1_rx;
+        recs[4] = |uabi|::WAIT_IPC;
+        recs[5] = lk.s1_sh_rx;
+        let w: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, 3u64, |uabi|::MAX_INTERVAL);
+        let quit: bool = blocks? on_wake(gate, lk, st, w);
+        transition quit {
+            true -> done_n(),
+            _ -> blocks? loop_n(gate, lk, st)
+        }
+    }
+
+    machine on_wake(
+        gate: @|kernel|::Gate,
+        lk: @NestedLinks,
+        st: @mutable MatrixStats,
+        w: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition {
+            w == 0u64 -> blocks? handle_owner_cmd(gate, lk.own_rx, lk.own_tx, st),
+            w == 1u64 -> blocks? fwd_ipc(gate, lk.s1_rx, lk.s1_tx, lk.up_tx, lk.up_rx, 1u64, st),
+            w == 2u64 -> blocks? fwd_sh(gate, lk.s1_sh_rx, lk.s1_tx, lk.up_sh_tx, lk.up_rx, 1u64, st),
+            _ -> (false)
+        }
+        machine fwd_ipc(
+            gate: @|kernel|::Gate,
+            crx: u64,
+            ctx: u64,
+            utx: u64,
+            urx: u64,
+            slot: u64,
+            st: @mutable MatrixStats
+        ) -> bool
+            requires slot >= 1u64 && slot <= 15u64
+            reaches none
+            blocks?
+        {
+            blocks? forward_ipc_req(gate, crx, ctx, utx, urx, slot, st);
+            false
+        }
+        machine fwd_sh(
+            gate: @|kernel|::Gate,
+            csh: u64,
+            ctx: u64,
+            ush: u64,
+            urx: u64,
+            slot: u64,
+            st: @mutable MatrixStats
+        ) -> bool
+            requires slot >= 1u64 && slot <= 15u64
+            reaches none
+            blocks?
+        {
+            blocks? forward_shared_open(gate, csh, ctx, ush, urx, slot, st);
+            false
+        }
+    }
+
+    machine done_n()
+        reaches none
+    {
+    }
+}
