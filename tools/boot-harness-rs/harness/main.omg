@@ -6,6 +6,7 @@ use {omega}/language/core/process/process_exit.omg as proc_exit;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
 
 use boot.omg as bt;
+use canary.omg as can;
 use format.omg as fmt;
 use tools.omg as reg;
 use util.omg as u;
@@ -13,14 +14,14 @@ use util.omg as u;
 machine print_usage() -> i32
 reaches |proc_auth|::StandardError {
     _ = |u|::fail(
-        "usage:\n  cathedral-harness --self-test\n  cathedral-harness --format <repo> <compiler> [base]\n  cathedral-harness --format-check <repo> <compiler> [base]\n  cathedral-harness --build-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-all <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --source-layout <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --check-boundary <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --boot <repo> <compiler> <target> <mode> <timeout-ms> <memory-mib> <qemu> <ovmf> [omega-lib-root]"
+        "usage:\n  cathedral-harness --self-test\n  cathedral-harness --format <repo> <compiler> [base]\n  cathedral-harness --format-check <repo> <compiler> [base]\n  cathedral-harness --build-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-all <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --source-layout <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --check-boundary <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --canary-check <repo> <compiler> <canary-name> [omega-lib-root]\n  cathedral-harness --canary-run <repo> <compiler> <target> <canary-name> [omega-lib-root]\n  cathedral-harness --boot <repo> <compiler> <target> <mode> <timeout-ms> <memory-mib> <qemu> <ovmf> [omega-lib-root]"
     );
     2
 }
 
 machine run_self_test() -> i32
 reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
-    let ok: bool = |fmt|::self_test() && |reg|::self_test() && |bt|::self_test();
+    let ok: bool = |fmt|::self_test() && |reg|::self_test() && |bt|::self_test() && |can|::self_test();
     match ok {
         true -> { |u|::info("self-test ok"); 0 },
         false -> |u|::fail("self-test failed")
@@ -147,6 +148,49 @@ reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth
     }
 }
 
+machine dispatch_canary_check() -> i32
+blocks? terminates?
+reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    mutable a2: |u|::PathBuf;
+    mutable a3: |u|::PathBuf;
+    mutable a4: |u|::PathBuf;
+    mutable a5: |u|::PathBuf;
+    let s2: u8 = |u|::read_arg(2, @mutable a2);
+    let s3: u8 = |u|::read_arg(3, @mutable a3);
+    let s4: u8 = |u|::read_arg(4, @mutable a4);
+    let s5: u8 = |u|::read_arg(5, @mutable a5);
+    transition s2 == 1 && s3 == 1 && s4 == 1 && s5 != 2 {
+        true -> match s5 == 1 {
+            true -> blocks? |can|::cmd_canary_check(|u|::pslice(@a2), |u|::pslice(@a3), |u|::pslice(@a4), |u|::pslice(@a5)),
+            false -> blocks? |can|::cmd_canary_check(|u|::pslice(@a2), |u|::pslice(@a3), |u|::pslice(@a4), "-")
+        },
+        false -> print_usage()
+    }
+}
+
+machine dispatch_canary_run() -> i32
+blocks? terminates?
+reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable a2: |u|::PathBuf;
+    mutable a3: |u|::PathBuf;
+    mutable a4: |u|::PathBuf;
+    mutable a5: |u|::PathBuf;
+    mutable a6: |u|::PathBuf;
+    let s2: u8 = |u|::read_arg(2, @mutable a2);
+    let s3: u8 = |u|::read_arg(3, @mutable a3);
+    let s4: u8 = |u|::read_arg(4, @mutable a4);
+    let s5: u8 = |u|::read_arg(5, @mutable a5);
+    let s6: u8 = |u|::read_arg(6, @mutable a6);
+    transition s2 == 1 && s3 == 1 && s4 == 1 && s5 == 1 && s6 != 2 {
+        true -> match s6 == 1 {
+            true -> blocks? |can|::cmd_canary_run(|u|::pslice(@a2), |u|::pslice(@a3), |u|::pslice(@a4), |u|::pslice(@a5), |u|::pslice(@a6)),
+            false -> blocks? |can|::cmd_canary_run(|u|::pslice(@a2), |u|::pslice(@a3), |u|::pslice(@a4), |u|::pslice(@a5), "-")
+        },
+        false -> print_usage()
+    }
+}
+
 public machine main()
 blocks? terminates?
 reaches |proc_auth|::ProcessArguments
@@ -181,9 +225,15 @@ reaches |proc_auth|::ProcessArguments
                                         true -> blocks? dispatch_repo_cmd(1),
                                         false -> match |u|::bytes_eq(cmd, "--check-boundary") {
                                             true -> blocks? dispatch_repo_cmd(2),
-                                            false -> match |u|::bytes_eq(cmd, "--boot") {
-                                                true -> blocks? dispatch_boot(),
-                                                false -> print_usage()
+                                            false -> match |u|::bytes_eq(cmd, "--canary-check") {
+                                                true -> blocks? dispatch_canary_check(),
+                                                false -> match |u|::bytes_eq(cmd, "--canary-run") {
+                                                    true -> blocks? dispatch_canary_run(),
+                                                    false -> match |u|::bytes_eq(cmd, "--boot") {
+                                                        true -> blocks? dispatch_boot(),
+                                                        false -> print_usage()
+                                                    }
+                                                }
                                             }
                                         }
                                     }
