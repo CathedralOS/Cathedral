@@ -3034,58 +3034,67 @@ public machine store_copy_named(
         let placement_result: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, @mutable charged);
         transition placement_result {
             |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::ObjectOutcome::Ok { object } -> copy_meta(engine, backing, root, source_object_id, source_head, object, copy_name, @mutable charged)
+            |ops|::ObjectOutcome::Ok { object } ->
+                read_source_metadata_for_copy(engine, backing, root, source_object_id, source_head, object, copy_name, @mutable charged)
         }
     }
-    machine copy_meta(
+    machine read_source_metadata_for_copy(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        src: |records|::Head,
-        object: |records|::Object,
+        source_object_id: u64,
+        source_head: |records|::Head,
+        copied_object: |records|::Object,
         copy_name: [u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, source, src);
-        transition mr {
+        let source_metadata_result: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, source_object_id, source_head);
+        transition source_metadata_result {
             |ops|::MetaReadOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::MetaReadOutcome::Ok { metadata } -> write_copied_meta(engine, backing, root, object, copy_name, metadata.media_type, charged)
+            |ops|::MetaReadOutcome::Ok { metadata } -> write_copied_metadata(engine, backing, root, copied_object, copy_name, metadata.media_type, charged)
         }
     }
-    machine write_copied_meta(
+    machine write_copied_metadata(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        object: |records|::Object,
+        copied_object: |records|::Object,
         copy_name: [u8; 32],
         media_type: [u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let new_meta: |metadata|::Metadata = |metadata|::Metadata { name: copy_name, media_type: media_type };
-        let wr: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, object.id, object.head, new_meta, charged);
-        transition wr {
+        let copied_metadata: |metadata|::Metadata = |metadata|::Metadata { name: copy_name, media_type: media_type };
+        let metadata_write_result: |ops|::UnitOutcome = |ops|::write_entry_meta(
+            engine,
+            backing,
+            root,
+            copied_object.id,
+            copied_object.head,
+            copied_metadata,
+            charged
+        );
+        transition metadata_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> finish(engine, backing, root, object, charged.bytes)
+            |ops|::UnitOutcome::Ok -> write_copy_quota_and_commit(engine, backing, root, copied_object, charged.bytes)
         }
     }
-    machine finish(
+    machine write_copy_quota_and_commit(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        object: |records|::Object,
-        final_q: u64
+        copied_object: |records|::Object,
+        final_quota_charge: u64
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let rq: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
-        transition rq {
+        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_quota_charge);
+        transition quota_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, object)
+            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, copied_object)
         }
     }
 }
