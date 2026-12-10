@@ -9,12 +9,17 @@ public const STAGE_DISPLAY: u64 = 0u64;
 public const STAGE_INPUT: u64 = 1u64;
 public const STAGE_ROOT: u64 = 2u64;
 public const STAGE_STORAGE: u64 = 3u64;
+public const STAGE_AUDIO_DRIVER: u64 = 4u64;
+public const STAGE_AUDIO_MIXER: u64 = 5u64;
 
 // Desktop compositor backdrop color behind every matrix tile.
 public const BACKGROUND: u64 = 0x101827u64;
 
 // Root matrix profile ceilings and child slot capacity.
 public const ROOT_CAPACITY: u64 = 26u64;
+// Each static launch and paired link consumes one pair of boot endpoints.
+// Two audio launches and three Matrix service links use five of the 26 slots.
+public const ROOT_CAPACITY_WITH_AUDIO: u64 = 21u64;
 public const ROOT_PRIVATE_PAGES: u64 = 1024u64;
 public const ROOT_READER_PAGES: u64 = 16384u64;
 public const ROOT_CHANNELS: u64 = 224u64;
@@ -61,15 +66,24 @@ public const STORAGE_READY_BYTES: u64 = 5u64;
 public const STORAGE_ARMED_WORD: u64 = 0x00000064656d7261u64;
 public const STORAGE_ARMED_BYTES: u64 = 5u64;
 
-public machine launch_argument(role: u64, object: u64) -> u64 reaches none {
+public machine launch_argument(
+    role: u64,
+    object: u64
+) -> u64
+    reaches none
+{
     let low_obj: u64 = object & 0x00ffffffffffffffu64;
     (low_obj << 8u64) | (role & 0xffu64)
 }
 
 // Route an owner-only command to one direct child slot (0..=4).
-public machine route(words: [u64; 8], child: u64) -> [u64; 8]
-requires child <= 4u64
-reaches none {
+public machine route(
+    words: [u64; 8],
+    child: u64
+) -> [u64; 8]
+    requires child <= 4u64
+    reaches none
+{
     mutable out: [u64; 8] = words;
     let op: u64 = words[0] & 0xffffu64;
     let prior: u64 = (words[0] >> 16u64) & 0x1fffffffffffu64;
@@ -78,52 +92,67 @@ reaches none {
     out
 }
 
-public machine words_all_zero(words: @[u64; 8]) -> bool reaches none {
-    words[0] == 0u64
-        && words[1] == 0u64
-        && words[2] == 0u64
-        && words[3] == 0u64
-        && words[4] == 0u64
-        && words[5] == 0u64
-        && words[6] == 0u64
-        && words[7] == 0u64
+public machine words_all_zero(
+    words: @[u64; 8]
+) -> bool
+    reaches none
+{
+    words[0] == 0u64 && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64
 }
 
-public machine display_reply_zero(words: @[u64; 8]) -> bool reaches none {
-    words[0] == 0u64
-        && words[1] == 0u64
-        && words[2] == 0u64
-        && words[3] == 0u64
-        && words[4] == 0u64
-        && words[5] == 0u64
+public machine display_reply_zero(
+    words: @[u64; 8]
+) -> bool
+    reaches none
+{
+    words[0] == 0u64 && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64
 }
 
-public machine bytes_to_words(src: @[u8], len: u64) -> [u64; 8]
-requires len <= 64u64 && len <= src.length
-reaches none {
+public machine bytes_to_words(
+    src: @[u8],
+    len: u64
+) -> [u64; 8]
+    requires len <= 64u64 && len <= src.length
+    reaches none
+{
     mutable out: [u64; 8];
     pack(src, @mutable out, 0u64, len);
     out
 
-    machine pack(src: @[u8], dst: @mutable [u64; 8], idx: u64, len: u64)
-    requires idx <= len && len <= 64u64 && len <= src.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+    machine pack(
+        src: @[u8],
+        dst: @mutable [u64; 8],
+        idx: u64,
+        len: u64
+    )
+        requires idx <= len && len <= 64u64 && len <= src.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition idx < len {
             true -> put_byte(src, dst, idx, len),
             _ -> done()
         }
     }
 
-    machine put_byte(src: @[u8], dst: @mutable [u64; 8], idx: u64, len: u64)
-    requires idx < len && len <= 64u64 && len <= src.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+    machine put_byte(
+        src: @[u8],
+        dst: @mutable [u64; 8],
+        idx: u64,
+        len: u64
+    )
+        requires idx < len && len <= 64u64 && len <= src.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+    {
         let word_idx: u64 = idx / 8u64;
         let shift: u64 = (idx % 8u64) * 8u64;
         dst[word_idx] = dst[word_idx] | ((src[idx] as u64) << shift);
         pack(src, dst, idx + 1u64, len)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }

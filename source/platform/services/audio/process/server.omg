@@ -17,6 +17,8 @@ use {kernel_contracts}/user.omg as uabi;
 use {omega}/language/core/math/nat.omg;
 use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
+use {runtime}/link.omg;
+use {runtime}/ipc/main.omg as ipc;
 use {runtime}/main.omg as rtm;
 use {runtime}/memory/main.omg as rmem;
 use {runtime}/time.omg;
@@ -38,6 +40,43 @@ public AudioServiceProvider satisfies |entry|::Program {
     }
 }
 
+// A service side boot link publishes the request receiver first and its
+// reply sender second. Only the root Matrix is listed as the client.
+data PeerPorts [copy] {
+    receive: u64;
+    reply: u64;
+}
+
+data Routes [copy] {
+    policy: PeerPorts;
+    commands: PeerPorts;
+    rings: PeerPorts;
+    system_ring_rx: u64;
+    desktop: bool;
+}
+
+machine bind_root(
+    gate: @|kernel|::Gate,
+    index: u64,
+    ports: @mutable PeerPorts
+) -> bool
+    reaches none
+{
+    let name: u64 = |link|::at(gate, index);
+    transition name < |kernel|::ERROR_BASE {
+        true ->
+            match |link|::connect(gate, name) {
+                |ipc|::Opened::Ready { channel } -> {
+                    ports.receive = channel.sender;
+                    ports.reply = channel.receiver;
+                    true
+                },
+                _ -> false
+            },
+        _ -> false
+    }
+}
+
 data ServiceRuntime {
     mixer: |amix|::MixerState;
     mix_buf: [i32; 2048];
@@ -46,12 +85,7 @@ data ServiceRuntime {
     output_ring: |rmem|::Writer;
     drv_tx: u64;
     drv_rx: u64;
-    ctrl_rx: u64;
-    ctrl_tx: u64;
-    ctrl_sh_rx: u64;
-    client_rx: u64;
-    client_tx: u64;
-    client_sh_rx: u64;
+    routes: Routes;
     clock_h: u64;
     next_out_slot: u64;
     next_mix_tick: u64;
@@ -1008,8 +1042,11 @@ machine handle_ipc_req(
 {
     mutable words: [u64; 8];
     let rc: u64 = blocks? |kernel|::Kernel::receive(gate, req_rx, @mutable words);
-    transition is_err(rc) {
-        true -> (false),
+    transition {
+        is_err(rc) -> (rt.routes.desktop && rc == |uabi|::PEER_CLOSED),
+        rc != 64u64 -> send_err_false(gate, rep_tx, |uabi|::INVALID_ARGUMENT),
+        rt.routes.desktop && is_ctrl && words[0] != |aproto|::AUDIO_POLICY_SET && words[0] != |aproto|::AUDIO_POLICY_REVOKE ->
+            send_err_false(gate, rep_tx, |uabi|::DENIED),
         _ -> blocks? dispatch(gate, rt, rep_tx, is_ctrl, @words)
     }
 
@@ -1483,35 +1520,14 @@ public machine run_service(
     let dev_denied_ok: bool = probe_dev == |uabi|::BAD_HANDLE;
 
     let clk: u64 = |kernel|::Kernel::clock(gate);
-    let ctrl_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
-    let ctrl_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-    transition is_err(ctrl_rx) || is_err(ctrl_tx) {
-        true -> (|uabi|::BAD_HANDLE),
-        _ -> blocks? read_env(gate, clk, ctrl_rx, ctrl_tx, dev_denied_ok)
+    transition |rtm|::start(gate) {
+        |rtm|::Startup::Ready { environment } -> blocks? connect(gate, clk, @environment, dev_denied_ok),
+        _ -> (|uabi|::BAD_HANDLE)
     }
 
-    machine read_env(
+    machine connect(
         gate: @|kernel|::Gate,
         clk: u64,
-        ctrl_rx: u64,
-        ctrl_tx: u64,
-        dev_denied_ok: bool
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        transition |rtm|::start(gate) {
-            |rtm|::Startup::Ready { environment } -> blocks? check_env(gate, clk, ctrl_rx, ctrl_tx, @environment, dev_denied_ok),
-            _ -> (|uabi|::BAD_HANDLE)
-        }
-    }
-
-    machine check_env(
-        gate: @|kernel|::Gate,
-        clk: u64,
-        ctrl_rx: u64,
-        ctrl_tx: u64,
         env: @|rtm|::Environment,
         dev_denied_ok: bool
     ) -> u64
@@ -1519,59 +1535,59 @@ public machine run_service(
         blocks?
         terminates?
     {
-        transition env.count == 5u64 {
-            true ->
-                blocks? recv_client_sh(
+        mutable routes: Routes;
+        transition {
+            env.count == 2u64 -> {
+                routes.desktop = true;
+                let ok: bool = bind_root(gate, 0u64, @mutable routes.commands) && bind_root(gate, 1u64, @mutable routes.rings) && bind_root(
                     gate,
-                    clk,
-                    env.endpoints[0],
-                    env.endpoints[1],
-                    ctrl_rx,
-                    ctrl_tx,
-                    env.endpoints[2],
-                    env.endpoints[3],
-                    env.endpoints[4],
-                    dev_denied_ok
-                ),
+                    2u64,
+                    @mutable routes.policy
+                );
+                match ok {
+                    true -> blocks? allocate_ring(gate, clk, env.endpoints[0], env.endpoints[1], @routes, dev_denied_ok),
+                    false -> (|uabi|::BAD_HANDLE)
+                }
+            },
+            env.count == 5u64 -> blocks? connect_lab(gate, clk, env, @mutable routes, dev_denied_ok),
             _ -> (|uabi|::BAD_HANDLE)
         }
     }
 
-    machine recv_client_sh(
+    machine connect_lab(
         gate: @|kernel|::Gate,
         clk: u64,
-        drv_tx: u64,
-        drv_rx: u64,
-        ctrl_rx: u64,
-        ctrl_tx: u64,
-        ctrl_sh_rx: u64,
-        client_rx: u64,
-        client_tx: u64,
+        env: @|rtm|::Environment,
+        routes: @mutable Routes,
         dev_denied_ok: bool
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
+        routes.policy.receive = |kernel|::Kernel::bootstrap(gate, 0u64);
+        routes.policy.reply = |kernel|::Kernel::bootstrap(gate, 1u64);
+        routes.system_ring_rx = env.endpoints[2];
+        routes.commands.receive = env.endpoints[3];
+        routes.commands.reply = env.endpoints[4];
         mutable pkt: [u64; 10];
-        let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable pkt);
+        let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, routes.policy.receive, @mutable pkt);
         transition is_err(rc) || pkt[1] == 0u64 {
             true -> (|uabi|::IO_ERROR),
-            _ -> blocks? alloc_output(gate, clk, drv_tx, drv_rx, ctrl_rx, ctrl_tx, ctrl_sh_rx, client_rx, client_tx, pkt[1], dev_denied_ok)
+            _ -> {
+                routes.rings.receive = pkt[1];
+                routes.rings.reply = routes.commands.reply;
+                blocks? allocate_ring(gate, clk, env.endpoints[0], env.endpoints[1], routes, dev_denied_ok)
+            }
         }
     }
 
-    machine alloc_output(
+    machine allocate_ring(
         gate: @|kernel|::Gate,
         clk: u64,
         drv_tx: u64,
         drv_rx: u64,
-        ctrl_rx: u64,
-        ctrl_tx: u64,
-        ctrl_sh_rx: u64,
-        client_rx: u64,
-        client_tx: u64,
-        client_sh_rx: u64,
+        routes: @Routes,
         dev_denied_ok: bool
     ) -> u64
         reaches none
@@ -1580,8 +1596,7 @@ public machine run_service(
     {
         transition blocks? |rmem|::allocate(gate, OUTPUT_RING_PAGES) {
             |rmem|::Allocation::Failed { code } -> (code),
-            |rmem|::Allocation::Ready { writer } ->
-                blocks? handshake_driver(gate, clk, drv_tx, drv_rx, ctrl_rx, ctrl_tx, ctrl_sh_rx, client_rx, client_tx, client_sh_rx, writer, dev_denied_ok)
+            |rmem|::Allocation::Ready { writer } -> blocks? handshake_driver(gate, clk, drv_tx, drv_rx, routes, writer, dev_denied_ok)
         }
     }
 
@@ -1590,12 +1605,7 @@ public machine run_service(
         clk: u64,
         drv_tx: u64,
         drv_rx: u64,
-        ctrl_rx: u64,
-        ctrl_tx: u64,
-        ctrl_sh_rx: u64,
-        client_rx: u64,
-        client_tx: u64,
-        client_sh_rx: u64,
+        routes: @Routes,
         writer: |rmem|::Writer,
         dev_denied_ok: bool
     ) -> u64
@@ -1608,70 +1618,33 @@ public machine run_service(
         pkt[1] = writer.handle;
         pkt[2] = |aproto|::DRV_SETUP_RING;
         pkt[3] = OUTPUT_RING_PAGES;
-        let s1: u64 = |kernel|::Kernel::shared_send(gate, drv_tx, @pkt);
+        let sent: u64 = |kernel|::Kernel::shared_send(gate, drv_tx, @pkt);
         mutable ack: [u64; 8];
-        let r1: u64 = blocks? |kernel|::Kernel::receive(gate, drv_rx, @mutable ack);
-        transition is_err(s1) || is_err(r1) || ack[0] != 0u64 {
-            true -> blocks? fail_init(gate, writer),
-            _ -> blocks? start_runtime(gate, clk, drv_tx, drv_rx, ctrl_rx, ctrl_tx, ctrl_sh_rx, client_rx, client_tx, client_sh_rx, writer, dev_denied_ok)
+        let received: u64 = match !is_err(sent) {
+            true -> blocks? |kernel|::Kernel::receive(gate, drv_rx, @mutable ack),
+            false -> sent
+        };
+        transition received != 64u64 || ack[0] != 0u64 {
+            true -> {
+                mutable output: |rmem|::Writer = writer;
+                _ = blocks? |rmem|::release_writer(gate, @mutable output);
+                |uabi|::IO_ERROR
+            },
+            _ -> {
+                mutable rt: ServiceRuntime;
+                |amix|::mixer_init(@mutable rt.mixer);
+                rt.output_ring = writer;
+                rt.drv_tx = drv_tx;
+                rt.drv_rx = drv_rx;
+                rt.routes = $routes;
+                rt.clock_h = clk;
+                rt.next_mix_tick = read_tick(gate, clk) +% MIX_PERIOD_TICKS;
+                rt.dev_denied_ok = dev_denied_ok;
+                blocks? event_loop(gate, @mutable rt);
+                blocks? shutdown_all(gate, @mutable rt);
+                0u64
+            }
         }
-    }
-
-    machine fail_init(
-        gate: @|kernel|::Gate,
-        writer: |rmem|::Writer
-    ) -> u64
-        reaches none
-        blocks?
-    {
-        mutable w: |rmem|::Writer = writer;
-        _ = blocks? |rmem|::release_writer(gate, @mutable w);
-        |uabi|::IO_ERROR
-    }
-
-    machine start_runtime(
-        gate: @|kernel|::Gate,
-        clk: u64,
-        drv_tx: u64,
-        drv_rx: u64,
-        ctrl_rx: u64,
-        ctrl_tx: u64,
-        ctrl_sh_rx: u64,
-        client_rx: u64,
-        client_tx: u64,
-        client_sh_rx: u64,
-        writer: |rmem|::Writer,
-        dev_denied_ok: bool
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        mutable rt: ServiceRuntime;
-        |amix|::mixer_init(@mutable rt.mixer);
-        rt.output_ring = writer;
-        rt.drv_tx = drv_tx;
-        rt.drv_rx = drv_rx;
-        rt.ctrl_rx = ctrl_rx;
-        rt.ctrl_tx = ctrl_tx;
-        rt.ctrl_sh_rx = ctrl_sh_rx;
-        rt.client_rx = client_rx;
-        rt.client_tx = client_tx;
-        rt.client_sh_rx = client_sh_rx;
-        rt.clock_h = clk;
-        rt.next_out_slot = 0u64;
-        rt.next_mix_tick = read_tick(gate, clk) +% MIX_PERIOD_TICKS;
-        rt.hw_submitted = 0u64;
-        rt.hw_played = 0u64;
-        rt.hw_civ = 0u64;
-        rt.hw_sr = 0u64;
-        rt.hw_status = 0u64;
-        rt.hw_pinned = 0u64;
-        rt.hw_underruns = 0u64;
-        rt.dev_denied_ok = dev_denied_ok;
-        blocks? event_loop(gate, @mutable rt);
-        blocks? shutdown_all(gate, @mutable rt);
-        0u64
     }
 
     machine event_loop(
@@ -1684,19 +1657,24 @@ public machine run_service(
     {
         mutable recs: [u64; 96];
         recs[0] = |uabi|::WAIT_IPC;
-        recs[1] = rt.ctrl_rx;
+        recs[1] = rt.routes.policy.receive;
         recs[2] = |uabi|::WAIT_IPC;
-        recs[3] = rt.ctrl_sh_rx;
+        recs[3] = rt.routes.commands.receive;
         recs[4] = |uabi|::WAIT_IPC;
-        recs[5] = rt.client_rx;
+        recs[5] = rt.routes.rings.receive;
         recs[6] = |uabi|::WAIT_IPC;
-        recs[7] = rt.client_sh_rx;
-        let now: u64 = read_tick(gate, rt.clock_h);
-        let dl: u64 = match now < rt.next_mix_tick {
-            true -> (rt.next_mix_tick),
-            _ -> (now +% 1u64)
+        recs[7] = rt.routes.system_ring_rx;
+        let count: u64 = match rt.routes.desktop {
+            true -> 3u64,
+            false -> 4u64
         };
-        let wres: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, 4u64, dl);
+        let now: u64 = read_tick(gate, rt.clock_h);
+        let dl: u64 = match {
+            |amix|::mixer_active_count(@rt.mixer) == 0u64 -> |time|::after(now, 0x7fffffffffffffffu64),
+            !|time|::reached(now, rt.next_mix_tick) -> rt.next_mix_tick,
+            _ -> now +% 1u64
+        };
+        let wres: u64 = blocks? |kernel|::Kernel::wait_many(gate, @recs, count, dl);
         let quit: bool = blocks? handle_wake(gate, rt, wres);
         transition quit {
             true -> done_ev(),
@@ -1712,17 +1690,13 @@ public machine run_service(
         reaches none
         blocks?
     {
-        let crx: u64 = rt.ctrl_rx;
-        let ctx: u64 = rt.ctrl_tx;
-        let csh: u64 = rt.ctrl_sh_rx;
-        let lrx: u64 = rt.client_rx;
-        let ltx: u64 = rt.client_tx;
-        let lsh: u64 = rt.client_sh_rx;
+        let routes: Routes = rt.routes;
         transition {
-            wres == 0u64 -> blocks? handle_ipc_req(gate, rt, crx, ctx, true),
-            wres == 1u64 -> blocks? open_and_cont(gate, rt, csh, ctx, true),
-            wres == 2u64 -> blocks? handle_ipc_req(gate, rt, lrx, ltx, false),
-            wres == 3u64 -> blocks? open_and_cont(gate, rt, lsh, ltx, false),
+            routes.desktop && is_err(wres) && wres != |uabi|::TIMED_OUT -> (true),
+            wres == 0u64 -> blocks? handle_ipc_req(gate, rt, routes.policy.receive, routes.policy.reply, true),
+            wres == 1u64 -> blocks? handle_ipc_req(gate, rt, routes.commands.receive, routes.commands.reply, false),
+            wres == 2u64 -> blocks? open_and_cont(gate, rt, routes.rings.receive, routes.rings.reply, false),
+            wres == 3u64 && !routes.desktop -> blocks? open_and_cont(gate, rt, routes.system_ring_rx, routes.policy.reply, true),
             _ -> (false)
         }
         machine open_and_cont(
@@ -1750,7 +1724,7 @@ public machine run_service(
     {
         let now: u64 = read_tick(gate, rt.clock_h);
         let has_streams: bool = |amix|::mixer_active_count(@rt.mixer) > 0u64;
-        transition has_streams && now >= rt.next_mix_tick {
+        transition has_streams && |time|::reached(now, rt.next_mix_tick) {
             true -> blocks? do_periodic_mix(gate, rt, now),
             _ -> blocks? event_loop(gate, rt)
         }

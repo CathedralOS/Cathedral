@@ -93,6 +93,7 @@ data LaunchSpec [copy] {
     clock: bool;
     dev: bool;
     dev_id: u64;
+    device_if_present: bool;
     priv: u64;
     shrd: u64;
     arg: u64;
@@ -2197,11 +2198,22 @@ terminates? {
             |bud|::slice_eq(k, "disk") -> do_flag(s, p, 2, dst, err_out),
             |bud|::slice_eq(k, "clock") -> do_flag(s, p, 3, dst, err_out),
             |bud|::slice_eq(k, "device") -> do_flag(s, p, 4, dst, err_out),
+            |bud|::slice_eq(k, "device_if_present") -> do_optional(s, |bud|::skip_ws(s, p), dst, err_out),
             |bud|::slice_eq(k, "device_id") -> do_dev_id(s, p, dst, err_out),
             |bud|::slice_eq(k, "private_pages") -> do_priv(s, p, dst, err_out),
             |bud|::slice_eq(k, "shared_pages") -> do_shrd(s, p, dst, err_out),
             |bud|::slice_eq(k, "argument") -> do_arg(s, p, dst, err_out),
             _ -> do_skip(s, p, dst, err_out)
+        }
+    }
+
+    machine do_optional(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        transition p < s.length && (s[p] == 116 || s[p] == 102) {
+            true -> do_flag(s, p, 5, dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, p)
         }
     }
 
@@ -2230,13 +2242,15 @@ terminates? {
             1 -> set_kbd(dst, v),
             2 -> set_disk(dst, v),
             3 -> set_clk(dst, v),
-            _ -> set_dev(dst, v)
+            4 -> set_dev(dst, v),
+            _ -> set_optional(dst, v)
         }
     }
     machine set_fb(dst: @mutable LaunchSpec, v: bool) { dst.fb = v; }
     machine set_kbd(dst: @mutable LaunchSpec, v: bool) { dst.kbd = v; }
     machine set_disk(dst: @mutable LaunchSpec, v: bool) { dst.disk = v; }
     machine set_clk(dst: @mutable LaunchSpec, v: bool) { dst.clock = v; }
+    machine set_optional(dst: @mutable LaunchSpec, v: bool) { dst.device_if_present = v; }
     machine set_dev(dst: @mutable LaunchSpec, v: bool) { dst.dev = v; }
 
     machine do_dev_id(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
@@ -3232,6 +3246,14 @@ terminates? {
         pout_u64(out, i);
         pout_slice(out, "_DEVICE=");
         emit_flag(out, ls.dev);
+        match ls.device_if_present {
+            true -> {
+                pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+                pout_u64(out, i);
+                pout_slice(out, "_DEVICE_IF_PRESENT=1");
+            },
+            _ -> {}
+        };
         pout_slice(out, "\nCATHEDRAL_LAUNCH_");
         pout_u64(out, i);
         pout_slice(out, "_DEVICE_ID=");

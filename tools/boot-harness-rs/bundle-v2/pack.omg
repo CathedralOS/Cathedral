@@ -17,6 +17,7 @@ public const SPEC_FLAG_FRAMEBUFFER: u64 = 2;
 public const SPEC_FLAG_KEYBOARD: u64 = 4;
 public const SPEC_FLAG_DISK: u64 = 8;
 public const SPEC_FLAG_DEVICE: u64 = 16;
+public const SPEC_FLAG_DEVICE_IF_PRESENT: u64 = 32;
 
 public data PathStr [copy] {
     bytes: [u8; 512];
@@ -32,6 +33,7 @@ public data TaskInput [copy] {
     keyboard: bool;
     disk: bool;
     has_device: bool;
+    device_if_present: bool;
     device_id: u64;
     private_pages: u64;
     shared_pages: u64;
@@ -401,6 +403,7 @@ terminates? {
         bytes_eq(field, "KEYBOARD") -> set_kbd(spec, idx, val),
         bytes_eq(field, "DISK") -> set_disk(spec, idx, val),
         bytes_eq(field, "DEVICE") -> set_dev(spec, idx, val),
+        bytes_eq(field, "DEVICE_IF_PRESENT") -> set_optional(spec, idx, val),
         bytes_eq(field, "DEVICE_ID") -> set_dev_id(spec, idx, val),
         bytes_eq(field, "PRIVATE_PAGES") -> set_priv(spec, idx, val),
         bytes_eq(field, "SHARED_PAGES") -> set_shr(spec, idx, val),
@@ -451,6 +454,14 @@ terminates? {
         let p: BoolParse = parse_flag(val);
         transition p.ok {
             true -> { spec.launches[idx].has_device = p.value; true },
+            false -> false
+        }
+    }
+    machine set_optional(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: BoolParse = parse_flag(val);
+        transition p.ok {
+            true -> { spec.launches[idx].device_if_present = p.value; true },
             false -> false
         }
     }
@@ -831,7 +842,11 @@ reaches none {
     let f1: u64 = match t.framebuffer { true -> SPEC_FLAG_FRAMEBUFFER, false -> 0 };
     let f2: u64 = match t.keyboard { true -> SPEC_FLAG_KEYBOARD, false -> 0 };
     let f3: u64 = match t.disk { true -> SPEC_FLAG_DISK, false -> 0 };
-    let f4: u64 = match t.has_device { true -> SPEC_FLAG_DEVICE, false -> 0 };
+    let f4: u64 = match {
+        !t.has_device -> 0,
+        t.device_if_present -> SPEC_FLAG_DEVICE_IF_PRESENT,
+        _ -> SPEC_FLAG_DEVICE
+    };
     f0 | f1 | f2 | f3 | f4
 }
 
@@ -1003,7 +1018,7 @@ public machine self_test() -> bool
 reaches none
 terminates? {
     mutable spec: BundleSpec;
-    let sample: [u8; 285] = "CATHEDRAL_INIT_ELF=/a/init.elf\nCATHEDRAL_INIT_CLOCK=1\nCATHEDRAL_INIT_PRIVATE_PAGES=4\nCATHEDRAL_INIT_SHARED_PAGES=3\nCATHEDRAL_LAUNCH_COUNT=1\nCATHEDRAL_LAUNCH_0_ELF=/a/disp.elf\nCATHEDRAL_LAUNCH_0_FRAMEBUFFER=1\nCATHEDRAL_IMAGE_COUNT=1\nCATHEDRAL_IMAGE_0_ELF=/a/app.elf\nCATHEDRAL_LINKS=0:1\n";
+    let sample: [u8; 352] = "CATHEDRAL_INIT_ELF=/a/init.elf\nCATHEDRAL_INIT_CLOCK=1\nCATHEDRAL_INIT_PRIVATE_PAGES=4\nCATHEDRAL_INIT_SHARED_PAGES=3\nCATHEDRAL_LAUNCH_COUNT=1\nCATHEDRAL_LAUNCH_0_ELF=/a/disp.elf\nCATHEDRAL_LAUNCH_0_FRAMEBUFFER=1\nCATHEDRAL_LAUNCH_0_DEVICE=1\nCATHEDRAL_LAUNCH_0_DEVICE_IF_PRESENT=1\nCATHEDRAL_IMAGE_COUNT=1\nCATHEDRAL_IMAGE_0_ELF=/a/app.elf\nCATHEDRAL_LINKS=0:1\n";
     let ok_parse: bool = parse_spec_text(@sample[..], @mutable spec);
     spec.init.elf_entry = 1;
     spec.launches[0].elf_entry = 2;
@@ -1020,5 +1035,12 @@ terminates? {
     mutable bad: BundleSpec;
     let bad_txt: [u8; 25] = "CATHEDRAL_LAUNCH_COUNT=1\n";
     let bad_ok: bool = !parse_spec_text(@bad_txt[..], @mutable bad);
-    ok_enc && comp.len == 264 && ok_hdr && ok_de && ok_pad && bad_ok
+    mutable device: TaskInput;
+    device.device_if_present = true;
+    let no_grant: bool = task_flags(device) == 0u64;
+    device.has_device = true;
+    let optional: bool = task_flags(device) == SPEC_FLAG_DEVICE_IF_PRESENT;
+    device.device_if_present = false;
+    let required: bool = task_flags(device) == SPEC_FLAG_DEVICE;
+    no_grant && optional && required && ok_enc && comp.len == 264 && comp.bytes[160] == (SPEC_FLAG_FRAMEBUFFER | SPEC_FLAG_DEVICE_IF_PRESENT) as u8 && ok_hdr && ok_de && ok_pad && bad_ok
 }
