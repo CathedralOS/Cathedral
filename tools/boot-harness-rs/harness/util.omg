@@ -281,6 +281,114 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
     }
 }
 
+public machine o_append(dst: @mutable OutBuf, src: @[u8]) -> bool
+reaches none {
+    let cur: u64 = clamp_u64(dst.len, OUT_CAP);
+    transition src.length <= OUT_CAP - cur {
+        true -> {
+            copy_o(dst, cur, src, 0, src.length);
+            dst.len = cur + src.length;
+            true
+        },
+        false -> false
+    }
+    machine copy_o(dst: @mutable OutBuf, base: u64, src: @[u8], i: u64, fuel: u64)
+    requires base <= OUT_CAP && src.length <= OUT_CAP - base && i <= src.length
+    terminates by fuel {
+        transition fuel > 0 && i < src.length {
+            true -> {
+                dst.bytes[base + i] = src[i];
+                copy_o(dst, base, src, i + 1, fuel - 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine o_append_u64(dst: @mutable OutBuf, v: u64) -> bool
+reaches none {
+    transition v == 0 {
+        true -> o_append(dst, "0"),
+        false -> {
+            mutable tmp: [u8; 24];
+            let n: u64 = fmt(v, @mutable tmp, 0, 24);
+            emit_rev(dst, @tmp[..], n)
+        }
+    }
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64, fuel: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates by fuel {
+        transition fuel > 0 && cur > 0 && idx < 24 {
+            true -> {
+                tmp[idx] = ((cur % 10) + 48) as u8;
+                fmt(cur / 10, tmp, idx + 1, fuel - 1)
+            },
+            false -> idx
+        }
+    }
+    machine emit_rev(dst: @mutable OutBuf, tmp: @[u8], n: u64) -> bool
+    requires n <= tmp.length
+    terminates by n {
+        transition n > 0 {
+            true -> {
+                let c: u64 = clamp_u64(dst.len, OUT_CAP);
+                match c < OUT_CAP {
+                    true -> {
+                        dst.bytes[c] = tmp[n - 1];
+                        dst.len = c + 1;
+                        emit_rev(dst, tmp, n - 1)
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+public machine p_append_u64(dst: @mutable PathBuf, v: u64) -> bool
+reaches none {
+    transition v == 0 {
+        true -> p_append(dst, "0"),
+        false -> {
+            mutable tmp: [u8; 24];
+            let n: u64 = fmt(v, @mutable tmp, 0, 24);
+            emit_rev(dst, @tmp[..], n)
+        }
+    }
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64, fuel: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates by fuel {
+        transition fuel > 0 && cur > 0 && idx < 24 {
+            true -> {
+                tmp[idx] = ((cur % 10) + 48) as u8;
+                fmt(cur / 10, tmp, idx + 1, fuel - 1)
+            },
+            false -> idx
+        }
+    }
+    machine emit_rev(dst: @mutable PathBuf, tmp: @[u8], n: u64) -> bool
+    requires n <= tmp.length
+    terminates by n {
+        transition n > 0 {
+            true -> {
+                let c: u64 = clamp_u64(dst.len, PATH_CAP);
+                match c < PATH_CAP {
+                    true -> {
+                        dst.bytes[c] = tmp[n - 1];
+                        dst.len = c + 1;
+                        emit_rev(dst, tmp, n - 1)
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
 public machine write_file(path: @[u8], data: @[u8]) -> bool
 blocks? terminates?
 reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
@@ -295,6 +403,100 @@ reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |
         match blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data) {
             |fs|::UnitResult::Ok -> true,
             _ -> false
+        }
+    }
+}
+
+public machine remove_file_if_exists(path: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> match blocks? is_regular_file(path) {
+            true -> blocks? do_rm(path),
+            false -> true
+        },
+        false -> false
+    }
+    machine do_rm(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::remove(path as + |paths|::Path) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+public machine copy_file(src_path: @[u8], dst_path: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition src_path.length > 0 && |byte_obs|::no_nul(src_path) && dst_path.length > 0 && |byte_obs|::no_nul(dst_path) {
+        true -> blocks? open_src(src_path, dst_path),
+        false -> false
+    }
+    machine open_src(sp: @[u8], dp: @[u8]) -> bool
+    requires |byte_obs|::no_nul(sp) && |byte_obs|::no_nul(dp)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::open(sp as + |paths|::Path) {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? open_dst(@file, dp);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            _ -> false
+        }
+    }
+    machine open_dst(sf: @|fs|::File, dp: @[u8]) -> bool
+    requires |byte_obs|::no_nul(dp)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::create(dp as + |paths|::Path) {
+            |fs|::OpenResult::Ok { file } -> {
+                let ok: bool = blocks? pump(sf, @file);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            _ -> false
+        }
+    }
+    machine pump(sf: @|fs|::File, df: @|fs|::File) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        mutable buf: [u8; 16384];
+        blocks? loop_p(sf, df, @mutable buf)
+    }
+    machine loop_p(sf: @|fs|::File, df: @|fs|::File, buf: @mutable [u8; 16384]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
+        match blocks? |fs|::Filesystem::read($sf, @mutable buf[..], 16384) {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> true,
+                false -> match count <= 16384 {
+                    true -> match blocks? write_all_chunk($df, @buf[0..count], 0) {
+                        true -> blocks? loop_p(sf, df, buf),
+                        false -> false
+                    },
+                    false -> false
+                }
+            },
+            _ -> false
+        }
+    }
+    machine write_all_chunk(df: |fs|::File, data: @[u8], off: u64) -> bool
+    requires off <= data.length
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentWrite {
+        transition off < data.length {
+            true -> match blocks? |fs|::Filesystem::write(df, @data[off..data.length]) {
+                |fs|::IoResult::Ok { count } -> match count > 0 && count <= data.length - off {
+                    true -> blocks? write_all_chunk(df, data, off + count),
+                    false -> false
+                },
+                _ -> false
+            },
+            false -> true
         }
     }
 }

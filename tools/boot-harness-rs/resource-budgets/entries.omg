@@ -1,0 +1,796 @@
+// Extract executable source directories and installer metadata from a Cathedral
+// distribution profile JSON (`--plan-entries`).
+//
+// Emits tab-separated records consumed by `tools/boot-harness-rs/harness/bundle.omg`:
+//   init\t<dir>
+//   exec\t<idx>\t<dir>
+//   launch\t<idx>\t<dir>
+//   prog\t<idx>\t<parent>\t<is_folder>\t<dir_or_->\t<title_or_->
+//   realm\t<idx>\t<path>\t<pkg|dir>\t<dir_or_directive>\t<title_or_->
+//   meta\t<label_migration_or_->\t<app_close_0_or_1>\t<has_disk_0_or_1>
+
+use budgets.omg as bud;
+use profile.omg as prof;
+
+const MAX_U64: u64 = 18446744073709551615;
+const STR_CAP: u64 = 512;
+
+data StrVal [copy] {
+    bytes: [u8; 512];
+    len: u64;
+    present: bool;
+}
+
+data ObjFields {
+    ok: bool;
+    next: u64;
+    entry: StrVal;
+    title: StrVal;
+    path: StrVal;
+    copy_origin: StrVal;
+    has_inside: bool;
+    inside: u64;
+    is_folder: bool;
+    is_matrix_config: bool;
+    is_disk: bool;
+}
+
+data MetaState {
+    label_migration: StrVal;
+    app_close: bool;
+    has_disk: bool;
+}
+
+machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    match v <= hi { true -> v, false -> hi }
+}
+
+machine po_byte(out: @mutable |prof|::PlanOut, b: u8)
+reaches none {
+    let n: u64 = out.len;
+    transition n < |prof|::PLAN_OUT_CAP {
+        true -> { out.bytes[n] = b; out.len = n + 1; },
+        false -> { out.overflow = true; }
+    }
+}
+
+machine po_slice(out: @mutable |prof|::PlanOut, s: @[u8])
+reaches none {
+    walk(out, s, 0);
+    machine walk(out: @mutable |prof|::PlanOut, s: @[u8], i: u64)
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> step(out, s, i),
+            false -> {}
+        }
+    }
+    machine step(out: @mutable |prof|::PlanOut, s: @[u8], i: u64)
+    requires i < s.length
+    terminates by s.length - i {
+        po_byte(out, s[i]);
+        walk(out, s, i + 1)
+    }
+}
+
+machine po_u64(out: @mutable |prof|::PlanOut, v: u64)
+reaches none {
+    transition v == 0 {
+        true -> po_byte(out, 48),
+        false -> {
+            mutable tmp: [u8; 24];
+            let n: u64 = fmt(v, @mutable tmp, 0, 24);
+            emit_rev(out, @tmp[..], n);
+        }
+    }
+    machine fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64, fuel: u64) -> u64
+    requires idx <= 24
+    ensures result <= 24
+    terminates by fuel {
+        transition fuel > 0 && cur > 0 && idx < 24 {
+            true -> step_fmt(cur, tmp, idx, fuel),
+            false -> idx
+        }
+    }
+    machine step_fmt(cur: u64, tmp: @mutable [u8; 24], idx: u64, fuel: u64) -> u64
+    requires idx < 24 && fuel > 0
+    ensures result <= 24
+    terminates by fuel {
+        tmp[idx] = ((cur % 10) + 48) as u8;
+        fmt(cur / 10, tmp, idx + 1, fuel - 1)
+    }
+    machine emit_rev(out: @mutable |prof|::PlanOut, tmp: @[u8], n: u64)
+    requires n <= tmp.length
+    terminates by n {
+        transition n > 0 {
+            true -> step_rev(out, tmp, n),
+            false -> {}
+        }
+    }
+    machine step_rev(out: @mutable |prof|::PlanOut, tmp: @[u8], n: u64)
+    requires n > 0 && n <= tmp.length
+    terminates by n {
+        po_byte(out, tmp[n - 1]);
+        emit_rev(out, tmp, n - 1)
+    }
+}
+
+// Return prefix length before trailing `/main.omg`, or 0 on invalid suffix.
+machine entry_dir_len(raw: @[u8]) -> u64
+reaches none
+ensures result <= raw.length
+terminates? {
+    let sfx: @[u8] = "/main.omg";
+    transition raw.length > sfx.length {
+        true -> {
+            let cut: u64 = raw.length - sfx.length;
+            match |bud|::slice_eq(@raw[cut..raw.length], sfx) {
+                true -> cut,
+                false -> 0
+            }
+        },
+        false -> 0
+    }
+}
+
+machine copy_str(src: @[u8], dst: @mutable StrVal) -> bool
+reaches none {
+    transition src.length <= STR_CAP {
+        true -> {
+            copy_loop(src, dst, 0);
+            dst.len = src.length;
+            dst.present = true;
+            true
+        },
+        false -> false
+    }
+    machine copy_loop(src: @[u8], dst: @mutable StrVal, i: u64)
+    requires src.length <= STR_CAP && i <= src.length
+    terminates by src.length - i {
+        transition i < src.length {
+            true -> step_c(src, dst, i),
+            false -> {}
+        }
+    }
+    machine step_c(src: @[u8], dst: @mutable StrVal, i: u64)
+    requires src.length <= STR_CAP && i < src.length
+    terminates by src.length - i {
+        dst.bytes[i] = src[i];
+        copy_loop(src, dst, i + 1)
+    }
+}
+
+machine sv_slice<'a>(sv: @'a StrVal) -> @'a [u8]
+reaches none {
+    @sv.bytes[0..clamp_u64(sv.len, STR_CAP)]
+}
+
+machine parse_bool_val(s: @[u8], pos: u64) -> |bud|::IntRes
+reaches none
+requires pos <= s.length
+ensures result.next <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, pos);
+    let tr: |bud|::PosRes = |bud|::starts_lit(s, p, "true");
+    transition tr.ok {
+        true -> |bud|::IntRes { ok: true, val: 1, next: clamp_u64(tr.next, s.length) },
+        false -> {
+            let fr: |bud|::PosRes = |bud|::starts_lit(s, p, "false");
+            transition fr.ok {
+                true -> |bud|::IntRes { ok: true, val: 0, next: clamp_u64(fr.next, s.length) },
+                false -> |bud|::IntRes { ok: false, val: 0, next: clamp_u64(p, s.length) }
+            }
+        }
+    }
+}
+
+machine parse_obj_fields(s: @[u8], pos: u64, dst: @mutable ObjFields)
+reaches none
+requires pos <= s.length
+terminates? {
+    let p: u64 = |bud|::skip_ws(s, pos);
+    transition p < s.length && s[p] == 123 {
+        true -> start(s, |bud|::skip_ws(s, p + 1), dst),
+        false -> fail(dst, p)
+    }
+    machine fail(dst: @mutable ObjFields, p: u64) {
+        dst.ok = false;
+        dst.next = p;
+    }
+    machine ok_end(dst: @mutable ObjFields, p: u64) {
+        dst.ok = true;
+        dst.next = p;
+    }
+    machine start(s: @[u8], p: u64, dst: @mutable ObjFields)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, dst),
+            false -> fail(dst, p)
+        }
+    }
+    machine chk_empty(s: @[u8], p: u64, dst: @mutable ObjFields)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> ok_end(dst, p + 1),
+            false -> read_field(s, p, dst)
+        }
+    }
+    machine read_field(s: @[u8], p: u64, dst: @mutable ObjFields)
+    requires p <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), dst),
+            false -> fail(dst, kr.next)
+        }
+    }
+    machine chk_colon(s: @[u8], ks: u64, ke: u64, cp: u64, dst: @mutable ObjFields)
+    requires ks <= ke && ke <= s.length && cp <= s.length
+    terminates? {
+        transition cp < s.length && s[cp] == 58 {
+            true -> read_val(s, ks, ke, cp + 1, dst),
+            false -> fail(dst, cp)
+        }
+    }
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, dst: @mutable ObjFields)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        let vp: u64 = |bud|::skip_ws(s, p);
+        transition {
+            |bud|::slice_eq(k, "entry") -> read_str_into(s, vp, dst, 0),
+            |bud|::slice_eq(k, "display_title") -> read_opt_str_into(s, vp, dst, 1),
+            |bud|::slice_eq(k, "path") -> read_str_into(s, vp, dst, 2),
+            |bud|::slice_eq(k, "copy") -> read_opt_str_into(s, vp, dst, 3),
+            |bud|::slice_eq(k, "inside") -> read_inside(s, vp, dst),
+            |bud|::slice_eq(k, "folder") -> read_flag(s, vp, dst, 0),
+            |bud|::slice_eq(k, "matrix_config") -> read_flag(s, vp, dst, 1),
+            |bud|::slice_eq(k, "disk") -> read_flag(s, vp, dst, 2),
+            _ -> skip_val(s, vp, dst)
+        }
+    }
+    machine skip_val(s: @[u8], vp: u64, dst: @mutable ObjFields)
+    requires vp <= s.length
+    terminates? {
+        let sr: |bud|::PosRes = |bud|::skip_json_value(s, vp);
+        transition sr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, sr.next), dst),
+            false -> fail(dst, sr.next)
+        }
+    }
+    machine read_str_into(s: @[u8], p: u64, dst: @mutable ObjFields, which: u64)
+    requires p <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok {
+            true -> copy_and_next(s, sr.start, sr.end, sr.next, dst, which),
+            false -> fail(dst, sr.next)
+        }
+    }
+    machine copy_and_next(s: @[u8], st: u64, en: u64, nxt: u64, dst: @mutable ObjFields, which: u64)
+    requires st <= en && en <= s.length && nxt <= s.length
+    terminates? {
+        let ok_c: bool = match which {
+            0 -> copy_str(@s[st..en], @mutable dst.entry),
+            1 -> copy_str(@s[st..en], @mutable dst.title),
+            2 -> copy_str(@s[st..en], @mutable dst.path),
+            _ -> copy_str(@s[st..en], @mutable dst.copy_origin)
+        };
+        transition ok_c {
+            true -> after_val(s, |bud|::skip_ws(s, nxt), dst),
+            false -> fail(dst, nxt)
+        }
+    }
+    machine read_opt_str_into(s: @[u8], p: u64, dst: @mutable ObjFields, which: u64)
+    requires p <= s.length
+    terminates? {
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
+        transition nr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, nr.next), dst),
+            false -> read_str_into(s, p, dst, which)
+        }
+    }
+    machine read_inside(s: @[u8], p: u64, dst: @mutable ObjFields)
+    requires p <= s.length
+    terminates? {
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
+        transition nr.ok {
+            true -> after_val(s, |bud|::skip_ws(s, nr.next), dst),
+            false -> parse_inside_int(s, p, dst)
+        }
+    }
+    machine parse_inside_int(s: @[u8], p: u64, dst: @mutable ObjFields)
+    requires p <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
+        transition ir.ok {
+            true -> store_inside(s, ir.val, ir.next, dst),
+            false -> fail(dst, ir.next)
+        }
+    }
+    machine store_inside(s: @[u8], v: u64, nxt: u64, dst: @mutable ObjFields)
+    requires nxt <= s.length
+    terminates? {
+        dst.has_inside = true;
+        dst.inside = v;
+        after_val(s, |bud|::skip_ws(s, nxt), dst)
+    }
+    machine read_flag(s: @[u8], p: u64, dst: @mutable ObjFields, which: u64)
+    requires p <= s.length
+    terminates? {
+        let br: |bud|::IntRes = parse_bool_val(s, p);
+        transition br.ok {
+            true -> store_flag(s, br.val != 0, br.next, dst, which),
+            false -> fail(dst, br.next)
+        }
+    }
+    machine store_flag(s: @[u8], v: bool, nxt: u64, dst: @mutable ObjFields, which: u64)
+    requires nxt <= s.length
+    terminates? {
+        match which {
+            0 -> { dst.is_folder = v; },
+            1 -> { dst.is_matrix_config = v; },
+            _ -> { dst.is_disk = v; }
+        };
+        after_val(s, |bud|::skip_ws(s, nxt), dst)
+    }
+    machine after_val(s: @[u8], p: u64, dst: @mutable ObjFields)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> step_after(s, p, dst),
+            false -> fail(dst, p)
+        }
+    }
+    machine step_after(s: @[u8], p: u64, dst: @mutable ObjFields)
+    requires p < s.length
+    terminates? {
+        transition s[p] {
+            44 -> read_field(s, |bud|::skip_ws(s, p + 1), dst),
+            125 -> ok_end(dst, p + 1),
+            _ -> fail(dst, p)
+        }
+    }
+}
+
+machine emit_simple_entry(out: @mutable |prof|::PlanOut, tag: @[u8], has_idx: bool, idx: u64, raw_entry: @[u8]) -> bool
+reaches none
+terminates? {
+    let dlen: u64 = entry_dir_len(raw_entry);
+    transition dlen > 0 {
+        true -> {
+            po_slice(out, tag);
+            po_byte(out, 9);
+            match has_idx {
+                true -> { po_u64(out, idx); po_byte(out, 9); },
+                false -> {}
+            };
+            po_slice(out, @raw_entry[0..dlen]);
+            po_byte(out, 10);
+            !out.overflow
+        },
+        false -> false
+    }
+}
+
+machine emit_one_simple(s: @[u8], p: u64, tag: @[u8], has_idx: bool, idx: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+reaches none
+requires p <= s.length
+terminates? {
+    mutable f: ObjFields;
+    parse_obj_fields(s, p, @mutable f);
+    match f.ok && f.is_disk && |bud|::slice_eq(tag, "launch") {
+        true -> { meta.has_disk = true; },
+        false -> {}
+    };
+    let ok: bool = f.ok && f.entry.present && emit_simple_entry(out, tag, has_idx, idx, sv_slice(@f.entry));
+    |bud|::PosRes { ok: ok, next: clamp_u64(f.next, s.length) }
+}
+
+machine emit_one_prog(s: @[u8], p: u64, idx: u64, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+reaches none
+requires p <= s.length
+terminates? {
+    mutable f: ObjFields;
+    parse_obj_fields(s, p, @mutable f);
+    let parent_ok: bool = !f.has_inside || f.inside < idx;
+    let parent: u64 = match f.has_inside && f.inside < idx { true -> f.inside + 1, false -> 0 };
+    let es: @[u8] = sv_slice(@f.entry);
+    let dlen: u64 = match f.is_folder { true -> 0, false -> entry_dir_len(es) };
+    let valid: bool = f.ok && parent_ok && (f.is_folder || (f.entry.present && dlen > 0));
+    match valid {
+        true -> {
+            po_slice(out, "prog\t");
+            po_u64(out, idx);
+            po_byte(out, 9);
+            po_u64(out, parent);
+            po_byte(out, 9);
+            po_byte(out, match f.is_folder { true -> 49, false -> 48 });
+            po_byte(out, 9);
+            match f.is_folder {
+                true -> po_byte(out, 45),
+                false -> po_slice(out, @es[0..dlen])
+            };
+            po_byte(out, 9);
+            match f.title.present && f.title.len > 0 {
+                true -> po_slice(out, sv_slice(@f.title)),
+                false -> po_byte(out, 45)
+            };
+            po_byte(out, 10);
+        },
+        false -> {}
+    };
+    |bud|::PosRes { ok: valid && !out.overflow, next: clamp_u64(f.next, s.length) }
+}
+
+machine emit_one_realm(s: @[u8], p: u64, idx: u64, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+reaches none
+requires p <= s.length
+terminates? {
+    mutable f: ObjFields;
+    parse_obj_fields(s, p, @mutable f);
+    let is_dir: bool = f.is_folder || f.is_matrix_config || f.copy_origin.present;
+    let es: @[u8] = sv_slice(@f.entry);
+    let dlen: u64 = match is_dir { true -> 0, false -> entry_dir_len(es) };
+    let valid: bool = f.ok && f.path.present && f.path.len > 0 && (is_dir || (f.entry.present && dlen > 0));
+    match valid {
+        true -> {
+            po_slice(out, "realm\t");
+            po_u64(out, idx);
+            po_byte(out, 9);
+            po_slice(out, sv_slice(@f.path));
+            po_byte(out, 9);
+            match is_dir {
+                true -> {
+                    po_slice(out, "dir\t");
+                    match f.is_folder {
+                        true -> po_slice(out, "@folder"),
+                        false -> match f.is_matrix_config {
+                            true -> po_slice(out, "@matrix-config"),
+                            false -> {
+                                po_slice(out, "@copy=");
+                                po_slice(out, sv_slice(@f.copy_origin));
+                            }
+                        }
+                    };
+                    po_slice(out, "\t-\n");
+                },
+                false -> {
+                    po_slice(out, "pkg\t");
+                    po_slice(out, @es[0..dlen]);
+                    po_byte(out, 9);
+                    match f.title.present && f.title.len > 0 {
+                        true -> po_slice(out, sv_slice(@f.title)),
+                        false -> po_byte(out, 45)
+                    };
+                    po_byte(out, 10);
+                }
+            };
+        },
+        false -> {}
+    };
+    |bud|::PosRes { ok: valid && !out.overflow, next: clamp_u64(f.next, s.length) }
+}
+
+machine walk_simple_arr(s: @[u8], p: u64, tag: @[u8], out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+reaches none
+requires p <= s.length
+terminates? {
+    transition p < s.length && s[p] == 91 {
+        true -> arr_start(s, |bud|::skip_ws(s, p + 1), tag, out, meta),
+        false -> |bud|::PosRes { ok: false, next: p }
+    }
+    machine arr_start(s: @[u8], p: u64, tag: @[u8], out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_end(s, p, tag, out, meta),
+            false -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+    machine chk_end(s: @[u8], p: u64, tag: @[u8], out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+    requires p < s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> |bud|::PosRes { ok: true, next: p + 1 },
+            false -> arr_elem(s, p, 0, tag, out, meta)
+        }
+    }
+    machine arr_elem(s: @[u8], p: u64, idx: u64, tag: @[u8], out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        let r: |bud|::PosRes = emit_one_simple(s, p, tag, true, idx, out, meta);
+        transition r.ok {
+            true -> arr_next(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), idx, tag, out, meta),
+            false -> |bud|::PosRes { ok: false, next: r.next }
+        }
+    }
+    machine arr_next(s: @[u8], p: u64, idx: u64, tag: @[u8], out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> step_next(s, p, idx, tag, out, meta),
+            false -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+    machine step_next(s: @[u8], p: u64, idx: u64, tag: @[u8], out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+    requires p < s.length
+    terminates? {
+        transition s[p] {
+            44 -> more(s, p + 1, idx, tag, out, meta),
+            93 -> |bud|::PosRes { ok: true, next: p + 1 },
+            _ -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+    machine more(s: @[u8], p: u64, idx: u64, tag: @[u8], out: @mutable |prof|::PlanOut, meta: @mutable MetaState) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        transition idx < MAX_U64 {
+            true -> arr_elem(s, |bud|::skip_ws(s, p), idx + 1, tag, out, meta),
+            false -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+}
+
+machine walk_prog_or_realm_arr(s: @[u8], p: u64, is_realm: bool, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+reaches none
+requires p <= s.length
+terminates? {
+    transition p < s.length && s[p] == 91 {
+        true -> arr_start(s, |bud|::skip_ws(s, p + 1), is_realm, out),
+        false -> |bud|::PosRes { ok: false, next: p }
+    }
+    machine arr_start(s: @[u8], p: u64, is_realm: bool, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_end(s, p, is_realm, out),
+            false -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+    machine chk_end(s: @[u8], p: u64, is_realm: bool, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+    requires p < s.length
+    terminates? {
+        transition s[p] == 93 {
+            true -> |bud|::PosRes { ok: true, next: p + 1 },
+            false -> arr_elem(s, p, 0, is_realm, out)
+        }
+    }
+    machine arr_elem(s: @[u8], p: u64, idx: u64, is_realm: bool, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        let r: |bud|::PosRes = match is_realm {
+            true -> emit_one_realm(s, p, idx, out),
+            false -> emit_one_prog(s, p, idx, out)
+        };
+        transition r.ok {
+            true -> arr_next(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), idx, is_realm, out),
+            false -> |bud|::PosRes { ok: false, next: r.next }
+        }
+    }
+    machine arr_next(s: @[u8], p: u64, idx: u64, is_realm: bool, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> step_next(s, p, idx, is_realm, out),
+            false -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+    machine step_next(s: @[u8], p: u64, idx: u64, is_realm: bool, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+    requires p < s.length
+    terminates? {
+        transition s[p] {
+            44 -> more(s, p + 1, idx, is_realm, out),
+            93 -> |bud|::PosRes { ok: true, next: p + 1 },
+            _ -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+    machine more(s: @[u8], p: u64, idx: u64, is_realm: bool, out: @mutable |prof|::PlanOut) -> |bud|::PosRes
+    requires p <= s.length
+    terminates? {
+        transition idx < MAX_U64 {
+            true -> arr_elem(s, |bud|::skip_ws(s, p), idx + 1, is_realm, out),
+            false -> |bud|::PosRes { ok: false, next: p }
+        }
+    }
+}
+
+public machine plan_entries(s: @[u8], out: @mutable |prof|::PlanOut)
+reaches none
+terminates? {
+    out.len = 0;
+    out.err = |prof|::PERR_OK;
+    out.overflow = false;
+    let sf: |bud|::PosRes = |bud|::find_startup_field(s);
+    let base: u64 = match sf.ok { true -> sf.next, false -> |bud|::skip_ws(s, 0) };
+    mutable meta: MetaState;
+    parse_startup(s, base, out, @mutable meta);
+    transition out.err == |prof|::PERR_OK {
+        true -> {
+            po_slice(out, "meta\t");
+            match meta.label_migration.present && meta.label_migration.len > 0 {
+                true -> po_slice(out, sv_slice(@meta.label_migration)),
+                false -> po_byte(out, 45)
+            };
+            po_byte(out, 9);
+            po_byte(out, match meta.app_close { true -> 49, false -> 48 });
+            po_byte(out, 9);
+            po_byte(out, match meta.has_disk { true -> 49, false -> 48 });
+            po_byte(out, 10);
+            match out.overflow {
+                true -> { out.err = |prof|::PERR_OVERFLOW; },
+                false -> {}
+            }
+        },
+        false -> {}
+    }
+
+    machine set_err(out: @mutable |prof|::PlanOut) {
+        out.err = |prof|::PERR_JSON;
+    }
+    machine parse_startup(s: @[u8], pos: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires pos <= s.length
+    terminates? {
+        let p: u64 = |bud|::skip_ws(s, pos);
+        transition p < s.length && s[p] == 123 {
+            true -> start_f(s, |bud|::skip_ws(s, p + 1), out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine start_f(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> chk_empty(s, p, out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine chk_empty(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p < s.length
+    terminates? {
+        transition s[p] == 125 {
+            true -> {},
+            false -> read_f(s, p, out, meta)
+        }
+    }
+    machine read_f(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p <= s.length
+    terminates? {
+        let kr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition kr.ok {
+            true -> chk_colon(s, kr.start, kr.end, |bud|::skip_ws(s, kr.next), out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine chk_colon(s: @[u8], ks: u64, ke: u64, cp: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires ks <= ke && ke <= s.length && cp <= s.length
+    terminates? {
+        transition cp < s.length && s[cp] == 58 {
+            true -> read_val(s, ks, ke, cp + 1, out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine read_val(s: @[u8], ks: u64, ke: u64, p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires ks <= ke && ke <= s.length && p <= s.length
+    terminates? {
+        let k: @[u8] = @s[ks..ke];
+        let vp: u64 = |bud|::skip_ws(s, p);
+        transition {
+            |bud|::slice_eq(k, "initial") -> do_single(s, vp, out, meta, "init", false),
+            |bud|::slice_eq(k, "launch") -> do_single(s, vp, out, meta, "launch", true),
+            |bud|::slice_eq(k, "executables") -> do_simple_arr(s, vp, out, meta, "exec"),
+            |bud|::slice_eq(k, "launches") -> do_simple_arr(s, vp, out, meta, "launch"),
+            |bud|::slice_eq(k, "programs") -> do_pr_arr(s, vp, out, meta, false),
+            |bud|::slice_eq(k, "realm_programs") -> do_pr_arr(s, vp, out, meta, true),
+            |bud|::slice_eq(k, "label_migration") -> do_label_mig(s, vp, out, meta),
+            |bud|::slice_eq(k, "app_close_migration") -> do_app_close(s, vp, out, meta),
+            _ -> do_skip(s, vp, out, meta)
+        }
+    }
+    machine do_skip(s: @[u8], vp: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires vp <= s.length
+    terminates? {
+        let sr: |bud|::PosRes = |bud|::skip_json_value(s, vp);
+        transition sr.ok {
+            true -> after_f(s, |bud|::skip_ws(s, sr.next), out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine do_single(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState, tag: @[u8], has_idx: bool)
+    requires p <= s.length
+    terminates? {
+        let r: |bud|::PosRes = emit_one_simple(s, p, tag, has_idx, 0, out, meta);
+        transition r.ok {
+            true -> after_f(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine do_simple_arr(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState, tag: @[u8])
+    requires p <= s.length
+    terminates? {
+        let r: |bud|::PosRes = walk_simple_arr(s, p, tag, out, meta);
+        transition r.ok {
+            true -> after_f(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine do_pr_arr(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState, is_realm: bool)
+    requires p <= s.length
+    terminates? {
+        let r: |bud|::PosRes = walk_prog_or_realm_arr(s, p, is_realm, out);
+        transition r.ok {
+            true -> after_f(s, |bud|::skip_ws(s, clamp_u64(r.next, s.length)), out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine do_label_mig(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p <= s.length
+    terminates? {
+        let nr: |bud|::PosRes = |bud|::starts_lit(s, p, "null");
+        transition nr.ok {
+            true -> after_f(s, |bud|::skip_ws(s, nr.next), out, meta),
+            false -> do_label_str(s, p, out, meta)
+        }
+    }
+    machine do_label_str(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p <= s.length
+    terminates? {
+        let sr: |bud|::StrSpan = |bud|::parse_string(s, p);
+        transition sr.ok && copy_str(@s[sr.start..sr.end], @mutable meta.label_migration) {
+            true -> after_f(s, |bud|::skip_ws(s, sr.next), out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine do_app_close(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p <= s.length
+    terminates? {
+        let br: |bud|::IntRes = parse_bool_val(s, p);
+        transition br.ok {
+            true -> store_app_close(s, br.val != 0, br.next, out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine store_app_close(s: @[u8], v: bool, nxt: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires nxt <= s.length
+    terminates? {
+        meta.app_close = v;
+        after_f(s, |bud|::skip_ws(s, nxt), out, meta)
+    }
+    machine after_f(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p <= s.length
+    terminates? {
+        transition p < s.length {
+            true -> step_after_f(s, p, out, meta),
+            false -> set_err(out)
+        }
+    }
+    machine step_after_f(s: @[u8], p: u64, out: @mutable |prof|::PlanOut, meta: @mutable MetaState)
+    requires p < s.length
+    terminates? {
+        transition s[p] {
+            44 -> read_f(s, |bud|::skip_ws(s, p + 1), out, meta),
+            125 -> {},
+            _ -> set_err(out)
+        }
+    }
+}
+
+public machine entries_self_test() -> bool
+reaches none
+terminates? {
+    mutable out: |prof|::PlanOut;
+    let sample: @[u8] = "{\"startup\":{\"label_migration\":\"distribution/migrations/readable-labels.txt\",\"app_close_migration\":true,\"initial\":{\"entry\":\"distribution/desktop/shell/native/main.omg\"},\"executables\":[{\"entry\":\"distribution/desktop/recovery/native/main.omg\"}],\"launches\":[{\"entry\":\"platform/services/display/native/main.omg\"},{\"entry\":\"platform/services/storage/native/main.omg\",\"disk\":true}],\"programs\":[{\"folder\":true},{\"entry\":\"distribution/applications/notes/native/main.omg\",\"inside\":0,\"display_title\":\"NOTES\"}],\"realm_programs\":[{\"path\":\"Apps\",\"folder\":true},{\"path\":\"Apps/Notes\",\"entry\":\"distribution/applications/notes/native/main.omg\",\"display_title\":\"NOTES\"},{\"path\":\"Apps/Matrix\",\"matrix_config\":true},{\"path\":\"Nested\",\"copy\":\"Apps\"}]}}";
+    plan_entries(sample, @mutable out);
+    let n0: u64 = clamp_u64(out.len, |prof|::PLAN_OUT_CAP);
+    let expected: @[u8] = "init\tdistribution/desktop/shell/native\nexec\t0\tdistribution/desktop/recovery/native\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nrealm\t2\tApps/Matrix\tdir\t@matrix-config\t-\nrealm\t3\tNested\tdir\t@copy=Apps\t-\nmeta\tdistribution/migrations/readable-labels.txt\t1\t1\n";
+    let ok1: bool = out.err == |prof|::PERR_OK && |bud|::slice_eq(@out.bytes[0..n0], expected);
+
+    // Negative twin: missing /main.omg suffix must fail.
+    plan_entries("{\"startup\":{\"initial\":{\"entry\":\"distribution/desktop/shell/native\"}}}", @mutable out);
+    let ok2: bool = out.err != |prof|::PERR_OK;
+    ok1 && ok2
+}

@@ -18,6 +18,14 @@ IDs outside main's ancestry, but their content is already squash-merged as
 harness host tests passed during review. Do not merge that branch again based
 only on its unmerged commit IDs; no fresh native boot was run for this check.
 
+### Current Omega verification (2026-12-10)
+
+End-to-end pure-Omega profile/user-ELF/`BUNDLE.BIN`/32 MiB guarded volume staging and live QEMU/OVMF qualification through `tools/boot-harness-rs/harness/` (`cathedral-harness --boot`, post-PR #262):
+
+- **Pure-Omega host harness staging (`resource-budgets --plan-entries`, `harness/bundle.omg`, `harness/boot.omg`):** builds deduplicated user ELFs via `omega-user-builder`, packs `CATHBND1` v2 `BUNDLE.BIN` via `bundle-v2`, formats 32 MiB guarded CoW volumes via `volume-cli format-guarded`, trims/size-checks programs via `elf-trim` + `qemu-runner --check-program-size`, seeds and cold-verifies volumes via `storage-lab engines volume install`, attaches ATA IDE `CATHEDRAL-LAB-DATA` disks to QEMU, and dispatches every protocol, QMP, and multi-boot desktop workload plus `storage-lab verify-desktop`.
+- **Matrix wake-hint livelock repair (`source/distribution/matrix/process/connections/scene.omg`, `program/main.omg`):** moved the `peer_idle_on_wake` skip guard from `scene::step` to top-of-turn `main::scene_turn` so synchronous callers (`scene::command_object` for `READ_PIXEL` and `selection::transport`) always poll `context.scene` unconditionally.
+- **Verified live under QEMU/OVMF (`-m 256`, TCG) via pure-Omega `cathedral-harness --boot` (12/12 suites PASS):** `smoke`, `ipc-test`, `admission-test`, `matrix-test` (`--verify-matrix matrix`), `matrix-storage-test` (`--verify-matrix matrix-storage`), `compositor-test` (all 786,432 pixels), `pointer-test`, `session-test` (120 drag reports, 0 lost motion), `matrix-desktop-test` (both cold boots, 315 ms nested key-to-scanout), `desktop` (both cold boots + `storage-lab verify-desktop` on 1,496 records; `type-character` 204.7–208.8 ms, `save-note` 290.9 ms), `desktop-omega-ui` (both cold boots), and `desktop-nested` (depth 3, both cold boots). Also verified `cathedral-harness --self-test`, `resource-budgets --self-test`, `--self-test-all` (27/27 tools), `--source-layout` (`683 Omega package edges (0 Rust)`), and `--check-boundary`.
+
 ### Current Omega verification (2026-12-09)
 
 Pure-Omega native host tooling and userspace console streams milestones (against Omega `b5b54c2bc`, post-`CathedralOS/Omega#10567`, `#10569`, `#10577`, `#10584`, `#10594`, `#10596`):

@@ -1,0 +1,1048 @@
+// Pure-Omega profile staging: builds user ELFs, packs CATHBND1 v2 `BUNDLE.BIN`,
+// formats and seeds 32 MiB guarded storage volumes via `volume-cli`, `elf-trim`,
+// and `storage-lab`, and emits `verify-desktop` argument files.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use tools.omg as reg;
+use util.omg as u;
+
+const DIR_CAP: u64 = 160;
+const TITLE_CAP: u64 = 64;
+const MAX_EXEC: u64 = 16;
+const MAX_LAUNCH: u64 = 16;
+const MAX_PROG: u64 = 16;
+const MAX_REALM: u64 = 48;
+const MAX_UNIQUE: u64 = 48;
+
+data DirStr [copy] {
+    bytes: [u8; 160];
+    len: u64;
+}
+
+data TitleStr [copy] {
+    bytes: [u8; 64];
+    len: u64;
+}
+
+data ProgItem [copy] {
+    parent: u64;
+    is_folder: bool;
+    dir: DirStr;
+    title: TitleStr;
+}
+
+data RealmItem [copy] {
+    path: DirStr;
+    is_pkg: bool;
+    val: DirStr;
+    title: TitleStr;
+}
+
+data EntryPlan {
+    has_init: bool;
+    init_dir: DirStr;
+    exec_count: u64;
+    exec_dirs: [DirStr; 16];
+    launch_count: u64;
+    launch_dirs: [DirStr; 16];
+    prog_count: u64;
+    progs: [ProgItem; 16];
+    realm_count: u64;
+    realms: [RealmItem; 48];
+    unique_count: u64;
+    unique_dirs: [DirStr; 48];
+    has_mig: bool;
+    mig_path: DirStr;
+    app_close: bool;
+    has_disk: bool;
+}
+
+data ToolPaths {
+    bundle_v2: |u|::PathBuf;
+    qemu_runner: |u|::PathBuf;
+    res_budgets: |u|::PathBuf;
+    elf_trim: |u|::PathBuf;
+    comp_elf: |u|::PathBuf;
+    comp_pkg: |u|::PathBuf;
+    user_builder: |u|::PathBuf;
+    user_linker: |u|::PathBuf;
+    user_manifest: |u|::PathBuf;
+    volume_cli: |u|::PathBuf;
+    storage_lab: |u|::PathBuf;
+    clang: |u|::PathBuf;
+    ld_lld: |u|::PathBuf;
+    lib_dir: |u|::PathBuf;
+}
+
+public data StageResult {
+    ok: bool;
+    has_disk: bool;
+    disk_path: |u|::PathBuf;
+    has_verify: bool;
+    verify_args_path: |u|::PathBuf;
+}
+
+machine dslice<'a>(d: @'a DirStr) -> @'a [u8]
+reaches none {
+    @d.bytes[0..|u|::clamp_u64(d.len, DIR_CAP)]
+}
+
+machine tslice<'a>(t: @'a TitleStr) -> @'a [u8]
+reaches none {
+    @t.bytes[0..|u|::clamp_u64(t.len, TITLE_CAP)]
+}
+
+machine set_dir(dst: @mutable DirStr, src: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    transition src.length <= DIR_CAP {
+        true -> {
+            copy_d(dst, src, 0);
+            dst.len = src.length;
+            true
+        },
+        false -> false
+    }
+    machine copy_d(dst: @mutable DirStr, src: @[u8], i: u64)
+    requires src.length <= DIR_CAP && i <= src.length
+    terminates by src.length - i {
+        transition i < src.length {
+            true -> { dst.bytes[i] = src[i]; copy_d(dst, src, i + 1) },
+            false -> {}
+        }
+    }
+}
+
+machine set_title(dst: @mutable TitleStr, src: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    transition src.length <= TITLE_CAP {
+        true -> {
+            copy_t(dst, src, 0);
+            dst.len = src.length;
+            true
+        },
+        false -> false
+    }
+    machine copy_t(dst: @mutable TitleStr, src: @[u8], i: u64)
+    requires src.length <= TITLE_CAP && i <= src.length
+    terminates by src.length - i {
+        transition i < src.length {
+            true -> { dst.bytes[i] = src[i]; copy_t(dst, src, i + 1) },
+            false -> {}
+        }
+    }
+}
+
+machine parse_u64_strict(s: @[u8]) -> u64
+reaches none {
+    transition s.length > 0 {
+        true -> walk(s, 0, 0),
+        false -> 18446744073709551615
+    }
+    machine walk(s: @[u8], i: u64, acc: u64) -> u64
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let c: u8 = s[i];
+                match c >= 48 && c <= 57 && acc < 1000000000 {
+                    true -> walk(s, i + 1, acc * 10 + ((c - 48) as u64)),
+                    false -> 18446744073709551615
+                }
+            },
+            false -> acc
+        }
+    }
+}
+
+// Apply mode-specific probe/trace entry overrides (matching retired `run.py` / `test_guest.py`).
+// override_kind: 0 = none, 1 = matrix-desktop-test probes, 2 = desktop-omega-ui trace.
+machine set_dir_with_overrides(dst: @mutable DirStr, raw: @[u8], ov: u8) -> bool
+reaches none {
+    match ov {
+        1 -> match |u|::bytes_eq(raw, "distribution/desktop/lab/desktop/native-desktop") {
+            true -> set_dir(dst, "distribution/desktop/lab/desktop/native-desktop-probes"),
+            false -> match |u|::bytes_eq(raw, "platform/services/storage/native") {
+                true -> set_dir(dst, "platform/services/storage/native-probes"),
+                false -> set_dir(dst, raw)
+            }
+        },
+        2 -> match |u|::bytes_eq(raw, "distribution/applications/omega-ui/native") {
+            true -> set_dir(dst, "distribution/applications/omega-ui/native-trace"),
+            false -> set_dir(dst, raw)
+        },
+        _ -> set_dir(dst, raw)
+    }
+}
+
+machine add_unique_dir(plan: @mutable EntryPlan, dir: @[u8]) -> bool
+reaches none {
+    let n: u64 = |u|::clamp_u64(plan.unique_count, MAX_UNIQUE);
+    transition exists(plan, dir, 0, n) {
+        true -> true,
+        false -> match n < MAX_UNIQUE {
+            true -> match set_dir(@mutable plan.unique_dirs[n], dir) {
+                true -> { plan.unique_count = n + 1; true },
+                false -> false
+            },
+            false -> false
+        }
+    }
+    machine exists(plan: @EntryPlan, dir: @[u8], i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_UNIQUE
+    terminates by n - i {
+        transition i < n {
+            true -> match |u|::bytes_eq(dslice(@plan.unique_dirs[i]), dir) {
+                true -> true,
+                false -> exists(plan, dir, i + 1, n)
+            },
+            false -> false
+        }
+    }
+}
+
+// Parse one tab-separated record from `resource-budgets --plan-entries`.
+machine parse_entry_line(line: @[u8], ov: u8, plan: @mutable EntryPlan) -> bool
+reaches none {
+    let t0: u64 = |u|::find_byte(line, 0, 9);
+    transition t0 > 0 && t0 < line.length {
+        true -> {
+            let tag: @[u8] = @line[0..t0];
+            let rest: @[u8] = @line[(t0 + 1)..line.length];
+            match |u|::bytes_eq(tag, "init") {
+                true -> parse_init(rest, ov, plan),
+                false -> match |u|::bytes_eq(tag, "exec") {
+                    true -> parse_indexed(rest, ov, plan, false),
+                    false -> match |u|::bytes_eq(tag, "launch") {
+                        true -> parse_indexed(rest, ov, plan, true),
+                        false -> match |u|::bytes_eq(tag, "prog") {
+                            true -> parse_prog(rest, ov, plan),
+                            false -> match |u|::bytes_eq(tag, "realm") {
+                                true -> parse_realm(rest, ov, plan),
+                                false -> match |u|::bytes_eq(tag, "meta") {
+                                    true -> parse_meta(rest, plan),
+                                    false -> false
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        false -> false
+    }
+
+    machine parse_init(rest: @[u8], ov: u8, plan: @mutable EntryPlan) -> bool
+    reaches none {
+        let ok: bool = rest.length > 0 && set_dir_with_overrides(@mutable plan.init_dir, rest, ov);
+        match ok {
+            true -> {
+                plan.has_init = true;
+                let d: DirStr = plan.init_dir;
+                add_unique_dir(plan, dslice(@d))
+            },
+            false -> false
+        }
+    }
+
+    machine parse_indexed(rest: @[u8], ov: u8, plan: @mutable EntryPlan, is_launch: bool) -> bool
+    reaches none {
+        let t1: u64 = |u|::find_byte(rest, 0, 9);
+        transition t1 > 0 && t1 < rest.length && rest.length - t1 > 1 {
+            true -> {
+                let idx: u64 = parse_u64_strict(@rest[0..t1]);
+                let dir: @[u8] = @rest[(t1 + 1)..rest.length];
+                match is_launch {
+                    true -> match idx < MAX_LAUNCH && set_dir_with_overrides(@mutable plan.launch_dirs[idx], dir, ov) {
+                        true -> {
+                            match idx + 1 > plan.launch_count { true -> { plan.launch_count = idx + 1; }, false -> {} };
+                            let d: DirStr = plan.launch_dirs[idx];
+                            add_unique_dir(plan, dslice(@d))
+                        },
+                        false -> false
+                    },
+                    false -> match idx < MAX_EXEC && set_dir_with_overrides(@mutable plan.exec_dirs[idx], dir, ov) {
+                        true -> {
+                            match idx + 1 > plan.exec_count { true -> { plan.exec_count = idx + 1; }, false -> {} };
+                            let d: DirStr = plan.exec_dirs[idx];
+                            add_unique_dir(plan, dslice(@d))
+                        },
+                        false -> false
+                    }
+                }
+            },
+            false -> false
+        }
+    }
+
+    // prog: <idx>\t<parent>\t<is_folder>\t<dir_or_->\t<title_or_->
+    machine parse_prog(rest: @[u8], ov: u8, plan: @mutable EntryPlan) -> bool
+    reaches none {
+        let t1: u64 = |u|::find_byte(rest, 0, 9);
+        transition t1 > 0 && t1 < rest.length && rest.length - t1 > 1 {
+            true -> {
+                let t2: u64 = |u|::find_byte(rest, t1 + 1, 9);
+                transition t2 > t1 + 1 && t2 < rest.length && rest.length - t2 > 1 {
+                    true -> {
+                        let t3: u64 = |u|::find_byte(rest, t2 + 1, 9);
+                        transition t3 > t2 + 1 && t3 < rest.length && rest.length - t3 > 1 {
+                            true -> {
+                                let t4: u64 = |u|::find_byte(rest, t3 + 1, 9);
+                                transition t4 > t3 + 1 && t4 < rest.length && rest.length - t4 > 1 {
+                                    true -> {
+                                        let idx: u64 = parse_u64_strict(@rest[0..t1]);
+                                        let parent: u64 = parse_u64_strict(@rest[(t1 + 1)..t2]);
+                                        let is_f: bool = |u|::bytes_eq(@rest[(t2 + 1)..t3], "1");
+                                        let dir_s: @[u8] = @rest[(t3 + 1)..t4];
+                                        let title_s: @[u8] = @rest[(t4 + 1)..rest.length];
+                                        transition idx < MAX_PROG && parent <= MAX_PROG {
+                                            true -> {
+                                                plan.progs[idx].parent = parent;
+                                                plan.progs[idx].is_folder = is_f;
+                                                let ok_t: bool = set_title(@mutable plan.progs[idx].title, title_s);
+                                                match idx + 1 > plan.prog_count { true -> { plan.prog_count = idx + 1; }, false -> {} };
+                                                match is_f {
+                                                    true -> { plan.progs[idx].dir.len = 0; ok_t },
+                                                    false -> match ok_t && set_dir_with_overrides(@mutable plan.progs[idx].dir, dir_s, ov) {
+                                                        true -> {
+                                                            let d: DirStr = plan.progs[idx].dir;
+                                                            add_unique_dir(plan, dslice(@d))
+                                                        },
+                                                        false -> false
+                                                    }
+                                                }
+                                            },
+                                            false -> false
+                                        }
+                                    },
+                                    false -> false
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    // realm: <idx>\t<path>\t<pkg|dir>\t<dir_or_directive>\t<title_or_->
+    machine parse_realm(rest: @[u8], ov: u8, plan: @mutable EntryPlan) -> bool
+    reaches none {
+        let t1: u64 = |u|::find_byte(rest, 0, 9);
+        transition t1 > 0 && t1 < rest.length && rest.length - t1 > 1 {
+            true -> {
+                let t2: u64 = |u|::find_byte(rest, t1 + 1, 9);
+                transition t2 > t1 + 1 && t2 < rest.length && rest.length - t2 > 1 {
+                    true -> {
+                        let t3: u64 = |u|::find_byte(rest, t2 + 1, 9);
+                        transition t3 > t2 + 1 && t3 < rest.length && rest.length - t3 > 1 {
+                            true -> {
+                                let t4: u64 = |u|::find_byte(rest, t3 + 1, 9);
+                                transition t4 > t3 + 1 && t4 < rest.length && rest.length - t4 > 1 {
+                                    true -> {
+                                        let idx: u64 = parse_u64_strict(@rest[0..t1]);
+                                        let rpath: @[u8] = @rest[(t1 + 1)..t2];
+                                        let kind_s: @[u8] = @rest[(t2 + 1)..t3];
+                                        let val_s: @[u8] = @rest[(t3 + 1)..t4];
+                                        let title_s: @[u8] = @rest[(t4 + 1)..rest.length];
+                                        let is_pkg: bool = |u|::bytes_eq(kind_s, "pkg");
+                                        let is_dir: bool = |u|::bytes_eq(kind_s, "dir");
+                                        transition idx < MAX_REALM && (is_pkg || is_dir) {
+                                            true -> {
+                                                plan.realms[idx].is_pkg = is_pkg;
+                                                let ok_pt: bool = set_dir(@mutable plan.realms[idx].path, rpath)
+                                                    && set_title(@mutable plan.realms[idx].title, title_s);
+                                                match idx + 1 > plan.realm_count { true -> { plan.realm_count = idx + 1; }, false -> {} };
+                                                match is_pkg {
+                                                    true -> match ok_pt && set_dir_with_overrides(@mutable plan.realms[idx].val, val_s, ov) {
+                                                        true -> {
+                                                            let d: DirStr = plan.realms[idx].val;
+                                                            add_unique_dir(plan, dslice(@d))
+                                                        },
+                                                        false -> false
+                                                    },
+                                                    false -> ok_pt && set_dir(@mutable plan.realms[idx].val, val_s)
+                                                }
+                                            },
+                                            false -> false
+                                        }
+                                    },
+                                    false -> false
+                                }
+                            },
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    // meta: <label_migration_or_->\t<app_close_0_or_1>\t<has_disk_0_or_1>
+    machine parse_meta(rest: @[u8], plan: @mutable EntryPlan) -> bool
+    reaches none {
+        let t1: u64 = |u|::find_byte(rest, 0, 9);
+        transition t1 > 0 && t1 < rest.length && rest.length - t1 > 1 {
+            true -> {
+                let t2: u64 = |u|::find_byte(rest, t1 + 1, 9);
+                transition t2 > t1 + 1 && t2 < rest.length && rest.length - t2 > 1 {
+                    true -> {
+                        let mig_s: @[u8] = @rest[0..t1];
+                        let ac_s: @[u8] = @rest[(t1 + 1)..t2];
+                        let dk_s: @[u8] = @rest[(t2 + 1)..rest.length];
+                        plan.app_close = |u|::bytes_eq(ac_s, "1");
+                        plan.has_disk = |u|::bytes_eq(dk_s, "1");
+                        match |u|::bytes_eq(mig_s, "-") {
+                            true -> { plan.has_mig = false; plan.mig_path.len = 0; true },
+                            false -> { plan.has_mig = true; set_dir(@mutable plan.mig_path, mig_s) }
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+machine parse_entries_tsv(raw: @[u8], ov: u8, plan: @mutable EntryPlan) -> bool
+reaches none {
+    plan.has_init = false;
+    plan.exec_count = 0;
+    plan.launch_count = 0;
+    plan.prog_count = 0;
+    plan.realm_count = 0;
+    plan.unique_count = 0;
+    plan.has_mig = false;
+    plan.app_close = false;
+    plan.has_disk = false;
+    walk(raw, 0, raw.length, ov, plan) && plan.has_init
+
+    machine walk(raw: @[u8], pos: u64, fuel: u64, ov: u8, plan: @mutable EntryPlan) -> bool
+    requires pos <= raw.length
+    terminates by fuel {
+        transition fuel > 0 && pos < raw.length {
+            true -> {
+                let nl: u64 = |u|::find_byte(raw, pos, 10);
+                let end: u64 = match nl > pos && raw[nl - 1] == 13 { true -> nl - 1, false -> nl };
+                let line: @[u8] = @raw[pos..end];
+                let ok: bool = match line.length > 0 {
+                    true -> parse_entry_line(line, ov, plan),
+                    false -> true
+                };
+                let next: u64 = match nl < raw.length { true -> nl + 1, false -> raw.length };
+                transition ok && next > pos && next <= raw.length {
+                    true -> walk(raw, next, fuel - 1, ov, plan),
+                    false -> ok
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine resolve_host_bin(
+    p0: @[u8], p1: @[u8], p2: @[u8], p3: @[u8], out: @mutable |u|::PathBuf
+) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    match blocks? |u|::is_regular_file(p0) {
+        true -> |u|::p_set(out, p0),
+        false -> match blocks? |u|::is_regular_file(p1) {
+            true -> |u|::p_set(out, p1),
+            false -> match blocks? |u|::is_regular_file(p2) {
+                true -> |u|::p_set(out, p2),
+                false -> match blocks? |u|::is_regular_file(p3) {
+                    true -> |u|::p_set(out, p3),
+                    false -> false
+                }
+            }
+        }
+    }
+}
+
+machine ensure_staging_tools(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], tp: @mutable ToolPaths
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    let ok_lib: bool = match lib_root.length > 0 && !|u|::bytes_eq(lib_root, "-") {
+        true -> |u|::p_set(@mutable tp.lib_dir, lib_root),
+        false -> |u|::p_join(repo, "../Omega/source/library", @mutable tp.lib_dir)
+    };
+    let ok_clang: bool = blocks? resolve_host_bin(
+        "/usr/bin/clang", "/usr/local/bin/clang", "/opt/homebrew/opt/llvm/bin/clang",
+        "C:/Program Files/LLVM/bin/clang.exe", @mutable tp.clang
+    );
+    let ok_lld: bool = blocks? resolve_host_bin(
+        "/usr/bin/ld.lld", "/usr/local/bin/ld.lld", "/opt/homebrew/opt/llvm/bin/ld.lld",
+        "C:/Program Files/LLVM/bin/ld.lld.exe", @mutable tp.ld_lld
+    );
+    ok_lib && ok_clang && ok_lld
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 2, @mutable tp.bundle_v2))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 12, @mutable tp.qemu_runner))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 13, @mutable tp.res_budgets))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 16, @mutable tp.elf_trim))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 17, @mutable tp.comp_elf))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 18, @mutable tp.comp_pkg))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 21, @mutable tp.user_builder))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 23, @mutable tp.user_linker))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 24, @mutable tp.user_manifest))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable tp.volume_cli))
+        && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 27, @mutable tp.storage_lab))
+}
+
+machine user_elf_path(repo: @[u8], rel: @[u8], out: @mutable |u|::PathBuf) -> bool
+reaches none {
+    |u|::p_join4(repo, "build/omega-user", rel, "program.elf", out)
+}
+
+machine build_one_user<'a>(
+    repo: @'a [u8], compiler: @'a [u8], rel: @[u8], tp: @'a ToolPaths
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+    mutable src_dir: |u|::PathBuf;
+    mutable elf_p: |u|::PathBuf;
+    let ok_p: bool = |u|::p_join3(repo, "source", rel, @mutable src_dir)
+        && user_elf_path(repo, rel, @mutable elf_p);
+    transition ok_p {
+        true -> blocks? run_b(repo, compiler, |u|::pslice(@src_dir), |u|::pslice(@elf_p), tp),
+        false -> false
+    }
+    machine run_b<'b>(
+        repo: @'b [u8], compiler: @'b [u8], src_dir: @'b [u8], elf_p: @[u8], tp: @'b ToolPaths
+    ) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        let env: [@'b [u8]; 0] = [];
+        let av: [@'b [u8]; 12] = [
+            "build-user",
+            repo,
+            compiler,
+            "linux_x86_64",
+            src_dir,
+            |u|::pslice(@tp.clang),
+            |u|::pslice(@tp.ld_lld),
+            |u|::pslice(@tp.comp_pkg),
+            |u|::pslice(@tp.comp_elf),
+            |u|::pslice(@tp.user_manifest),
+            |u|::pslice(@tp.user_linker),
+            |u|::pslice(@tp.lib_dir)
+        ];
+        mutable cap: |u|::OutBuf;
+        let rc: i32 = blocks? |u|::spawn_capture(|u|::pslice(@tp.user_builder), @av[..], repo, @env[..], @mutable cap);
+        rc == 0 && (blocks? |u|::is_regular_file(elf_p))
+    }
+}
+
+machine build_all_unique(
+    repo: @[u8], compiler: @[u8], plan: @EntryPlan, tp: @ToolPaths
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+    let n: u64 = |u|::clamp_u64(plan.unique_count, MAX_UNIQUE);
+    blocks? walk(repo, compiler, plan, tp, 0, n)
+    machine walk(
+        repo: @[u8], compiler: @[u8], plan: @EntryPlan, tp: @ToolPaths, i: u64, n: u64
+    ) -> bool
+    requires i <= n && n <= MAX_UNIQUE
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        transition i < n {
+            true -> match blocks? build_one_user(repo, compiler, dslice(@plan.unique_dirs[i]), tp) {
+                true -> blocks? walk(repo, compiler, plan, tp, i + 1, n),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine append_bundle_elfs(repo: @[u8], plan: @EntryPlan, env_buf: @mutable |u|::OutBuf) -> bool
+reaches none {
+    mutable elf: |u|::PathBuf;
+    let ok0: bool = user_elf_path(repo, dslice(@plan.init_dir), @mutable elf)
+        && |u|::o_append(env_buf, "CATHEDRAL_INIT_ELF=")
+        && |u|::o_append(env_buf, |u|::pslice(@elf))
+        && |u|::o_append(env_buf, "\n");
+    let ne: u64 = |u|::clamp_u64(plan.exec_count, MAX_EXEC);
+    let nl: u64 = |u|::clamp_u64(plan.launch_count, MAX_LAUNCH);
+    ok0 && add_execs(repo, plan, env_buf, 0, ne) && add_launches(repo, plan, env_buf, 0, nl)
+
+    machine add_execs(repo: @[u8], plan: @EntryPlan, env_buf: @mutable |u|::OutBuf, i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_EXEC
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                mutable p: |u|::PathBuf;
+                let ok: bool = user_elf_path(repo, dslice(@plan.exec_dirs[i]), @mutable p)
+                    && |u|::o_append(env_buf, "CATHEDRAL_IMAGE_")
+                    && |u|::o_append_u64(env_buf, i)
+                    && |u|::o_append(env_buf, "_ELF=")
+                    && |u|::o_append(env_buf, |u|::pslice(@p))
+                    && |u|::o_append(env_buf, "\n");
+                match ok { true -> add_execs(repo, plan, env_buf, i + 1, n), false -> false }
+            },
+            false -> true
+        }
+    }
+    machine add_launches(repo: @[u8], plan: @EntryPlan, env_buf: @mutable |u|::OutBuf, i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_LAUNCH
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                mutable p: |u|::PathBuf;
+                let ok: bool = user_elf_path(repo, dslice(@plan.launch_dirs[i]), @mutable p)
+                    && |u|::o_append(env_buf, "CATHEDRAL_LAUNCH_")
+                    && |u|::o_append_u64(env_buf, i)
+                    && |u|::o_append(env_buf, "_ELF=")
+                    && |u|::o_append(env_buf, |u|::pslice(@p))
+                    && |u|::o_append(env_buf, "\n");
+                match ok { true -> add_launches(repo, plan, env_buf, i + 1, n), false -> false }
+            },
+            false -> true
+        }
+    }
+}
+
+machine trim_and_check(
+    repo: @[u8], src_elf: @[u8], dst_elf: @[u8], title: @[u8], tp: @ToolPaths
+) -> bool
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let has_title: bool = title.length > 0 && !|u|::bytes_eq(title, "-");
+    let rc_t: i32 = match has_title {
+        true -> blocks? run_trim_titled(repo, |u|::pslice(@tp.elf_trim), title, src_elf, dst_elf),
+        false -> blocks? run_trim_plain(repo, |u|::pslice(@tp.elf_trim), src_elf, dst_elf)
+    };
+    transition rc_t == 0 {
+        true -> blocks? run_size_check(repo, |u|::pslice(@tp.qemu_runner), dst_elf),
+        false -> false
+    }
+    machine run_trim_titled<'a>(repo: @[u8], exe: @[u8], title: @'a [u8], src: @'a [u8], dst: @'a [u8]) -> i32
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 4] = ["--title", title, src, dst];
+        blocks? |u|::spawn_inherit(exe, @av[..], repo, @env[..])
+    }
+    machine run_trim_plain<'a>(repo: @[u8], exe: @[u8], src: @'a [u8], dst: @'a [u8]) -> i32
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 2] = [src, dst];
+        blocks? |u|::spawn_inherit(exe, @av[..], repo, @env[..])
+    }
+    machine run_size_check<'a>(repo: @[u8], exe: @[u8], dst: @'a [u8]) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 2] = ["--check-program-size", dst];
+        mutable cap: |u|::OutBuf;
+        blocks? |u|::spawn_capture(exe, @av[..], repo, @env[..], @mutable cap) == 0
+    }
+}
+
+machine trimmed_item_path(out_dir: @[u8], prefix: @[u8], idx: u64, dst: @mutable |u|::PathBuf) -> bool
+reaches none {
+    |u|::p_join(out_dir, "programs", dst)
+        && |u|::p_append(dst, "/")
+        && |u|::p_append(dst, prefix)
+        && |u|::p_append_u64(dst, idx)
+        && |u|::p_append(dst, ".elf")
+}
+
+machine stage_disk_volume(
+    repo: @[u8], out_dir: @[u8], plan: @EntryPlan, tp: @ToolPaths,
+    persistent_disk: bool, write_verify: bool, res: @mutable StageResult
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable disk_p: |u|::PathBuf;
+    let ok_dp: bool = match persistent_disk {
+        true -> |u|::p_join(repo, "build/boot-harness-rs/cathedral-storage.raw", @mutable disk_p),
+        false -> |u|::p_join(out_dir, "guest.raw", @mutable disk_p)
+    };
+    transition ok_dp {
+        true -> blocks? prepare_disk(repo, out_dir, |u|::pslice(@disk_p), plan, tp, persistent_disk, write_verify, res),
+        false -> false
+    }
+
+    machine prepare_disk<'a>(
+        repo: @[u8], out_dir: @[u8], disk_p: @'a [u8], plan: @EntryPlan, tp: @ToolPaths,
+        persistent_disk: bool, write_verify: bool, res: @mutable StageResult
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        let rm_ok: bool = match persistent_disk {
+            true -> true,
+            false -> blocks? |u|::remove_file_if_exists(disk_p)
+        };
+        let exists: bool = rm_ok && (blocks? |u|::is_regular_file(disk_p));
+        let fmt_ok: bool = match exists {
+            true -> true,
+            false -> rm_ok && (blocks? run_format_guarded(repo, |u|::pslice(@tp.volume_cli), disk_p))
+        };
+        transition fmt_ok {
+            true -> {
+                res.has_disk = true;
+                let ok_set: bool = |u|::p_set(@mutable res.disk_path, disk_p);
+                match ok_set && (plan.prog_count > 0 || plan.realm_count > 0) {
+                    true -> blocks? seed_programs(repo, out_dir, disk_p, plan, tp, write_verify, res),
+                    false -> ok_set
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine run_format_guarded<'a>(repo: @[u8], vcli: @[u8], disk_p: @'a [u8]) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 4] = ["format-guarded", disk_p, "33554432", "1"];
+        blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..]) == 0
+    }
+
+    machine seed_programs(
+        repo: @[u8], out_dir: @[u8], disk_p: @[u8], plan: @EntryPlan, tp: @ToolPaths,
+        write_verify: bool, res: @mutable StageResult
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable prog_dir: |u|::PathBuf;
+        let ok_pd: bool = |u|::p_join(out_dir, "programs", @mutable prog_dir)
+            && (blocks? |u|::ensure_dir(|u|::pslice(@prog_dir)));
+        let np: u64 = |u|::clamp_u64(plan.prog_count, MAX_PROG);
+        let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
+        let ok_tp: bool = ok_pd && (blocks? trim_progs(repo, out_dir, plan, tp, 0, np));
+        let ok_tr: bool = ok_tp && (blocks? trim_realms(repo, out_dir, plan, tp, 0, nr));
+        transition ok_tr {
+            true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, write_verify, res),
+            false -> false
+        }
+    }
+
+    machine trim_progs(
+        repo: @[u8], out_dir: @[u8], plan: @EntryPlan, tp: @ToolPaths, i: u64, n: u64
+    ) -> bool
+    requires i <= n && n <= MAX_PROG
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        transition i < n {
+            true -> {
+                mutable dst: |u|::PathBuf;
+                mutable src: |u|::PathBuf;
+                let ok_one: bool = match plan.progs[i].is_folder {
+                    true -> trimmed_item_path(out_dir, "prog-", i, @mutable dst)
+                        && (blocks? |u|::write_file(|u|::pslice(@dst), "")),
+                    false -> trimmed_item_path(out_dir, "prog-", i, @mutable dst)
+                        && user_elf_path(repo, dslice(@plan.progs[i].dir), @mutable src)
+                        && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(@dst), tslice(@plan.progs[i].title), tp))
+                };
+                match ok_one {
+                    true -> blocks? trim_progs(repo, out_dir, plan, tp, i + 1, n),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine trim_realms(
+        repo: @[u8], out_dir: @[u8], plan: @EntryPlan, tp: @ToolPaths, i: u64, n: u64
+    ) -> bool
+    requires i <= n && n <= MAX_REALM
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        transition i < n {
+            true -> {
+                mutable dst: |u|::PathBuf;
+                mutable src: |u|::PathBuf;
+                let ok_one: bool = match plan.realms[i].is_pkg {
+                    true -> trimmed_item_path(out_dir, "realm-", i, @mutable dst)
+                        && user_elf_path(repo, dslice(@plan.realms[i].val), @mutable src)
+                        && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(@dst), tslice(@plan.realms[i].title), tp)),
+                    false -> true
+                };
+                match ok_one {
+                    true -> blocks? trim_realms(repo, out_dir, plan, tp, i + 1, n),
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+
+    machine build_install_args(
+        repo: @[u8], out_dir: @[u8], disk_p: @[u8], plan: @EntryPlan, dst: @mutable |u|::OutBuf
+    ) -> bool
+    reaches none {
+        dst.len = 0;
+        mutable mig_full: |u|::PathBuf;
+        let ok_m: bool = match plan.has_mig {
+            true -> |u|::p_join3(repo, "source", dslice(@plan.mig_path), @mutable mig_full),
+            false -> |u|::p_set(@mutable mig_full, "-")
+        };
+        let np: u64 = |u|::clamp_u64(plan.prog_count, MAX_PROG);
+        let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
+        let ok_hdr: bool = ok_m
+            && |u|::o_append(dst, disk_p) && |u|::o_append(dst, "\n4096\n33554432\n")
+            && |u|::o_append(dst, |u|::pslice(@mig_full)) && |u|::o_append(dst, "\n")
+            && |u|::o_append(dst, match plan.app_close { true -> "true\n", false -> "false\n" })
+            && |u|::o_append_u64(dst, np) && |u|::o_append(dst, "\n");
+        ok_hdr && add_progs(out_dir, plan, dst, 0, np) && add_realms(out_dir, plan, dst, 0, nr, true)
+    }
+
+    machine build_verify_args(
+        out_dir: @[u8], disk_p: @[u8], plan: @EntryPlan, dst: @mutable |u|::OutBuf
+    ) -> bool
+    reaches none {
+        dst.len = 0;
+        let np: u64 = |u|::clamp_u64(plan.prog_count, MAX_PROG);
+        let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
+        let ok_hdr: bool = |u|::o_append(dst, disk_p) && |u|::o_append(dst, "\n4096\n33554432\n");
+        ok_hdr && add_progs(out_dir, plan, dst, 0, np) && add_realms(out_dir, plan, dst, 0, nr, false)
+    }
+
+    machine add_progs(out_dir: @[u8], plan: @EntryPlan, dst: @mutable |u|::OutBuf, i: u64, n: u64) -> bool
+    requires i <= n && n <= MAX_PROG
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                mutable tp_item: |u|::PathBuf;
+                let ok: bool = trimmed_item_path(out_dir, "prog-", i, @mutable tp_item)
+                    && |u|::o_append_u64(dst, plan.progs[i].parent)
+                    && |u|::o_append(dst, "\n")
+                    && |u|::o_append(dst, |u|::pslice(@tp_item))
+                    && |u|::o_append(dst, "\n");
+                match ok { true -> add_progs(out_dir, plan, dst, i + 1, n), false -> false }
+            },
+            false -> true
+        }
+    }
+
+    machine add_realms(out_dir: @[u8], plan: @EntryPlan, dst: @mutable |u|::OutBuf, i: u64, n: u64, with_known: bool) -> bool
+    requires i <= n && n <= MAX_REALM
+    terminates by n - i {
+        transition i < n {
+            true -> {
+                mutable tp_item: |u|::PathBuf;
+                let ok_src: bool = match plan.realms[i].is_pkg {
+                    true -> trimmed_item_path(out_dir, "realm-", i, @mutable tp_item),
+                    false -> |u|::p_set(@mutable tp_item, dslice(@plan.realms[i].val))
+                };
+                let ok: bool = ok_src
+                    && |u|::o_append(dst, dslice(@plan.realms[i].path))
+                    && |u|::o_append(dst, "\n")
+                    && |u|::o_append(dst, |u|::pslice(@tp_item))
+                    && |u|::o_append(dst, "\n")
+                    && match with_known { true -> |u|::o_append(dst, "-\n"), false -> true };
+                match ok { true -> add_realms(out_dir, plan, dst, i + 1, n, with_known), false -> false }
+            },
+            false -> true
+        }
+    }
+
+    machine write_and_install(
+        repo: @[u8], out_dir: @[u8], disk_p: @[u8], plan: @EntryPlan, tp: @ToolPaths,
+        write_verify: bool, res: @mutable StageResult
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable args_buf: |u|::OutBuf;
+        mutable args_path: |u|::PathBuf;
+        mutable at_arg: |u|::PathBuf;
+        let ok_w: bool = build_install_args(repo, out_dir, disk_p, plan, @mutable args_buf)
+            && |u|::p_join(out_dir, "install.args", @mutable args_path)
+            && (blocks? |u|::write_file(|u|::pslice(@args_path), |u|::oslice(@args_buf)))
+            && |u|::p_set(@mutable at_arg, "@")
+            && |u|::p_append(@mutable at_arg, |u|::pslice(@args_path));
+        let ok_v: bool = match ok_w && write_verify {
+            true -> {
+                let ok_vb: bool = build_verify_args(out_dir, disk_p, plan, @mutable args_buf)
+                    && |u|::p_join(out_dir, "verify-desktop.args", @mutable res.verify_args_path)
+                    && (blocks? |u|::write_file(|u|::pslice(@res.verify_args_path), |u|::oslice(@args_buf)));
+                res.has_verify = ok_vb;
+                ok_vb
+            },
+            false -> ok_w
+        };
+        transition ok_v {
+            true -> blocks? run_install(repo, |u|::pslice(@tp.storage_lab), |u|::pslice(@at_arg)),
+            false -> false
+        }
+    }
+
+    machine run_install<'a>(repo: @[u8], slab: @[u8], at_arg: @'a [u8]) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 4] = ["engines", "volume", "install", at_arg];
+        blocks? |u|::spawn_inherit(slab, @av[..], repo, @env[..]) == 0
+    }
+}
+
+// Stage all user ELFs, `BUNDLE.BIN`, and (if required by profile) the 32 MiB
+// guarded storage volume for `profile_path` into `out_dir`.
+public machine stage_profile(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    lib_root: @[u8],
+    profile_path: @[u8],
+    out_dir: @[u8],
+    mode: @[u8],
+    persistent_disk: bool,
+    res: @mutable StageResult
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    res.ok = false;
+    res.has_disk = false;
+    res.disk_path.len = 0;
+    res.has_verify = false;
+    res.verify_args_path.len = 0;
+    mutable tp: ToolPaths;
+    let ok_t: bool = blocks? ensure_staging_tools(repo, compiler, target, lib_root, @mutable tp);
+    transition ok_t {
+        true -> blocks? plan_and_build(repo, compiler, profile_path, out_dir, mode, persistent_disk, @tp, res),
+        false -> { _ = |u|::fail("bundle: failed to ensure staging tools or host clang/ld.lld"); false }
+    }
+
+    machine plan_and_build<'a>(
+        repo: @[u8], compiler: @[u8], profile_path: @'a [u8], out_dir: @[u8],
+        mode: @[u8], persistent_disk: bool, tp: @ToolPaths, res: @mutable StageResult
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        let env: [@'a [u8]; 0] = [];
+        let av_st: [@'a [u8]; 2] = ["--plan-startup", profile_path];
+        let av_en: [@'a [u8]; 2] = ["--plan-entries", profile_path];
+        mutable startup_env: |u|::OutBuf;
+        mutable entries_raw: |u|::OutBuf;
+        let rc_st: i32 = blocks? |u|::spawn_capture(|u|::pslice(@tp.res_budgets), @av_st[..], repo, @env[..], @mutable startup_env);
+        let rc_en: i32 = match rc_st == 0 {
+            true -> blocks? |u|::spawn_capture(|u|::pslice(@tp.res_budgets), @av_en[..], repo, @env[..], @mutable entries_raw),
+            false -> -1
+        };
+        transition rc_st == 0 && rc_en == 0 {
+            true -> {
+                mutable plan: EntryPlan;
+                let ov: u8 = match |u|::bytes_eq(mode, "matrix-desktop-test") {
+                    true -> 1,
+                    false -> match |u|::bytes_eq(mode, "desktop-omega-ui") {
+                        true -> 2,
+                        false -> 0
+                    }
+                };
+                let ok_parse: bool = parse_entries_tsv(|u|::oslice(@entries_raw), ov, @mutable plan);
+                transition ok_parse {
+                    true -> blocks? build_pack_and_disk(repo, compiler, out_dir, mode, persistent_disk, @plan, tp, @mutable startup_env, res),
+                    false -> { _ = |u|::fail("bundle: failed to parse profile entries"); false }
+                }
+            },
+            false -> { _ = |u|::fail("bundle: resource-budgets planning failed"); false }
+        }
+    }
+
+    machine build_pack_and_disk(
+        repo: @[u8], compiler: @[u8], out_dir: @[u8], mode: @[u8], persistent_disk: bool,
+        plan: @EntryPlan, tp: @ToolPaths, startup_env: @mutable |u|::OutBuf, res: @mutable StageResult
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        transition blocks? build_all_unique(repo, compiler, plan, tp) {
+            true -> {
+                mutable env_p: |u|::PathBuf;
+                mutable cath_dir: |u|::PathBuf;
+                mutable bnd_p: |u|::PathBuf;
+                let ok_pack: bool = append_bundle_elfs(repo, plan, startup_env)
+                    && |u|::p_join(out_dir, "bundle.env", @mutable env_p)
+                    && |u|::p_join(out_dir, "esp/EFI/CATHEDRAL", @mutable cath_dir)
+                    && |u|::p_join(|u|::pslice(@cath_dir), "BUNDLE.BIN", @mutable bnd_p)
+                    && (blocks? |u|::ensure_dir(|u|::pslice(@cath_dir)))
+                    && (blocks? |u|::write_file(|u|::pslice(@env_p), |u|::oslice(startup_env)))
+                    && (blocks? run_bundle_v2(repo, |u|::pslice(@tp.bundle_v2), |u|::pslice(@env_p), |u|::pslice(@bnd_p)));
+                transition ok_pack {
+                    true -> {
+                        let ok_d: bool = match plan.has_disk {
+                            true -> blocks? stage_disk_volume(repo, out_dir, plan, tp, persistent_disk, |u|::bytes_eq(mode, "desktop"), res),
+                            false -> true
+                        };
+                        res.ok = ok_d;
+                        ok_d
+                    },
+                    false -> { _ = |u|::fail("bundle: failed to pack BUNDLE.BIN"); false }
+                }
+            },
+            false -> { _ = |u|::fail("bundle: failed to build user ELFs"); false }
+        }
+    }
+
+    machine run_bundle_v2<'a>(repo: @[u8], exe: @[u8], env_p: @'a [u8], bnd_p: @'a [u8]) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 2] = [env_p, bnd_p];
+        blocks? |u|::spawn_inherit(exe, @av[..], repo, @env[..]) == 0
+    }
+}
+
+public machine self_test() -> bool
+reaches none {
+    mutable plan: EntryPlan;
+    let sample: @[u8] = "init\tdistribution/desktop/lab/desktop/native-desktop\nlaunch\t0\tplatform/services/display/native\nlaunch\t1\tplatform/services/storage/native\nexec\t0\tdistribution/matrix/native\nprog\t0\t0\t1\t-\t-\nprog\t1\t1\t0\tdistribution/applications/notes/native\tNOTES\nrealm\t0\tApps\tdir\t@folder\t-\nrealm\t1\tApps/Notes\tpkg\tdistribution/applications/notes/native\tNOTES\nmeta\tdistribution/migrations/readable-labels.txt\t1\t1\n";
+    let ok1: bool = parse_entries_tsv(sample, 1, @mutable plan)
+        && plan.has_init
+        && |u|::bytes_eq(dslice(@plan.init_dir), "distribution/desktop/lab/desktop/native-desktop-probes")
+        && plan.launch_count == 2
+        && |u|::bytes_eq(dslice(@plan.launch_dirs[1]), "platform/services/storage/native-probes")
+        && plan.exec_count == 1
+        && plan.prog_count == 2
+        && plan.progs[0].is_folder
+        && !plan.progs[1].is_folder
+        && plan.progs[1].parent == 1
+        && plan.realm_count == 2
+        && !plan.realms[0].is_pkg
+        && plan.realms[1].is_pkg
+        && plan.unique_count == 5
+        && plan.has_mig
+        && plan.app_close
+        && plan.has_disk;
+    let ok_ui: bool = parse_entries_tsv(
+        "init\tdistribution/desktop/shell/native\nrealm\t0\tOmega UI\tpkg\tdistribution/applications/omega-ui/native\tOMEGA UI\nmeta\t-\t0\t1\n",
+        2,
+        @mutable plan
+    ) && |u|::bytes_eq(dslice(@plan.realms[0].val), "distribution/applications/omega-ui/native-trace");
+    // Negative twin: unknown record tag must fail.
+    let ok2: bool = !parse_entries_tsv("bogus\tx\n", 0, @mutable plan);
+    ok1 && ok_ui && ok2
+}
