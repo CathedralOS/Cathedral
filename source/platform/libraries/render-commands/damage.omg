@@ -13,17 +13,22 @@ public data DamageRect [copy] {
 }
 
 public data DamageList
-requires count <= 16u32
+    requires count <= 16u32
 {
     rects: [DamageRect; 16];
     count: u32;
 }
 
-public machine rect_valid(r: DamageRect) -> bool {
+public machine rect_valid(
+    r: DamageRect
+) -> bool {
     (r.w > 0u32) && (r.h > 0u32)
 }
 
-public machine rect_intersects(a: DamageRect, b: DamageRect) -> bool {
+public machine rect_intersects(
+    a: DamageRect,
+    b: DamageRect
+) -> bool {
     let a_ok: bool = rect_valid(a);
     let b_ok: bool = rect_valid(b);
     let ax1: u64 = (a.x as u64) + (a.w as u64);
@@ -33,13 +38,19 @@ public machine rect_intersects(a: DamageRect, b: DamageRect) -> bool {
     a_ok && b_ok && ((a.x as u64) < bx1) && ((b.x as u64) < ax1) && ((a.y as u64) < by1) && ((b.y as u64) < ay1)
 }
 
-public machine rect_union(a: DamageRect, b: DamageRect) -> DamageRect {
+public machine rect_union(
+    a: DamageRect,
+    b: DamageRect
+) -> DamageRect {
     transition {
         !rect_valid(a) -> (b),
         !rect_valid(b) -> (a),
         _ -> merge(a, b)
     }
-    machine merge(a: DamageRect, b: DamageRect) -> DamageRect {
+    machine merge(
+        a: DamageRect,
+        b: DamageRect
+    ) -> DamageRect {
         let x0: u32 = min_u32(a.x, b.x);
         let y0: u32 = min_u32(a.y, b.y);
         let ax1: u64 = (a.x as u64) + (a.w as u64);
@@ -54,7 +65,10 @@ public machine rect_union(a: DamageRect, b: DamageRect) -> DamageRect {
     }
 }
 
-public machine rect_intersect(a: DamageRect, b: DamageRect) -> DamageRect {
+public machine rect_intersect(
+    a: DamageRect,
+    b: DamageRect
+) -> DamageRect {
     let x0: u32 = max_u32(a.x, b.x);
     let y0: u32 = max_u32(a.y, b.y);
     let ax1: u64 = (a.x as u64) + (a.w as u64);
@@ -71,110 +85,182 @@ public machine rect_intersect(a: DamageRect, b: DamageRect) -> DamageRect {
     }
 }
 
-public machine damage_reset(list: @mutable DamageList) {
+public machine damage_reset(
+    list: @mutable DamageList
+) {
     list.count = 0u32;
 }
 
-public machine damage_push(list: @mutable DamageList, rect: DamageRect) {
-    transition rect_valid(rect) {
-        true -> scan_coalesce(list, rect, 0u32),
+public machine damage_push(
+    list: @mutable DamageList,
+    incoming_rectangle: DamageRect
+) {
+    transition rect_valid(incoming_rectangle) {
+        true -> scan_for_overlap(list, incoming_rectangle, 0u32),
         _ -> done()
     }
 
-    machine scan_coalesce(list: @mutable DamageList, rect: DamageRect, i: u32)
-    requires i <= 16u32
-    terminates by i -> |nat|::Nat::IncreasingTo(16u32)
+    machine scan_for_overlap(
+        list: @mutable DamageList,
+        incoming_rectangle: DamageRect,
+        rectangle_index: u32
+    )
+        requires rectangle_index <= 16u32
+        terminates by rectangle_index -> |nat|::Nat::IncreasingTo(16u32)
     {
-        let c: u32 = list.count;
-        transition i < c {
-            true -> check_slot(list, rect, i),
-            _ -> append_or_collapse(list, rect, c)
+        let rectangle_count: u32 = list.count;
+        transition rectangle_index < rectangle_count {
+            true -> check_rectangle_overlap(list, incoming_rectangle, rectangle_index),
+            _ -> append_or_collapse(list, incoming_rectangle, rectangle_count)
         }
     }
 
-    machine check_slot(list: @mutable DamageList, rect: DamageRect, i: u32)
-    requires i < 16u32
-    terminates by i -> |nat|::Nat::IncreasingTo(16u32)
+    machine check_rectangle_overlap(
+        list: @mutable DamageList,
+        incoming_rectangle: DamageRect,
+        rectangle_index: u32
+    )
+        requires rectangle_index < 16u32
+        terminates by rectangle_index -> |nat|::Nat::IncreasingTo(16u32)
     {
-        let existing: DamageRect = list.rects[i];
-        transition rect_intersects(existing, rect) {
-            true -> do_merge(list, existing, rect, i),
-            _ -> scan_coalesce(list, rect, i + 1u32)
+        let existing_rectangle: DamageRect = list.rects[rectangle_index];
+        transition rect_intersects(existing_rectangle, incoming_rectangle) {
+            true -> merge_overlapping_rectangle(list, existing_rectangle, incoming_rectangle, rectangle_index),
+            _ -> scan_for_overlap(list, incoming_rectangle, rectangle_index + 1u32)
         }
     }
 
-    machine do_merge(list: @mutable DamageList, existing: DamageRect, rect: DamageRect, i: u32)
-    requires i < 16u32
+    machine merge_overlapping_rectangle(
+        list: @mutable DamageList,
+        existing_rectangle: DamageRect,
+        incoming_rectangle: DamageRect,
+        rectangle_index: u32
+    )
+        requires rectangle_index < 16u32
     {
-        list.rects[i] = rect_union(existing, rect);
+        list.rects[rectangle_index] = rect_union(existing_rectangle, incoming_rectangle);
     }
 
-    machine append_or_collapse(list: @mutable DamageList, rect: DamageRect, c: u32)
-    requires c <= 16u32
+    machine append_or_collapse(
+        list: @mutable DamageList,
+        incoming_rectangle: DamageRect,
+        rectangle_count: u32
+    )
+        requires rectangle_count <= 16u32
     {
-        transition c < 16u32 {
-            true -> do_append(list, rect, c),
-            _ -> do_collapse(list, rect, 0u32)
+        transition rectangle_count < 16u32 {
+            true -> append_rectangle(list, incoming_rectangle, rectangle_count),
+            _ -> collect_bounding_rectangle(list, incoming_rectangle, 0u32)
         }
     }
 
-    machine do_append(list: @mutable DamageList, rect: DamageRect, c: u32)
-    requires c < 16u32
+    machine append_rectangle(
+        list: @mutable DamageList,
+        incoming_rectangle: DamageRect,
+        rectangle_count: u32
+    )
+        requires rectangle_count < 16u32
     {
-        list.rects[c] = rect;
-        list.count = c + 1u32;
+        list.rects[rectangle_count] = incoming_rectangle;
+        list.count = rectangle_count + 1u32;
     }
 
-    machine do_collapse(list: @mutable DamageList, acc: DamageRect, i: u32)
-    requires i <= 16u32
-    terminates by i -> |nat|::Nat::IncreasingTo(16u32)
+    machine collect_bounding_rectangle(
+        list: @mutable DamageList,
+        bounding_rectangle: DamageRect,
+        rectangle_index: u32
+    )
+        requires rectangle_index <= 16u32
+        terminates by rectangle_index -> |nat|::Nat::IncreasingTo(16u32)
     {
-        transition i < 16u32 {
-            true -> step_collapse(list, acc, i),
-            _ -> finish_collapse(list, acc)
+        transition rectangle_index < 16u32 {
+            true -> include_rectangle_in_bounds(list, bounding_rectangle, rectangle_index),
+            _ -> replace_with_bounding_rectangle(list, bounding_rectangle)
         }
     }
 
-    machine step_collapse(list: @mutable DamageList, acc: DamageRect, i: u32)
-    requires i < 16u32
-    terminates by i -> |nat|::Nat::IncreasingTo(16u32)
+    machine include_rectangle_in_bounds(
+        list: @mutable DamageList,
+        bounding_rectangle: DamageRect,
+        rectangle_index: u32
+    )
+        requires rectangle_index < 16u32
+        terminates by rectangle_index -> |nat|::Nat::IncreasingTo(16u32)
     {
-        let next: DamageRect = rect_union(acc, list.rects[i]);
-        transition { _ -> do_collapse(list, next, i + 1u32) }
+        let expanded_bounds: DamageRect = rect_union(bounding_rectangle, list.rects[rectangle_index]);
+        transition {
+            _ -> collect_bounding_rectangle(list, expanded_bounds, rectangle_index + 1u32)
+        }
     }
 
-    machine finish_collapse(list: @mutable DamageList, merged: DamageRect) {
+    machine replace_with_bounding_rectangle(
+        list: @mutable DamageList,
+        merged: DamageRect
+    ) {
         list.rects[0] = merged;
         list.count = 1u32;
     }
 
-    machine done() {}
+    machine done() {
+    }
 }
 
-machine min_u32(a: u32, b: u32) -> u32
-ensures result <= a && result <= b
+machine min_u32(
+    a: u32,
+    b: u32
+) -> u32
+    ensures result <= a && result <= b
 {
-    transition a <= b { true -> (a), _ -> (b) }
+    transition a <= b {
+        true -> (a),
+        _ -> (b)
+    }
 }
-machine max_u32(a: u32, b: u32) -> u32
-ensures result >= a && result >= b
+machine max_u32(
+    a: u32,
+    b: u32
+) -> u32
+    ensures result >= a && result >= b
 {
-    transition a >= b { true -> (a), _ -> (b) }
+    transition a >= b {
+        true -> (a),
+        _ -> (b)
+    }
 }
-machine min_u64(a: u64, b: u64) -> u64
-ensures result <= a && result <= b
+machine min_u64(
+    a: u64,
+    b: u64
+) -> u64
+    ensures result <= a && result <= b
 {
-    transition a <= b { true -> (a), _ -> (b) }
+    transition a <= b {
+        true -> (a),
+        _ -> (b)
+    }
 }
-machine max_u64(a: u64, b: u64) -> u64
-ensures result >= a && result >= b
+machine max_u64(
+    a: u64,
+    b: u64
+) -> u64
+    ensures result >= a && result >= b
 {
-    transition a >= b { true -> (a), _ -> (b) }
+    transition a >= b {
+        true -> (a),
+        _ -> (b)
+    }
 }
-machine sub_sat_u64(a: u64, b: u64) -> u64 {
-    transition a >= b { true -> (a - b), _ -> (0u64) }
+machine sub_sat_u64(
+    a: u64,
+    b: u64
+) -> u64 {
+    transition a >= b {
+        true -> (a - b),
+        _ -> (0u64)
+    }
 }
-machine clamp_u32(v: u64) -> u32 {
+machine clamp_u32(
+    v: u64
+) -> u32 {
     transition v <= 65535u64 {
         true -> (v as u32),
         _ -> (65535u32)
