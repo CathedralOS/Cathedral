@@ -15,7 +15,7 @@ public data MetadataHeadOutcome [copy] {
     case Err(error: |error|::StoreError);
 }
 
-machine abort_obj(
+machine abort_with_object_error(
     engine: @mutable |eng|::Engine,
     error: |error|::StoreError
 ) -> |ops|::ObjectOutcome
@@ -25,7 +25,7 @@ machine abort_obj(
     |ops|::ObjectOutcome::Err { error: error }
 }
 
-machine abort_unit(
+machine abort_with_unit_error(
     engine: @mutable |eng|::Engine,
     error: |error|::StoreError
 ) -> |ops|::UnitOutcome
@@ -36,28 +36,28 @@ machine abort_unit(
 }
 
 // Commit failures have an uncertain outcome; never report a definite capacity refusal.
-machine commit_obj(
+machine commit_with_object_result(
     engine: @mutable |eng|::Engine,
     backing: @mutable [u8],
     object: |records|::Object
 ) -> |ops|::ObjectOutcome
     reaches none
 {
-    let r: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
-    transition r {
+    let commit_result: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
+    transition commit_result {
         |eng|::TxOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: object }),
         |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Engine })
     }
 }
 
-machine commit_unit(
+machine commit_with_unit_result(
     engine: @mutable |eng|::Engine,
     backing: @mutable [u8]
 ) -> |ops|::UnitOutcome
     reaches none
 {
-    let r: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
-    transition r {
+    let commit_result: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
+    transition commit_result {
         |eng|::TxOutcome::Ok -> (|ops|::UnitOutcome::Ok),
         |eng|::TxOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Engine })
     }
@@ -306,7 +306,7 @@ public machine store_set_metadata(
     {
         let head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root_namespace, object_id);
         transition head_lookup {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_with_object_error(engine, error),
             |records|::HeadOutcome::Valid { head } ->
                 check_metadata_revision(engine, backing, root_namespace, object_id, expected_revision, head, updated_metadata)
         }
@@ -323,8 +323,8 @@ public machine store_set_metadata(
         reaches none
     {
         transition {
-            head.revision != expected_revision -> abort_obj(engine, |error|::StoreError::Conflict),
-            head.revision == 0xffffffffffffffffu64 -> abort_obj(engine, |error|::StoreError::Capacity),
+            head.revision != expected_revision -> abort_with_object_error(engine, |error|::StoreError::Conflict),
+            head.revision == 0xffffffffffffffffu64 -> abort_with_object_error(engine, |error|::StoreError::Capacity),
             _ -> load_metadata_quota(engine, backing, root_namespace, object_id, head, updated_metadata)
         }
     }
@@ -341,7 +341,7 @@ public machine store_set_metadata(
     {
         let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root_namespace);
         transition quota_read_result {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::U64Outcome::Ok { value } -> write_updated_metadata(engine, backing, root_namespace, object_id, head, updated_metadata, value)
         }
     }
@@ -368,7 +368,7 @@ public machine store_set_metadata(
             @mutable charged
         );
         transition metadata_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> write_event_and_head(engine, backing, root_namespace, object_id, head, @mutable charged)
         }
     }
@@ -393,7 +393,7 @@ public machine store_set_metadata(
         let revision_event_key: [u8; 18] = |records|::event_key(root_namespace, object_id, next_head.revision);
         let revision_event_write_result: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @revision_event_key[..], @encoded_head[..], charged);
         transition revision_event_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> put_head(engine, backing, root_namespace, object_id, next_head, @encoded_head, charged.bytes)
         }
     }
@@ -411,7 +411,7 @@ public machine store_set_metadata(
         let head_key: [u8; 10] = |records|::head_key(root_namespace, object_id);
         let head_write_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @head_key[..], @encoded_head[..]);
         transition head_write_result {
-            |eng|::PutOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
+            |eng|::PutOutcome::Err { error } -> abort_with_object_error(engine, |ops|::map_engine_err(error)),
             _ -> write_metadata_quota(engine, backing, root_namespace, |records|::Object { id: object_id, head: next_head }, final_charged_bytes)
         }
     }
@@ -426,8 +426,8 @@ public machine store_set_metadata(
     {
         let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_charged_bytes);
         transition quota_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, updated_object)
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
+            |ops|::UnitOutcome::Ok -> commit_with_object_result(engine, backing, updated_object)
         }
     }
 }
@@ -1512,7 +1512,7 @@ machine publish_impl(
     {
         let parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent_id);
         transition parent_check_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok ->
                 load_publication_quota(
                     engine,
@@ -1557,7 +1557,7 @@ machine publish_impl(
     {
         let head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, object_id);
         transition head_lookup_result {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_with_object_error(engine, error),
             |records|::HeadOutcome::Valid { head } ->
                 verify_revision_in_transaction(
                     engine,
@@ -1601,7 +1601,7 @@ machine publish_impl(
         reaches none
     {
         transition current_head.revision != expected_revision {
-            true -> abort_obj(engine, |error|::StoreError::Conflict),
+            true -> abort_with_object_error(engine, |error|::StoreError::Conflict),
             _ ->
                 load_publication_quota(
                     engine,
@@ -1648,7 +1648,7 @@ machine publish_impl(
     {
         let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition quota_read_result {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::U64Outcome::Ok { value } ->
                 resolve_publication_object_id(
                     engine,
@@ -1760,7 +1760,7 @@ machine publish_impl(
     {
         let id_allocation_result: |ops|::U64Outcome = |ops|::allocate_id(engine, backing, root, charged);
         transition id_allocation_result {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::U64Outcome::Ok { value } ->
                 retain_chunks_and_write_publication(
                     engine,
@@ -1964,7 +1964,7 @@ machine publish_impl(
             @mutable chunk_scratch
         );
         transition chunk_retention_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok ->
                 write_manifest_and_head(
                     engine,
@@ -2006,7 +2006,7 @@ machine publish_impl(
         let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @manifest_digest);
         let manifest_retention_result: |ops|::UnitOutcome = retain_manifest(engine, backing, @manifest_key[..], @manifest_buffer[0..manifest_length], charged);
         transition manifest_retention_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok ->
                 write_event_head_edge(
                     engine,
@@ -2043,7 +2043,7 @@ machine publish_impl(
         let event_key: [u8; 18] = |records|::event_key(root, object_id, head.revision);
         let event_write_result: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @event_key[..], @encoded_head[..], charged);
         transition event_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok ->
                 write_publication_head(engine, backing, root, object_id, head, @encoded_head, is_new_object, has_metadata, requested_metadata, charged)
         }
@@ -2065,7 +2065,7 @@ machine publish_impl(
         let head_key: [u8; 10] = |records|::head_key(root, object_id);
         let head_write_result: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @head_key[..], @encoded_head[..], charged);
         transition head_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> write_parent_edge_if_new(engine, backing, root, object_id, head, is_new_object, has_metadata, requested_metadata, charged)
         }
     }
@@ -2103,7 +2103,7 @@ machine publish_impl(
         let empty_edge_value: [u8; 0] = [];
         let edge_write_result: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @parent_edge_key[..], @empty_edge_value[..], charged);
         transition edge_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> write_metadata_if_requested(engine, backing, root, object_id, head, has_metadata, requested_metadata, charged)
         }
     }
@@ -2137,7 +2137,7 @@ machine publish_impl(
     {
         let metadata_write_result: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, object_id, head, requested_metadata, charged);
         transition metadata_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> check_publication_quota_record(engine, backing, root, object_id, head, charged)
         }
     }
@@ -2154,7 +2154,7 @@ machine publish_impl(
         let quota_key: [u8; 2] = |records|::quota_key(root);
         let quota_lookup_result: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @quota_key[..]);
         transition quota_lookup_result {
-            |eng|::GetOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
+            |eng|::GetOutcome::Err { error } -> abort_with_object_error(engine, |ops|::map_engine_err(error)),
             |eng|::GetOutcome::Found { len as _ } -> write_publication_quota_and_commit(engine, backing, root, object_id, head, charged.bytes),
             |eng|::GetOutcome::NotFound -> charge_new_quota_record(engine, backing, root, object_id, head, charged.bytes)
         }
@@ -2171,7 +2171,7 @@ machine publish_impl(
     {
         let quota_charge_result: |records|::QuotaOutcome = |records|::charge_quota(current_charge, 10u64);
         transition quota_charge_result {
-            |records|::QuotaOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::QuotaOutcome::Err { error } -> abort_with_object_error(engine, error),
             |records|::QuotaOutcome::Updated { charged } -> write_publication_quota_and_commit(engine, backing, root, object_id, head, charged)
         }
     }
@@ -2187,8 +2187,8 @@ machine publish_impl(
     {
         let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_quota_charge);
         transition quota_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, |records|::Object { id: object_id, head: head })
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
+            |ops|::UnitOutcome::Ok -> commit_with_object_result(engine, backing, |records|::Object { id: object_id, head: head })
         }
     }
 }
@@ -2952,7 +2952,7 @@ public machine store_copy_named(
     {
         let source_head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source_object_id);
         transition source_head_lookup {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_with_object_error(engine, error),
             |records|::HeadOutcome::Valid { head } ->
                 verify_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, head)
         }
@@ -2970,7 +2970,7 @@ public machine store_copy_named(
         reaches none
     {
         transition source_head.revision != expected_revision {
-            true -> abort_obj(engine, |error|::StoreError::Conflict),
+            true -> abort_with_object_error(engine, |error|::StoreError::Conflict),
             _ -> check_destination_parent(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
@@ -2987,7 +2987,7 @@ public machine store_copy_named(
     {
         let parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, destination_parent_id);
         transition parent_check_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> check_manifest_exists(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
@@ -3005,8 +3005,8 @@ public machine store_copy_named(
         let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @source_head.manifest);
         let manifest_lookup_result: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @manifest_key[..]);
         transition manifest_lookup_result {
-            |eng|::GetOutcome::NotFound -> abort_obj(engine, |error|::StoreError::Corrupt),
-            |eng|::GetOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
+            |eng|::GetOutcome::NotFound -> abort_with_object_error(engine, |error|::StoreError::Corrupt),
+            |eng|::GetOutcome::Err { error } -> abort_with_object_error(engine, |ops|::map_engine_err(error)),
             |eng|::GetOutcome::Found { len as _ } -> read_copy_quota(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
@@ -3023,7 +3023,7 @@ public machine store_copy_named(
     {
         let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition quota_read_result {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::U64Outcome::Ok { value } ->
                 place_copied_object(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head, value)
         }
@@ -3049,7 +3049,7 @@ public machine store_copy_named(
         };
         let placement_result: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, @mutable charged);
         transition placement_result {
-            |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::ObjectOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::ObjectOutcome::Ok { object } ->
                 read_source_metadata_for_copy(engine, backing, root, source_object_id, source_head, object, copy_name, @mutable charged)
         }
@@ -3068,7 +3068,7 @@ public machine store_copy_named(
     {
         let source_metadata_result: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, source_object_id, source_head);
         transition source_metadata_result {
-            |ops|::MetaReadOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::MetaReadOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::MetaReadOutcome::Ok { metadata } -> write_copied_metadata(engine, backing, root, copied_object, copy_name, metadata.media_type, charged)
         }
     }
@@ -3094,7 +3094,7 @@ public machine store_copy_named(
             charged
         );
         transition metadata_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> write_copy_quota_and_commit(engine, backing, root, copied_object, charged.bytes)
         }
     }
@@ -3109,8 +3109,8 @@ public machine store_copy_named(
     {
         let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_quota_charge);
         transition quota_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, copied_object)
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
+            |ops|::UnitOutcome::Ok -> commit_with_object_result(engine, backing, copied_object)
         }
     }
 }
@@ -3176,7 +3176,7 @@ public machine store_copy_tree_named(
     {
         let source_head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source_object_id);
         transition source_head_lookup_result {
-            |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_with_object_error(engine, error),
             |records|::HeadOutcome::Valid { head } ->
                 verify_tree_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, head)
         }
@@ -3194,7 +3194,7 @@ public machine store_copy_tree_named(
         reaches none
     {
         transition source_head.revision != expected_revision {
-            true -> abort_obj(engine, |error|::StoreError::Conflict),
+            true -> abort_with_object_error(engine, |error|::StoreError::Conflict),
             _ -> check_tree_destination_parent(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
@@ -3211,7 +3211,7 @@ public machine store_copy_tree_named(
     {
         let destination_parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, destination_parent_id);
         transition destination_parent_check_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> check_destination_ancestry(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
@@ -3228,7 +3228,7 @@ public machine store_copy_tree_named(
     {
         let destination_ancestry_result: |ops|::BoolOutcome = |ops|::within_ancestry(engine, backing, root, destination_parent_id, source_object_id);
         transition destination_ancestry_result {
-            |ops|::BoolOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::BoolOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::BoolOutcome::Ok { value } ->
                 reject_copy_into_source_tree(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head, value)
         }
@@ -3246,7 +3246,7 @@ public machine store_copy_tree_named(
         reaches none
     {
         transition destination_is_in_source_tree {
-            true -> abort_obj(engine, |error|::StoreError::Invalid),
+            true -> abort_with_object_error(engine, |error|::StoreError::Invalid),
             _ -> enumerate_tree(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
@@ -3275,7 +3275,7 @@ public machine store_copy_tree_named(
             1u64
         );
         transition enumeration_result {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::U64Outcome::Ok { value } ->
                 copy_all(engine, backing, root, source_object_id, destination_parent_id, copy_name, @source_object_ids, @source_object_heads, value)
         }
@@ -3743,7 +3743,7 @@ public machine store_copy_tree_named(
                     source_node_heads,
                     source_node_count
                 ),
-            _ -> abort_obj(engine, |error|::StoreError::Corrupt)
+            _ -> abort_with_object_error(engine, |error|::StoreError::Corrupt)
         }
     }
     machine load_copy_quota(
@@ -3762,7 +3762,7 @@ public machine store_copy_tree_named(
     {
         let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root_namespace);
         transition quota_read_result {
-            |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::U64Outcome::Ok { value } ->
                 run_copy(
                     engine,
@@ -3821,7 +3821,7 @@ public machine store_copy_tree_named(
             @mutable charged
         );
         transition tree_copy_result {
-            |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
+            |ops|::ObjectOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::ObjectOutcome::Ok { object } -> commit_copy(engine, backing, root_namespace, object, charged.bytes)
         }
     }
@@ -3979,8 +3979,8 @@ public machine store_copy_tree_named(
     {
         let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_charged_bytes);
         transition quota_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, copied_root_object)
+            |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
+            |ops|::UnitOutcome::Ok -> commit_with_object_result(engine, backing, copied_root_object)
         }
     }
 }
@@ -4010,7 +4010,7 @@ public machine store_delete(
     {
         let head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root_namespace, object_id);
         transition head_lookup {
-            |records|::HeadOutcome::Err { error } -> abort_unit(engine, error),
+            |records|::HeadOutcome::Err { error } -> abort_with_unit_error(engine, error),
             |records|::HeadOutcome::Valid { head } -> check_delete_revision(engine, backing, root_namespace, object_id, expected_revision, head)
         }
     }
@@ -4025,7 +4025,7 @@ public machine store_delete(
         reaches none
     {
         transition head.revision != expected_revision {
-            true -> abort_unit(engine, |error|::StoreError::Conflict),
+            true -> abort_with_unit_error(engine, |error|::StoreError::Conflict),
             _ -> list_children_before_delete(engine, backing, root_namespace, object_id, head)
         }
     }
@@ -4041,7 +4041,7 @@ public machine store_delete(
         mutable first_child_buffer: [u64; 1];
         let child_list_result: |ops|::U64Outcome = |ops|::list_children(engine, backing, root_namespace, object_id, 0u64, @mutable first_child_buffer[..]);
         transition child_list_result {
-            |ops|::U64Outcome::Err { error } -> abort_unit(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_unit_error(engine, error),
             |ops|::U64Outcome::Ok { value } -> require_no_children(engine, backing, root_namespace, object_id, head, value)
         }
     }
@@ -4056,7 +4056,7 @@ public machine store_delete(
         reaches none
     {
         transition child_count != 0u64 {
-            true -> abort_unit(engine, |error|::StoreError::NotEmpty),
+            true -> abort_with_unit_error(engine, |error|::StoreError::NotEmpty),
             _ -> load_delete_quota(engine, backing, root_namespace, object_id, head)
         }
     }
@@ -4071,7 +4071,7 @@ public machine store_delete(
     {
         let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root_namespace);
         transition quota_read_result {
-            |ops|::U64Outcome::Err { error } -> abort_unit(engine, error),
+            |ops|::U64Outcome::Err { error } -> abort_with_unit_error(engine, error),
             |ops|::U64Outcome::Ok { value } -> remove_records(engine, backing, root_namespace, object_id, head, value)
         }
     }
@@ -4088,7 +4088,7 @@ public machine store_delete(
         mutable charged: |ops|::Charged = |ops|::Charged { bytes: initial_charged_bytes };
         let metadata_clear_result: |ops|::UnitOutcome = |ops|::clear_entry_meta(engine, backing, root_namespace, object_id, head, @mutable charged);
         transition metadata_clear_result {
-            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_unit_error(engine, error),
             |ops|::UnitOutcome::Ok -> remove_head(engine, backing, root_namespace, object_id, @mutable charged)
         }
     }
@@ -4104,7 +4104,7 @@ public machine store_delete(
         let head_key: [u8; 10] = |records|::head_key(root_namespace, object_id);
         let head_remove_result: |ops|::UnitOutcome = |ops|::remove_if_present(engine, backing, @head_key[..], charged);
         transition head_remove_result {
-            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
+            |ops|::UnitOutcome::Err { error } -> abort_with_unit_error(engine, error),
             |ops|::UnitOutcome::Ok -> write_delete_quota(engine, backing, root_namespace, charged.bytes)
         }
     }
@@ -4118,8 +4118,8 @@ public machine store_delete(
     {
         let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_charged_bytes);
         transition quota_write_result {
-            |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_unit(engine, backing)
+            |ops|::UnitOutcome::Err { error } -> abort_with_unit_error(engine, error),
+            |ops|::UnitOutcome::Ok -> commit_with_unit_result(engine, backing)
         }
     }
 }
