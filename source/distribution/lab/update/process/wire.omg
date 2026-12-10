@@ -1,0 +1,469 @@
+// Shared wire constants and transport helpers for the independent-updates lab.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+
+// Application owner-control test opcodes (dispatched on update-aware app instances).
+public const OP_INFO: u64 = 0xfe01u64;
+public const OP_WRITE_STATE: u64 = 0xfe02u64;
+public const OP_READ_STATE: u64 = 0xfe03u64;
+public const OP_SET_BEHAVIOR: u64 = 0xfe04u64;
+public const OP_TRY_UNAUTH: u64 = 0xfe05u64;
+public const OP_BATCH_SWAP: u64 = 0xfe06u64;
+public const OP_STORAGE_INFO: u64 = 0xfe0fu64;
+public const OP_STORAGE_BASE: u64 = 0xfe10u64;
+
+// Configured UPDATE_PREPARE response modes for app instances.
+public const MODE_READY: u64 = 0u64;
+public const MODE_DEFER: u64 = 1u64;
+public const MODE_REJECT: u64 = 2u64;
+public const MODE_STALL: u64 = 3u64;
+public const MODE_FORGE_REQ: u64 = 4u64;
+public const MODE_FORGE_INC: u64 = 5u64;
+public const MODE_EXIT_ON_PREPARE: u64 = 6u64;
+
+// Magic tag written by v1 into scoped state during UPDATE_PREPARE checkpointing ("PREP").
+public const CHECKPOINT_SEQ: u64 = 0x50524550u64;
+
+// Storage service control health/close ASCII words.
+public const STORAGE_HEALTH_WORD: u64 = 0x000068746c616568u64; // "health"
+public const STORAGE_HEALTH_BYTES: u64 = 6u64;
+public const STORAGE_READY_WORD: u64 = 0x0000007964616572u64; // "ready"
+public const STORAGE_READY_BYTES: u64 = 5u64;
+public const STORAGE_CLOSE_WORD: u64 = 0x00000065736f6c63u64; // "close"
+public const STORAGE_CLOSE_BYTES: u64 = 5u64;
+
+public data CallResult [copy] {
+    case Ok(words: [u64; 8], bytes: u64);
+    case Failed(code: u64);
+}
+
+public machine write_line(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+)
+    reaches none
+{
+    mutable out: [u8; 256];
+    let n: u64 = copy_bytes(@mutable out, text, 0u64);
+    transition n > 0u64 && n <= 256u64 {
+        true -> emit(gate, @out, n),
+        _ -> done()
+    }
+    machine copy_bytes(
+        out: @mutable [u8; 256],
+        src: @[u8],
+        i: u64
+    ) -> u64
+        requires i <= 256u64
+        ensures result <= 256u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        transition i < src.length && i < 256u64 {
+            true -> step(out, src, i),
+            _ -> (i)
+        }
+    }
+    machine step(
+        out: @mutable [u8; 256],
+        src: @[u8],
+        i: u64
+    ) -> u64
+        requires i < src.length && i < 256u64
+        ensures result <= 256u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        out[i] = src[i];
+        copy_bytes(out, src, i + 1u64)
+    }
+    machine emit(
+        gate: @|kernel|::Gate,
+        out: @[u8; 256],
+        len: u64
+    )
+        requires len <= 256u64
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, len);
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine route(
+    words: [u64; 8],
+    child: u64
+) -> [u64; 8]
+    requires child <= 4u64
+    reaches none
+{
+    mutable out: [u64; 8] = words;
+    let op: u64 = words[0] & 0xffffu64;
+    let prior: u64 = (words[0] >> 16u64) & 0x1fffffffffffu64;
+    let hop: u64 = (prior * 8u64) + child + 1u64;
+    out[0] = op | ((hop & 0xffffffffffffu64) << 16u64);
+    out
+}
+
+public machine call_bytes(
+    gate: @|kernel|::Gate,
+    peer: @mutable |conn|::Peer,
+    clock: u64,
+    words: @[u64; 8],
+    bytes: u64,
+    ticks: u64
+) -> CallResult
+    requires bytes <= 64u64 && ticks <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? begin_call(gate, peer, clock, words, bytes, |time|::after(value, ticks)),
+        |time|::Tick::Failed { code } -> (CallResult::Failed { code: code })
+    }
+
+    machine begin_call(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        words: @[u64; 8],
+        bytes: u64,
+        deadline: u64
+    ) -> CallResult
+        requires bytes <= 64u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let st: u64 = blocks? |conn|::begin_bytes(gate, peer, words, bytes);
+        transition st == 0u64 {
+            true -> blocks? poll_loop(gate, peer, clock, deadline),
+            _ -> (CallResult::Failed { code: st })
+        }
+    }
+
+    machine poll_loop(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_reply(gate, peer, clock, deadline, value),
+            |time|::Tick::Failed { code } -> (CallResult::Failed { code: code })
+        }
+    }
+
+    machine check_reply(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64,
+        now: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rep: |conn|::Reply = blocks? |conn|::poll(gate, peer, now);
+        transition rep {
+            |conn|::Reply::Complete { frame, notification } -> blocks? accept_plain(gate, frame, notification),
+            |conn|::Reply::Object { frame, object } -> blocks? drop_obj(gate, object),
+            |conn|::Reply::Endpoint { frame, endpoint } -> blocks? drop_ep(gate, endpoint),
+            |conn|::Reply::Failed { code } -> (CallResult::Failed { code: code }),
+            |conn|::Reply::Pending -> blocks? wait_more(gate, peer, clock, deadline, now)
+        }
+    }
+
+    machine accept_plain(
+        gate: @|kernel|::Gate,
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> CallResult
+        reaches none
+    {
+        transition notification == 0u64 {
+            true -> (CallResult::Ok { words: frame.payload, bytes: frame.bytes }),
+            _ -> drop_notify(gate, notification)
+        }
+    }
+
+    machine drop_notify(
+        gate: @|kernel|::Gate,
+        notification: u64
+    ) -> CallResult
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+        CallResult::Failed { code: |kernel|::IO_ERROR }
+    }
+
+    machine drop_obj(
+        gate: @|kernel|::Gate,
+        object: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        CallResult::Failed { code: |kernel|::IO_ERROR }
+    }
+
+    machine drop_ep(
+        gate: @|kernel|::Gate,
+        endpoint: u64
+    ) -> CallResult
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        CallResult::Failed { code: |kernel|::IO_ERROR }
+    }
+
+    machine wait_more(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64,
+        now: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::reached(now, deadline) {
+            true -> (CallResult::Failed { code: |kernel|::TIMED_OUT }),
+            _ -> blocks? park(gate, peer, clock, deadline)
+        }
+    }
+
+    machine park(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let st: u64 = blocks? |conn|::wait(gate, peer, deadline);
+        transition st == 0u64 || st == 1u64 || st == |kernel|::TIMED_OUT || st == |kernel|::PEER_CLOSED {
+            true -> blocks? poll_loop(gate, peer, clock, deadline),
+            _ -> (CallResult::Failed { code: st })
+        }
+    }
+}
+
+public machine call_words(
+    gate: @|kernel|::Gate,
+    peer: @mutable |conn|::Peer,
+    clock: u64,
+    words: @[u64; 8],
+    ticks: u64
+) -> CallResult
+    requires ticks <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? call_bytes(gate, peer, clock, words, 64u64, ticks)
+}
+
+public machine call_object(
+    gate: @|kernel|::Gate,
+    peer: @mutable |conn|::Peer,
+    clock: u64,
+    words: @[u64; 8],
+    object: u64,
+    ticks: u64
+) -> CallResult
+    requires ticks <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? begin_obj(gate, peer, clock, words, object, |time|::after(value, ticks)),
+        |time|::Tick::Failed { code } -> (CallResult::Failed { code: code })
+    }
+
+    machine begin_obj(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        words: @[u64; 8],
+        object: u64,
+        deadline: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let st: u64 = blocks? |conn|::begin_object(gate, peer, words, object);
+        transition st == 0u64 {
+            true -> blocks? poll_obj(gate, peer, clock, deadline),
+            _ -> (CallResult::Failed { code: st })
+        }
+    }
+
+    machine poll_obj(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? check_obj(gate, peer, clock, deadline, value),
+            |time|::Tick::Failed { code } -> (CallResult::Failed { code: code })
+        }
+    }
+
+    machine check_obj(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64,
+        now: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rep: |conn|::Reply = blocks? |conn|::poll(gate, peer, now);
+        transition rep {
+            |conn|::Reply::Complete { frame, notification } -> blocks? finish_plain(gate, frame, notification),
+            |conn|::Reply::Object { frame, object } -> blocks? finish_obj(gate, frame, object),
+            |conn|::Reply::Endpoint { frame, endpoint } -> blocks? drop_ep(gate, endpoint),
+            |conn|::Reply::Failed { code } -> (CallResult::Failed { code: code }),
+            |conn|::Reply::Pending -> blocks? wait_more(gate, peer, clock, deadline, now)
+        }
+    }
+
+    machine finish_plain(
+        gate: @|kernel|::Gate,
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> CallResult
+        reaches none
+    {
+        transition notification == 0u64 {
+            true -> (CallResult::Ok { words: frame.payload, bytes: frame.bytes }),
+            _ -> drop_notify(gate, notification)
+        }
+    }
+
+    machine finish_obj(
+        gate: @|kernel|::Gate,
+        frame: |conn|::Frame,
+        object: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+        CallResult::Ok { words: frame.payload, bytes: frame.bytes }
+    }
+
+    machine drop_notify(
+        gate: @|kernel|::Gate,
+        notification: u64
+    ) -> CallResult
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
+        CallResult::Failed { code: |kernel|::IO_ERROR }
+    }
+
+    machine drop_ep(
+        gate: @|kernel|::Gate,
+        endpoint: u64
+    ) -> CallResult
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+        CallResult::Failed { code: |kernel|::IO_ERROR }
+    }
+
+    machine wait_more(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64,
+        now: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::reached(now, deadline) {
+            true -> (CallResult::Failed { code: |kernel|::TIMED_OUT }),
+            _ -> blocks? park(gate, peer, clock, deadline)
+        }
+    }
+
+    machine park(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let st: u64 = blocks? |conn|::wait(gate, peer, deadline);
+        transition st == 0u64 || st == 1u64 || st == |kernel|::TIMED_OUT || st == |kernel|::PEER_CLOSED {
+            true -> blocks? poll_obj(gate, peer, clock, deadline),
+            _ -> (CallResult::Failed { code: st })
+        }
+    }
+}
+
+public machine sleep_ticks(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    ticks: u64
+)
+    requires ticks <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? wait_until(gate, |time|::after(value, ticks)),
+        |time|::Tick::Failed { code } -> done()
+    }
+    machine wait_until(
+        gate: @|kernel|::Gate,
+        deadline: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |time|::park_until(gate, deadline);
+    }
+    machine done()
+        reaches none
+    {
+    }
+}

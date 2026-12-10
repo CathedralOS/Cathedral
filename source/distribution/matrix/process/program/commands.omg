@@ -38,7 +38,15 @@ use {realm}/jobs.omg;
 use {connections}/listing.omg;
 use stopping.omg;
 
-public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition {
         context.owner.peer.receiver == 0u64 -> (0u64),
         context.owner.peer.fault != 0u64 -> blocks? owner_lost(gate, context),
@@ -49,11 +57,27 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         _ -> blocks? receive(gate, context, now)
     }
 }
-machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+machine held(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |server_main|::maintain(gate, @mutable context.owner, now);
     0u64
 }
-machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+machine receive(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.owner, now);
     transition event {
         |server_main|::Event::Request { frame } -> blocks? command(gate, context, now, frame),
@@ -64,47 +88,102 @@ machine receive(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
 // Owner control loss must not discard a hosted matrix's descendants, input, or
 // durable storage; close the retired listener and keep serving until the parent
 // or interaction chain retires this matrix.
-machine owner_lost(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+machine owner_lost(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? |server_main|::close(gate, @mutable context.owner);
     transition context.has_parent {
         true -> (0u64),
         _ -> (|kernel|::PEER_CLOSED)
     }
 }
-machine queued(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+machine queued(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let frame: |connection_main|::Frame = context.scene_owner.frame;
     context.scene_owner.active = false;
     blocks? command(gate, context, now, frame)
 }
-machine command(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine command(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition {
         frame.payload[0] == |main|::HEALTH -> blocks? dispatch(gate, context, now, frame),
         |forward|::routed(frame.payload[0]) -> blocks? dispatch(gate, context, now, frame),
         frame.payload[0] == |main|::LOSS && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? dispatch(gate, context, now, frame),
+        frame.payload[0] == |matrix|::UPDATE_NOTIFY || frame.payload[0] == |matrix|::UPDATE_STATUS -> blocks? dispatch(gate, context, now, frame),
         frame.payload[0] == |matrix|::STOP -> blocks? |stopping|::begin(gate, context, frame),
-        frame.payload[0] == |matrix|::STORAGE_REVOKE && frame.bytes == 64u64 && frame.payload[1] < 5u64
-            && |geometry|::zeros_from(@frame.payload, 2u64) -> blocks? dispatch(gate, context, now, frame),
+        frame.payload[0] == |matrix|::STORAGE_REVOKE && frame.bytes == 64u64 && frame.payload[1] < 5u64 && |geometry|::zeros_from(@frame.payload, 2u64) ->
+            blocks? dispatch(gate, context, now, frame),
         context.presentation_work.active -> queued(context, frame),
         _ -> blocks? placed(gate, context, now, frame)
     }
-    machine queued(context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 {
+    machine queued(
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame
+    ) -> u64 {
         context.scene_owner.active = true;
         context.scene_owner.frame = frame;
         0u64
     }
 }
-machine placed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine placed(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let unplaced: bool = context.has_parent && !|geometry|::valid_grant(context.world.parent);
     transition unplaced {
         true -> blocks? refreshed(gate, context, now, frame),
         _ -> blocks? dispatch(gate, context, now, frame)
     }
 }
-machine refreshed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine refreshed(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |upstream|::refresh(gate, context, now);
     blocks? dispatch(gate, context, now, frame)
 }
-machine dispatch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine dispatch(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let routed: bool = |forward|::routed(frame.payload[0]);
     let child_word: bool = |lifecycle|::owner_word(frame.payload[0]);
     let storage_word: bool = |storage|::owner_word(frame.payload[0]);
@@ -114,6 +193,8 @@ machine dispatch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
         routed -> blocks? |forward|::owner(gate, context, now, frame),
         // Only the canonical loss question may begin a close survey.
         frame.payload[0] == |main|::LOSS && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? |forward|::survey(gate, context, now),
+        frame.payload[0] == |matrix|::UPDATE_NOTIFY -> blocks? |forward|::notify_update(gate, context, now, frame),
+        frame.payload[0] == |matrix|::UPDATE_STATUS -> blocks? |forward|::update_status(gate, context, frame),
         child_word -> blocks? child_owned(gate, context, now, frame),
         storage_word -> blocks? storage_owned(gate, context, now, frame),
         stored_word -> blocks? stored_owned(gate, context, now, frame),
@@ -124,12 +205,14 @@ machine dispatch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
             blocks? policy(gate, context, frame),
         frame.payload[0] == |desktop|::CONFIGURE && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? configuring(gate, context, now),
         frame.payload[0] == |matrix|::RESTORE_STORAGE && |geometry|::zeros_from(@frame.payload, 1u64) -> blocks? restoring(gate, context, now, 0u64),
-        frame.payload[0] == |desktop|::LAUNCHER_FALLBACK && |geometry|::zeros_from(@frame.payload, 3u64) -> blocks? fallback(gate, context, frame.payload[1], frame.payload[2]),
+        frame.payload[0] == |desktop|::LAUNCHER_FALLBACK && |geometry|::zeros_from(@frame.payload, 3u64) ->
+            blocks? fallback(gate, context, frame.payload[1], frame.payload[2]),
         frame.payload[0] == |matrix|::MANAGEMENT_GRANT && |geometry|::zeros_from(@frame.payload, 3u64) ->
             blocks? management_grant(gate, context, frame.payload[1], frame.payload[2]),
         frame.payload[0] == |desktop|::SAVE_RECOVERY_GRANT && |geometry|::zeros_from(@frame.payload, 3u64) ->
             blocks? recovery_grant(gate, context, frame.payload[1], frame.payload[2]),
-        frame.payload[0] == |desktop|::SAVE_RECOVERY_POLL && |geometry|::zeros_from(@frame.payload, 2u64) -> blocks? recovery_poll(gate, context, frame.payload[1]),
+        frame.payload[0] == |desktop|::SAVE_RECOVERY_POLL && |geometry|::zeros_from(@frame.payload, 2u64) ->
+            blocks? recovery_poll(gate, context, frame.payload[1]),
         frame.payload[0] == |matrix|::READ_PIXEL && !context.has_parent && context.has_scene && |geometry|::zeros_from(@frame.payload, 3u64) ->
             blocks? reading_pixel(gate, context, frame.payload[1], frame.payload[2]),
         frame.payload[0] == |matrix|::RESOLVE_PATH -> blocks? resolving(gate, context, now, frame),
@@ -141,17 +224,45 @@ machine dispatch(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
 }
 // The configuration job from the realm's saved record; idempotent once a workspace stands.
 // The configuration job runs over later turns; its result answers the owner.
-machine configuring(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+machine configuring(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? |jobs|::configure(gate, context)
 }
 // Remake every live child's remembered binding after the provider was
 // replaced; one that already stands is kept.
-machine restoring(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64) -> u64 reaches none requires slot <= 5u64 blocks? terminates? {
+machine restoring(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    slot: u64
+) -> u64
+    reaches none
+    requires slot <= 5u64
+    blocks?
+    terminates?
+{
     transition slot < 5u64 {
         true -> blocks? restore_slot(gate, context, now, slot),
         _ -> blocks? reply(gate, context, ok())
     }
-    machine restore_slot(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64) -> u64 reaches none requires slot < 5u64 blocks? terminates? {
+    machine restore_slot(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot < 5u64
+        blocks?
+        terminates?
+    {
         let source: u64 = context.saved_source[slot];
         let scope: u64 = context.saved_scope[slot];
         transition context.saved_bound[slot] && context.slots[slot].live {
@@ -159,7 +270,19 @@ machine restoring(gate: @|kernel|::Gate, context: @mutable |shared_state|::State
             _ -> blocks? restoring(gate, context, now, slot + 1u64)
         }
     }
-    machine rebinding(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, slot: u64, source: u64, subtree: u64) -> u64 reaches none requires slot < 5u64 blocks? terminates? {
+    machine rebinding(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        slot: u64,
+        source: u64,
+        subtree: u64
+    ) -> u64
+        reaches none
+        requires slot < 5u64
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? |storage|::bind(gate, context, now, slot, source, subtree);
         let held: |scopes|::Bound = |scopes|::binding(@context.store.scopes, slot, context.store.listeners[slot].incarnation);
         let same: bool = held.status == 0u64 && held.source == source && held.scope == subtree;
@@ -169,81 +292,202 @@ machine restoring(gate: @|kernel|::Gate, context: @mutable |shared_state|::State
         }
     }
 }
-machine child_owned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
-    blocks? maybe_discard_slot0(gate, context, frame.payload[1] == 0u64 && (frame.payload[0] == |matrix|::SPAWN || frame.payload[0] == |matrix|::RUN_PAGES || frame.payload[0] == |matrix|::RUN_MEMORY));
+machine child_owned(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? maybe_discard_slot0(
+        gate,
+        context,
+        frame.payload[1] == 0u64 && (frame.payload[0] == |matrix|::SPAWN || frame.payload[0] == |matrix|::RUN_PAGES || frame.payload[0] == |matrix|::RUN_MEMORY)
+    );
     blocks? |lifecycle|::owner(gate, context, now, frame)
 }
-machine owner_source(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine owner_source(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let answer: [u64; 8] = |world_main|::source_command(@mutable context.world, @frame.payload);
     blocks? reply(gate, context, answer)
 }
-machine producer_grant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine producer_grant(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.has_parent {
         true -> blocks? nested_grant(gate, context, frame),
         _ -> blocks? root_grant(gate, context, frame)
     }
-    machine nested_grant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+    machine nested_grant(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let answer: [u64; 8] = blocks? |upstream|::grant_input_producer(gate, context, frame.payload);
         blocks? reply(gate, context, answer)
     }
-    machine root_grant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+    machine root_grant(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let bound: u64 = |source|::bind_streams(@mutable context.world);
         transition bound == 0u64 {
             true -> blocks? granted(gate, context, frame),
             _ -> blocks? reply(gate, context, error(bound))
         }
     }
-    machine granted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+    machine granted(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let answer: [u64; 8] = |world_main|::owner_command(@mutable context.world, @frame.payload);
         blocks? reply(gate, context, answer)
     }
 }
-machine storage_owned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine storage_owned(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let op: u64 = frame.payload[0];
     let slot: u64 = frame.payload[1];
     blocks? maybe_discard_slot0(gate, context, slot == 0u64 && (op == |matrix|::STORAGE_GRANT || op == |matrix|::STORAGE_REVOKE));
     maybe_cancel_storage(context, op, slot, |geometry|::zeros_from(@frame.payload, 2u64));
     blocks? |storage|::owner(gate, context, now, frame)
-    machine maybe_cancel_storage(context: @mutable |shared_state|::State, op: u64, slot: u64, revoke_zeros: bool) {
+    machine maybe_cancel_storage(
+        context: @mutable |shared_state|::State,
+        op: u64,
+        slot: u64,
+        revoke_zeros: bool
+    ) {
         transition op == |matrix|::STORAGE_REVOKE && slot < 5u64 && revoke_zeros {
             true -> |authority|::policy_changed(context, slot),
             _ -> done()
         }
     }
-    machine done() {}
+    machine done() {
+    }
 }
-machine stored_owned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine stored_owned(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? maybe_discard_slot0(gate, context, frame.payload[1] == 0u64 && frame.payload[0] == |matrix|::LAUNCH_IMPORTS);
     blocks? |stored|::owner(gate, context, now, frame)
 }
-machine maybe_discard_slot0(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, discard: bool) reaches none blocks? terminates? {
+machine maybe_discard_slot0(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    discard: bool
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition discard {
         true -> blocks? |children_recovery|::discard_launcher(gate, context),
         _ -> done()
     }
-    machine done() {}
+    machine done() {
+    }
 }
 // [LAUNCHER_FALLBACK, image plus one or zero, argument]: the catalogue image a
 // failed launcher is replaced by, remembered for recovery.
-machine fallback(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, image: u64, argument: u64) -> u64 reaches none blocks? terminates? {
+machine fallback(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    image: u64,
+    argument: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition {
         image == 0u64 -> blocks? fallback_cleared(gate, context),
         image <= 14u64 -> blocks? fallback_checked(gate, context, image, argument, |task_main|::image_at(gate, image - 1u64)),
         _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
     }
-    machine fallback_cleared(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+    machine fallback_cleared(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         context.fallback_image = 0u64;
         context.fallback_argument = 0u64;
         blocks? |children_recovery|::fallback_changed(gate, context, false);
         blocks? reply(gate, context, ok())
     }
-    machine fallback_checked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, image: u64, argument: u64, grant: u64) -> u64 reaches none blocks? terminates? {
+    machine fallback_checked(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        image: u64,
+        argument: u64,
+        grant: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition grant < |kernel|::ERROR_BASE {
             true -> blocks? fallback_kept(gate, context, image, argument),
             _ -> blocks? reply(gate, context, error(grant))
         }
     }
-    machine fallback_kept(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, image: u64, argument: u64) -> u64 reaches none blocks? terminates? {
+    machine fallback_kept(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        image: u64,
+        argument: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let initial: bool = context.fallback_image == 0u64;
         context.fallback_image = image;
         context.fallback_argument = argument;
@@ -251,44 +495,108 @@ machine fallback(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
         blocks? reply(gate, context, ok())
     }
 }
-machine management_grant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, target: u64) -> u64 reaches none blocks? terminates? {
+machine management_grant(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    target: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = |children_management|::owner_grant(context, slot, target);
     blocks? maybe_discard_slot0(gate, context, status == 0u64 && slot == 0u64);
     blocks? reply(gate, context, error(status))
 }
 // [SAVE_RECOVERY_GRANT, slot, enabled]: the child in the slot may request the
 // save recovery the owner polls for.
-machine recovery_grant(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, enabled: u64) -> u64 reaches none blocks? terminates? {
+machine recovery_grant(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    enabled: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = |children_management|::save_grant(context, slot, enabled);
     blocks? reply(gate, context, error(status))
 }
 // [SAVE_RECOVERY_POLL, state] -> [0, requested]: the root reports whether a
 // granted child requested save recovery while storage is offline.
-machine recovery_poll(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, state: u64) -> u64 reaches none blocks? terminates? {
+machine recovery_poll(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    state: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let answer: [u64; 8] = |children_management|::save_poll(context, state);
     blocks? reply(gate, context, answer)
 }
-machine reading_pixel(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, x: u64, y: u64) -> u64 reaches none blocks? terminates? {
+machine reading_pixel(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    x: u64,
+    y: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let answer: [u64; 8] = blocks? |scene|::read_pixel(gate, context, x, y);
     transition context.has_scene {
         true -> blocks? reply(gate, context, answer),
         _ -> (|kernel|::PEER_CLOSED)
     }
 }
-machine resolving(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine resolving(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let words: [u64; 8] = frame.payload;
     let answer: [u64; 8] = blocks? |listing|::resolve(gate, context, now, @words);
     blocks? reply(gate, context, answer)
 }
 // The root binding: the display's extent and keys become this world's grant,
 // with the compositor's whole tile allowance behind it and the source streams bound.
-machine bound(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, width: u64, height: u64, keys: u64) -> u64 reaches none blocks? terminates? {
+machine bound(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    width: u64,
+    height: u64,
+    keys: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition width >= 1u64 && width <= |main|::MAX_EXTENT && height >= 1u64 && height <= |main|::MAX_EXTENT && (keys & ~|main|::VALID_KEY_MASK) == 0u64 {
         true -> blocks? binding(gate, context, width, height, keys),
         _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
     }
 }
-machine binding(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, width: u64, height: u64, keys: u64) -> u64 reaches none blocks? terminates? {
+machine binding(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    width: u64,
+    height: u64,
+    keys: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     context.width = width;
     context.height = height;
     context.keys = keys;
@@ -299,33 +607,76 @@ machine binding(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
     revoke_on_bind(context, status == 0u64);
     blocks? replay_bound(gate, context, status == 0u64);
     blocks? reply(gate, context, error(status))
-    machine replay_bound(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, ok: bool) reaches none blocks? terminates? {
+    machine replay_bound(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        ok: bool
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         transition ok {
             true -> blocks? replaying(gate, context),
             _ -> done()
         }
     }
-    machine replaying(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    machine replaying(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |presentation|::replay_all(gate, context);
     }
-    machine done() {}
+    machine done() {
+    }
 }
-machine revoke_on_bind(context: @mutable |shared_state|::State, ok: bool) {
-    transition ok { true -> bound_changed(context), _ -> done() }
-    machine bound_changed(context: @mutable |shared_state|::State) {
+machine revoke_on_bind(
+    context: @mutable |shared_state|::State,
+    ok: bool
+) {
+    transition ok {
+        true -> bound_changed(context),
+        _ -> done()
+    }
+    machine bound_changed(
+        context: @mutable |shared_state|::State
+    ) {
         |authority|::owner_changed(context);
         |children_management|::revoke_all(context);
     }
-    machine done() {}
+    machine done() {
+    }
 }
 // Policy for the next launch into a slot: permitted images, resource ceilings
 // and the placement it will receive. Recorded now, applied when launches arrive.
-machine policy(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine policy(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition frame.payload[1] < 5u64 {
         true -> blocks? slotted(gate, context, frame, frame.payload[1]),
         _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
     }
-    machine slotted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame, slot: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    machine slotted(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
         transition {
             frame.payload[0] == |matrix|::LAUNCH_IMAGES && |geometry|::zeros_from(@frame.payload, 3u64) -> blocks? images(gate, context, slot, frame.payload[2]),
             frame.payload[0] == |matrix|::LAUNCH_POLICY -> blocks? ceilings(gate, context, frame, slot),
@@ -333,13 +684,33 @@ machine policy(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, f
             _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
         }
     }
-    machine images(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, mask: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    machine images(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        mask: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
         |authority|::policy_changed(context, slot);
         blocks? maybe_discard_slot0(gate, context, slot == 0u64);
         context.policies[slot].images = mask;
         blocks? reply(gate, context, ok())
     }
-    machine ceilings(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame, slot: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    machine ceilings(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
         |authority|::policy_changed(context, slot);
         blocks? maybe_discard_slot0(gate, context, slot == 0u64);
         context.policies[slot].private_pages = frame.payload[2];
@@ -351,7 +722,17 @@ machine policy(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, f
         context.policies[slot].standing = true;
         blocks? reply(gate, context, ok())
     }
-    machine placement(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame, slot: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    machine placement(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |connection_main|::Frame,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
         |authority|::policy_changed(context, slot);
         blocks? maybe_discard_slot0(gate, context, slot == 0u64);
         context.policies[slot].placed = true;
@@ -363,31 +744,56 @@ machine policy(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, f
         blocks? reply(gate, context, ok())
     }
 }
-machine arranged(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |connection_main|::Frame) -> u64 reaches none blocks? terminates? {
+machine arranged(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    frame: |connection_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let answer: [u64; 8] = apply_owner_command(context, @frame.payload);
     let op: u64 = frame.payload[0];
     let slot: u64 = frame.payload[1];
-    blocks? maybe_discard_slot0(gate, context, answer[0] == 0u64 && slot == 0u64
-        && (op == |matrix|::PLACE || op == |matrix|::REVOKE || op == |matrix|::SURFACE_LIMIT));
+    blocks? maybe_discard_slot0(
+        gate,
+        context,
+        answer[0] == 0u64 && slot == 0u64 && (op == |matrix|::PLACE || op == |matrix|::REVOKE || op == |matrix|::SURFACE_LIMIT)
+    );
     maybe_cancel_arranged(context, answer[0] == 0u64 && (op == |matrix|::PLACE || op == |matrix|::REVOKE || op == |matrix|::SURFACE_LIMIT), slot);
     maybe_revoke_slot(context, answer[0] == 0u64 && op == |matrix|::REVOKE, slot);
     blocks? maybe_replay(gate, context, answer[0] == 0u64, op, slot);
     blocks? reply(gate, context, answer)
-    machine maybe_cancel_arranged(context: @mutable |shared_state|::State, changed: bool, slot: u64) {
-        transition changed && slot < 5u64 { true -> |authority|::policy_changed(context, slot), _ -> done() }
+    machine maybe_cancel_arranged(
+        context: @mutable |shared_state|::State,
+        changed: bool,
+        slot: u64
+    ) {
+        transition changed && slot < 5u64 {
+            true -> |authority|::policy_changed(context, slot),
+            _ -> done()
+        }
     }
-    machine done() {}
+    machine done() {
+    }
 }
 // Slot 1 takes the top of the tile allowance so sibling slot 1 stacks above
 // slot 0 regardless of admission order (matching the legacy host's surface_limit).
-machine apply_owner_command(context: @mutable |shared_state|::State, words: @[u64; 8]) -> [u64; 8] {
-    transition words[0] == |matrix|::SURFACE_LIMIT && words[1] == 1u64 && |geometry|::zeros_from(words, 3u64)
-        && words[2] <= context.world.allowance {
+machine apply_owner_command(
+    context: @mutable |shared_state|::State,
+    words: @[u64; 8]
+) -> [u64; 8] {
+    transition words[0] == |matrix|::SURFACE_LIMIT && words[1] == 1u64 && |geometry|::zeros_from(words, 3u64) && words[2] <= context.world.allowance {
         true -> top_slot1(context, words),
         _ -> (|world_main|::owner_command(@mutable context.world, words))
     }
-    machine top_slot1(context: @mutable |shared_state|::State, words: @[u64; 8]) -> [u64; 8]
-        requires words[2] <= context.world.allowance {
+    machine top_slot1(
+        context: @mutable |shared_state|::State,
+        words: @[u64; 8]
+    ) -> [u64; 8]
+        requires words[2] <= context.world.allowance
+    {
         let base: u64 = context.world.allowance - words[2];
         let status: u64 = |surfaces|::range(@mutable context.world, 1u64, base, words[2]);
         transition status == |main|::NO_MEMORY {
@@ -396,34 +802,80 @@ machine apply_owner_command(context: @mutable |shared_state|::State, words: @[u6
         }
     }
 }
-machine maybe_replay(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, ok: bool, op: u64, slot: u64) reaches none blocks? terminates? {
+machine maybe_replay(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    ok: bool,
+    op: u64,
+    slot: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition {
         ok && (op == |matrix|::PLACE || op == |matrix|::REVOKE) && slot < 5u64 -> blocks? replaying(gate, context, slot),
         ok && op == |matrix|::SURFACE_LIMIT -> blocks? flushing(gate, context),
         _ -> done()
     }
-    machine replaying(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64) reaches none requires slot < 5u64 blocks? terminates? {
+    machine replaying(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64
+    )
+        reaches none
+        requires slot < 5u64
+        blocks?
+        terminates?
+    {
         let flushed: u64 = blocks? |presentation|::flush(gate, context);
         let replayed: u64 = blocks? |presentation|::replay(gate, context, slot);
     }
-    machine flushing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    machine flushing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let flushed: u64 = blocks? |presentation|::flush(gate, context);
     }
-    machine done() {}
+    machine done() {
+    }
 }
-machine maybe_revoke_slot(context: @mutable |shared_state|::State, revoked: bool, slot: u64) {
-    transition revoked && slot < 5u64 { true -> |children_management|::revoke_slot(context, slot), _ -> done() }
-    machine done() {}
+machine maybe_revoke_slot(
+    context: @mutable |shared_state|::State,
+    revoked: bool,
+    slot: u64
+) {
+    transition revoked && slot < 5u64 {
+        true -> |children_management|::revoke_slot(context, slot),
+        _ -> done()
+    }
+    machine done() {
+    }
 }
-machine reply(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) -> u64 reaches none blocks? terminates? {
+machine reply(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? |server_main|::reply(gate, @mutable context.owner, @words)
 }
-machine error(code: u64) -> [u64; 8] {
+machine error(
+    code: u64
+) -> [u64; 8] {
     mutable words: [u64; 8];
     words[0] = code;
     words
 }
-machine ok() -> [u64; 8] {
+machine ok(
+) -> [u64; 8] {
     let words: [u64; 8];
     words
 }
