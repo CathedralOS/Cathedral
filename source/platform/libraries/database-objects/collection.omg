@@ -1209,69 +1209,70 @@ machine mark_window(
 machine validate_chunks_in_window(
     engine: @|eng|::Engine,
     backing: @[u8],
-    root: u8,
-    win: |window|::Window,
+    root_id: u8,
+    collection_window: |window|::Window,
     marks: @MarkSet
 ) -> |ops|::UnitOutcome
     reaches none
 {
     transition marks.len == 0u64 {
         true -> (|ops|::UnitOutcome::Ok),
-        _ -> start_scan(engine, backing, root, win, marks)
+        _ -> start_scan(engine, backing, root_id, collection_window, marks)
     }
     machine start_scan(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let sk_arr: [u8; 3] = [root, |records|::KIND_CHUNK_INDEX, win.first];
-        let sk: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@sk_arr[..]);
-        scan_loop(engine, backing, root, win, marks, sk, 0u64, 0u64)
+        let start_key_bytes: [u8; 3] = [root_id, |records|::KIND_CHUNK_INDEX, collection_window.first];
+        let start_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_key_bytes[..]);
+        scan_loop(engine, backing, root_id, collection_window, marks, start_key, 0u64, 0u64)
     }
     machine scan_one(
         engine: @|eng|::Engine,
         backing: @[u8],
-        cur_key: |eng_page|::KeyBuf
+        scan_key: |eng_page|::KeyBuf
     ) -> |eng|::ScanOutcome
         reaches none
     {
-        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
-            true -> (|eng|::engine_next_key_gte(engine, backing, @cur_key.bytes[0..cur_key.len])),
+        transition scan_key.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> (|eng|::engine_next_key_gte(engine, backing, @scan_key.bytes[0..scan_key.len])),
             _ -> (|eng|::ScanOutcome::Exhausted)
         }
     }
     machine scan_loop(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
-        cur_key: |eng_page|::KeyBuf,
-        found: u64,
-        inspected: u64
+        scan_key: |eng_page|::KeyBuf,
+        matched_chunk_count: u64,
+        inspected_key_bytes: u64
     ) -> |ops|::UnitOutcome
-        requires inspected <= |records|::ROOT_QUOTA && found <= inspected
+        requires inspected_key_bytes <= |records|::ROOT_QUOTA && matched_chunk_count <= inspected_key_bytes
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_key_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let s: |eng|::ScanOutcome = scan_one(engine, backing, cur_key);
-        transition s {
-            |eng|::ScanOutcome::Exhausted -> finish(found, marks.len),
+        let scan_result: |eng|::ScanOutcome = scan_one(engine, backing, scan_key);
+        transition scan_result {
+            |eng|::ScanOutcome::Exhausted -> check_all_chunks_matched(matched_chunk_count, marks.len),
             |eng|::ScanOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len } -> check_entry(engine, backing, root, win, marks, key, len, found, inspected)
+            |eng|::ScanOutcome::Entry { key, len } ->
+                check_entry(engine, backing, root_id, collection_window, marks, key, len, matched_chunk_count, inspected_key_bytes)
         }
     }
-    machine finish(
-        found: u64,
-        expected: u64
+    machine check_all_chunks_matched(
+        matched_chunk_count: u64,
+        expected_chunk_count: u64
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition found == expected {
+        transition matched_chunk_count == expected_chunk_count {
             true -> (|ops|::UnitOutcome::Ok),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
@@ -1279,63 +1280,79 @@ machine validate_chunks_in_window(
     machine check_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
-        k: |eng_page|::KeyBuf,
-        vlen: u64,
-        found: u64,
-        inspected: u64
+        chunk_index_key: |eng_page|::KeyBuf,
+        index_value_length: u64,
+        matched_chunk_count: u64,
+        inspected_key_bytes: u64
     ) -> |ops|::UnitOutcome
-        requires inspected <= |records|::ROOT_QUOTA && found <= inspected
+        requires inspected_key_bytes <= |records|::ROOT_QUOTA && matched_chunk_count <= inspected_key_bytes
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_key_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        transition k.len < 3u64 || k.bytes[0] != root || k.bytes[1] != |records|::KIND_CHUNK_INDEX || k.bytes[2] > win.last {
-            true -> finish(found, marks.len),
-            _ -> validate_row(engine, backing, root, win, marks, k, vlen, found, inspected)
+        transition chunk_index_key.len < 3u64 || chunk_index_key.bytes[0] != root_id || chunk_index_key.bytes[1] != |records|::KIND_CHUNK_INDEX
+                || chunk_index_key.bytes[2] > collection_window.last {
+            true -> check_all_chunks_matched(matched_chunk_count, marks.len),
+            _ ->
+                validate_index_entry(
+                    engine,
+                    backing,
+                    root_id,
+                    collection_window,
+                    marks,
+                    chunk_index_key,
+                    index_value_length,
+                    matched_chunk_count,
+                    inspected_key_bytes
+                )
         }
     }
-    machine validate_row(
+    machine validate_index_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
-        k: |eng_page|::KeyBuf,
-        vlen: u64,
-        found: u64,
-        inspected: u64
+        chunk_index_key: |eng_page|::KeyBuf,
+        index_value_length: u64,
+        matched_chunk_count: u64,
+        inspected_key_bytes: u64
     ) -> |ops|::UnitOutcome
-        requires inspected <= |records|::ROOT_QUOTA && found <= inspected && k.len >= 3u64
+        requires inspected_key_bytes <= |records|::ROOT_QUOTA && matched_chunk_count <= inspected_key_bytes && chunk_index_key.len >= 3u64
         reaches none
-        terminates by inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by inspected_key_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        transition k.len != 34u64 || vlen != 0u64 || inspected > |records|::ROOT_QUOTA - 34u64 {
+        transition chunk_index_key.len != 34u64 || index_value_length != 0u64 || inspected_key_bytes > |records|::ROOT_QUOTA - 34u64 {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
-            _ -> count_and_next(engine, backing, root, win, marks, k, found, inspected + 34u64)
+            _ -> count_match_and_advance(engine, backing, root_id, collection_window, marks, chunk_index_key, matched_chunk_count, inspected_key_bytes + 34u64)
         }
     }
-    machine count_and_next(
+    machine count_match_and_advance(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
+        root_id: u8,
+        collection_window: |window|::Window,
         marks: @MarkSet,
-        k: |eng_page|::KeyBuf,
-        found: u64,
-        next_inspected: u64
+        chunk_index_key: |eng_page|::KeyBuf,
+        matched_chunk_count: u64,
+        next_inspected_key_bytes: u64
     ) -> |ops|::UnitOutcome
-        requires next_inspected <= |records|::ROOT_QUOTA && next_inspected >= 34u64 && found <= next_inspected - 34u64 && k.len == 34u64
+        requires next_inspected_key_bytes <= |records|::ROOT_QUOTA
+            && next_inspected_key_bytes >= 34u64
+            && matched_chunk_count <= next_inspected_key_bytes - 34u64
+            && chunk_index_key.len == 34u64
         reaches none
-        terminates by next_inspected -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
+        terminates by next_inspected_key_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let hit: u64 = bool_to_u64(mark_contains(marks, @k.bytes[2..34]));
-        let next_found: u64 = found + hit;
-        let nk: |ops|::NextKeyOutcome = |ops|::next_key_after(@k);
-        transition nk {
-            |ops|::NextKeyOutcome::Exhausted -> finish(next_found, marks.len),
-            |ops|::NextKeyOutcome::Ok { key } -> scan_loop(engine, backing, root, win, marks, key, next_found, next_inspected)
+        let matched_entry_count: u64 = bool_to_u64(mark_contains(marks, @chunk_index_key.bytes[2..34]));
+        let next_matched_chunk_count: u64 = matched_chunk_count + matched_entry_count;
+        let next_key_result: |ops|::NextKeyOutcome = |ops|::next_key_after(@chunk_index_key);
+        transition next_key_result {
+            |ops|::NextKeyOutcome::Exhausted -> check_all_chunks_matched(next_matched_chunk_count, marks.len),
+            |ops|::NextKeyOutcome::Ok { key } ->
+                scan_loop(engine, backing, root_id, collection_window, marks, key, next_matched_chunk_count, next_inspected_key_bytes)
         }
     }
     machine bool_to_u64(
