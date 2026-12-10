@@ -70,8 +70,8 @@ data SortedEntrySearchResult [copy] {
     case InsertAt(insertion_index: u64);
 }
 
-data HeadScanStep [copy] {
-    case Found(id: u64, head: |records|::Head);
+data HeadScanResult [copy] {
+    case Found(object_id: u64, head: |records|::Head);
     case Done;
     case Err(error: |error|::StoreError);
 }
@@ -964,93 +964,94 @@ machine mark_window(
         MarkResult::Err { error } -> (MarkResult::Err { error: error })
     }
 
-    machine next_head(
+    machine read_next_head_record(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
         first_object_id: u64
-    ) -> HeadScanStep
+    ) -> HeadScanResult
         reaches none
     {
         let head_key: [u8; 10] = |records|::head_key(root_id, first_object_id);
-        mutable head_bytes: [u8; 56];
-        let scan_result: |eng|::ScanOutcome = |eng|::engine_next_key_gte(engine, backing, @head_key[..]);
-        transition scan_result {
-            |eng|::ScanOutcome::Exhausted -> (HeadScanStep::Done),
-            |eng|::ScanOutcome::Err { error } -> (HeadScanStep::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len } -> check_head_entry(engine, backing, root_id, key, len, @mutable head_bytes)
+        mutable head_record_buffer: [u8; 56];
+        let next_key_result: |eng|::ScanOutcome = |eng|::engine_next_key_gte(engine, backing, @head_key[..]);
+        transition next_key_result {
+            |eng|::ScanOutcome::Exhausted -> (HeadScanResult::Done),
+            |eng|::ScanOutcome::Err { error } -> (HeadScanResult::Err { error: |ops|::map_engine_err(error) }),
+            |eng|::ScanOutcome::Entry { key as scanned_key, len as scanned_value_length } ->
+                check_scanned_head_key(engine, backing, root_id, scanned_key, scanned_value_length, @mutable head_record_buffer)
         }
     }
-    machine check_head_entry(
+    machine check_scanned_head_key(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
-        key: |eng_page|::KeyBuf,
-        len: u64,
-        head_bytes: @mutable [u8; 56]
-    ) -> HeadScanStep
+        head_record_key: |eng_page|::KeyBuf,
+        scanned_value_length: u64,
+        head_record_buffer: @mutable [u8; 56]
+    ) -> HeadScanResult
         reaches none
     {
-        transition key.len == 10u64 && key.bytes[0] == root_id && key.bytes[1] == |records|::KIND_HEAD {
-            true -> check_head_value_length(engine, backing, key, len, head_bytes),
-            _ -> (HeadScanStep::Done)
+        transition head_record_key.len == 10u64 && head_record_key.bytes[0] == root_id && head_record_key.bytes[1] == |records|::KIND_HEAD {
+            true -> check_head_value_length(engine, backing, head_record_key, scanned_value_length, head_record_buffer),
+            _ -> (HeadScanResult::Done)
         }
     }
     machine check_head_value_length(
         engine: @|eng|::Engine,
         backing: @[u8],
-        key: |eng_page|::KeyBuf,
-        value_length: u64,
-        head_bytes: @mutable [u8; 56]
-    ) -> HeadScanStep
-        requires key.len == 10u64
+        head_record_key: |eng_page|::KeyBuf,
+        scanned_value_length: u64,
+        head_record_buffer: @mutable [u8; 56]
+    ) -> HeadScanResult
+        requires head_record_key.len == 10u64
         reaches none
     {
-        transition value_length == 56u64 {
-            true -> fetch_head_value(engine, backing, key, head_bytes),
-            _ -> (HeadScanStep::Err { error: |error|::StoreError::Corrupt })
+        transition scanned_value_length == 56u64 {
+            true -> read_head_record(engine, backing, head_record_key, head_record_buffer),
+            _ -> (HeadScanResult::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine fetch_head_value(
+    machine read_head_record(
         engine: @|eng|::Engine,
         backing: @[u8],
-        key: |eng_page|::KeyBuf,
-        head_bytes: @mutable [u8; 56]
-    ) -> HeadScanStep
-        requires key.len == 10u64
+        head_record_key: |eng_page|::KeyBuf,
+        head_record_buffer: @mutable [u8; 56]
+    ) -> HeadScanResult
+        requires head_record_key.len == 10u64
         reaches none
     {
-        let head_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @key.bytes[0..10], @mutable head_bytes[..]);
+        let head_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @head_record_key.bytes[0..10], @mutable head_record_buffer[..]);
         transition head_lookup_result {
-            |eng|::GetOutcome::Found { len } -> decode_head_value(key, head_bytes, len),
-            |eng|::GetOutcome::NotFound -> (HeadScanStep::Err { error: |error|::StoreError::Corrupt }),
-            |eng|::GetOutcome::Err { error } -> (HeadScanStep::Err { error: |ops|::map_engine_err(error) })
+            |eng|::GetOutcome::Found { len as read_value_length } -> decode_head_record(head_record_key, head_record_buffer, read_value_length),
+            |eng|::GetOutcome::NotFound -> (HeadScanResult::Err { error: |error|::StoreError::Corrupt }),
+            |eng|::GetOutcome::Err { error } -> (HeadScanResult::Err { error: |ops|::map_engine_err(error) })
         }
     }
-    machine decode_head_value(
-        key: |eng_page|::KeyBuf,
-        head_bytes: @[u8; 56],
-        len: u64
-    ) -> HeadScanStep
-        requires key.len == 10u64
+    machine decode_head_record(
+        head_record_key: |eng_page|::KeyBuf,
+        head_record_buffer: @[u8; 56],
+        read_value_length: u64
+    ) -> HeadScanResult
+        requires head_record_key.len == 10u64
         reaches none
     {
-        transition len == 56u64 {
-            true -> read_decoded_head(key, |records|::decode_head(@head_bytes[..])),
-            _ -> (HeadScanStep::Err { error: |error|::StoreError::Corrupt })
+        transition read_value_length == 56u64 {
+            true -> build_head_scan_result(head_record_key, |records|::decode_head(@head_record_buffer[..])),
+            _ -> (HeadScanResult::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine read_decoded_head(
-        key: |eng_page|::KeyBuf,
+    machine build_head_scan_result(
+        head_record_key: |eng_page|::KeyBuf,
         decoded_head_result: |records|::HeadOutcome
-    ) -> HeadScanStep
-        requires key.len == 10u64
+    ) -> HeadScanResult
+        requires head_record_key.len == 10u64
         reaches none
     {
-        let object_id: u64 = |ops|::get_u64_be_slice(@key.bytes[0..10], 2u64);
+        let object_id: u64 = |ops|::get_u64_be_slice(@head_record_key.bytes[0..10], 2u64);
         transition decoded_head_result {
-            |records|::HeadOutcome::Err { error } -> (HeadScanStep::Err { error: error }),
-            |records|::HeadOutcome::Valid { head } -> (HeadScanStep::Found { id: object_id, head: head })
+            |records|::HeadOutcome::Err { error } -> (HeadScanResult::Err { error: error }),
+            |records|::HeadOutcome::Valid { head } -> (HeadScanResult::Found { object_id: object_id, head: head })
         }
     }
     machine scan_heads(
@@ -1065,14 +1066,15 @@ machine mark_window(
         reaches none
         terminates by next_object_id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
     {
-        let head_scan_step: HeadScanStep = next_head(engine, backing, root_id, next_object_id);
-        transition head_scan_step {
-            HeadScanStep::Done -> (MarkResult::Fit),
-            HeadScanStep::Err { error } -> (MarkResult::Err { error: error }),
-            HeadScanStep::Found { id, head } -> handle_head(engine, backing, root_id, collection_window, next_object_id, id, head, marks, expanded)
+        let head_scan_result: HeadScanResult = read_next_head_record(engine, backing, root_id, next_object_id);
+        transition head_scan_result {
+            HeadScanResult::Done -> (MarkResult::Fit),
+            HeadScanResult::Err { error } -> (MarkResult::Err { error: error }),
+            HeadScanResult::Found { object_id, head } ->
+                check_scanned_object_id(engine, backing, root_id, collection_window, next_object_id, object_id, head, marks, expanded)
         }
     }
-    machine handle_head(
+    machine check_scanned_object_id(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1088,10 +1090,10 @@ machine mark_window(
     {
         transition object_id < next_object_id {
             true -> (MarkResult::Err { error: |error|::StoreError::Corrupt }),
-            _ -> mark_and_advance(engine, backing, root_id, collection_window, object_id, head, marks, expanded)
+            _ -> mark_head_and_advance(engine, backing, root_id, collection_window, object_id, head, marks, expanded)
         }
     }
-    machine mark_and_advance(
+    machine mark_head_and_advance(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
