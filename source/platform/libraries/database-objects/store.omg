@@ -113,133 +113,139 @@ public machine store_entries(
 ) -> |ops|::U64Outcome
     reaches none
 {
-    let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
-    transition chk {
+    let parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
+    transition parent_check_result {
         |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-        |ops|::UnitOutcome::Ok -> gather(engine, backing, root, parent, after, out)
+        |ops|::UnitOutcome::Ok -> list_entry_ids(engine, backing, root, parent, after, out)
     }
-    machine gather(
+    machine list_entry_ids(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
         parent: u64,
-        after: u64,
-        out: @mutable [|entry|::Entry]
+        after_child_id: u64,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
         reaches none
     {
-        mutable ids: [u64; 51];
-        let limit: u64 = min_entries(out.length, |entry|::ENTRIES_PER_PAGE);
-        let listed: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, parent, after, @mutable ids[0..limit]);
-        transition listed {
+        mutable child_ids: [u64; 51];
+        let page_capacity: u64 = min_entries(output_entries.length, |entry|::ENTRIES_PER_PAGE);
+        let child_listing_result: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, parent, after_child_id, @mutable child_ids[0..page_capacity]);
+        transition child_listing_result {
             |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> populate(engine, backing, root, @ids, value, out)
+            |ops|::U64Outcome::Ok { value } -> populate_entry_page(engine, backing, root, @child_ids, value, output_entries)
         }
     }
     machine min_entries(
-        a: u64,
-        b: u64
+        output_capacity: u64,
+        maximum_page_entries: u64
     ) -> u64
-        ensures result <= a && result <= b
+        ensures result <= output_capacity && result <= maximum_page_entries
         reaches none
     {
-        transition a < b {
-            true -> (a),
-            _ -> (b)
+        transition output_capacity < maximum_page_entries {
+            true -> (output_capacity),
+            _ -> (maximum_page_entries)
         }
     }
-    machine populate(
+    machine populate_entry_page(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        count: u64,
-        out: @mutable [|entry|::Entry]
+        child_ids: @[u64; 51],
+        entry_count: u64,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
         reaches none
     {
-        transition count <= 51u64 && count <= out.length {
-            true -> loop_fill(engine, backing, root, ids, 0u64, count, out),
+        transition entry_count <= 51u64 && entry_count <= output_entries.length {
+            true -> populate_next_entry(engine, backing, root, child_ids, 0u64, entry_count, output_entries),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine loop_fill(
+    machine populate_next_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        out: @mutable [|entry|::Entry]
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-        requires idx <= count && count <= 51u64 && count <= out.length
+        requires entry_index <= entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
     {
-        transition idx < count {
-            true -> fill_one(engine, backing, root, ids, idx, count, out),
-            _ -> (|ops|::U64Outcome::Ok { value: count })
+        transition entry_index < entry_count {
+            true -> read_child_head(engine, backing, root, child_ids, entry_index, entry_count, output_entries),
+            _ -> (|ops|::U64Outcome::Ok { value: entry_count })
         }
     }
-    machine fill_one(
+    machine read_child_head(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        out: @mutable [|entry|::Entry]
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-        requires idx < count && count <= 51u64 && count <= out.length
+        requires entry_index < entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
     {
-        let id: u64 = ids[idx];
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
-        transition hr {
+        let child_id: u64 = child_ids[entry_index];
+        let head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, child_id);
+        transition head_lookup_result {
             |records|::HeadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |records|::HeadOutcome::Valid { head } -> fill_meta(engine, backing, root, ids, idx, count, id, head, out)
+            |records|::HeadOutcome::Valid { head } ->
+                read_child_metadata(engine, backing, root, child_ids, entry_index, entry_count, child_id, head, output_entries)
         }
     }
-    machine fill_meta(
+    machine read_child_metadata(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        id: u64,
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        child_id: u64,
         head: |records|::Head,
-        out: @mutable [|entry|::Entry]
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-        requires idx < count && count <= 51u64 && count <= out.length
+        requires entry_index < entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
     {
-        let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, id, head);
-        transition mr {
+        let metadata_lookup_result: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, child_id, head);
+        transition metadata_lookup_result {
             |ops|::MetaReadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::MetaReadOutcome::Ok { metadata } -> store_slot(engine, backing, root, ids, idx, count, id, head.revision, metadata, out)
+            |ops|::MetaReadOutcome::Ok { metadata } ->
+                store_entry(engine, backing, root, child_ids, entry_index, entry_count, child_id, head.revision, metadata, output_entries)
         }
     }
-    machine store_slot(
+    machine store_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        id: u64,
-        rev: u64,
-        meta: |metadata|::Metadata,
-        out: @mutable [|entry|::Entry]
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        child_id: u64,
+        child_revision: u64,
+        child_metadata: |metadata|::Metadata,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-        requires idx < count && count <= 51u64 && count <= out.length
+        requires entry_index < entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
     {
-        out[idx] = |entry|::Entry { object: id, revision: rev, metadata: meta };
-        loop_fill(engine, backing, root, ids, idx + 1u64, count, out)
+        output_entries[entry_index] = |entry|::Entry {
+            object: child_id,
+            revision: child_revision,
+            metadata: child_metadata
+        };
+        populate_next_entry(engine, backing, root, child_ids, entry_index + 1u64, entry_count, output_entries)
     }
 }
 
