@@ -1406,21 +1406,21 @@ machine sweep_window(
 ) -> SweepOutcome
     reaches none
 {
-    let start_key: |eng_page|::KeyBuf = make_start_key(root_id, collection_window);
-    scan_loop(engine, backing, root_id, collection_window, marks, retired, start_key, 0u64)
+    let first_sweep_key: |eng_page|::KeyBuf = make_first_sweep_key(root_id, collection_window);
+    scan_sweep_window(engine, backing, root_id, collection_window, marks, retired, first_sweep_key, 0u64)
 
-    machine make_start_key(
+    machine make_first_sweep_key(
         root_id: u8,
         collection_window: |window|::Window
     ) -> |eng_page|::KeyBuf
         reaches none
     {
         transition |window|::window_ordered(@collection_window) {
-            true -> start_ordered(root_id, collection_window.kind, collection_window.first),
-            _ -> start_unordered(root_id, collection_window.kind)
+            true -> make_ordered_window_start_key(root_id, collection_window.kind, collection_window.first),
+            _ -> make_unordered_window_start_key(root_id, collection_window.kind)
         }
     }
-    machine start_ordered(
+    machine make_ordered_window_start_key(
         root_id: u8,
         kind: u8,
         first_bucket: u8
@@ -1430,7 +1430,7 @@ machine sweep_window(
         let start_key_bytes: [u8; 3] = [root_id, kind, first_bucket];
         |eng_page|::key_from_slice(@start_key_bytes[..])
     }
-    machine start_unordered(
+    machine make_unordered_window_start_key(
         root_id: u8,
         kind: u8
     ) -> |eng_page|::KeyBuf
@@ -1439,7 +1439,7 @@ machine sweep_window(
         let start_key_bytes: [u8; 2] = [root_id, kind];
         |eng_page|::key_from_slice(@start_key_bytes[..])
     }
-    machine scan_one(
+    machine scan_next_sweep_record(
         engine: @|eng|::Engine,
         backing: @[u8],
         scan_key: |eng_page|::KeyBuf
@@ -1451,7 +1451,7 @@ machine sweep_window(
             _ -> (|eng|::ScanOutcome::Exhausted)
         }
     }
-    machine scan_loop(
+    machine scan_sweep_window(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1465,14 +1465,15 @@ machine sweep_window(
         reaches none
         terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let scan_result: |eng|::ScanOutcome = scan_one(engine, backing, scan_key);
-        transition scan_result {
+        let sweep_scan_result: |eng|::ScanOutcome = scan_next_sweep_record(engine, backing, scan_key);
+        transition sweep_scan_result {
             |eng|::ScanOutcome::Exhausted -> (SweepOutcome::Done { spent: false }),
             |eng|::ScanOutcome::Err { error } -> (SweepOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len } -> check_entry(engine, backing, root_id, collection_window, marks, retired, key, len, inspected_record_bytes)
+            |eng|::ScanOutcome::Entry { key, len } ->
+                check_sweep_entry_scope(engine, backing, root_id, collection_window, marks, retired, key, len, inspected_record_bytes)
         }
     }
-    machine check_entry(
+    machine check_sweep_entry_scope(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1487,9 +1488,9 @@ machine sweep_window(
         reaches none
         terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let ordered: bool = |window|::window_ordered(@collection_window);
+        let window_is_key_ordered: bool = |window|::window_ordered(@collection_window);
         transition record_key.len < 3u64 || record_key.len > |eng_page|::MAX_KEY_BYTES || record_key.bytes[0] != root_id || record_key.bytes[1] != collection_window.kind
-                || (ordered && record_key.bytes[2] > collection_window.last) {
+                || (window_is_key_ordered && record_key.bytes[2] > collection_window.last) {
             true -> (SweepOutcome::Done { spent: false }),
             _ -> charge_inspected(engine, backing, root_id, collection_window, marks, retired, record_key, value_length, inspected_record_bytes)
         }
@@ -1568,11 +1569,11 @@ machine sweep_window(
         terminates by inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
         transition next_inspected_record_bytes > inspected_record_bytes {
-            true -> filter_key(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes),
+            true -> check_record_retirement_eligibility(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes),
             _ -> (SweepOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine filter_key(
+    machine check_record_retirement_eligibility(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1587,9 +1588,9 @@ machine sweep_window(
         terminates by next_inspected_record_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
         let suffix: @[u8] = @record_key.bytes[2..record_key.len];
-        let keep: bool = !|window|::window_covers(@collection_window, suffix) || mark_contains(marks, suffix);
-        transition keep {
-            true -> advance(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes),
+        let keep_record: bool = !|window|::window_covers(@collection_window, suffix) || mark_contains(marks, suffix);
+        transition keep_record {
+            true -> advance_past_sweep_record(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes),
             _ -> try_retire(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes)
         }
     }
@@ -1632,9 +1633,9 @@ machine sweep_window(
         let retired_index: u64 = retired.len;
         retired.keys[retired_index] = record_key;
         retired.len = retired_index + 1u64;
-        advance(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes)
+        advance_past_sweep_record(engine, backing, root_id, collection_window, marks, retired, record_key, next_inspected_record_bytes)
     }
-    machine advance(
+    machine advance_past_sweep_record(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1651,7 +1652,8 @@ machine sweep_window(
         let next_key_result: |ops|::NextKeyOutcome = |ops|::next_key_after(@record_key);
         transition next_key_result {
             |ops|::NextKeyOutcome::Exhausted -> (SweepOutcome::Done { spent: false }),
-            |ops|::NextKeyOutcome::Ok { key } -> scan_loop(engine, backing, root_id, collection_window, marks, retired, key, next_inspected_record_bytes)
+            |ops|::NextKeyOutcome::Ok { key } ->
+                scan_sweep_window(engine, backing, root_id, collection_window, marks, retired, key, next_inspected_record_bytes)
         }
     }
 }
