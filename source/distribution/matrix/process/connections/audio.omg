@@ -123,7 +123,15 @@ public machine owner(
     {
         context.audio_used[slot] = true;
         context.audio_revoked[slot] = context.audio_revoked[slot] || packet[0] == |wire|::AUDIO_POLICY_REVOKE;
-        blocks? exchange(gate, context, packet, 0u64)
+        let answer: [u64; 8] = blocks? exchange(gate, context, packet, 0u64);
+        context.audio_policy[slot] = match packet[0] == |wire|::AUDIO_POLICY_SET && answer[0] == 0u64 {
+            true -> |shared_state|::AudioPolicy::Configured {
+                    gain_q16: |format|::clamp_gain(packet[3]),
+                    muted: packet[4] != 0u64
+                },
+            _ -> context.audio_policy[slot]
+        };
+        answer
     }
 }
 public machine toggle_mute(
@@ -136,16 +144,20 @@ public machine toggle_mute(
     blocks?
     terminates?
 {
-    let muted: bool = !context.audio_muted[slot];
-    let bit: u64 = match muted {
-        true -> 1u64,
-        _ -> 0u64
+    let current: |shared_state|::AudioPolicy = context.audio_policy[slot];
+    let gain: u64 = match current {
+        |shared_state|::AudioPolicy::Configured { gain_q16, muted } -> gain_q16,
+        _ -> |format|::GAIN_UNITY
     };
-    let answer: [u64; 8] = blocks? owner(gate, context, [|wire|::MATRIX_AUDIO_POLICY, slot, |format|::GAIN_UNITY, bit, 0u64, 0u64, 0u64, 0u64]);
-    context.audio_muted[slot] = match answer[0] == 0u64 {
-        true -> muted,
-        _ -> context.audio_muted[slot]
+    let bit: u64 = match current {
+        |shared_state|::AudioPolicy::Configured { gain_q16, muted } ->
+            match muted {
+                true -> 0u64,
+                _ -> 1u64
+            },
+        _ -> 1u64
     };
+    _ = blocks? owner(gate, context, [|wire|::MATRIX_AUDIO_POLICY, slot, gain, bit, 0u64, 0u64, 0u64, 0u64]);
 }
 public machine retire(
     gate: @|kernel|::Gate,
@@ -183,7 +195,7 @@ public machine retire(
             0u64
         ];
         let answer: [u64; 8] = blocks? exchange(gate, context, @packet, 0u64);
-        context.audio_muted[slot] = false;
+        context.audio_policy[slot] = |shared_state|::AudioPolicy::Inherited;
         context.audio_revoked[slot] = false;
         context.audio_quarantined[slot] = answer[0] != 0u64;
         context.audio_used[slot] = answer[0] != 0u64;
