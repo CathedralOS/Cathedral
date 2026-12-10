@@ -3978,62 +3978,62 @@ public machine store_delete(
 ) -> |ops|::UnitOutcome
     reaches none
 {
-    let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-    transition tx {
+    let transaction_begin_result: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+    transition transaction_begin_result {
         |eng|::TxOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
-        |eng|::TxOutcome::Ok -> in_tx(engine, backing, root, id, expected)
+        |eng|::TxOutcome::Ok -> load_delete_head(engine, backing, root, id, expected)
     }
-    machine in_tx(
+    machine load_delete_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
-        transition hr {
+        let head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root_namespace, object_id);
+        transition head_lookup {
             |records|::HeadOutcome::Err { error } -> abort_unit(engine, error),
-            |records|::HeadOutcome::Valid { head } -> check_del(engine, backing, root, id, expected, head)
+            |records|::HeadOutcome::Valid { head } -> check_delete_revision(engine, backing, root_namespace, object_id, expected_revision, head)
         }
     }
-    machine check_del(
+    machine check_delete_revision(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
         head: |records|::Head
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition head.revision != expected {
+        transition head.revision != expected_revision {
             true -> abort_unit(engine, |error|::StoreError::Conflict),
-            _ -> check_empty(engine, backing, root, id, head)
+            _ -> list_children_before_delete(engine, backing, root_namespace, object_id, head)
         }
     }
-    machine check_empty(
+    machine list_children_before_delete(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         head: |records|::Head
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        mutable one: [u64; 1];
-        let listed: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, id, 0u64, @mutable one[..]);
-        transition listed {
+        mutable first_child_buffer: [u64; 1];
+        let child_list_result: |ops|::U64Outcome = |ops|::list_children(engine, backing, root_namespace, object_id, 0u64, @mutable first_child_buffer[..]);
+        transition child_list_result {
             |ops|::U64Outcome::Err { error } -> abort_unit(engine, error),
-            |ops|::U64Outcome::Ok { value } -> guard_empty(engine, backing, root, id, head, value)
+            |ops|::U64Outcome::Ok { value } -> require_no_children(engine, backing, root_namespace, object_id, head, value)
         }
     }
-    machine guard_empty(
+    machine require_no_children(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         head: |records|::Head,
         child_count: u64
     ) -> |ops|::UnitOutcome
@@ -4041,67 +4041,67 @@ public machine store_delete(
     {
         transition child_count != 0u64 {
             true -> abort_unit(engine, |error|::StoreError::NotEmpty),
-            _ -> load_q(engine, backing, root, id, head)
+            _ -> load_delete_quota(engine, backing, root_namespace, object_id, head)
         }
     }
-    machine load_q(
+    machine load_delete_quota(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         head: |records|::Head
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
-        transition qr {
+        let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root_namespace);
+        transition quota_read_result {
             |ops|::U64Outcome::Err { error } -> abort_unit(engine, error),
-            |ops|::U64Outcome::Ok { value } -> remove_records(engine, backing, root, id, head, value)
+            |ops|::U64Outcome::Ok { value } -> remove_records(engine, backing, root_namespace, object_id, head, value)
         }
     }
     machine remove_records(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         head: |records|::Head,
-        q: u64
+        initial_charged_bytes: u64
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
-        let c: |ops|::UnitOutcome = |ops|::clear_entry_meta(engine, backing, root, id, head, @mutable charged);
-        transition c {
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: initial_charged_bytes };
+        let metadata_clear_result: |ops|::UnitOutcome = |ops|::clear_entry_meta(engine, backing, root_namespace, object_id, head, @mutable charged);
+        transition metadata_clear_result {
             |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
-            |ops|::UnitOutcome::Ok -> remove_head(engine, backing, root, id, @mutable charged)
+            |ops|::UnitOutcome::Ok -> remove_head(engine, backing, root_namespace, object_id, @mutable charged)
         }
     }
     machine remove_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         charged: @mutable |ops|::Charged
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let hk: [u8; 10] = |records|::head_key(root, id);
-        let rh: |ops|::UnitOutcome = |ops|::remove_if_present(engine, backing, @hk[..], charged);
-        transition rh {
+        let head_key: [u8; 10] = |records|::head_key(root_namespace, object_id);
+        let head_remove_result: |ops|::UnitOutcome = |ops|::remove_if_present(engine, backing, @head_key[..], charged);
+        transition head_remove_result {
             |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
-            |ops|::UnitOutcome::Ok -> write_q(engine, backing, root, charged.bytes)
+            |ops|::UnitOutcome::Ok -> write_delete_quota(engine, backing, root_namespace, charged.bytes)
         }
     }
-    machine write_q(
+    machine write_delete_quota(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        final_q: u64
+        root_namespace: u8,
+        final_charged_bytes: u64
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let rq: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
-        transition rq {
+        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_charged_bytes);
+        transition quota_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
             |ops|::UnitOutcome::Ok -> commit_unit(engine, backing)
         }
