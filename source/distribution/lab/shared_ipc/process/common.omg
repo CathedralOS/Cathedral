@@ -1,0 +1,672 @@
+// Shared IPC helpers, clock/budget snapshots, and serial logging for the
+// shared-memory IPC, notifications, and scoped self-coordination lab.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+
+// Role numbers passed as the task launch argument (`task_environment`).
+public const ROLE_COORDINATOR: u64 = 0u64;
+public const ROLE_PINGPONG_PEER: u64 = 1u64;
+public const ROLE_NOTIFY_WAITER: u64 = 2u64;
+public const ROLE_HOSTILE_WRITER: u64 = 3u64;
+public const ROLE_CUSTODY_PRODUCER: u64 = 4u64;
+public const ROLE_COORD_PARTICIPANT: u64 = 5u64;
+
+// Control opcodes shared across phases.
+public const OP_STOP: u64 = 99u64;
+public const OP_READY: u64 = 100u64;
+
+// Phase 2 waiter opcodes.
+public const OP_WAIT_HANDLE: u64 = 201u64; // arg1 = ticks timeout; replies (0, raw_status, 0)
+public const OP_SIGNAL_HANDLE: u64 = 202u64; // signals received signal handle; replies (0, raw_status, 0)
+public const OP_DROP_HANDLE: u64 = 203u64; // drops current handle; replies (0, raw_status, 0)
+
+// Phase 3 hostile writer opcodes.
+public const OP_HOSTILE_SEQ_JUMP: u64 = 301u64;
+public const OP_HOSTILE_OVERSIZE_LEN: u64 = 302u64;
+public const OP_HOSTILE_ZERO_ID: u64 = 303u64;
+public const OP_HOSTILE_TINY_LEN: u64 = 304u64;
+public const OP_HOSTILE_VALID_NEXT: u64 = 305u64;
+
+// Phase 4 coordination participant commands from coordinator.
+public const OP_COORD_DO_REG: u64 = 401u64; // (ep_w0, ep_w1, restrictions) -> replies broker status
+public const OP_COORD_DO_READY: u64 = 402u64; // (group_idx) -> replies broker status
+public const OP_COORD_DO_JOIN: u64 = 403u64; // (ep_w0, ep_w1, restrictions) -> replies broker status
+public const OP_COORD_DO_POLL: u64 = 404u64; // (group_idx) -> replies (status, intro_id, peer_slot)
+public const OP_COORD_DO_RESOLVE: u64 = 405u64; // (intro_id, accept_0_or_1) -> replies broker status
+public const OP_COORD_ACCEPT_PEER: u64 = 406u64; // (is_initiator) -> receives 2 peer eps, establishes shm+bell
+public const OP_COORD_PEER_ROUND: u64 = 407u64; // (is_initiator, turn_val) -> direct shm+signal_and_wait round
+
+public data BudgetSnap [copy] {
+    priv_lim: u64;
+    shared_lim: u64;
+    chan_lim: u64;
+    priv_use: u64;
+    shared_use: u64;
+    chan_use: u64;
+    ok: bool;
+}
+
+public data PhysSnap [copy] {
+    limit: u64;
+    used: u64;
+    ok: bool;
+}
+
+public data Msg [copy] {
+    ok: bool;
+    w0: u64;
+    w1: u64;
+    w2: u64;
+    w3: u64;
+    w4: u64;
+    w5: u64;
+    w6: u64;
+    w7: u64;
+}
+
+public machine is_ok(
+    v: u64
+) -> bool
+    reaches none
+{
+    v < |kernel|::ERROR_BASE
+}
+
+public machine now_ticks(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    transition |time|::read(gate, clk) {
+        |time|::Tick::Read { value } -> (value),
+        _ -> (0u64)
+    }
+}
+
+public machine deadline_in(
+    gate: @|kernel|::Gate,
+    ticks: u64
+) -> u64
+    requires ticks <= 1000000u64
+    reaches none
+{
+    |time|::after(now_ticks(gate), ticks)
+}
+
+public machine sleep_ticks(
+    gate: @|kernel|::Gate,
+    ticks: u64
+)
+    requires ticks <= 1000000u64
+    reaches none
+    blocks?
+{
+    let dl: u64 = deadline_in(gate, ticks);
+    let _st: u64 = blocks? |time|::park_until(gate, dl);
+}
+
+public machine read_budget(
+    gate: @|kernel|::Gate
+) -> BudgetSnap
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::resource_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true ->
+            (BudgetSnap {
+                priv_lim: rec[0u64],
+                shared_lim: rec[1u64],
+                chan_lim: rec[2u64],
+                priv_use: rec[3u64],
+                shared_use: rec[4u64],
+                chan_use: rec[5u64],
+                ok: true
+            }),
+        _ -> (BudgetSnap { priv_lim: 0u64, shared_lim: 0u64, chan_lim: 0u64, priv_use: 0u64, shared_use: 0u64, chan_use: 0u64, ok: false })
+    }
+}
+
+public machine read_phys(
+    gate: @|kernel|::Gate
+) -> PhysSnap
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::physical_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true -> (PhysSnap { limit: rec[0u64], used: rec[1u64], ok: true }),
+        _ -> (PhysSnap { limit: 0u64, used: 0u64, ok: false })
+    }
+}
+
+public machine budget_eq(
+    a: BudgetSnap,
+    b: BudgetSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.priv_lim == b.priv_lim && a.shared_lim == b.shared_lim && a.chan_lim == b.chan_lim && a.priv_use == b.priv_use && a.shared_use == b.shared_use
+        && a.chan_use == b.chan_use
+}
+
+public machine phys_eq(
+    a: PhysSnap,
+    b: PhysSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.limit == b.limit && a.used == b.used
+}
+
+public machine nbudget_eq(
+    a: |notif|::Budget,
+    b: |notif|::Budget
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.limit == b.limit && a.charged == b.charged && a.max_handles == b.max_handles && a.handles == b.handles
+}
+
+public machine send_msg(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    words: @[u64; 8]
+) -> bool
+    reaches none
+    blocks?
+{
+    blocks? try_loop(gate, tx, words, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, words, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::send(gate, tx, words, 64u64);
+        transition {
+            rc == 64u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, words, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, words, rem)
+    }
+}
+
+public machine send_cmd(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    op: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable w: [u64; 8];
+    w[0u64] = op;
+    w[1u64] = a1;
+    w[2u64] = a2;
+    w[3u64] = a3;
+    blocks? send_msg(gate, tx, @w)
+}
+
+public machine send_cmd6(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    op: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64,
+    a5: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable w: [u64; 8];
+    w[0u64] = op;
+    w[1u64] = a1;
+    w[2u64] = a2;
+    w[3u64] = a3;
+    w[4u64] = a4;
+    w[5u64] = a5;
+    blocks? send_msg(gate, tx, @w)
+}
+
+public machine recv_msg(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> Msg
+    reaches none
+    blocks?
+{
+    mutable w: [u64; 8];
+    let rc: u64 = blocks? |kernel|::Kernel::receive(gate, rx, @mutable w);
+    transition rc == 64u64 {
+        true -> (Msg { ok: true, w0: w[0u64], w1: w[1u64], w2: w[2u64], w3: w[3u64], w4: w[4u64], w5: w[5u64], w6: w[6u64], w7: w[7u64] }),
+        _ -> (Msg { ok: false, w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
+    }
+}
+
+public machine send_ep_retry(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    ep: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[1u64] = ep;
+    blocks? try_loop(gate, tx, @pkt, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::endpoint_send(gate, tx, pkt);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, pkt, rem)
+    }
+}
+
+public machine recv_ep(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, rx, @mutable pkt);
+    transition rc == 0u64 && pkt[1u64] != 0u64 {
+        true -> (pkt[1u64]),
+        _ -> (|kernel|::IO_ERROR)
+    }
+}
+
+public machine send_obj_retry(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[1u64] = handle;
+    blocks? try_loop(gate, tx, @pkt, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::object_send(gate, tx, pkt);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, pkt, rem)
+    }
+}
+
+public machine recv_obj(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::object_receive(gate, rx, @mutable pkt);
+    transition rc == 0u64 && pkt[1u64] != 0u64 {
+        true -> (pkt[1u64]),
+        _ -> (|kernel|::IO_ERROR)
+    }
+}
+
+public machine send_shared_retry(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[1u64] = handle;
+    blocks? try_loop(gate, tx, @pkt, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::shared_send(gate, tx, pkt);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, pkt, rem)
+    }
+}
+
+public machine recv_shared(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::shared_receive(gate, rx, @mutable pkt);
+    transition rc == 0u64 && pkt[1u64] != 0u64 {
+        true -> (pkt[1u64]),
+        _ -> (|kernel|::IO_ERROR)
+    }
+}
+
+public machine send_notif_retry(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[1u64] = handle;
+    blocks? try_loop(gate, tx, @pkt, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::notify_send(gate, tx, pkt);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, pkt, rem)
+    }
+}
+
+public machine recv_notif(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::notify_receive(gate, rx, @mutable pkt);
+    transition rc == 0u64 && pkt[1u64] != 0u64 {
+        true -> (pkt[1u64]),
+        _ -> (|kernel|::IO_ERROR)
+    }
+}
+
+public machine wait_returned_zero(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition blocks? |task|::wait(gate, child) {
+        |task|::Exit::Returned { status } -> (status == 0u64),
+        _ -> (false)
+    }
+}
+
+public machine write_line(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+) -> bool
+    reaches none
+{
+    let n: u64 = text.length;
+    transition n <= 256u64 {
+        true -> emit(gate, text, n),
+        _ -> (false)
+    }
+
+    machine emit(
+        gate: @|kernel|::Gate,
+        text: @[u8],
+        n: u64
+    ) -> bool
+        requires n <= 256u64 && n == text.length
+        reaches none
+    {
+        mutable buf: [u8; 256];
+        copy(@mutable buf, text, n, 0u64);
+        is_ok(|kernel|::Kernel::write_bytes(gate, @buf, n))
+    }
+
+    machine copy(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n == src.length && i <= n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(dst, src, n, i),
+            _ -> done()
+        }
+    }
+
+    machine step(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n == src.length && i < n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[i] = src[i];
+        copy(dst, src, n, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

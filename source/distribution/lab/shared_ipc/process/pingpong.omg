@@ -1,0 +1,776 @@
+// Phase 1: Real cross-process shared-memory + notification signal_and_wait
+// ping-pong (16 turns, zero copied data-path payload), mapping isolation,
+// early reply / early next-request pending memory, and pre-signal validation
+// vs post-signal timeout distinction.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as mem;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+const MAGIC: u64 = 0x5a5a0000a5a50000u64;
+const REPLY_XOR: u64 = 0x55555555u64;
+const TURNS: u64 = 16u64;
+
+machine is_signaled(
+    o: |notif|::Outcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::Outcome::Signaled -> (true),
+        _ -> (false)
+    }
+}
+
+machine is_timed_out(
+    o: |notif|::Outcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::Outcome::TimedOut -> (true),
+        _ -> (false)
+    }
+}
+
+machine sw_is_signaled(
+    o: |notif|::SignalWaitOutcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::SignalWaitOutcome::Committed { outcome } -> is_signaled(outcome),
+        _ -> (false)
+    }
+}
+
+machine sw_is_timed_out(
+    o: |notif|::SignalWaitOutcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::SignalWaitOutcome::Committed { outcome } -> is_timed_out(outcome),
+        _ -> (false)
+    }
+}
+
+machine sw_is_before_bad(
+    o: |notif|::SignalWaitOutcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::SignalWaitOutcome::BeforeSignal { code } -> (code == |kernel|::BAD_HANDLE),
+        _ -> (false)
+    }
+}
+
+// --- Peer child process (ROLE_PINGPONG_PEER) --------------------------------
+
+public machine run_peer(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let alloc: |mem|::Allocation = blocks? |mem|::allocate(gate, 1u64);
+    transition alloc {
+        |mem|::Allocation::Ready { writer } -> blocks? with_writer(gate, rx, tx, writer),
+        _ -> (10u64)
+    }
+
+    machine with_writer(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        w_in: |mem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable writer: |mem|::Writer = w_in;
+        let bell_res: |notif|::Creation = |notif|::create(gate);
+        transition bell_res {
+            |notif|::Creation::Ready { bell } -> blocks? setup_handles(gate, rx, tx, @mutable writer, bell),
+            _ -> blocks? fail_w(gate, @mutable writer, 11u64)
+        }
+    }
+
+    machine fail_w(
+        gate: @|kernel|::Gate,
+        writer: @mutable |mem|::Writer,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let _r: u64 = blocks? |mem|::release_writer(gate, writer);
+        code
+    }
+
+    machine setup_handles(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        writer: @mutable |mem|::Writer,
+        bell_in: |notif|::Bell
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable bell: |notif|::Bell = bell_in;
+        // Receive coordinator's shared reader and signal handle, then send ours.
+        let coord_rd: u64 = blocks? |c|::recv_shared(gate, rx);
+        let coord_sig_h: u64 = blocks? |c|::recv_notif(gate, rx);
+        let s1: bool = blocks? |c|::send_shared_retry(gate, tx, writer.handle);
+        let s2: bool = blocks? |c|::send_notif_retry(gate, tx, bell.signal);
+        let ok: bool = |c|::is_ok(coord_rd) && |c|::is_ok(coord_sig_h) && s1 && s2;
+        transition ok {
+            true -> blocks? run_protocol(gate, rx, tx, writer, @mutable bell, coord_rd, coord_sig_h),
+            _ -> blocks? cleanup_peer(gate, writer, @mutable bell, coord_rd, coord_sig_h, 12u64)
+        }
+    }
+
+    machine run_protocol(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        writer: @mutable |mem|::Writer,
+        bell: @mutable |notif|::Bell,
+        coord_rd: u64,
+        coord_sig_h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // Step 1: Mapping isolation — peer cannot write to coordinator's read-only view.
+        mutable bad_w: [u64; 8];
+        bad_w[0u64] = 0xbadu64;
+        let iso_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, coord_rd, 0u64, @bad_w, 1u64);
+        let iso_ok: bool = !|c|::is_ok(iso_rc);
+        let _rdy: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, iso_ok_u64(iso_ok), 0u64, 0u64);
+
+        // Step 2: 16-turn cross-process ping-pong using signal_and_wait.
+        let peer_sig: |notif|::Signal = |notif|::Signal { handle: coord_sig_h };
+        let w1: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        let pp_ok: bool = iso_ok && is_signaled(w1) && (blocks? peer_turns(gate, writer, bell, coord_rd, @peer_sig, 1u64));
+
+        // Step 3: Early request (coordinator signals before peer waits) & early reply.
+        let early_ok: bool = pp_ok && (blocks? peer_early(gate, rx, tx, writer, bell, coord_rd, @peer_sig));
+
+        // Step 4: Pre-signal validation failure (peer times out) & post-signal timeout (peer wakes late and replies).
+        let race_ok: bool = early_ok && (blocks? peer_races(gate, rx, tx, writer, bell, coord_rd, @peer_sig));
+
+        let exit_code: u64 = match race_ok {
+            true -> 0u64,
+            false -> 19u64
+        };
+        blocks? cleanup_peer(gate, writer, bell, coord_rd, coord_sig_h, exit_code)
+    }
+
+    machine iso_ok_u64(
+        ok: bool
+    ) -> u64
+        reaches none
+    {
+        transition ok {
+            true -> (1u64),
+            _ -> (0u64)
+        }
+    }
+
+    machine peer_turns(
+        gate: @|kernel|::Gate,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        coord_rd: u64,
+        coord_sig: @|notif|::Signal,
+        turn: u64
+    ) -> bool
+        requires turn >= 1u64 && turn <= TURNS + 1u64
+        reaches none
+        blocks?
+        terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
+    {
+        transition turn <= TURNS {
+            true -> blocks? do_turn(gate, writer, bell, coord_rd, coord_sig, turn),
+            _ -> (true)
+        }
+    }
+
+    machine do_turn(
+        gate: @|kernel|::Gate,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        coord_rd: u64,
+        coord_sig: @|notif|::Signal,
+        turn: u64
+    ) -> bool
+        requires turn >= 1u64 && turn <= TURNS
+        reaches none
+        blocks?
+        terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
+    {
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable in_w, 2u64);
+        let expected: u64 = turn ^ MAGIC;
+        let match_in: bool = r_rc == 0u64 && in_w[0u64] == turn && in_w[1u64] == expected;
+        mutable out_w: [u64; 8];
+        out_w[0u64] = turn;
+        out_w[1u64] = expected ^ REPLY_XOR;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
+        transition match_in && w_rc == 0u64 {
+            true -> blocks? reply_and_next(gate, writer, bell, coord_rd, coord_sig, turn),
+            _ -> (false)
+        }
+    }
+
+    machine reply_and_next(
+        gate: @|kernel|::Gate,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        coord_rd: u64,
+        coord_sig: @|notif|::Signal,
+        turn: u64
+    ) -> bool
+        requires turn >= 1u64 && turn <= TURNS
+        reaches none
+        blocks?
+        terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
+    {
+        transition turn < TURNS {
+            true -> blocks? sw_next(gate, writer, bell, coord_rd, coord_sig, turn),
+            _ -> final_sig(gate, coord_sig)
+        }
+    }
+
+    machine sw_next(
+        gate: @|kernel|::Gate,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        coord_rd: u64,
+        coord_sig: @|notif|::Signal,
+        turn: u64
+    ) -> bool
+        requires turn >= 1u64 && turn < TURNS
+        reaches none
+        blocks?
+        terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
+    {
+        let sw: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, coord_sig, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        transition sw_is_signaled(sw) {
+            true -> blocks? peer_turns(gate, writer, bell, coord_rd, coord_sig, turn + 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine final_sig(
+        gate: @|kernel|::Gate,
+        coord_sig: @|notif|::Signal
+    ) -> bool
+        reaches none
+    {
+        |notif|::signal(gate, coord_sig) == 0u64
+    }
+
+    machine peer_early(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        coord_rd: u64,
+        coord_sig: @|notif|::Signal
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Wait for coordinator's control barrier AFTER coordinator already signaled.
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        blocks? |c|::sleep_ticks(gate, 2u64);
+        let w: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable in_w, 2u64);
+        let ok1: bool = m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && r_rc == 0u64 && in_w[0u64] == 101u64 && in_w[1u64] == 0x10101u64;
+        // Write early reply and signal coordinator BEFORE sending control barrier.
+        mutable out_w: [u64; 8];
+        out_w[0u64] = 101u64;
+        out_w[1u64] = 0x20202u64;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
+        let s_rc: u64 = |notif|::signal(gate, coord_sig);
+        let ack: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, 101u64, 0u64, 0u64);
+        ok1 && w_rc == 0u64 && s_rc == 0u64 && ack
+    }
+
+    machine peer_races(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        coord_rd: u64,
+        coord_sig: @|notif|::Signal
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Race A: coordinator calls signal_and_wait with bad wait handle -> peer MUST NOT wake.
+        let m1: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let w_bad: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 8u64), 1u64);
+        let timed_out: bool = is_timed_out(w_bad);
+        let ack1: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, iso_ok_u64(timed_out), 0u64, 0u64);
+
+        // Race B: coordinator calls signal_and_wait with short timeout -> peer wakes, delays, replies.
+        let m2: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let w_late: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable in_w, 2u64);
+        blocks? |c|::sleep_ticks(gate, 12u64);
+        mutable out_w: [u64; 8];
+        out_w[0u64] = 202u64;
+        out_w[1u64] = 0x30303u64;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
+        let s_rc: u64 = |notif|::signal(gate, coord_sig);
+        m1.ok && timed_out && ack1 && m2.ok && is_signaled(w_late) && r_rc == 0u64 && in_w[0u64] == 202u64 && in_w[1u64] == 0x30303u64 && w_rc == 0u64
+            && s_rc == 0u64
+    }
+
+    machine cleanup_peer(
+        gate: @|kernel|::Gate,
+        writer: @mutable |mem|::Writer,
+        bell: @mutable |notif|::Bell,
+        coord_rd: u64,
+        coord_sig_h: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let _r1: u64 = blocks? |mem|::release_writer(gate, writer);
+        let _r2: u64 = |notif|::close(gate, bell);
+        transition |c|::is_ok(coord_rd) {
+            true -> blocks? drop_rd(gate, coord_rd, coord_sig_h, code),
+            _ -> drop_sig(gate, coord_sig_h, code)
+        }
+    }
+
+    machine drop_rd(
+        gate: @|kernel|::Gate,
+        coord_rd: u64,
+        coord_sig_h: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let _r: u64 = blocks? |kernel|::Kernel::memory_release(gate, coord_rd);
+        drop_sig(gate, coord_sig_h, code)
+    }
+
+    machine drop_sig(
+        gate: @|kernel|::Gate,
+        coord_sig_h: u64,
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        transition |c|::is_ok(coord_sig_h) {
+            true -> do_drop(gate, coord_sig_h, code),
+            _ -> (code)
+        }
+    }
+
+    machine do_drop(
+        gate: @|kernel|::Gate,
+        h: u64,
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        let _d: u64 = |kernel|::Kernel::notify_drop(gate, h);
+        code
+    }
+}
+
+// --- Coordinator driver for Phase 1 -----------------------------------------
+
+public machine run_phase1(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let launch: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 4u64);
+    transition |c|::is_ok(launch) {
+        true -> blocks? with_launch(gate, launch),
+        _ -> (false)
+    }
+
+    machine with_launch(
+        gate: @|kernel|::Gate,
+        launch: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let child: u64 = blocks? |task|::spawn(gate, launch, |c|::ROLE_PINGPONG_PEER, @eps, 0u64, @loans, 0u64);
+        let ctrl: |task|::Control = |task|::control(gate, launch);
+        transition |c|::is_ok(child) {
+            true -> blocks? unwrap_ctrl(gate, launch, child, ctrl),
+            _ -> release_only(gate, launch, false)
+        }
+    }
+
+    machine unwrap_ctrl(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ctrl: |task|::Control
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition ctrl {
+            |task|::Control::Ready { channel } -> blocks? alloc_local(gate, launch, child, channel),
+            _ -> blocks? reap_fail(gate, launch, child)
+        }
+    }
+
+    machine alloc_local(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ch: |ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let alloc: |mem|::Allocation = blocks? |mem|::allocate(gate, 1u64);
+        transition alloc {
+            |mem|::Allocation::Ready { writer } -> blocks? with_writer(gate, launch, child, ch, writer),
+            _ -> blocks? close_and_reap(gate, launch, child, ch, false)
+        }
+    }
+
+    machine with_writer(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        w_in: |mem|::Writer
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable writer: |mem|::Writer = w_in;
+        let bell_res: |notif|::Creation = |notif|::create(gate);
+        transition bell_res {
+            |notif|::Creation::Ready { bell } -> blocks? exchange(gate, launch, child, ch, @mutable writer, bell),
+            _ -> blocks? drop_w_reap(gate, launch, child, ch, @mutable writer)
+        }
+    }
+
+    machine exchange(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        writer: @mutable |mem|::Writer,
+        bell_in: |notif|::Bell
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable bell: |notif|::Bell = bell_in;
+        let s1: bool = blocks? |c|::send_shared_retry(gate, ch.sender, writer.handle);
+        let s2: bool = blocks? |c|::send_notif_retry(gate, ch.sender, bell.signal);
+        let peer_rd: u64 = blocks? |c|::recv_shared(gate, ch.receiver);
+        let peer_sig_h: u64 = blocks? |c|::recv_notif(gate, ch.receiver);
+        let ok: bool = s1 && s2 && |c|::is_ok(peer_rd) && |c|::is_ok(peer_sig_h);
+        transition ok {
+            true -> blocks? drive(gate, launch, child, ch, writer, @mutable bell, peer_rd, peer_sig_h),
+            _ -> blocks? teardown(gate, launch, child, ch, writer, @mutable bell, peer_rd, peer_sig_h, false)
+        }
+    }
+
+    machine drive(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        writer: @mutable |mem|::Writer,
+        bell: @mutable |notif|::Bell,
+        peer_rd: u64,
+        peer_sig_h: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Step 1: Mapping isolation on coordinator side + peer side confirmation.
+        mutable bad_w: [u64; 8];
+        bad_w[0u64] = 0xdead0001u64;
+        let iso_self: bool = !|c|::is_ok(blocks? |kernel|::Kernel::shared_write(gate, peer_rd, 0u64, @bad_w, 1u64));
+        let peer_rdy: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+        let iso_ok: bool = iso_self && peer_rdy.ok && peer_rdy.w0 == |c|::OP_READY && peer_rdy.w1 == 1u64;
+
+        // Step 2: 16-turn cross-process ping-pong via signal_and_wait.
+        let peer_sig: |notif|::Signal = |notif|::Signal { handle: peer_sig_h };
+        let pp_ok: bool = iso_ok && (blocks? coord_turns(gate, writer, bell, peer_rd, @peer_sig, 1u64));
+
+        // Step 3: Early request & early reply (signal before wait).
+        let early_ok: bool = pp_ok && (blocks? coord_early(gate, @ch, writer, bell, peer_rd, @peer_sig));
+
+        // Step 4: Pre-signal validation error vs post-signal timeout.
+        let race_ok: bool = early_ok && (blocks? coord_races(gate, @ch, writer, bell, peer_rd, @peer_sig));
+
+        blocks? teardown(gate, launch, child, ch, writer, bell, peer_rd, peer_sig_h, race_ok)
+    }
+
+    machine coord_turns(
+        gate: @|kernel|::Gate,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        peer_rd: u64,
+        peer_sig: @|notif|::Signal,
+        turn: u64
+    ) -> bool
+        requires turn >= 1u64 && turn <= TURNS + 1u64
+        reaches none
+        blocks?
+        terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
+    {
+        transition turn <= TURNS {
+            true -> blocks? step_turn(gate, writer, bell, peer_rd, peer_sig, turn),
+            _ -> (true)
+        }
+    }
+
+    machine step_turn(
+        gate: @|kernel|::Gate,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        peer_rd: u64,
+        peer_sig: @|notif|::Signal,
+        turn: u64
+    ) -> bool
+        requires turn >= 1u64 && turn <= TURNS
+        reaches none
+        blocks?
+        terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
+    {
+        let payload: u64 = turn ^ MAGIC;
+        mutable out_w: [u64; 8];
+        out_w[0u64] = turn;
+        out_w[1u64] = payload;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
+        let sw: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, peer_sig, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable in_w, 2u64);
+        let ok: bool = w_rc == 0u64 && sw_is_signaled(sw) && r_rc == 0u64 && in_w[0u64] == turn && in_w[1u64] == (payload ^ REPLY_XOR);
+        transition ok {
+            true -> blocks? coord_turns(gate, writer, bell, peer_rd, peer_sig, turn + 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine coord_early(
+        gate: @|kernel|::Gate,
+        ch: @|ipc|::Channel,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        peer_rd: u64,
+        peer_sig: @|notif|::Signal
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Write request 101 and signal peer BEFORE telling peer to wait.
+        mutable out_w: [u64; 8];
+        out_w[0u64] = 101u64;
+        out_w[1u64] = 0x10101u64;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
+        let s_rc: u64 = |notif|::signal(gate, peer_sig);
+        let go: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 101u64, 0u64, 0u64);
+        // Receive peer's barrier AFTER peer already signaled early reply.
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+        blocks? |c|::sleep_ticks(gate, 2u64);
+        let w: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable in_w, 2u64);
+        w_rc == 0u64 && s_rc == 0u64 && go && m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && r_rc == 0u64 && in_w[0u64] == 101u64 && in_w[1u64] == 0x20202u64
+    }
+
+    machine coord_races(
+        gate: @|kernel|::Gate,
+        ch: @|ipc|::Channel,
+        writer: @|mem|::Writer,
+        bell: @|notif|::Bell,
+        peer_rd: u64,
+        peer_sig: @|notif|::Signal
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Race A: pre-signal validation failure (invalid wait handle) must NOT wake peer.
+        let go1: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 1u64, 0u64, 0u64);
+        blocks? |c|::sleep_ticks(gate, 2u64);
+        let sw_bad: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait_handles(
+            gate,
+            peer_sig.handle,
+            0xdeadbeefu64,
+            |c|::deadline_in(gate, 100u64),
+            1u64
+        );
+        let m1: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+        let race_a_ok: bool = go1 && sw_is_before_bad(sw_bad) && m1.ok && m1.w0 == |c|::OP_READY && m1.w1 == 1u64;
+
+        // Race B: post-signal timeout commits the signal, peer wakes & replies late, coordinator collects reply.
+        let go2: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 2u64, 0u64, 0u64);
+        blocks? |c|::sleep_ticks(gate, 2u64);
+        mutable out_w: [u64; 8];
+        out_w[0u64] = 202u64;
+        out_w[1u64] = 0x30303u64;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
+        let sw_to: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, peer_sig, bell, |c|::deadline_in(gate, 3u64), 1u64);
+        let w_after: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable in_w, 2u64);
+        let race_b_ok: bool = go2 && w_rc == 0u64 && sw_is_timed_out(sw_to) && is_signaled(w_after) && r_rc == 0u64 && in_w[0u64] == 202u64 && in_w[1u64] == 0x30303u64;
+        race_a_ok && race_b_ok
+    }
+
+    machine teardown(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        writer: @mutable |mem|::Writer,
+        bell: @mutable |notif|::Bell,
+        peer_rd: u64,
+        peer_sig_h: u64,
+        ok: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _r1: u64 = blocks? |mem|::release_writer(gate, writer);
+        let _r2: u64 = |notif|::close(gate, bell);
+        blocks? drop_opt_mem(gate, peer_rd);
+        drop_opt_notif(gate, peer_sig_h);
+        blocks? close_and_reap(gate, launch, child, ch, ok)
+    }
+
+    machine drop_opt_mem(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition |c|::is_ok(h) {
+            true -> blocks? do_m(gate, h),
+            _ -> done()
+        }
+        machine do_m(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+            blocks?
+        {
+            let _r: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine drop_opt_notif(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        transition |c|::is_ok(h) {
+            true -> do_n(gate, h),
+            _ -> done()
+        }
+        machine do_n(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+        {
+            let _r: u64 = |kernel|::Kernel::notify_drop(gate, h);
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine drop_w_reap(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        writer: @mutable |mem|::Writer
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _r: u64 = blocks? |mem|::release_writer(gate, writer);
+        blocks? close_and_reap(gate, launch, child, ch, false)
+    }
+
+    machine close_and_reap(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        ok: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _c1: u64 = |kernel|::Kernel::close(gate, ch.sender);
+        let _c2: u64 = |kernel|::Kernel::close(gate, ch.receiver);
+        let exited: bool = blocks? |c|::wait_returned_zero(gate, child);
+        let rel: bool = |task|::release(gate, launch) == 0u64;
+        ok && exited && rel
+    }
+
+    machine reap_fail(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _c: u64 = blocks? |task|::cancel(gate, child);
+        let _w: |task|::Exit = blocks? |task|::wait(gate, child);
+        release_only(gate, launch, false)
+    }
+
+    machine release_only(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        ok: bool
+    ) -> bool
+        reaches none
+    {
+        let _r: u64 = |task|::release(gate, launch);
+        ok
+    }
+}

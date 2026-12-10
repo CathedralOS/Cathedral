@@ -2,8 +2,14 @@
 // closing the object and dropping local grants are separate operations.
 use kernel.omg;
 
-public data Bell { wait: u64; signal: u64; control: u64; }
-public data Signal { handle: u64; }
+public data Bell {
+    wait: u64;
+    signal: u64;
+    control: u64;
+}
+public data Signal {
+    handle: u64;
+}
 public data Creation {
     case Ready(bell: Bell);
     case Failed(code: u64);
@@ -20,8 +26,23 @@ public data Outcome [copy] {
     case Cancelled;
     case Failed(code: u64);
 }
+public data SignalWaitOutcome [copy] {
+    case BeforeSignal(code: u64);
+    case Committed(outcome: Outcome);
+}
+public data Budget [copy] {
+    limit: u64;
+    charged: u64;
+    max_handles: u64;
+    handles: u64;
+    ok: bool;
+}
 
-public machine create(gate: @|kernel|::Gate) -> Creation reaches none {
+public machine create(
+    gate: @|kernel|::Gate
+) -> Creation
+    reaches none
+{
     mutable record: [u64; 8];
     let status: u64 = |kernel|::Kernel::notify_create(gate, @mutable record);
     transition status == 0u64 {
@@ -29,11 +50,27 @@ public machine create(gate: @|kernel|::Gate) -> Creation reaches none {
         _ -> (Creation::Failed { code: status })
     }
 }
-public machine signal(gate: @|kernel|::Gate, signal: @Signal) -> u64 reaches none {
+public machine signal(
+    gate: @|kernel|::Gate,
+    signal: @Signal
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::notify_signal(gate, signal.handle)
 }
-public machine wait(gate: @|kernel|::Gate, bell: @Bell, deadline: u64, timed: u64) -> Outcome requires timed <= 1u64 reaches none blocks? {
-    let status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bell.wait, deadline, timed);
+public machine signal_all(
+    gate: @|kernel|::Gate,
+    signal: @Signal
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::notify_signal_all(gate, signal.handle)
+}
+machine decode_wait_outcome(
+    status: u64
+) -> Outcome
+    reaches none
+{
     transition status {
         0u64 -> (Outcome::Signaled),
         1u64 -> (Outcome::TimedOut),
@@ -43,7 +80,99 @@ public machine wait(gate: @|kernel|::Gate, bell: @Bell, deadline: u64, timed: u6
         _ -> (Outcome::Failed { code: status })
     }
 }
-public machine close(gate: @|kernel|::Gate, bell: @mutable Bell) -> u64 reaches none {
+public machine wait(
+    gate: @|kernel|::Gate,
+    bell: @Bell,
+    deadline: u64,
+    timed: u64
+) -> Outcome
+    requires timed <= 1u64
+    reaches none
+    blocks?
+{
+    let status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bell.wait, deadline, timed);
+    decode_wait_outcome(status)
+}
+// Combined atomic signal-and-wait: validates both rights and deadline before
+// committing `peer_signal`, distinguishing pre-signal errors (`BeforeSignal`)
+// from post-signal wait results (`Committed`).
+public machine signal_and_wait_handles(
+    gate: @|kernel|::Gate,
+    peer_signal: u64,
+    own_wait: u64,
+    deadline: u64,
+    timed: u64
+) -> SignalWaitOutcome
+    requires timed <= 1u64
+    reaches none
+    blocks?
+{
+    mutable req: [u64; 4];
+    req[0] = peer_signal;
+    req[1] = own_wait;
+    req[2] = deadline;
+    req[3] = timed;
+    let status: u64 = blocks? |kernel|::Kernel::notify_signal_wait(gate, @req);
+    transition status <= 4u64 {
+        true -> (SignalWaitOutcome::Committed { outcome: decode_wait_outcome(status) }),
+        _ -> (SignalWaitOutcome::BeforeSignal { code: status })
+    }
+}
+public machine signal_and_wait(
+    gate: @|kernel|::Gate,
+    peer_signal: @Signal,
+    own_bell: @Bell,
+    deadline: u64,
+    timed: u64
+) -> SignalWaitOutcome
+    requires timed <= 1u64
+    reaches none
+    blocks?
+{
+    blocks? signal_and_wait_handles(gate, peer_signal.handle, own_bell.wait, deadline, timed)
+}
+public machine revoke_waits(
+    gate: @|kernel|::Gate,
+    bell: @Bell
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::notify_control(gate, bell.control, 1u64)
+}
+public machine cancel_waits(
+    gate: @|kernel|::Gate,
+    bell: @Bell
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::notify_control(gate, bell.control, 2u64)
+}
+public machine close_object(
+    gate: @|kernel|::Gate,
+    bell: @Bell
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::notify_control(gate, bell.control, 0u64)
+}
+public machine budget(
+    gate: @|kernel|::Gate
+) -> Budget
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::notification_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true -> (Budget { limit: rec[0], charged: rec[1], max_handles: rec[2], handles: rec[3], ok: true }),
+        _ -> (Budget { limit: 0u64, charged: 0u64, max_handles: 0u64, handles: 0u64, ok: false })
+    }
+}
+public machine close(
+    gate: @|kernel|::Gate,
+    bell: @mutable Bell
+) -> u64
+    reaches none
+{
     let wait: u64 = bell.wait;
     let signal: u64 = bell.signal;
     let control: u64 = bell.control;
@@ -59,7 +188,12 @@ public machine close(gate: @|kernel|::Gate, bell: @mutable Bell) -> u64 reaches 
         _ -> (0xfffffffffffffffbu64)
     }
 }
-public machine release(gate: @|kernel|::Gate, signal: @mutable Signal) -> u64 reaches none {
+public machine release(
+    gate: @|kernel|::Gate,
+    signal: @mutable Signal
+) -> u64
+    reaches none
+{
     let handle: u64 = signal.handle;
     signal.handle = 0u64;
     |kernel|::Kernel::notify_drop(gate, handle)
@@ -67,14 +201,27 @@ public machine release(gate: @|kernel|::Gate, signal: @mutable Signal) -> u64 re
 
 // Connection setup uses zero correlation; established request grants use a
 // nonzero request ID. Decoding returns it for the connection to authenticate.
-public machine delegate(gate: @|kernel|::Gate, signal: u64, endpoint: u64, correlation: u64) -> u64 reaches none {
+public machine delegate(
+    gate: @|kernel|::Gate,
+    signal: u64,
+    endpoint: u64,
+    correlation: u64
+) -> u64
+    reaches none
+{
     mutable packet: [u64; 10];
     packet[0] = 8u64;
     packet[1] = signal;
     packet[2] = correlation;
     |kernel|::Kernel::notify_send(gate, endpoint, @packet)
 }
-public machine accept(gate: @|kernel|::Gate, endpoint: u64) -> Acceptance reaches none blocks? {
+public machine accept(
+    gate: @|kernel|::Gate,
+    endpoint: u64
+) -> Acceptance
+    reaches none
+    blocks?
+{
     mutable packet: [u64; 10];
     let status: u64 = blocks? |kernel|::Kernel::notify_receive(gate, endpoint, @mutable packet);
     transition status < 0x8000000000000000u64 {
@@ -82,18 +229,34 @@ public machine accept(gate: @|kernel|::Gate, endpoint: u64) -> Acceptance reache
         _ -> (Acceptance::Failed { code: status })
     }
 }
-machine accepted(gate: @|kernel|::Gate, status: u64, packet: [u64; 10]) -> Acceptance reaches none {
+machine accepted(
+    gate: @|kernel|::Gate,
+    status: u64,
+    packet: [u64; 10]
+) -> Acceptance
+    reaches none
+{
     transition status == 8u64 && packet[0] == 8u64 && packet[1] != 0u64 {
         true -> (Acceptance::Ready { signal: Signal { handle: packet[1] }, correlation: packet[2] }),
         _ -> malformed(gate, packet[1])
     }
 }
-machine malformed(gate: @|kernel|::Gate, handle: u64) -> Acceptance reaches none {
+machine malformed(
+    gate: @|kernel|::Gate,
+    handle: u64
+) -> Acceptance
+    reaches none
+{
     transition handle != 0u64 {
         true -> discard(gate, handle),
         _ -> (Acceptance::Failed { code: 0xffffffffffffffEAu64 })
     }
-    machine discard(gate: @|kernel|::Gate, handle: u64) -> Acceptance reaches none {
+    machine discard(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> Acceptance
+        reaches none
+    {
         let ignored: u64 = |kernel|::Kernel::notify_drop(gate, handle);
         Acceptance::Failed { code: 0xffffffffffffffEAu64 }
     }

@@ -1,0 +1,180 @@
+// Top-level entry dispatch and 5-phase coordinator for the shared-memory IPC,
+// notifications, hostile-writer custody, and scoped self-coordination lab.
+use {runtime}/kernel.omg;
+use {runtime}/notification/main.omg as notif;
+use common.omg as c;
+use coordination_lab.omg as coord;
+use hostile_custody.omg as hc;
+use notifications.omg as notifs;
+use pingpong.omg as pp;
+
+public machine run(
+    gate: @|kernel|::Gate,
+    role: u64,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        role == 0u64 -> blocks? run_coordinator(gate),
+        mode == |c|::ROLE_PINGPONG_PEER -> blocks? |pp|::run_peer(gate),
+        mode == |c|::ROLE_NOTIFY_WAITER -> blocks? |notifs|::run_waiter(gate),
+        mode == |c|::ROLE_HOSTILE_WRITER -> blocks? |hc|::run_hostile_writer(gate),
+        mode == |c|::ROLE_CUSTODY_PRODUCER -> blocks? |hc|::run_custody_producer(gate),
+        mode == |c|::ROLE_COORD_PARTICIPANT -> blocks? |coord|::run_participant(gate),
+        _ -> (254u64)
+    }
+}
+
+machine run_coordinator(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let launch0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let image: u64 = |kernel|::Kernel::task_executable(gate, launch0);
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let n0: |notif|::Budget = |notif|::budget(gate);
+    let slots0: u64 = |kernel|::Kernel::pool_available(gate);
+    transition |c|::is_ok(launch0) && |c|::is_ok(image) && b0.ok && p0.ok && n0.ok && slots0 >= 5u64 {
+        true -> blocks? phase1(gate, image, b0, p0, n0, slots0),
+        _ -> (1u64)
+    }
+
+    machine phase1(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        n0: |notif|::Budget,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: bool = blocks? |pp|::run_phase1(gate, image);
+        log_phase(gate, ok, "phase1 shared-ipc-pingpong-signal-wait: ok\n", "phase1 shared-ipc-pingpong-signal-wait: FAIL\n");
+        transition ok {
+            true -> blocks? phase2(gate, image, b0, p0, n0, slots0),
+            _ -> (2u64)
+        }
+    }
+
+    machine phase2(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        n0: |notif|::Budget,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: bool = blocks? |notifs|::run_phase2(gate, image);
+        log_phase(gate, ok, "phase2 notification-coalescing-signal-all-lifecycle: ok\n", "phase2 notification-coalescing-signal-all-lifecycle: FAIL\n");
+        transition ok {
+            true -> blocks? phase3(gate, image, b0, p0, n0, slots0),
+            _ -> (3u64)
+        }
+    }
+
+    machine phase3(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        n0: |notif|::Budget,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: bool = blocks? |hc|::run_phase3(gate, image);
+        log_phase(gate, ok, "phase3 hostile-writer-mailbox-retained-custody: ok\n", "phase3 hostile-writer-mailbox-retained-custody: FAIL\n");
+        transition ok {
+            true -> blocks? phase4(gate, image, b0, p0, n0, slots0),
+            _ -> (4u64)
+        }
+    }
+
+    machine phase4(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        n0: |notif|::Budget,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ok: bool = blocks? |coord|::run_phase4(gate, image);
+        log_phase(gate, ok, "phase4 scoped-self-coordination-p2p-incarnations: ok\n", "phase4 scoped-self-coordination-p2p-incarnations: FAIL\n");
+        transition ok {
+            true -> phase5(gate, b0, p0, n0, slots0),
+            _ -> (5u64)
+        }
+    }
+
+    machine phase5(
+        gate: @|kernel|::Gate,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        n0: |notif|::Budget,
+        slots0: u64
+    ) -> u64
+        reaches none
+    {
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let n1: |notif|::Budget = |notif|::budget(gate);
+        let slots1: u64 = |kernel|::Kernel::pool_available(gate);
+        let ok: bool = |c|::budget_eq(b0, b1) && |c|::phys_eq(p0, p1) && |c|::nbudget_eq(n0, n1) && slots0 == slots1;
+        log_phase(gate, ok, "phase5 budget-notification-slot-reconciliation: ok\n", "phase5 budget-notification-slot-reconciliation: FAIL\n");
+        transition ok {
+            true -> emit_done(gate),
+            _ -> (6u64)
+        }
+    }
+
+    machine log_phase(
+        gate: @|kernel|::Gate,
+        ok: bool,
+        ok_msg: @[u8],
+        fail_msg: @[u8]
+    )
+        reaches none
+    {
+        transition ok {
+            true -> emit_one(gate, ok_msg),
+            _ -> emit_one(gate, fail_msg)
+        }
+    }
+
+    machine emit_one(
+        gate: @|kernel|::Gate,
+        msg: @[u8]
+    )
+        reaches none
+    {
+        let _w: bool = |c|::write_line(gate, msg);
+    }
+
+    machine emit_done(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        let _w: bool = |c|::write_line(gate, "Cathedral shared IPC and notifications: verified\n");
+        0u64
+    }
+}

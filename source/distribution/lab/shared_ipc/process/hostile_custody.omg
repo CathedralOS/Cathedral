@@ -1,0 +1,709 @@
+// Phase 3: Hostile-writer validation on the real `user-runtime/connection/`
+// shared-memory mailbox (sequence jump, oversized length, zero frame ID,
+// under-minimum length, clean recovery) + retained sealed object AND
+// delegated notification funding pinned across producer death until final
+// release.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/connection/mailbox.omg as mbox;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/server/opening.omg as srv_open;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+// --- Hostile writer child (ROLE_HOSTILE_WRITER) -----------------------------
+
+public machine run_hostile_writer(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ctrl_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let ctrl_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let data_tx: u64 = blocks? |c|::recv_ep(gate, ctrl_rx);
+    let data_rx: u64 = blocks? |c|::recv_ep(gate, ctrl_rx);
+    transition |c|::is_ok(data_tx) && |c|::is_ok(data_rx) {
+        true -> blocks? connect_and_run(gate, ctrl_rx, ctrl_tx, data_tx, data_rx),
+        _ -> (30u64)
+    }
+
+    machine connect_and_run(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        data_tx: u64,
+        data_rx: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable peer: |conn|::Peer;
+        let dl: u64 = |c|::deadline_in(gate, 300u64);
+        let st: u64 = blocks? |conn|::connect(gate, @mutable peer, data_tx, data_rx, dl);
+        transition st == 0u64 {
+            true -> blocks? send_valid_and_loop(gate, ctrl_rx, ctrl_tx, @mutable peer),
+            _ -> (31u64)
+        }
+    }
+
+    machine send_valid_and_loop(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        peer: @mutable |conn|::Peer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Send one honest frame via `mailbox::send` (seq=1, id=1, payload[0]=0x11223344).
+        mutable p1: [u64; 8];
+        p1[0u64] = 0x11223344u64;
+        p1[7u64] = 0xaabbccddu64;
+        let s_rc: u64 = blocks? |mbox|::send(gate, peer, 1u64, @p1, 0u64);
+        let _sig: u64 = |kernel|::Kernel::notify_signal(gate, peer.signal);
+        let ack: bool = blocks? |c|::send_cmd(gate, ctrl_tx, |c|::OP_READY, s_rc, 0u64, 0u64);
+        let rc: u64 = match s_rc == 0u64 && ack {
+            true -> blocks? hostile_loop(gate, ctrl_rx, ctrl_tx, peer, 32u64),
+            false -> 32u64
+        };
+        let _cl: u64 = blocks? |conn|::close(gate, peer);
+        rc
+    }
+
+    machine hostile_loop(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        peer: @mutable |conn|::Peer,
+        fuel: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (33u64),
+            _ -> blocks? step(gate, ctrl_rx, ctrl_tx, peer, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        peer: @mutable |conn|::Peer,
+        fuel: u64
+    ) -> u64
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
+        transition m.ok {
+            true -> blocks? handle(gate, ctrl_rx, ctrl_tx, peer, m.w0, fuel - 1u64),
+            _ -> (34u64)
+        }
+    }
+
+    machine handle(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        peer: @mutable |conn|::Peer,
+        op: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        transition {
+            op == |c|::OP_STOP -> (0u64),
+            op == |c|::OP_HOSTILE_SEQ_JUMP -> blocks? inject_seq_jump(gate, ctrl_rx, ctrl_tx, peer, rem),
+            op == |c|::OP_HOSTILE_OVERSIZE_LEN -> blocks? inject_header(gate, ctrl_rx, ctrl_tx, peer, 4096u64, 2u64, 0xdead0002u64, op, rem),
+            op == |c|::OP_HOSTILE_ZERO_ID -> blocks? inject_header(gate, ctrl_rx, ctrl_tx, peer, 80u64, 0u64, 0xdead0003u64, op, rem),
+            op == |c|::OP_HOSTILE_TINY_LEN -> blocks? inject_header(gate, ctrl_rx, ctrl_tx, peer, 8u64, 2u64, 0xdead0004u64, op, rem),
+            op == |c|::OP_HOSTILE_VALID_NEXT -> blocks? inject_header(gate, ctrl_rx, ctrl_tx, peer, 80u64, 2u64, 0x55667788u64, op, rem),
+            _ -> (35u64)
+        }
+    }
+
+    machine inject_seq_jump(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        peer: @mutable |conn|::Peer,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        // Jump published sequence from 1 directly to 99.
+        mutable w: [u64; 8];
+        w[0u64] = 99u64;
+        let rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, peer.writer.handle, 0u64, @w, 1u64);
+        let _ack: bool = blocks? |c|::send_cmd(gate, ctrl_tx, |c|::OP_HOSTILE_SEQ_JUMP, rc, 0u64, 0u64);
+        blocks? hostile_loop(gate, ctrl_rx, ctrl_tx, peer, rem)
+    }
+
+    machine inject_header(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        peer: @mutable |conn|::Peer,
+        frame_len: u64,
+        frame_id: u64,
+        word0: u64,
+        op: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        // Write header words at index 2..9: [len, id, attachment=0, payload[0]=word0, ...]
+        mutable hdr: [u64; 8];
+        hdr[0u64] = frame_len;
+        hdr[1u64] = frame_id;
+        hdr[2u64] = 0u64;
+        hdr[3u64] = word0;
+        let rc1: u64 = blocks? |kernel|::Kernel::shared_write(gate, peer.writer.handle, 2u64, @hdr, 8u64);
+        mutable seq: [u64; 8];
+        seq[0u64] = 2u64;
+        let rc2: u64 = blocks? |kernel|::Kernel::shared_write(gate, peer.writer.handle, 0u64, @seq, 1u64);
+        let st: u64 = match rc1 == 0u64 && rc2 == 0u64 {
+            true -> 0u64,
+            false -> |kernel|::IO_ERROR
+        };
+        let _ack: bool = blocks? |c|::send_cmd(gate, ctrl_tx, op, st, 0u64, 0u64);
+        blocks? hostile_loop(gate, ctrl_rx, ctrl_tx, peer, rem)
+    }
+}
+
+// --- Custody producer child (ROLE_CUSTODY_PRODUCER) -------------------------
+
+public machine run_custody_producer(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    // Allocate 2 private pages, fill with 0x66, freeze into immutable sealed object.
+    let obj: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 2u64);
+    transition |c|::is_ok(obj) {
+        true -> blocks? fill_and_send(gate, tx, obj),
+        _ -> (40u64)
+    }
+
+    machine fill_and_send(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        obj: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable page: [u8; 4096];
+        fill_u8(@mutable page, 0x66u8, 0u64);
+        let w1: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, obj, 0u64, @page, 4096u64);
+        let w2: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, obj, 4096u64, @page, 4096u64);
+        let frz: u64 = blocks? |kernel|::Kernel::object_freeze(gate, obj);
+        let sent_obj: bool = blocks? |c|::send_obj_retry(gate, tx, obj);
+        let rel_own: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
+
+        // Create a notification bell, delegate both Signal and Wait handles to coordinator,
+        // then drop all local handles and exit cleanly!
+        let cr: |notif|::Creation = |notif|::create(gate);
+        transition w1 == 0u64 && w2 == 0u64 && frz == 0u64 && sent_obj && rel_own == 0u64 {
+            true -> blocks? send_bell_and_exit(gate, tx, cr),
+            _ -> (41u64)
+        }
+    }
+
+    machine send_bell_and_exit(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        cr: |notif|::Creation
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        transition cr {
+            |notif|::Creation::Ready { bell } -> blocks? do_send_bell(gate, tx, bell),
+            _ -> (42u64)
+        }
+    }
+
+    machine do_send_bell(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        b: |notif|::Bell
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let s1: bool = blocks? |c|::send_notif_retry(gate, tx, b.signal);
+        let s2: bool = blocks? |c|::send_notif_retry(gate, tx, b.wait);
+        // Drop local handles WITHOUT closing the notification object so the
+        // coordinator's delegated handles remain live after our death!
+        let d1: u64 = |kernel|::Kernel::notify_drop(gate, b.wait);
+        let d2: u64 = |kernel|::Kernel::notify_drop(gate, b.signal);
+        let d3: u64 = |kernel|::Kernel::notify_drop(gate, b.control);
+        transition s1 && s2 && d1 == 0u64 && d2 == 0u64 && d3 == 0u64 {
+            true -> (0u64),
+            _ -> (43u64)
+        }
+    }
+
+    machine fill_u8(
+        buf: @mutable [u8; 4096],
+        val: u8,
+        i: u64
+    )
+        requires i <= 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> step_f(buf, val, i),
+            _ -> done()
+        }
+    }
+
+    machine step_f(
+        buf: @mutable [u8; 4096],
+        val: u8,
+        i: u64
+    )
+        requires i < 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        buf[i] = val;
+        fill_u8(buf, val, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// --- Coordinator driver for Phase 3 -----------------------------------------
+
+public machine run_phase3(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let part_a: bool = blocks? run_hostile_mailbox_test(gate, image);
+    let part_b: bool = part_a && (blocks? run_retained_custody_test(gate, image));
+    part_b
+}
+
+machine run_hostile_mailbox_test(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let l: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 4u64);
+    transition |c|::is_ok(l) {
+        true -> blocks? spawn_h(gate, l),
+        _ -> (false)
+    }
+
+    machine spawn_h(
+        gate: @|kernel|::Gate,
+        l: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let child: u64 = blocks? |task|::spawn(gate, l, |c|::ROLE_HOSTILE_WRITER, @eps, 0u64, @loans, 0u64);
+        let ctrl: |task|::Control = |task|::control(gate, l);
+        transition |c|::is_ok(child) {
+            true -> blocks? unwrap(gate, l, child, ctrl),
+            _ -> rel(gate, l, false)
+        }
+    }
+
+    machine unwrap(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64,
+        ctrl: |task|::Control
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition ctrl {
+            |task|::Control::Ready { channel } -> blocks? open_channels(gate, l, child, channel),
+            _ -> blocks? cancel_reap(gate, l, child)
+        }
+    }
+
+    machine open_channels(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64,
+        ch: |ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Create 2 dedicated channels for the real `connection::Peer` v4 handshake.
+        mutable c1: [u64; 8];
+        mutable c2: [u64; 8];
+        let r1: u64 = |kernel|::Kernel::channel(gate, @mutable c1);
+        let r2: u64 = |kernel|::Kernel::channel(gate, @mutable c2);
+        transition r1 == 0u64 && r2 == 0u64 {
+            true -> blocks? handshake_and_test(gate, l, child, ch, c1[0u64], c1[1u64], c2[0u64], c2[1u64]),
+            _ -> blocks? close_ctrl_reap(gate, l, child, ch, false)
+        }
+    }
+
+    machine handshake_and_test(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        s2c_tx: u64,
+        s2c_rx: u64,
+        c2s_tx: u64,
+        c2s_rx: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Send child's data endpoints (c2s_tx, s2c_rx) and close our moved copies.
+        let e1: bool = blocks? |c|::send_ep_retry(gate, ch.sender, c2s_tx);
+        let e2: bool = blocks? |c|::send_ep_retry(gate, ch.sender, s2c_rx);
+        let _dc1: u64 = |kernel|::Kernel::close(gate, c2s_tx);
+        let _dc2: u64 = |kernel|::Kernel::close(gate, s2c_rx);
+
+        mutable speer: |conn|::Peer;
+        speer.sender = s2c_tx;
+        speer.receiver = c2s_rx;
+        mutable opening: |srv_open|::Opening;
+        |srv_open|::start(@mutable opening, |c|::deadline_in(gate, 300u64));
+        let opened: bool = e1 && e2 && (blocks? poll_open(gate, @mutable speer, @mutable opening, 2000u64));
+        let ok: bool = opened && (blocks? run_hostile_checks(gate, @ch, @mutable speer));
+        let _cl: u64 = blocks? |conn|::close(gate, @mutable speer);
+        let _st: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        blocks? close_ctrl_reap(gate, l, child, ch, ok)
+    }
+
+    machine poll_open(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        opening: @mutable |srv_open|::Opening,
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step_open(gate, peer, opening, fuel)
+        }
+    }
+
+    machine step_open(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        opening: @mutable |srv_open|::Opening,
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rc: u64 = blocks? |srv_open|::poll(gate, peer, opening, |c|::now_ticks(gate));
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_open(gate, peer, opening, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_open(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer,
+        opening: @mutable |srv_open|::Opening,
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? poll_open(gate, peer, opening, rem)
+    }
+
+    machine run_hostile_checks(
+        gate: @|kernel|::Gate,
+        ch: @|ipc|::Channel,
+        speer: @mutable |conn|::Peer
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // 1. Valid honest frame #1 via real `mailbox::receive`.
+        let rdy: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+        let rc0: u64 = blocks? |mbox|::receive(gate, speer);
+        let ok0: bool = rdy.ok && rdy.w0 == |c|::OP_READY && rdy.w1 == 0u64 && rc0 == 0u64 && speer.received == 1u64 && speer.frame.id == 1u64
+            && speer.frame.payload[0u64] == 0x11223344u64 && speer.frame.payload[7u64] == 0xaabbccddu64;
+
+        // 2. Hostile sequence jump (1 -> 99) -> MUST fail with IO_ERROR, received stays 1.
+        let ok1: bool = ok0 && (blocks? expect_hostile_fail(gate, ch, speer, |c|::OP_HOSTILE_SEQ_JUMP));
+        // 3. Hostile oversized length (4096 > 80) -> MUST fail with IO_ERROR.
+        let ok2: bool = ok1 && (blocks? expect_hostile_fail(gate, ch, speer, |c|::OP_HOSTILE_OVERSIZE_LEN));
+        // 4. Hostile zero frame ID (id = 0) -> MUST fail with IO_ERROR.
+        let ok3: bool = ok2 && (blocks? expect_hostile_fail(gate, ch, speer, |c|::OP_HOSTILE_ZERO_ID));
+        // 5. Hostile tiny length (8 < 16) -> MUST fail with IO_ERROR.
+        let ok4: bool = ok3 && (blocks? expect_hostile_fail(gate, ch, speer, |c|::OP_HOSTILE_TINY_LEN));
+
+        // 6. Clean next valid frame (seq=2, id=2, payload[0]=0x55667788) proves reader was uncorrupted.
+        let g5: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_HOSTILE_VALID_NEXT, 0u64, 0u64, 0u64);
+        let a5: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+        let rc5: u64 = blocks? |mbox|::receive(gate, speer);
+        ok4 && g5 && a5.ok && a5.w1 == 0u64 && rc5 == 0u64 && speer.received == 2u64 && speer.frame.id == 2u64 && speer.frame.payload[0u64] == 0x55667788u64
+    }
+
+    machine expect_hostile_fail(
+        gate: @|kernel|::Gate,
+        ch: @|ipc|::Channel,
+        speer: @mutable |conn|::Peer,
+        op: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let g: bool = blocks? |c|::send_cmd(gate, ch.sender, op, 0u64, 0u64, 0u64);
+        let a: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+        let rc: u64 = blocks? |mbox|::receive(gate, speer);
+        g && a.ok && a.w0 == op && a.w1 == 0u64 && rc == |kernel|::IO_ERROR && speer.received == 1u64
+    }
+
+    machine close_ctrl_reap(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64,
+        ch: |ipc|::Channel,
+        ok: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _k1: u64 = |kernel|::Kernel::close(gate, ch.sender);
+        let _k2: u64 = |kernel|::Kernel::close(gate, ch.receiver);
+        let exited: bool = blocks? |c|::wait_returned_zero(gate, child);
+        let r: bool = |task|::release(gate, l) == 0u64;
+        ok && exited && r
+    }
+
+    machine cancel_reap(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _x: u64 = blocks? |task|::cancel(gate, child);
+        let _w: |task|::Exit = blocks? |task|::wait(gate, child);
+        rel(gate, l, false)
+    }
+
+    machine rel(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ok: bool
+    ) -> bool
+        reaches none
+    {
+        let _r: u64 = |task|::release(gate, l);
+        ok
+    }
+}
+
+machine run_retained_custody_test(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let l: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 4u64);
+    transition |c|::is_ok(l) {
+        true -> blocks? spawn_p(gate, l),
+        _ -> (false)
+    }
+
+    machine spawn_p(
+        gate: @|kernel|::Gate,
+        l: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let child: u64 = blocks? |task|::spawn(gate, l, |c|::ROLE_CUSTODY_PRODUCER, @eps, 0u64, @loans, 0u64);
+        let ctrl: |task|::Control = |task|::control(gate, l);
+        transition |c|::is_ok(child) {
+            true -> blocks? unwrap(gate, l, child, ctrl),
+            _ -> rel(gate, l, false)
+        }
+    }
+
+    machine unwrap(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64,
+        ctrl: |task|::Control
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition ctrl {
+            |task|::Control::Ready { channel } -> blocks? receive_and_verify(gate, l, child, channel),
+            _ -> blocks? cancel_reap(gate, l, child)
+        }
+    }
+
+    machine receive_and_verify(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64,
+        ch: |ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let obj: u64 = blocks? |c|::recv_obj(gate, ch.receiver);
+        let p_sig: u64 = blocks? |c|::recv_notif(gate, ch.receiver);
+        let p_wait: u64 = blocks? |c|::recv_notif(gate, ch.receiver);
+        let _k1: u64 = |kernel|::Kernel::close(gate, ch.sender);
+        let _k2: u64 = |kernel|::Kernel::close(gate, ch.receiver);
+        // Producer exits cleanly while coordinator retains both sealed object and notification handles!
+        let exited: bool = blocks? |c|::wait_returned_zero(gate, child);
+
+        // 1. Releasing producer's launch MUST return BUSY while retained backing & notification exist.
+        let busy1: bool = |task|::release(gate, l) == |kernel|::BUSY;
+
+        // 2. Sealed object remains readable (8,192 bytes of 0x66) after producer's death!
+        let bytes_ok: bool = |c|::is_ok(obj) && (blocks? check_obj_bytes(gate, obj));
+
+        // 3. Delegated notification handles remain live & functional after producer's death!
+        let sig_ok: bool = |c|::is_ok(p_sig) && |c|::is_ok(p_wait) && |kernel|::Kernel::notify_signal(gate, p_sig) == 0u64 && (blocks? |kernel|::Kernel::notify_wait(
+            gate,
+            p_wait,
+            |c|::deadline_in(gate, 20u64),
+            1u64
+        )) == |kernel|::NOTIFY_SIGNALED;
+
+        // 4. Release sealed object -> launch STILL returns BUSY because notification object pins producer's account!
+        let rel_obj: bool = |c|::is_ok(obj) && (blocks? |kernel|::Kernel::memory_release(gate, obj)) == 0u64;
+        let busy2: bool = |task|::release(gate, l) == |kernel|::BUSY;
+
+        // 5. Drop remaining notification handles -> NOW producer launch releases cleanly!
+        let d_sig: bool = |c|::is_ok(p_sig) && |kernel|::Kernel::notify_drop(gate, p_sig) == 0u64;
+        let d_wait: bool = |c|::is_ok(p_wait) && |kernel|::Kernel::notify_drop(gate, p_wait) == 0u64;
+        let rel_final: bool = |task|::release(gate, l) == 0u64;
+
+        exited && busy1 && bytes_ok && sig_ok && rel_obj && busy2 && d_sig && d_wait && rel_final
+    }
+
+    machine check_obj_bytes(
+        gate: @|kernel|::Gate,
+        obj: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable buf: [u8; 4096];
+        let r1: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, @mutable buf, 4096u64);
+        let ok1: bool = r1 == 0u64 && all_eq(@buf, 0x66u8, 0u64);
+        let r2: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 4096u64, @mutable buf, 4096u64);
+        let ok2: bool = r2 == 0u64 && all_eq(@buf, 0x66u8, 0u64);
+        ok1 && ok2
+    }
+
+    machine all_eq(
+        buf: @[u8; 4096],
+        val: u8,
+        i: u64
+    ) -> bool
+        requires i <= 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> step_eq(buf, val, i),
+            _ -> (true)
+        }
+    }
+
+    machine step_eq(
+        buf: @[u8; 4096],
+        val: u8,
+        i: u64
+    ) -> bool
+        requires i < 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition buf[i] == val {
+            true -> all_eq(buf, val, i + 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine cancel_reap(
+        gate: @|kernel|::Gate,
+        l: u64,
+        child: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _x: u64 = blocks? |task|::cancel(gate, child);
+        let _w: |task|::Exit = blocks? |task|::wait(gate, child);
+        rel(gate, l, false)
+    }
+
+    machine rel(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ok: bool
+    ) -> bool
+        reaches none
+    {
+        let _r: u64 = |task|::release(gate, l);
+        ok
+    }
+}

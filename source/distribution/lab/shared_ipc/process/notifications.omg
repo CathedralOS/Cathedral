@@ -1,0 +1,789 @@
+// Phase 2: Notification coalescing, signal_all waking 2 parked waiter tasks
+// without leaving a pending entitlement, local handle drop vs close_object,
+// revoke_waits, cancel_waits, and denied foreign/retired/wrong-right handles.
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+machine is_signaled(
+    o: |notif|::Outcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::Outcome::Signaled -> (true),
+        _ -> (false)
+    }
+}
+
+machine is_timed_out(
+    o: |notif|::Outcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::Outcome::TimedOut -> (true),
+        _ -> (false)
+    }
+}
+
+machine is_failed(
+    o: |notif|::Outcome
+) -> bool
+    reaches none
+{
+    transition o {
+        |notif|::Outcome::Failed { code } -> (!|c|::is_ok(code)),
+        _ -> (false)
+    }
+}
+
+// --- Waiter child process (ROLE_NOTIFY_WAITER) ------------------------------
+
+public machine run_waiter(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    blocks? cmd_loop(gate, rx, tx, 0u64, 64u64)
+
+    machine cmd_loop(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        cur_handle: u64,
+        fuel: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (20u64),
+            _ -> blocks? step(gate, rx, tx, cur_handle, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        cur_handle: u64,
+        fuel: u64
+    ) -> u64
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        transition m.ok {
+            true -> blocks? dispatch(gate, rx, tx, cur_handle, m, fuel - 1u64),
+            _ -> (21u64)
+        }
+    }
+
+    machine dispatch(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        cur_handle: u64,
+        m: |c|::Msg,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        transition {
+            m.w0 == |c|::OP_STOP -> finish(gate, cur_handle),
+            m.w0 == |c|::OP_READY -> blocks? accept_handle(gate, rx, tx, cur_handle, rem),
+            m.w0 == |c|::OP_WAIT_HANDLE -> blocks? do_wait(gate, rx, tx, cur_handle, m.w1, rem),
+            m.w0 == |c|::OP_SIGNAL_HANDLE -> blocks? do_sig(gate, rx, tx, cur_handle, rem),
+            m.w0 == |c|::OP_DROP_HANDLE -> blocks? do_drop(gate, rx, tx, cur_handle, rem),
+            _ -> (22u64)
+        }
+    }
+
+    machine accept_handle(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        cur_handle: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let h: u64 = blocks? |c|::recv_notif(gate, rx);
+        let ok: bool = |c|::is_ok(h);
+        let _s: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, bool_u64(ok), 0u64, 0u64);
+        transition ok {
+            true -> blocks? cmd_loop(gate, rx, tx, h, rem),
+            _ -> (23u64)
+        }
+    }
+
+    machine do_wait(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        cur_handle: u64,
+        ticks: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let bounded: u64 = clamp_ticks(ticks);
+        // Send ready ack right before parking in kernel wait.
+        let _ack: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, 1u64, 0u64, 0u64);
+        let dl: u64 = |c|::deadline_in(gate, bounded);
+        let st: u64 = blocks? |kernel|::Kernel::notify_wait(gate, cur_handle, dl, 1u64);
+        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_WAIT_HANDLE, st, 0u64, 0u64);
+        blocks? cmd_loop(gate, rx, tx, cur_handle, rem)
+    }
+
+    machine do_sig(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        cur_handle: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let st: u64 = |kernel|::Kernel::notify_signal(gate, cur_handle);
+        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_SIGNAL_HANDLE, st, 0u64, 0u64);
+        blocks? cmd_loop(gate, rx, tx, cur_handle, rem)
+    }
+
+    machine do_drop(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        cur_handle: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let st: u64 = |kernel|::Kernel::notify_drop(gate, cur_handle);
+        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_DROP_HANDLE, st, 0u64, 0u64);
+        blocks? cmd_loop(gate, rx, tx, 0u64, rem)
+    }
+
+    machine finish(
+        gate: @|kernel|::Gate,
+        cur_handle: u64
+    ) -> u64
+        reaches none
+    {
+        transition cur_handle != 0u64 {
+            true -> drop_and_ok(gate, cur_handle),
+            _ -> (0u64)
+        }
+        machine drop_and_ok(
+            gate: @|kernel|::Gate,
+            h: u64
+        ) -> u64
+            reaches none
+        {
+            let _d: u64 = |kernel|::Kernel::notify_drop(gate, h);
+            0u64
+        }
+    }
+
+    machine clamp_ticks(
+        t: u64
+    ) -> u64
+        ensures result <= 1000000u64
+        reaches none
+    {
+        transition t <= 1000000u64 {
+            true -> (t),
+            _ -> (200u64)
+        }
+    }
+
+    machine bool_u64(
+        b: bool
+    ) -> u64
+        reaches none
+    {
+        transition b {
+            true -> (1u64),
+            _ -> (0u64)
+        }
+    }
+}
+
+// --- Coordinator driver for Phase 2 -----------------------------------------
+
+public machine run_phase2(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let part_a: bool = blocks? test_coalescing_and_negative(gate);
+    let part_b: bool = part_a && (blocks? test_signal_all(gate, image));
+    let part_c: bool = part_b && (blocks? test_lifecycle_controls(gate, image));
+    part_c
+}
+
+machine test_coalescing_and_negative(
+    gate: @|kernel|::Gate
+) -> bool
+    reaches none
+    blocks?
+{
+    let cr: |notif|::Creation = |notif|::create(gate);
+    transition cr {
+        |notif|::Creation::Ready { bell } -> blocks? run_local(gate, bell),
+        _ -> (false)
+    }
+
+    machine run_local(
+        gate: @|kernel|::Gate,
+        b_in: |notif|::Bell
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable bell: |notif|::Bell = b_in;
+        let sig: |notif|::Signal = |notif|::Signal { handle: bell.signal };
+        // 1. Coalescing: 3 signals collapse to 1 pending flag.
+        let s1: u64 = |notif|::signal(gate, @sig);
+        let s2: u64 = |notif|::signal(gate, @sig);
+        let s3: u64 = |notif|::signal(gate, @sig);
+        let w1: |notif|::Outcome = blocks? |notif|::wait(gate, @bell, |c|::deadline_in(gate, 20u64), 1u64);
+        let w2: |notif|::Outcome = blocks? |notif|::wait(gate, @bell, |c|::now_ticks(gate), 1u64);
+        let coal_ok: bool = s1 == 0u64 && s2 == 0u64 && s3 == 0u64 && is_signaled(w1) && is_timed_out(w2);
+
+        // 2. Denied foreign/guessed handles.
+        let f_sig: bool = !|c|::is_ok(|kernel|::Kernel::notify_signal(gate, 0x999999u64));
+        let f_wait: bool = !|c|::is_ok(blocks? |kernel|::Kernel::notify_wait(gate, 0x999999u64, |c|::now_ticks(gate), 1u64));
+        let f_ctrl: bool = !|c|::is_ok(|kernel|::Kernel::notify_control(gate, 0x999999u64, 0u64));
+
+        // 3. Wrong rights on a live bell.
+        let wr_wait_on_sig: bool = !|c|::is_ok(blocks? |kernel|::Kernel::notify_wait(gate, bell.signal, |c|::now_ticks(gate), 1u64));
+        let wr_sig_on_wait: bool = !|c|::is_ok(|kernel|::Kernel::notify_signal(gate, bell.wait));
+        let wr_ctrl_on_wait: bool = !|c|::is_ok(|kernel|::Kernel::notify_control(gate, bell.wait, 0u64));
+        let wr_ctrl_on_sig: bool = !|c|::is_ok(|kernel|::Kernel::notify_control(gate, bell.signal, 0u64));
+
+        // 4. Retired handle after local drop.
+        let old_sig: u64 = bell.signal;
+        let drop_rc: u64 = |kernel|::Kernel::notify_drop(gate, old_sig);
+        bell.signal = 0u64;
+        let retired_fail: bool = !|c|::is_ok(|kernel|::Kernel::notify_signal(gate, old_sig));
+
+        // Clean up remaining handles (wait + control).
+        let _cl: u64 = |kernel|::Kernel::notify_control(gate, bell.control, 0u64);
+        let _dw: u64 = |kernel|::Kernel::notify_drop(gate, bell.wait);
+        let _dc: u64 = |kernel|::Kernel::notify_drop(gate, bell.control);
+        coal_ok && f_sig && f_wait && f_ctrl && wr_wait_on_sig && wr_sig_on_wait && wr_ctrl_on_wait && wr_ctrl_on_sig && drop_rc == 0u64 && retired_fail
+    }
+}
+
+machine test_signal_all(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let l1: u64 = |task|::reserve(gate, image, 2u64, 2u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 2u64);
+    let l2: u64 = |task|::reserve(gate, image, 2u64, 2u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 2u64);
+    transition |c|::is_ok(l1) && |c|::is_ok(l2) {
+        true -> blocks? spawn_two(gate, l1, l2),
+        _ -> rel_two(gate, l1, l2, false)
+    }
+
+    machine spawn_two(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let c1: u64 = blocks? |task|::spawn(gate, l1, |c|::ROLE_NOTIFY_WAITER, @eps, 0u64, @loans, 0u64);
+        let c2: u64 = blocks? |task|::spawn(gate, l2, |c|::ROLE_NOTIFY_WAITER, @eps, 0u64, @loans, 0u64);
+        let ctrl1: |task|::Control = |task|::control(gate, l1);
+        let ctrl2: |task|::Control = |task|::control(gate, l2);
+        transition |c|::is_ok(c1) && |c|::is_ok(c2) {
+            true -> blocks? unwrap1(gate, l1, l2, c1, c2, ctrl1, ctrl2),
+            _ -> blocks? cancel_two(gate, l1, l2, c1, c2)
+        }
+    }
+
+    machine unwrap1(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        c1: u64,
+        c2: u64,
+        ctrl1: |task|::Control,
+        ctrl2: |task|::Control
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition ctrl1 {
+            |task|::Control::Ready { channel } -> blocks? unwrap2(gate, l1, l2, c1, c2, channel, ctrl2),
+            _ -> blocks? cancel_two(gate, l1, l2, c1, c2)
+        }
+    }
+
+    machine unwrap2(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        c1: u64,
+        c2: u64,
+        ch1: |ipc|::Channel,
+        ctrl2: |task|::Control
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition ctrl2 {
+            |task|::Control::Ready { channel } -> blocks? drive_all(gate, l1, l2, c1, c2, ch1, channel),
+            _ -> blocks? fail_one_ch(gate, l1, l2, c1, c2, ch1)
+        }
+    }
+
+    machine drive_all(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        c1: u64,
+        c2: u64,
+        ch1: |ipc|::Channel,
+        ch2: |ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let cr: |notif|::Creation = |notif|::create(gate);
+        transition cr {
+            |notif|::Creation::Ready { bell } -> blocks? run_all(gate, l1, l2, c1, c2, ch1, ch2, bell),
+            _ -> blocks? stop_two(gate, l1, l2, c1, c2, ch1, ch2, false)
+        }
+    }
+
+    machine run_all(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        c1: u64,
+        c2: u64,
+        ch1: |ipc|::Channel,
+        ch2: |ipc|::Channel,
+        b_in: |notif|::Bell
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable bell: |notif|::Bell = b_in;
+        // Delegate Wait handle to BOTH W1 and W2.
+        let a1: bool = blocks? give_handle(gate, @ch1, bell.wait);
+        let a2: bool = blocks? give_handle(gate, @ch2, bell.wait);
+        // Tell both W1 and W2 to park in timed wait (200 ticks).
+        let w1_go: bool = blocks? |c|::send_cmd(gate, ch1.sender, |c|::OP_WAIT_HANDLE, 200u64, 0u64, 0u64);
+        let w2_go: bool = blocks? |c|::send_cmd(gate, ch2.sender, |c|::OP_WAIT_HANDLE, 200u64, 0u64, 0u64);
+        let r1: |c|::Msg = blocks? |c|::recv_msg(gate, ch1.receiver);
+        let r2: |c|::Msg = blocks? |c|::recv_msg(gate, ch2.receiver);
+        blocks? |c|::sleep_ticks(gate, 5u64);
+        // Wake BOTH parked waiters simultaneously with signal_all.
+        let sig: |notif|::Signal = |notif|::Signal { handle: bell.signal };
+        let sa_rc: u64 = |notif|::signal_all(gate, @sig);
+        let rep1: |c|::Msg = blocks? |c|::recv_msg(gate, ch1.receiver);
+        let rep2: |c|::Msg = blocks? |c|::recv_msg(gate, ch2.receiver);
+        // Confirm no lasting pending entitlement remains after waking parked waiters.
+        let no_extra: |notif|::Outcome = blocks? |notif|::wait(gate, @bell, |c|::now_ticks(gate), 1u64);
+        let _cl: u64 = |notif|::close(gate, @mutable bell);
+        let ok: bool = a1 && a2 && w1_go && w2_go && r1.ok && r2.ok && sa_rc == 0u64 && rep1.ok && rep1.w0 == |c|::OP_WAIT_HANDLE && rep1.w1 == |kernel|::NOTIFY_SIGNALED
+            && rep2.ok && rep2.w0 == |c|::OP_WAIT_HANDLE && rep2.w1 == |kernel|::NOTIFY_SIGNALED && is_timed_out(no_extra);
+        blocks? stop_two(gate, l1, l2, c1, c2, ch1, ch2, ok)
+    }
+
+    machine stop_two(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        c1: u64,
+        c2: u64,
+        ch1: |ipc|::Channel,
+        ch2: |ipc|::Channel,
+        ok: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _s1: bool = blocks? |c|::send_cmd(gate, ch1.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let _s2: bool = blocks? |c|::send_cmd(gate, ch2.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let _k1: u64 = |kernel|::Kernel::close(gate, ch1.sender);
+        let _k2: u64 = |kernel|::Kernel::close(gate, ch1.receiver);
+        let _k3: u64 = |kernel|::Kernel::close(gate, ch2.sender);
+        let _k4: u64 = |kernel|::Kernel::close(gate, ch2.receiver);
+        let e1: bool = blocks? |c|::wait_returned_zero(gate, c1);
+        let e2: bool = blocks? |c|::wait_returned_zero(gate, c2);
+        let r1: bool = |task|::release(gate, l1) == 0u64;
+        let r2: bool = |task|::release(gate, l2) == 0u64;
+        ok && e1 && e2 && r1 && r2
+    }
+
+    machine fail_one_ch(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        c1: u64,
+        c2: u64,
+        ch1: |ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _k1: u64 = |kernel|::Kernel::close(gate, ch1.sender);
+        let _k2: u64 = |kernel|::Kernel::close(gate, ch1.receiver);
+        blocks? cancel_two(gate, l1, l2, c1, c2)
+    }
+
+    machine cancel_two(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        c1: u64,
+        c2: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        blocks? cancel_opt(gate, c1);
+        blocks? cancel_opt(gate, c2);
+        rel_two(gate, l1, l2, false)
+    }
+
+    machine cancel_opt(
+        gate: @|kernel|::Gate,
+        c: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition |c|::is_ok(c) {
+            true -> blocks? do_c(gate, c),
+            _ -> done()
+        }
+        machine do_c(
+            gate: @|kernel|::Gate,
+            c: u64
+        )
+            reaches none
+            blocks?
+        {
+            let _x: u64 = blocks? |task|::cancel(gate, c);
+            let _w: |task|::Exit = blocks? |task|::wait(gate, c);
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine rel_two(
+        gate: @|kernel|::Gate,
+        l1: u64,
+        l2: u64,
+        ok: bool
+    ) -> bool
+        reaches none
+    {
+        transition |c|::is_ok(l1) {
+            true -> r1(gate, l1, l2, ok),
+            _ -> r2(gate, l2, ok)
+        }
+        machine r1(
+            gate: @|kernel|::Gate,
+            l1: u64,
+            l2: u64,
+            ok: bool
+        ) -> bool
+            reaches none
+        {
+            let _x: u64 = |task|::release(gate, l1);
+            r2(gate, l2, ok)
+        }
+        machine r2(
+            gate: @|kernel|::Gate,
+            l2: u64,
+            ok: bool
+        ) -> bool
+            reaches none
+        {
+            transition |c|::is_ok(l2) {
+                true -> do_r2(gate, l2, ok),
+                _ -> (ok)
+            }
+        }
+        machine do_r2(
+            gate: @|kernel|::Gate,
+            l2: u64,
+            ok: bool
+        ) -> bool
+            reaches none
+        {
+            let _x: u64 = |task|::release(gate, l2);
+            ok
+        }
+    }
+}
+
+machine give_handle(
+    gate: @|kernel|::Gate,
+    ch: @|ipc|::Channel,
+    h: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let c1: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 0u64, 0u64, 0u64);
+    let c2: bool = blocks? |c|::send_notif_retry(gate, ch.sender, h);
+    let m: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+    c1 && c2 && m.ok && m.w0 == |c|::OP_READY && m.w1 == 1u64
+}
+
+machine drop_child_handle(
+    gate: @|kernel|::Gate,
+    ch: @|ipc|::Channel
+) -> bool
+    reaches none
+    blocks?
+{
+    let c1: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_DROP_HANDLE, 0u64, 0u64, 0u64);
+    let m: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+    c1 && m.ok && m.w0 == |c|::OP_DROP_HANDLE && m.w1 == 0u64
+}
+
+machine test_lifecycle_controls(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let l: u64 = |task|::reserve(gate, image, 2u64, 2u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 2u64);
+    transition |c|::is_ok(l) {
+        true -> blocks? spawn_w(gate, l),
+        _ -> (false)
+    }
+
+    machine spawn_w(
+        gate: @|kernel|::Gate,
+        l: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let ch_task: u64 = blocks? |task|::spawn(gate, l, |c|::ROLE_NOTIFY_WAITER, @eps, 0u64, @loans, 0u64);
+        let ctrl: |task|::Control = |task|::control(gate, l);
+        transition |c|::is_ok(ch_task) {
+            true -> blocks? unwrap(gate, l, ch_task, ctrl),
+            _ -> rel(gate, l, false)
+        }
+    }
+
+    machine unwrap(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ch_task: u64,
+        ctrl: |task|::Control
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition ctrl {
+            |task|::Control::Ready { channel } -> blocks? run_three(gate, l, ch_task, channel),
+            _ -> blocks? fail_c(gate, l, ch_task)
+        }
+    }
+
+    machine run_three(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ch_task: u64,
+        ch: |ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let ok_drop_close: bool = blocks? test_drop_vs_close(gate, @ch);
+        let ok_rev: bool = ok_drop_close && (blocks? test_revoke(gate, @ch));
+        let ok_can: bool = ok_rev && (blocks? test_cancel(gate, @ch));
+        let _st: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let _k1: u64 = |kernel|::Kernel::close(gate, ch.sender);
+        let _k2: u64 = |kernel|::Kernel::close(gate, ch.receiver);
+        let exited: bool = blocks? |c|::wait_returned_zero(gate, ch_task);
+        let r: bool = |task|::release(gate, l) == 0u64;
+        ok_can && exited && r
+    }
+
+    machine test_drop_vs_close(
+        gate: @|kernel|::Gate,
+        ch: @|ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let cr: |notif|::Creation = |notif|::create(gate);
+        transition cr {
+            |notif|::Creation::Ready { bell } -> blocks? run_dc(gate, ch, bell),
+            _ -> (false)
+        }
+        machine run_dc(
+            gate: @|kernel|::Gate,
+            ch: @|ipc|::Channel,
+            b_in: |notif|::Bell
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable bell: |notif|::Bell = b_in;
+            // Delegate Signal copy to W3, then drop coordinator's local Signal handle.
+            let g1: bool = blocks? give_handle(gate, ch, bell.signal);
+            let drop_local: u64 = |kernel|::Kernel::notify_drop(gate, bell.signal);
+            bell.signal = 0u64;
+            // W3 signals its copy -> coordinator still wakes with Signaled!
+            let s_go: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_SIGNAL_HANDLE, 0u64, 0u64, 0u64);
+            let s_rep: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+            let w_ok: |notif|::Outcome = blocks? |notif|::wait(gate, @bell, |c|::deadline_in(gate, 40u64), 1u64);
+            let d1: bool = blocks? drop_child_handle(gate, ch);
+            // Now delegate Wait handle to W3, park W3, and call close_object -> W3 wakes with Closed (2).
+            let g2: bool = blocks? give_handle(gate, ch, bell.wait);
+            let w_go: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_WAIT_HANDLE, 200u64, 0u64, 0u64);
+            let rdy: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+            blocks? |c|::sleep_ticks(gate, 5u64);
+            let cl_rc: u64 = |notif|::close_object(gate, @bell);
+            let w_rep: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+            // Subsequent wait on closed object fails.
+            let w_after: |notif|::Outcome = blocks? |notif|::wait(gate, @bell, |c|::now_ticks(gate), 1u64);
+            let d2: bool = blocks? drop_child_handle(gate, ch);
+            let _dw: u64 = |kernel|::Kernel::notify_drop(gate, bell.wait);
+            let _dc: u64 = |kernel|::Kernel::notify_drop(gate, bell.control);
+            g1 && drop_local == 0u64 && s_go && s_rep.ok && s_rep.w1 == 0u64 && is_signaled(w_ok) && d1 && g2 && w_go && rdy.ok && cl_rc == 0u64
+                && w_rep.ok && w_rep.w0 == |c|::OP_WAIT_HANDLE && w_rep.w1 == 2u64 && is_failed(w_after) && d2
+        }
+    }
+
+    machine test_revoke(
+        gate: @|kernel|::Gate,
+        ch: @|ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let cr: |notif|::Creation = |notif|::create(gate);
+        transition cr {
+            |notif|::Creation::Ready { bell } -> blocks? run_r(gate, ch, bell),
+            _ -> (false)
+        }
+        machine run_r(
+            gate: @|kernel|::Gate,
+            ch: @|ipc|::Channel,
+            b_in: |notif|::Bell
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable bell: |notif|::Bell = b_in;
+            let g: bool = blocks? give_handle(gate, ch, bell.wait);
+            let w_go: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_WAIT_HANDLE, 200u64, 0u64, 0u64);
+            let rdy: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+            blocks? |c|::sleep_ticks(gate, 5u64);
+            let rev_rc: u64 = |notif|::revoke_waits(gate, @bell);
+            let w_rep: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+            let d: bool = blocks? drop_child_handle(gate, ch);
+            let _cl: u64 = |notif|::close(gate, @mutable bell);
+            g && w_go && rdy.ok && rev_rc == 0u64 && w_rep.ok && w_rep.w0 == |c|::OP_WAIT_HANDLE && w_rep.w1 == 3u64 && d
+        }
+    }
+
+    machine test_cancel(
+        gate: @|kernel|::Gate,
+        ch: @|ipc|::Channel
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let cr: |notif|::Creation = |notif|::create(gate);
+        transition cr {
+            |notif|::Creation::Ready { bell } -> blocks? run_c(gate, ch, bell),
+            _ -> (false)
+        }
+        machine run_c(
+            gate: @|kernel|::Gate,
+            ch: @|ipc|::Channel,
+            b_in: |notif|::Bell
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable bell: |notif|::Bell = b_in;
+            let g: bool = blocks? give_handle(gate, ch, bell.wait);
+            let w_go: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_WAIT_HANDLE, 200u64, 0u64, 0u64);
+            let rdy: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+            blocks? |c|::sleep_ticks(gate, 5u64);
+            let can_rc: u64 = |notif|::cancel_waits(gate, @bell);
+            let w_rep: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+            // Unlike close/revoke, cancel_waits leaves the notification usable!
+            let sig: |notif|::Signal = |notif|::Signal { handle: bell.signal };
+            let s_rc: u64 = |notif|::signal(gate, @sig);
+            let w_ok: |notif|::Outcome = blocks? |notif|::wait(gate, @bell, |c|::deadline_in(gate, 40u64), 1u64);
+            let d: bool = blocks? drop_child_handle(gate, ch);
+            let _cl: u64 = |notif|::close(gate, @mutable bell);
+            g && w_go && rdy.ok && can_rc == 0u64 && w_rep.ok && w_rep.w0 == |c|::OP_WAIT_HANDLE && w_rep.w1 == 4u64 && s_rc == 0u64 && is_signaled(w_ok)
+                && d
+        }
+    }
+
+    machine fail_c(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ch_task: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _x: u64 = blocks? |task|::cancel(gate, ch_task);
+        let _w: |task|::Exit = blocks? |task|::wait(gate, ch_task);
+        rel(gate, l, false)
+    }
+
+    machine rel(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ok: bool
+    ) -> bool
+        reaches none
+    {
+        let _r: u64 = |task|::release(gate, l);
+        ok
+    }
+}

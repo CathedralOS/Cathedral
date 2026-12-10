@@ -1,0 +1,1047 @@
+// Bounded scoped self-coordination registry implementing
+// wiki/spec/communication/ipc.md#scoped-participation-and-identity and
+// #first-participant-and-introductions.
+use {omega}/language/core/math/nat.omg;
+use {coord}/coordination.omg as c;
+
+public const MAX_CHILDREN: u64 = 16u64;
+public const MAX_GROUPS: u64 = 8u64;
+public const MAX_INTROS: u64 = 4u64;
+
+public data ChildIdentity [copy] {
+    active: bool;
+    incarnation: u64;
+    grant_mask: u64;
+    discovery_revoked: bool;
+    exec_digest: |c|::Digest256;
+    loc_digest: |c|::Digest256;
+}
+
+public data GroupState [copy] {
+    case Vacant;
+    case Starting;
+    case Ready;
+}
+
+public data GroupEntry [copy] {
+    state: GroupState;
+    endpoint: |c|::EndpointId;
+    restrictions: u64;
+    exec_digest: |c|::Digest256;
+    loc_digest: |c|::Digest256;
+    owner_slot: u64;
+    owner_incarnation: u64;
+}
+
+public data IntroEntry [copy] {
+    active: bool;
+    group: u64;
+    joiner_slot: u64;
+    joiner_incarnation: u64;
+    intro_id: u64;
+}
+
+public data CoordinationRegistry {
+    children: [ChildIdentity; 16];
+    groups: [GroupEntry; 8];
+    intros: [IntroEntry; 4];
+    next_intro_id: u64;
+}
+
+public data OpOutcome [copy] {
+    status: u64;
+    group: u64;
+    intro_id: u64;
+    peer_slot: u64;
+}
+
+machine zero_digest(
+) -> |c|::Digest256
+    reaches none
+{
+    |c|::Digest256 { w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64 }
+}
+
+machine empty_child(
+) -> ChildIdentity
+    reaches none
+{
+    ChildIdentity {
+        active: false,
+        incarnation: 0u64,
+        grant_mask: 0u64,
+        discovery_revoked: false,
+        exec_digest: zero_digest(),
+        loc_digest: zero_digest()
+    }
+}
+
+machine empty_group(
+) -> GroupEntry
+    reaches none
+{
+    GroupEntry {
+        state: GroupState::Vacant,
+        endpoint: |c|::EndpointId { w0: 0u64, w1: 0u64 },
+        restrictions: 0u64,
+        exec_digest: zero_digest(),
+        loc_digest: zero_digest(),
+        owner_slot: 0u64,
+        owner_incarnation: 0u64
+    }
+}
+
+machine empty_intro(
+) -> IntroEntry
+    reaches none
+{
+    IntroEntry {
+        active: false,
+        group: 0u64,
+        joiner_slot: 0u64,
+        joiner_incarnation: 0u64,
+        intro_id: 0u64
+    }
+}
+
+machine outcome_err(
+    status: u64
+) -> OpOutcome
+    reaches none
+{
+    OpOutcome { status: status, group: 0u64, intro_id: 0u64, peer_slot: 0u64 }
+}
+
+machine group_live(
+    s: GroupState
+) -> bool
+    reaches none
+{
+    transition s {
+        GroupState::Vacant -> (false),
+        _ -> (true)
+    }
+}
+
+machine group_is_ready(
+    s: GroupState
+) -> bool
+    reaches none
+{
+    transition s {
+        GroupState::Ready -> (true),
+        _ -> (false)
+    }
+}
+
+machine group_is_starting(
+    s: GroupState
+) -> bool
+    reaches none
+{
+    transition s {
+        GroupState::Starting -> (true),
+        _ -> (false)
+    }
+}
+
+// Conjunctive authenticated identity check: uses ONLY the admitted child's
+// kernel/matrix-recorded digests, never payload-claimed hashes or paths.
+machine identity_matches(
+    child: ChildIdentity,
+    grp: GroupEntry
+) -> bool
+    reaches none
+{
+    let need_exec: bool = (grp.restrictions & |c|::RESTRICT_EXECUTABLE) != 0u64;
+    let need_loc: bool = (grp.restrictions & |c|::RESTRICT_LOCATION) != 0u64;
+    let exec_ok: bool = !need_exec || |c|::digest_eq(child.exec_digest, grp.exec_digest);
+    let loc_ok: bool = !need_loc || |c|::digest_eq(child.loc_digest, grp.loc_digest);
+    exec_ok && loc_ok
+}
+
+public machine registry_init(
+    r: @mutable CoordinationRegistry
+)
+    reaches none
+{
+    clear_children(r, 0u64);
+    clear_groups(r, 0u64);
+    clear_intros(r, 0u64);
+    r.next_intro_id = 1u64;
+
+    machine clear_children(
+        r: @mutable CoordinationRegistry,
+        i: u64
+    )
+        requires i <= MAX_CHILDREN
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_CHILDREN)
+    {
+        transition i < MAX_CHILDREN {
+            true -> step_c(r, i),
+            _ -> done()
+        }
+    }
+
+    machine step_c(
+        r: @mutable CoordinationRegistry,
+        i: u64
+    )
+        requires i < MAX_CHILDREN
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_CHILDREN)
+    {
+        r.children[i] = empty_child();
+        clear_children(r, i + 1u64)
+    }
+
+    machine clear_groups(
+        r: @mutable CoordinationRegistry,
+        i: u64
+    )
+        requires i <= MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        transition i < MAX_GROUPS {
+            true -> step_g(r, i),
+            _ -> done()
+        }
+    }
+
+    machine step_g(
+        r: @mutable CoordinationRegistry,
+        i: u64
+    )
+        requires i < MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        r.groups[i] = empty_group();
+        clear_groups(r, i + 1u64)
+    }
+
+    machine clear_intros(
+        r: @mutable CoordinationRegistry,
+        i: u64
+    )
+        requires i <= MAX_INTROS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        transition i < MAX_INTROS {
+            true -> step_in(r, i),
+            _ -> done()
+        }
+    }
+
+    machine step_in(
+        r: @mutable CoordinationRegistry,
+        i: u64
+    )
+        requires i < MAX_INTROS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        r.intros[i] = empty_intro();
+        clear_intros(r, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Record authenticated identity for an admitted child incarnation.
+public machine registry_admit_child(
+    r: @mutable CoordinationRegistry,
+    slot: u64,
+    incarnation: u64,
+    grant_mask: u64,
+    exec_digest: |c|::Digest256,
+    loc_digest: |c|::Digest256
+) -> bool
+    reaches none
+{
+    transition slot < MAX_CHILDREN && incarnation != 0u64 {
+        true -> write_child(r, slot, incarnation, grant_mask, exec_digest, loc_digest),
+        _ -> (false)
+    }
+
+    machine write_child(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        grant_mask: u64,
+        exec_digest: |c|::Digest256,
+        loc_digest: |c|::Digest256
+    ) -> bool
+        requires slot < MAX_CHILDREN
+        reaches none
+    {
+        r.children[slot] = ChildIdentity {
+            active: true,
+            incarnation: incarnation,
+            grant_mask: grant_mask,
+            discovery_revoked: false,
+            exec_digest: exec_digest,
+            loc_digest: loc_digest
+        };
+        true
+    }
+}
+
+// Revoke discovery/join/register authority for a child without tearing down
+// already-established peer-to-peer connections.
+public machine registry_revoke_discovery(
+    r: @mutable CoordinationRegistry,
+    slot: u64
+) -> bool
+    reaches none
+{
+    transition slot < MAX_CHILDREN {
+        true -> do_rev(r, slot),
+        _ -> (false)
+    }
+
+    machine do_rev(
+        r: @mutable CoordinationRegistry,
+        slot: u64
+    ) -> bool
+        requires slot < MAX_CHILDREN
+        reaches none
+    {
+        r.children[slot].discovery_revoked = true;
+        true
+    }
+}
+
+// Retire a child ONLY upon confirmed death (never on silence or timeout).
+// Clears any groups owned by `(slot, incarnation)` and any pending introductions
+// referencing that incarnation so a new participant may register first.
+public machine registry_retire_child(
+    r: @mutable CoordinationRegistry,
+    slot: u64,
+    incarnation: u64
+)
+    reaches none
+{
+    transition slot < MAX_CHILDREN {
+        true -> do_retire(r, slot, incarnation),
+        _ -> done()
+    }
+
+    machine do_retire(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64
+    )
+        requires slot < MAX_CHILDREN
+        reaches none
+    {
+        maybe_clear_child(r, slot, incarnation);
+        retire_groups(r, slot, incarnation, 0u64);
+        retire_joiner_intros(r, slot, incarnation, 0u64);
+    }
+
+    machine maybe_clear_child(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64
+    )
+        requires slot < MAX_CHILDREN
+        reaches none
+    {
+        transition r.children[slot].active && r.children[slot].incarnation == incarnation {
+            true -> clear_c(r, slot),
+            _ -> done()
+        }
+    }
+
+    machine clear_c(
+        r: @mutable CoordinationRegistry,
+        slot: u64
+    )
+        requires slot < MAX_CHILDREN
+        reaches none
+    {
+        r.children[slot] = empty_child();
+    }
+
+    machine retire_groups(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        i: u64
+    )
+        requires i <= MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        transition i < MAX_GROUPS {
+            true -> check_g(r, slot, inc, i),
+            _ -> done()
+        }
+    }
+
+    machine check_g(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        i: u64
+    )
+        requires i < MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        let g: GroupEntry = r.groups[i];
+        transition group_live(g.state) && g.owner_slot == slot && g.owner_incarnation == inc {
+            true -> drop_group(r, slot, inc, i),
+            _ -> retire_groups(r, slot, inc, i + 1u64)
+        }
+    }
+
+    machine drop_group(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        i: u64
+    )
+        requires i < MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        r.groups[i] = empty_group();
+        clear_group_intros(r, i, 0u64);
+        retire_groups(r, slot, inc, i + 1u64)
+    }
+
+    machine clear_group_intros(
+        r: @mutable CoordinationRegistry,
+        gidx: u64,
+        k: u64
+    )
+        requires k <= MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        transition k < MAX_INTROS {
+            true -> check_gi(r, gidx, k),
+            _ -> done()
+        }
+    }
+
+    machine check_gi(
+        r: @mutable CoordinationRegistry,
+        gidx: u64,
+        k: u64
+    )
+        requires k < MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        let it: IntroEntry = r.intros[k];
+        transition it.active && it.group == gidx {
+            true -> clr_gi(r, gidx, k),
+            _ -> clear_group_intros(r, gidx, k + 1u64)
+        }
+    }
+
+    machine clr_gi(
+        r: @mutable CoordinationRegistry,
+        gidx: u64,
+        k: u64
+    )
+        requires k < MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        r.intros[k] = empty_intro();
+        clear_group_intros(r, gidx, k + 1u64)
+    }
+
+    machine retire_joiner_intros(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        k: u64
+    )
+        requires k <= MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        transition k < MAX_INTROS {
+            true -> check_ji(r, slot, inc, k),
+            _ -> done()
+        }
+    }
+
+    machine check_ji(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        k: u64
+    )
+        requires k < MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        let it: IntroEntry = r.intros[k];
+        transition it.active && it.joiner_slot == slot && it.joiner_incarnation == inc {
+            true -> clr_ji(r, slot, inc, k),
+            _ -> retire_joiner_intros(r, slot, inc, k + 1u64)
+        }
+    }
+
+    machine clr_ji(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        k: u64
+    )
+        requires k < MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        r.intros[k] = empty_intro();
+        retire_joiner_intros(r, slot, inc, k + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Validate caller slot, incarnation, and coordination grant authority.
+machine validate_caller(
+    r: @CoordinationRegistry,
+    slot: u64,
+    incarnation: u64
+) -> u64
+    reaches none
+{
+    transition slot < MAX_CHILDREN {
+        true -> check_c(r, slot, incarnation),
+        _ -> (|c|::ST_DENIED)
+    }
+
+    machine check_c(
+        r: @CoordinationRegistry,
+        slot: u64,
+        incarnation: u64
+    ) -> u64
+        requires slot < MAX_CHILDREN
+        reaches none
+    {
+        let ch: ChildIdentity = r.children[slot];
+        transition {
+            !ch.active || ch.incarnation != incarnation -> (|c|::ST_STALE_INCARNATION),
+            (ch.grant_mask & |c|::GRANT_COORDINATION) == 0u64 || ch.discovery_revoked -> (|c|::ST_DENIED),
+            _ -> (|c|::ST_OK)
+        }
+    }
+}
+
+// Atomic first-participant registration for `{ restrictions, endpoint }`.
+// Reads identity solely from the admitted `ChildIdentity`, never caller payload.
+public machine registry_register(
+    r: @mutable CoordinationRegistry,
+    slot: u64,
+    incarnation: u64,
+    endpoint: |c|::EndpointId,
+    restrictions: u64
+) -> OpOutcome
+    reaches none
+{
+    let auth: u64 = validate_caller(r, slot, incarnation);
+    transition {
+        auth != |c|::ST_OK -> outcome_err(auth),
+        !|c|::restrictions_valid(restrictions) || !|c|::endpoint_valid(endpoint) -> outcome_err(|c|::ST_INVALID_RESTRICTION),
+        slot < MAX_CHILDREN -> scan_existing(r, slot, incarnation, endpoint, restrictions, 0u64),
+        _ -> outcome_err(|c|::ST_DENIED)
+    }
+
+    machine scan_existing(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        endpoint: |c|::EndpointId,
+        restrictions: u64,
+        i: u64
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && i <= MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        transition i < MAX_GROUPS {
+            true -> check_existing(r, slot, incarnation, endpoint, restrictions, i),
+            _ -> alloc_group(r, slot, incarnation, endpoint, restrictions, 0u64)
+        }
+    }
+
+    machine check_existing(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        endpoint: |c|::EndpointId,
+        restrictions: u64,
+        i: u64
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && i < MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        let grp: GroupEntry = r.groups[i];
+        let ch: ChildIdentity = r.children[slot];
+        let same_ep: bool = group_live(grp.state) && |c|::endpoint_eq(grp.endpoint, endpoint);
+        let id_ok: bool = same_ep && identity_matches(ch, grp);
+        transition id_ok {
+            true -> resolve_conflict(grp, i, restrictions),
+            _ -> scan_existing(r, slot, incarnation, endpoint, restrictions, i + 1u64)
+        }
+    }
+
+    machine resolve_conflict(
+        grp: GroupEntry,
+        gidx: u64,
+        requested: u64
+    ) -> OpOutcome
+        reaches none
+    {
+        transition {
+            !|c|::restrictions_preserve(requested, grp.restrictions) -> outcome_err(|c|::ST_DOWNGRADE_REFUSED),
+            group_is_starting(grp.state) -> (OpOutcome { status: |c|::ST_WAITING_STARTING, group: gidx, intro_id: 0u64, peer_slot: grp.owner_slot }),
+            _ -> (OpOutcome { status: |c|::ST_ALREADY_REGISTERED, group: gidx, intro_id: 0u64, peer_slot: grp.owner_slot })
+        }
+    }
+
+    machine alloc_group(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        endpoint: |c|::EndpointId,
+        restrictions: u64,
+        i: u64
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && i <= MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        transition i < MAX_GROUPS {
+            true -> probe_free(r, slot, incarnation, endpoint, restrictions, i),
+            _ -> outcome_err(|c|::ST_CAPACITY_FULL)
+        }
+    }
+
+    machine probe_free(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        endpoint: |c|::EndpointId,
+        restrictions: u64,
+        i: u64
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && i < MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        transition !group_live(r.groups[i].state) {
+            true -> commit_group(r, slot, incarnation, endpoint, restrictions, i),
+            _ -> alloc_group(r, slot, incarnation, endpoint, restrictions, i + 1u64)
+        }
+    }
+
+    machine commit_group(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        endpoint: |c|::EndpointId,
+        restrictions: u64,
+        i: u64
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && i < MAX_GROUPS
+        reaches none
+    {
+        let ch: ChildIdentity = r.children[slot];
+        r.groups[i] = GroupEntry {
+            state: GroupState::Starting,
+            endpoint: endpoint,
+            restrictions: restrictions,
+            exec_digest: ch.exec_digest,
+            loc_digest: ch.loc_digest,
+            owner_slot: slot,
+            owner_incarnation: incarnation
+        };
+        OpOutcome {
+            status: |c|::ST_STARTED_FIRST,
+            group: i,
+            intro_id: 0u64,
+            peer_slot: slot
+        }
+    }
+}
+
+// Transition a `Starting` first participant to `Ready` once its incoming
+// introduction mailbox is established.
+public machine registry_mark_ready(
+    r: @mutable CoordinationRegistry,
+    slot: u64,
+    incarnation: u64,
+    group_idx: u64
+) -> u64
+    reaches none
+{
+    transition slot < MAX_CHILDREN && group_idx < MAX_GROUPS {
+        true -> check_owner(r, slot, incarnation, group_idx),
+        _ -> (|c|::ST_DENIED)
+    }
+
+    machine check_owner(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        gidx: u64
+    ) -> u64
+        requires slot < MAX_CHILDREN && gidx < MAX_GROUPS
+        reaches none
+    {
+        let ch: ChildIdentity = r.children[slot];
+        let g: GroupEntry = r.groups[gidx];
+        transition {
+            !ch.active || ch.incarnation != inc -> (|c|::ST_STALE_INCARNATION),
+            !group_is_starting(g.state) || g.owner_slot != slot || g.owner_incarnation != inc -> (|c|::ST_DENIED),
+            _ -> set_ready(r, gidx)
+        }
+    }
+
+    machine set_ready(
+        r: @mutable CoordinationRegistry,
+        gidx: u64
+    ) -> u64
+        requires gidx < MAX_GROUPS
+        reaches none
+    {
+        r.groups[gidx].state = GroupState::Ready;
+        |c|::ST_OK
+    }
+}
+
+// Request introduction to an existing group matching `{ restrictions, endpoint }`.
+// Refuses unrestricted requests, non-matching identity, and restriction downgrades.
+public machine registry_join(
+    r: @mutable CoordinationRegistry,
+    slot: u64,
+    incarnation: u64,
+    endpoint: |c|::EndpointId,
+    restrictions: u64
+) -> OpOutcome
+    reaches none
+{
+    let auth: u64 = validate_caller(r, slot, incarnation);
+    transition {
+        auth != |c|::ST_OK -> outcome_err(auth),
+        !|c|::restrictions_valid(restrictions) || !|c|::endpoint_valid(endpoint) -> outcome_err(|c|::ST_INVALID_RESTRICTION),
+        slot < MAX_CHILDREN -> scan_groups(r, slot, incarnation, endpoint, restrictions, 0u64, false),
+        _ -> outcome_err(|c|::ST_DENIED)
+    }
+
+    machine scan_groups(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        endpoint: |c|::EndpointId,
+        restrictions: u64,
+        i: u64,
+        saw_endpoint: bool
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && i <= MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        transition i < MAX_GROUPS {
+            true -> check_group(r, slot, incarnation, endpoint, restrictions, i, saw_endpoint),
+            _ -> no_match(saw_endpoint)
+        }
+    }
+
+    machine no_match(
+        saw_endpoint: bool
+    ) -> OpOutcome
+        reaches none
+    {
+        transition saw_endpoint {
+            true -> outcome_err(|c|::ST_DENIED),
+            _ -> outcome_err(|c|::ST_UNAVAILABLE)
+        }
+    }
+
+    machine check_group(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        endpoint: |c|::EndpointId,
+        restrictions: u64,
+        i: u64,
+        saw_endpoint: bool
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && i < MAX_GROUPS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_GROUPS)
+    {
+        let grp: GroupEntry = r.groups[i];
+        let ch: ChildIdentity = r.children[slot];
+        let same_ep: bool = group_live(grp.state) && |c|::endpoint_eq(grp.endpoint, endpoint);
+        let id_ok: bool = same_ep && identity_matches(ch, grp);
+        transition id_ok {
+            true -> admit_join(r, slot, incarnation, grp, i, restrictions),
+            _ -> scan_groups(r, slot, incarnation, endpoint, restrictions, i + 1u64, saw_endpoint || same_ep)
+        }
+    }
+
+    machine admit_join(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        grp: GroupEntry,
+        gidx: u64,
+        requested: u64
+    ) -> OpOutcome
+        requires gidx < MAX_GROUPS
+        reaches none
+    {
+        transition {
+            !|c|::restrictions_preserve(requested, grp.restrictions) -> outcome_err(|c|::ST_DOWNGRADE_REFUSED),
+            group_is_starting(grp.state) -> (OpOutcome { status: |c|::ST_WAITING_STARTING, group: gidx, intro_id: 0u64, peer_slot: grp.owner_slot }),
+            grp.owner_slot == slot && grp.owner_incarnation == incarnation -> outcome_err(|c|::ST_ALREADY_REGISTERED),
+            _ -> enqueue_intro(r, slot, incarnation, gidx, grp.owner_slot, 0u64)
+        }
+    }
+
+    machine enqueue_intro(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        gidx: u64,
+        owner_slot: u64,
+        k: u64
+    ) -> OpOutcome
+        requires k <= MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        transition k < MAX_INTROS {
+            true -> probe_intro(r, slot, incarnation, gidx, owner_slot, k),
+            _ -> outcome_err(|c|::ST_CAPACITY_FULL)
+        }
+    }
+
+    machine probe_intro(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        gidx: u64,
+        owner_slot: u64,
+        k: u64
+    ) -> OpOutcome
+        requires k < MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        transition !r.intros[k].active {
+            true -> commit_intro(r, slot, incarnation, gidx, owner_slot, k),
+            _ -> enqueue_intro(r, slot, incarnation, gidx, owner_slot, k + 1u64)
+        }
+    }
+
+    machine commit_intro(
+        r: @mutable CoordinationRegistry,
+        slot: u64,
+        incarnation: u64,
+        gidx: u64,
+        owner_slot: u64,
+        k: u64
+    ) -> OpOutcome
+        requires k < MAX_INTROS
+        reaches none
+    {
+        let id: u64 = r.next_intro_id;
+        r.next_intro_id = id +% 1u64;
+        r.intros[k] = IntroEntry {
+            active: true,
+            group: gidx,
+            joiner_slot: slot,
+            joiner_incarnation: incarnation,
+            intro_id: id
+        };
+        OpOutcome {
+            status: |c|::ST_INTRO_PENDING,
+            group: gidx,
+            intro_id: id,
+            peer_slot: owner_slot
+        }
+    }
+}
+
+// First participant polls for its next pending introduction offer.
+public machine registry_poll_intro(
+    r: @CoordinationRegistry,
+    owner_slot: u64,
+    owner_incarnation: u64,
+    group_idx: u64
+) -> OpOutcome
+    reaches none
+{
+    transition owner_slot < MAX_CHILDREN && group_idx < MAX_GROUPS {
+        true -> check_g(r, owner_slot, owner_incarnation, group_idx),
+        _ -> outcome_err(|c|::ST_DENIED)
+    }
+
+    machine check_g(
+        r: @CoordinationRegistry,
+        slot: u64,
+        inc: u64,
+        gidx: u64
+    ) -> OpOutcome
+        requires slot < MAX_CHILDREN && gidx < MAX_GROUPS
+        reaches none
+    {
+        let ch: ChildIdentity = r.children[slot];
+        let g: GroupEntry = r.groups[gidx];
+        transition {
+            !ch.active || ch.incarnation != inc -> outcome_err(|c|::ST_STALE_INCARNATION),
+            !group_is_ready(g.state) || g.owner_slot != slot || g.owner_incarnation != inc -> outcome_err(|c|::ST_DENIED),
+            _ -> find_intro(r, gidx, 0u64)
+        }
+    }
+
+    machine find_intro(
+        r: @CoordinationRegistry,
+        gidx: u64,
+        k: u64
+    ) -> OpOutcome
+        requires k <= MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        transition k < MAX_INTROS {
+            true -> check_i(r, gidx, k),
+            _ -> outcome_err(|c|::ST_UNAVAILABLE)
+        }
+    }
+
+    machine check_i(
+        r: @CoordinationRegistry,
+        gidx: u64,
+        k: u64
+    ) -> OpOutcome
+        requires k < MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        let it: IntroEntry = r.intros[k];
+        transition it.active && it.group == gidx {
+            true -> (OpOutcome { status: |c|::ST_INTRO_PENDING, group: gidx, intro_id: it.intro_id, peer_slot: it.joiner_slot }),
+            _ -> find_intro(r, gidx, k + 1u64)
+        }
+    }
+}
+
+// Consume a pending introduction (either accepted or rejected by first participant).
+public machine registry_resolve_intro(
+    r: @mutable CoordinationRegistry,
+    owner_slot: u64,
+    owner_incarnation: u64,
+    intro_id: u64,
+    accept: bool
+) -> OpOutcome
+    reaches none
+{
+    transition owner_slot < MAX_CHILDREN && intro_id != 0u64 {
+        true -> scan(r, owner_slot, owner_incarnation, intro_id, accept, 0u64),
+        _ -> outcome_err(|c|::ST_DENIED)
+    }
+
+    machine scan(
+        r: @mutable CoordinationRegistry,
+        owner_slot: u64,
+        owner_incarnation: u64,
+        intro_id: u64,
+        accept: bool,
+        k: u64
+    ) -> OpOutcome
+        requires owner_slot < MAX_CHILDREN && k <= MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        transition k < MAX_INTROS {
+            true -> check_k(r, owner_slot, owner_incarnation, intro_id, accept, k),
+            _ -> outcome_err(|c|::ST_UNAVAILABLE)
+        }
+    }
+
+    machine check_k(
+        r: @mutable CoordinationRegistry,
+        owner_slot: u64,
+        owner_incarnation: u64,
+        intro_id: u64,
+        accept: bool,
+        k: u64
+    ) -> OpOutcome
+        requires owner_slot < MAX_CHILDREN && k < MAX_INTROS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_INTROS)
+    {
+        let it: IntroEntry = r.intros[k];
+        transition it.active && it.intro_id == intro_id && it.group < MAX_GROUPS {
+            true -> verify_owner(r, owner_slot, owner_incarnation, accept, k, it.group, it.joiner_slot),
+            _ -> scan(r, owner_slot, owner_incarnation, intro_id, accept, k + 1u64)
+        }
+    }
+
+    machine verify_owner(
+        r: @mutable CoordinationRegistry,
+        owner_slot: u64,
+        owner_incarnation: u64,
+        accept: bool,
+        k: u64,
+        gidx: u64,
+        joiner_slot: u64
+    ) -> OpOutcome
+        requires owner_slot < MAX_CHILDREN && k < MAX_INTROS && gidx < MAX_GROUPS
+        reaches none
+    {
+        let ch: ChildIdentity = r.children[owner_slot];
+        let g: GroupEntry = r.groups[gidx];
+        transition {
+            !ch.active || ch.incarnation != owner_incarnation -> outcome_err(|c|::ST_STALE_INCARNATION),
+            !group_is_ready(g.state) || g.owner_slot != owner_slot || g.owner_incarnation != owner_incarnation -> outcome_err(|c|::ST_DENIED),
+            _ -> consume(r, k, gidx, joiner_slot, accept)
+        }
+    }
+
+    machine consume(
+        r: @mutable CoordinationRegistry,
+        k: u64,
+        gidx: u64,
+        joiner_slot: u64,
+        accept: bool
+    ) -> OpOutcome
+        requires k < MAX_INTROS
+        reaches none
+    {
+        let id: u64 = r.intros[k].intro_id;
+        r.intros[k] = empty_intro();
+        OpOutcome {
+            status: match accept {
+                true -> |c|::ST_INTRO_ACCEPTED,
+                _ -> |c|::ST_INTRO_REJECTED
+            },
+            group: gidx,
+            intro_id: id,
+            peer_slot: joiner_slot
+        }
+    }
+}

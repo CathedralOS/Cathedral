@@ -1,0 +1,937 @@
+// Phase 4: Real multi-process Scoped Self-Coordination via
+// `source/platform/libraries/coordination/registry.omg`:
+// - Unrestricted endpoint refusal
+// - Unauthorized caller refusal (knowing exact endpoint/path/digest)
+// - Forged payload claims ignored (broker reads authenticated ChildIdentity only)
+// - Executable-only, location-only, and conjunctive both restrictions
+// - Restriction-downgrade refusal
+// - Competing first registrations + silence/timeout never electing 2nd first
+// - Direct peer-to-peer shared-memory + signal_and_wait after introduction
+// - Revoking discovery without breaking established peer connection
+// - Confirmed death -> stale incarnation rejected -> fresh first participant
+use {coord_contract}/coordination.omg as cc;
+use {coord_lib}/registry.omg as creg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as mem;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+const SLOT_A1: u64 = 1u64;
+const SLOT_A2: u64 = 2u64;
+const SLOT_ROGUE: u64 = 3u64;
+const SLOT_DIFF_NS: u64 = 4u64;
+const SLOT_DIFF_EXEC: u64 = 5u64;
+
+const EP_EXEC_W0: u64 = 0x11110000u64;
+const EP_EXEC_W1: u64 = 0xaaaa0001u64;
+const EP_LOC_W0: u64 = 0x22220000u64;
+const EP_LOC_W1: u64 = 0xbbbb0002u64;
+const EP_BOTH_W0: u64 = 0x33330000u64;
+const EP_BOTH_W1: u64 = 0xcccc0003u64;
+
+machine digest_exec_a(
+) -> |cc|::Digest256
+    reaches none
+{
+    |cc|::Digest256 { w0: 0xaa01u64, w1: 0xaa02u64, w2: 0xaa03u64, w3: 0xaa04u64 }
+}
+
+machine digest_exec_b(
+) -> |cc|::Digest256
+    reaches none
+{
+    |cc|::Digest256 { w0: 0xbb01u64, w1: 0xbb02u64, w2: 0xbb03u64, w3: 0xbb04u64 }
+}
+
+machine digest_loc_1(
+) -> |cc|::Digest256
+    reaches none
+{
+    |cc|::Digest256 { w0: 0x1101u64, w1: 0x1102u64, w2: 0x1103u64, w3: 0x1104u64 }
+}
+
+machine digest_loc_2(
+) -> |cc|::Digest256
+    reaches none
+{
+    |cc|::Digest256 { w0: 0x2201u64, w1: 0x2202u64, w2: 0x2203u64, w3: 0x2204u64 }
+}
+
+// --- Coordination Participant Child (ROLE_COORD_PARTICIPANT) ----------------
+
+data PeerLink {
+    active: bool;
+    writer_h: u64;
+    peer_rd: u64;
+    bell: |notif|::Bell;
+    peer_sig_h: u64;
+    ep_tx: u64;
+    ep_rx: u64;
+}
+
+machine empty_link(
+) -> PeerLink
+    reaches none
+{
+    PeerLink {
+        active: false,
+        writer_h: 0u64,
+        peer_rd: 0u64,
+        bell: |notif|::Bell { wait: 0u64, signal: 0u64, control: 0u64 },
+        peer_sig_h: 0u64,
+        ep_tx: 0u64,
+        ep_rx: 0u64
+    }
+}
+
+public machine run_participant(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    mutable link: PeerLink = empty_link();
+    let rc: u64 = blocks? loop_cmd(gate, rx, tx, @mutable link, 64u64);
+    blocks? close_link(gate, @mutable link);
+    rc
+
+    machine loop_cmd(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        link: @mutable PeerLink,
+        fuel: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (50u64),
+            _ -> blocks? step(gate, rx, tx, link, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        link: @mutable PeerLink,
+        fuel: u64
+    ) -> u64
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        transition m.ok {
+            true -> blocks? dispatch(gate, rx, tx, link, m, fuel - 1u64),
+            _ -> (51u64)
+        }
+    }
+
+    machine dispatch(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        link: @mutable PeerLink,
+        m: |c|::Msg,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        transition {
+            m.w0 == |c|::OP_STOP -> (0u64),
+            m.w0 == |c|::OP_COORD_DO_REG -> blocks? do_broker_req(gate, rx, tx, link, |cc|::OP_REGISTER, m.w1, m.w2, m.w3, rem),
+            m.w0 == |c|::OP_COORD_DO_READY -> blocks? do_broker_req(gate, rx, tx, link, |cc|::OP_MARK_READY, m.w1, 0u64, 0u64, rem),
+            m.w0 == |c|::OP_COORD_DO_JOIN -> blocks? do_broker_req(gate, rx, tx, link, |cc|::OP_JOIN, m.w1, m.w2, m.w3, rem),
+            m.w0 == |c|::OP_COORD_DO_POLL -> blocks? do_broker_req(gate, rx, tx, link, |cc|::OP_POLL_INTRO, m.w1, 0u64, 0u64, rem),
+            m.w0 == |c|::OP_COORD_DO_RESOLVE -> blocks? do_resolve(gate, rx, tx, link, m.w1, m.w2, rem),
+            m.w0 == |c|::OP_COORD_ACCEPT_PEER -> blocks? do_accept_peer(gate, rx, tx, link, m.w1, rem),
+            m.w0 == |c|::OP_COORD_PEER_ROUND -> blocks? do_peer_round(gate, rx, tx, link, m.w1, m.w2, rem),
+            _ -> (52u64)
+        }
+    }
+
+    // Notice we deliberately embed forged exec/loc digest words in w4/w5 so we
+    // prove the broker ignores caller-claimed identity words completely!
+    machine do_broker_req(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        link: @mutable PeerLink,
+        broker_op: u64,
+        a1: u64,
+        a2: u64,
+        a3: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _s: bool = blocks? |c|::send_cmd6(gate, tx, broker_op, a1, a2, a3, 0xaa01u64, 0x1101u64);
+        blocks? loop_cmd(gate, rx, tx, link, rem)
+    }
+
+    machine do_resolve(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        link: @mutable PeerLink,
+        intro_id: u64,
+        accept_flag: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let op: u64 = match accept_flag != 0u64 {
+            true -> |cc|::OP_ACCEPT_INTRO,
+            false -> |cc|::OP_REJECT_INTRO
+        };
+        let _s: bool = blocks? |c|::send_cmd(gate, tx, op, intro_id, 0u64, 0u64);
+        blocks? loop_cmd(gate, rx, tx, link, rem)
+    }
+
+    machine do_accept_peer(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        link: @mutable PeerLink,
+        is_initiator: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let ep_tx: u64 = blocks? |c|::recv_ep(gate, rx);
+        let ep_rx: u64 = blocks? |c|::recv_ep(gate, rx);
+        let alloc: |mem|::Allocation = blocks? |mem|::allocate(gate, 1u64);
+        let cr: |notif|::Creation = |notif|::create(gate);
+        let ok: bool = blocks? setup_p2p(gate, link, ep_tx, ep_rx, alloc, cr, is_initiator != 0u64);
+        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_COORD_ACCEPT_PEER, bool_u64(ok), 0u64, 0u64);
+        blocks? loop_cmd(gate, rx, tx, link, rem)
+    }
+
+    machine setup_p2p(
+        gate: @|kernel|::Gate,
+        link: @mutable PeerLink,
+        ep_tx: u64,
+        ep_rx: u64,
+        alloc: |mem|::Allocation,
+        cr: |notif|::Creation,
+        initiator: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition alloc {
+            |mem|::Allocation::Ready { writer } -> blocks? unwrap_bell(gate, link, ep_tx, ep_rx, writer, cr, initiator),
+            _ -> (false)
+        }
+    }
+
+    machine unwrap_bell(
+        gate: @|kernel|::Gate,
+        link: @mutable PeerLink,
+        ep_tx: u64,
+        ep_rx: u64,
+        writer: |mem|::Writer,
+        cr: |notif|::Creation,
+        initiator: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition cr {
+            |notif|::Creation::Ready { bell } -> blocks? exchange_p2p(gate, link, ep_tx, ep_rx, writer.handle, bell, initiator),
+            _ -> blocks? fail_w(gate, writer.handle)
+        }
+    }
+
+    machine fail_w(
+        gate: @|kernel|::Gate,
+        w_h: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _r: u64 = blocks? |kernel|::Kernel::memory_release(gate, w_h);
+        false
+    }
+
+    machine exchange_p2p(
+        gate: @|kernel|::Gate,
+        link: @mutable PeerLink,
+        ep_tx: u64,
+        ep_rx: u64,
+        writer_h: u64,
+        bell: |notif|::Bell,
+        initiator: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition initiator {
+            true -> blocks? ex_init(gate, link, ep_tx, ep_rx, writer_h, bell),
+            _ -> blocks? ex_resp(gate, link, ep_tx, ep_rx, writer_h, bell)
+        }
+    }
+
+    machine ex_init(
+        gate: @|kernel|::Gate,
+        link: @mutable PeerLink,
+        ep_tx: u64,
+        ep_rx: u64,
+        writer_h: u64,
+        bell: |notif|::Bell
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let s1: bool = blocks? |c|::send_shared_retry(gate, ep_tx, writer_h);
+        let s2: bool = blocks? |c|::send_notif_retry(gate, ep_tx, bell.signal);
+        let peer_rd: u64 = blocks? |c|::recv_shared(gate, ep_rx);
+        let peer_sig: u64 = blocks? |c|::recv_notif(gate, ep_rx);
+        link.active = true;
+        link.writer_h = writer_h;
+        link.peer_rd = peer_rd;
+        link.bell = bell;
+        link.peer_sig_h = peer_sig;
+        link.ep_tx = ep_tx;
+        link.ep_rx = ep_rx;
+        s1 && s2 && |c|::is_ok(peer_rd) && |c|::is_ok(peer_sig)
+    }
+
+    machine ex_resp(
+        gate: @|kernel|::Gate,
+        link: @mutable PeerLink,
+        ep_tx: u64,
+        ep_rx: u64,
+        writer_h: u64,
+        bell: |notif|::Bell
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let peer_rd: u64 = blocks? |c|::recv_shared(gate, ep_rx);
+        let peer_sig: u64 = blocks? |c|::recv_notif(gate, ep_rx);
+        let s1: bool = blocks? |c|::send_shared_retry(gate, ep_tx, writer_h);
+        let s2: bool = blocks? |c|::send_notif_retry(gate, ep_tx, bell.signal);
+        link.active = true;
+        link.writer_h = writer_h;
+        link.peer_rd = peer_rd;
+        link.bell = bell;
+        link.peer_sig_h = peer_sig;
+        link.ep_tx = ep_tx;
+        link.ep_rx = ep_rx;
+        s1 && s2 && |c|::is_ok(peer_rd) && |c|::is_ok(peer_sig)
+    }
+
+    machine do_peer_round(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        link: @mutable PeerLink,
+        is_initiator: u64,
+        turn_val: u64,
+        rem: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let ok: bool = match is_initiator != 0u64 {
+            true -> blocks? round_init(gate, link, turn_val),
+            false -> blocks? round_resp(gate, link, turn_val)
+        };
+        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_COORD_PEER_ROUND, bool_u64(ok), turn_val, 0u64);
+        blocks? loop_cmd(gate, rx, tx, link, rem)
+    }
+
+    machine round_init(
+        gate: @|kernel|::Gate,
+        link: @PeerLink,
+        turn_val: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable out_w: [u64; 8];
+        out_w[0u64] = turn_val;
+        out_w[1u64] = turn_val ^ 0xcafe0000u64;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, link.writer_h, 0u64, @out_w, 2u64);
+        let psig: |notif|::Signal = |notif|::Signal { handle: link.peer_sig_h };
+        let sw: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, @psig, @link.bell, |c|::deadline_in(gate, 200u64), 1u64);
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, link.peer_rd, 0u64, @mutable in_w, 2u64);
+        let got: bool = match sw {
+            |notif|::SignalWaitOutcome::Committed { outcome } -> is_sig_o(outcome),
+            |notif|::SignalWaitOutcome::BeforeSignal { code } -> false
+        };
+        w_rc == 0u64 && got && r_rc == 0u64 && in_w[0u64] == turn_val && in_w[1u64] == (turn_val ^ 0xbeef0000u64)
+    }
+
+    machine round_resp(
+        gate: @|kernel|::Gate,
+        link: @PeerLink,
+        turn_val: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let w: |notif|::Outcome = blocks? |notif|::wait(gate, @link.bell, |c|::deadline_in(gate, 200u64), 1u64);
+        mutable in_w: [u64; 8];
+        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, link.peer_rd, 0u64, @mutable in_w, 2u64);
+        mutable out_w: [u64; 8];
+        out_w[0u64] = turn_val;
+        out_w[1u64] = turn_val ^ 0xbeef0000u64;
+        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, link.writer_h, 0u64, @out_w, 2u64);
+        let psig: |notif|::Signal = |notif|::Signal { handle: link.peer_sig_h };
+        let s_rc: u64 = |notif|::signal(gate, @psig);
+        is_sig_o(w) && r_rc == 0u64 && in_w[0u64] == turn_val && in_w[1u64] == (turn_val ^ 0xcafe0000u64) && w_rc == 0u64 && s_rc == 0u64
+    }
+
+    machine is_sig_o(
+        o: |notif|::Outcome
+    ) -> bool
+        reaches none
+    {
+        transition o {
+            |notif|::Outcome::Signaled -> (true),
+            _ -> (false)
+        }
+    }
+
+    machine close_link(
+        gate: @|kernel|::Gate,
+        link: @mutable PeerLink
+    )
+        reaches none
+        blocks?
+    {
+        transition link.active {
+            true -> blocks? do_cl(gate, link),
+            _ -> done()
+        }
+        machine do_cl(
+            gate: @|kernel|::Gate,
+            link: @mutable PeerLink
+        )
+            reaches none
+            blocks?
+        {
+            let _r1: u64 = blocks? |kernel|::Kernel::memory_release(gate, link.writer_h);
+            let _r2: u64 = blocks? |kernel|::Kernel::memory_release(gate, link.peer_rd);
+            let _r3: u64 = |notif|::close(gate, @mutable link.bell);
+            let _r4: u64 = |kernel|::Kernel::notify_drop(gate, link.peer_sig_h);
+            let _r5: u64 = |kernel|::Kernel::close(gate, link.ep_tx);
+            let _r6: u64 = |kernel|::Kernel::close(gate, link.ep_rx);
+            link.active = false;
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine bool_u64(
+        b: bool
+    ) -> u64
+        reaches none
+    {
+        transition b {
+            true -> (1u64),
+            _ -> (0u64)
+        }
+    }
+}
+
+// --- Coordinator / Broker for Phase 4 ---------------------------------------
+
+data ChildProc [copy] {
+    live: bool;
+    launch: u64;
+    child: u64;
+    tx: u64;
+    rx: u64;
+}
+
+machine empty_proc(
+) -> ChildProc
+    reaches none
+{
+    ChildProc { live: false, launch: 0u64, child: 0u64, tx: 0u64, rx: 0u64 }
+}
+
+machine spawn_coord_child(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> ChildProc
+    reaches none
+    blocks?
+{
+    let l: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES + 4u64);
+    transition |c|::is_ok(l) {
+        true -> blocks? do_sp(gate, l),
+        _ -> empty_proc()
+    }
+    machine do_sp(
+        gate: @|kernel|::Gate,
+        l: u64
+    ) -> ChildProc
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let ch_task: u64 = blocks? |task|::spawn(gate, l, |c|::ROLE_COORD_PARTICIPANT, @eps, 0u64, @loans, 0u64);
+        let ctrl: |task|::Control = |task|::control(gate, l);
+        transition |c|::is_ok(ch_task) {
+            true -> blocks? unwrap(gate, l, ch_task, ctrl),
+            _ -> rel_fail(gate, l)
+        }
+    }
+    machine unwrap(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ch_task: u64,
+        ctrl: |task|::Control
+    ) -> ChildProc
+        reaches none
+        blocks?
+    {
+        transition ctrl {
+            |task|::Control::Ready { channel } -> (ChildProc { live: true, launch: l, child: ch_task, tx: channel.sender, rx: channel.receiver }),
+            _ -> blocks? cancel_fail(gate, l, ch_task)
+        }
+    }
+    machine cancel_fail(
+        gate: @|kernel|::Gate,
+        l: u64,
+        ch_task: u64
+    ) -> ChildProc
+        reaches none
+        blocks?
+    {
+        let _x: u64 = blocks? |task|::cancel(gate, ch_task);
+        let _w: |task|::Exit = blocks? |task|::wait(gate, ch_task);
+        rel_fail(gate, l)
+    }
+    machine rel_fail(
+        gate: @|kernel|::Gate,
+        l: u64
+    ) -> ChildProc
+        reaches none
+    {
+        let _r: u64 = |task|::release(gate, l);
+        empty_proc()
+    }
+}
+
+machine stop_coord_child(
+    gate: @|kernel|::Gate,
+    p: @mutable ChildProc
+) -> bool
+    reaches none
+    blocks?
+{
+    transition p.live {
+        true -> blocks? do_stop(gate, p),
+        _ -> (true)
+    }
+    machine do_stop(
+        gate: @|kernel|::Gate,
+        p: @mutable ChildProc
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _s: bool = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let _k1: u64 = |kernel|::Kernel::close(gate, p.tx);
+        let _k2: u64 = |kernel|::Kernel::close(gate, p.rx);
+        let ex: bool = blocks? |c|::wait_returned_zero(gate, p.child);
+        let rel: bool = |task|::release(gate, p.launch) == 0u64;
+        p.live = false;
+        ex && rel
+    }
+}
+
+// Drive a child process to issue a real coordination request over IPC, then
+// process that request in `CoordinationRegistry` using ONLY the broker's
+// authenticated `(slot, incarnation)`, ignoring any forged payload words.
+machine broker_reg(
+    gate: @|kernel|::Gate,
+    reg: @mutable |creg|::CoordinationRegistry,
+    p: ChildProc,
+    slot: u64,
+    inc: u64,
+    ep_w0: u64,
+    ep_w1: u64,
+    restrictions: u64
+) -> |creg|::OpOutcome
+    reaches none
+    blocks?
+{
+    let _g: bool = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_REG, ep_w0, ep_w1, restrictions);
+    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
+    transition m.ok && m.w0 == |cc|::OP_REGISTER {
+        true -> |creg|::registry_register(reg, slot, inc, |cc|::EndpointId { w0: m.w1, w1: m.w2 }, m.w3),
+        _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
+    }
+}
+
+machine broker_ready(
+    gate: @|kernel|::Gate,
+    reg: @mutable |creg|::CoordinationRegistry,
+    p: ChildProc,
+    slot: u64,
+    inc: u64,
+    group_idx: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let _g: bool = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_READY, group_idx, 0u64, 0u64);
+    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
+    transition m.ok && m.w0 == |cc|::OP_MARK_READY {
+        true -> |creg|::registry_mark_ready(reg, slot, inc, m.w1),
+        _ -> (|cc|::ST_UNAVAILABLE)
+    }
+}
+
+machine broker_join(
+    gate: @|kernel|::Gate,
+    reg: @mutable |creg|::CoordinationRegistry,
+    p: ChildProc,
+    slot: u64,
+    inc: u64,
+    ep_w0: u64,
+    ep_w1: u64,
+    restrictions: u64
+) -> |creg|::OpOutcome
+    reaches none
+    blocks?
+{
+    let _g: bool = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_JOIN, ep_w0, ep_w1, restrictions);
+    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
+    transition m.ok && m.w0 == |cc|::OP_JOIN {
+        true -> |creg|::registry_join(reg, slot, inc, |cc|::EndpointId { w0: m.w1, w1: m.w2 }, m.w3),
+        _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
+    }
+}
+
+machine broker_poll(
+    gate: @|kernel|::Gate,
+    reg: @|creg|::CoordinationRegistry,
+    p: ChildProc,
+    slot: u64,
+    inc: u64,
+    group_idx: u64
+) -> |creg|::OpOutcome
+    reaches none
+    blocks?
+{
+    let _g: bool = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_POLL, group_idx, 0u64, 0u64);
+    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
+    transition m.ok && m.w0 == |cc|::OP_POLL_INTRO {
+        true -> |creg|::registry_poll_intro(reg, slot, inc, m.w1),
+        _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
+    }
+}
+
+machine broker_resolve(
+    gate: @|kernel|::Gate,
+    reg: @mutable |creg|::CoordinationRegistry,
+    p: ChildProc,
+    slot: u64,
+    inc: u64,
+    intro_id: u64,
+    accept_flag: u64
+) -> |creg|::OpOutcome
+    reaches none
+    blocks?
+{
+    let _g: bool = blocks? |c|::send_cmd(gate, p.tx, |c|::OP_COORD_DO_RESOLVE, intro_id, accept_flag, 0u64);
+    let m: |c|::Msg = blocks? |c|::recv_msg(gate, p.rx);
+    let accept: bool = m.w0 == |cc|::OP_ACCEPT_INTRO;
+    transition m.ok && (m.w0 == |cc|::OP_ACCEPT_INTRO || m.w0 == |cc|::OP_REJECT_INTRO) {
+        true -> |creg|::registry_resolve_intro(reg, slot, inc, m.w1, accept),
+        _ -> (|creg|::OpOutcome { status: |cc|::ST_UNAVAILABLE, group: 0u64, intro_id: 0u64, peer_slot: 0u64 })
+    }
+}
+
+public machine run_phase4(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable reg: |creg|::CoordinationRegistry;
+    |creg|::registry_init(@mutable reg);
+
+    // Spawn 5 real processes with distinct admitted identities.
+    mutable a1: ChildProc = blocks? spawn_coord_child(gate, image);
+    mutable a2: ChildProc = blocks? spawn_coord_child(gate, image);
+    mutable rogue: ChildProc = blocks? spawn_coord_child(gate, image);
+    mutable diff_ns: ChildProc = blocks? spawn_coord_child(gate, image);
+    mutable diff_exec: ChildProc = blocks? spawn_coord_child(gate, image);
+    let all_up: bool = a1.live && a2.live && rogue.live && diff_ns.live && diff_exec.live;
+
+    // Admit authenticated identities in the broker registry.
+    let ad1: bool = |creg|::registry_admit_child(@mutable reg, SLOT_A1, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
+    let ad2: bool = |creg|::registry_admit_child(@mutable reg, SLOT_A2, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
+    let ad3: bool = |creg|::registry_admit_child(@mutable reg, SLOT_ROGUE, 1u64, 0u64, digest_exec_a(), digest_loc_1());
+    let ad4: bool = |creg|::registry_admit_child(@mutable reg, SLOT_DIFF_NS, 1u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_2());
+    let ad5: bool = |creg|::registry_admit_child(@mutable reg, SLOT_DIFF_EXEC, 1u64, |cc|::GRANT_COORDINATION, digest_exec_b(), digest_loc_1());
+
+    let ok_main: bool = match all_up && ad1 && ad2 && ad3 && ad4 && ad5 {
+        true -> blocks? run_scenarios(gate, image, @mutable reg, @mutable a1, @mutable a2, @mutable rogue, @mutable diff_ns, @mutable diff_exec),
+        false -> false
+    };
+
+    // Stop A2 BEFORE releasing A1's launch because A2 held A1's P2P shared page
+    // and notification handle until A2 exited.
+    let s2: bool = blocks? stop_coord_child(gate, @mutable a2);
+    let s1: bool = blocks? release_stopped_or_stop(gate, @mutable a1);
+    let s3: bool = blocks? stop_coord_child(gate, @mutable rogue);
+    let s4: bool = blocks? stop_coord_child(gate, @mutable diff_ns);
+    let s5: bool = blocks? stop_coord_child(gate, @mutable diff_exec);
+    ok_main && s1 && s2 && s3 && s4 && s5
+}
+
+machine release_stopped_or_stop(
+    gate: @|kernel|::Gate,
+    p: @mutable ChildProc
+) -> bool
+    reaches none
+    blocks?
+{
+    transition p.live {
+        true -> blocks? stop_coord_child(gate, p),
+        _ -> release_if_launch(gate, p)
+    }
+    machine release_if_launch(
+        gate: @|kernel|::Gate,
+        p: @mutable ChildProc
+    ) -> bool
+        reaches none
+    {
+        transition p.launch != 0u64 {
+            true -> do_rel(gate, p),
+            _ -> (true)
+        }
+    }
+    machine do_rel(
+        gate: @|kernel|::Gate,
+        p: @mutable ChildProc
+    ) -> bool
+        reaches none
+    {
+        let r: bool = |task|::release(gate, p.launch) == 0u64;
+        p.launch = 0u64;
+        r
+    }
+}
+
+machine run_scenarios(
+    gate: @|kernel|::Gate,
+    image: u64,
+    reg: @mutable |creg|::CoordinationRegistry,
+    a1: @mutable ChildProc,
+    a2: @mutable ChildProc,
+    rogue: @mutable ChildProc,
+    diff_ns: @mutable ChildProc,
+    diff_exec: @mutable ChildProc
+) -> bool
+    reaches none
+    blocks?
+{
+    // 1. Unrestricted endpoint (restrictions = 0) MUST be refused.
+    let r_unrest: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_EXEC_W0, EP_EXEC_W1, 0u64);
+    let ok1: bool = r_unrest.status == |cc|::ST_INVALID_RESTRICTION;
+
+    // 2. Unauthorized caller (ROGUE, grant_mask=0) knowing exact endpoint -> ST_DENIED.
+    let r_rogue: |creg|::OpOutcome = blocks? broker_reg(gate, reg, rogue, SLOT_ROGUE, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_BOTH);
+    let ok2: bool = ok1 && r_rogue.status == |cc|::ST_DENIED;
+
+    // 3. Executable-only restriction: A1 registers -> DIFF_NS allowed (same exec), DIFF_EXEC denied (forged payload ignored!).
+    let r_ex: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
+    let r_ex_rdy: u64 = blocks? broker_ready(gate, reg, a1, SLOT_A1, 1u64, r_ex.group);
+    let j_dns_ex: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_ns, SLOT_DIFF_NS, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
+    let rej_dns: |creg|::OpOutcome = blocks? broker_resolve(gate, reg, a1, SLOT_A1, 1u64, j_dns_ex.intro_id, 0u64);
+    let j_dex_ex: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_exec, SLOT_DIFF_EXEC, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
+    let j_rog_ex: |creg|::OpOutcome = blocks? broker_join(gate, reg, rogue, SLOT_ROGUE, 1u64, EP_EXEC_W0, EP_EXEC_W1, |cc|::RESTRICT_EXECUTABLE);
+    let ok3: bool = ok2 && r_ex.status == |cc|::ST_STARTED_FIRST && r_ex_rdy == |cc|::ST_OK && j_dns_ex.status == |cc|::ST_INTRO_PENDING && rej_dns.status == |cc|::ST_INTRO_REJECTED
+        && j_dex_ex.status == |cc|::ST_DENIED && j_rog_ex.status == |cc|::ST_DENIED;
+
+    // 4. Location-only restriction: A1 registers -> DIFF_EXEC allowed (same loc), DIFF_NS denied (forged path ignored!).
+    let r_loc: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_LOC_W0, EP_LOC_W1, |cc|::RESTRICT_LOCATION);
+    let r_loc_rdy: u64 = blocks? broker_ready(gate, reg, a1, SLOT_A1, 1u64, r_loc.group);
+    let j_dex_loc: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_exec, SLOT_DIFF_EXEC, 1u64, EP_LOC_W0, EP_LOC_W1, |cc|::RESTRICT_LOCATION);
+    let rej_dex: |creg|::OpOutcome = blocks? broker_resolve(gate, reg, a1, SLOT_A1, 1u64, j_dex_loc.intro_id, 0u64);
+    let j_dns_loc: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_ns, SLOT_DIFF_NS, 1u64, EP_LOC_W0, EP_LOC_W1, |cc|::RESTRICT_LOCATION);
+    let ok4: bool = ok3 && r_loc.status == |cc|::ST_STARTED_FIRST && r_loc_rdy == |cc|::ST_OK && j_dex_loc.status == |cc|::ST_INTRO_PENDING && rej_dex.status == |cc|::ST_INTRO_REJECTED
+        && j_dns_loc.status == |cc|::ST_DENIED;
+
+    // 5. Conjunctive RESTRICT_BOTH: competing first registration + silence/timeout never elects a 2nd live first + downgrade refusal.
+    let r_both: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a1, SLOT_A1, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let r_comp1: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    blocks? |c|::sleep_ticks(gate, 4u64);
+    let r_comp2: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let r_dg1: |creg|::OpOutcome = blocks? broker_reg(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_EXECUTABLE);
+    let r_dg2: |creg|::OpOutcome = blocks? broker_join(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_LOCATION);
+    let j_dns_b: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_ns, SLOT_DIFF_NS, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let j_dex_b: |creg|::OpOutcome = blocks? broker_join(gate, reg, diff_exec, SLOT_DIFF_EXEC, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    // Stop negative-control children once their admission/join checks finish,
+    // returning their dynamic slots and frame reservations cleanly before Step 7.
+    let rel_neg: bool = (blocks? stop_coord_child(gate, rogue)) && (blocks? stop_coord_child(gate, diff_ns)) && (blocks? stop_coord_child(gate, diff_exec));
+    let ok5: bool = ok4 && r_both.status == |cc|::ST_STARTED_FIRST && r_comp1.status == |cc|::ST_WAITING_STARTING && r_comp2.status == |cc|::ST_WAITING_STARTING
+        && r_dg1.status == |cc|::ST_DOWNGRADE_REFUSED && r_dg2.status == |cc|::ST_DOWNGRADE_REFUSED && j_dns_b.status == |cc|::ST_DENIED && j_dex_b.status == |cc|::ST_DENIED
+        && rel_neg;
+
+    // 6. A1 marks Ready -> A2 joins -> A1 polls & accepts -> Broker installs direct P2P endpoints ->
+    //    direct P2P shared-memory + signal_and_wait round 1 -> revoke A2 discovery -> new join DENIED ->
+    //    established P2P connection STILL executes round 2!
+    let ok6: bool = ok5 && (blocks? run_intro_p2p_and_revoke(gate, reg, a1, a2, r_both.group));
+
+    // 7. Confirmed death of A1 -> retire -> stale incarnation rejected -> fresh child A3 (inc=2) becomes first!
+    let ok7: bool = ok6 && (blocks? run_death_and_incarnation(gate, image, reg, a1));
+    ok7
+}
+
+machine run_intro_p2p_and_revoke(
+    gate: @|kernel|::Gate,
+    reg: @mutable |creg|::CoordinationRegistry,
+    a1: ChildProc,
+    a2: ChildProc,
+    both_group: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let rdy: u64 = blocks? broker_ready(gate, reg, a1, SLOT_A1, 1u64, both_group);
+    let j2: |creg|::OpOutcome = blocks? broker_join(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+    let pol: |creg|::OpOutcome = blocks? broker_poll(gate, reg, a1, SLOT_A1, 1u64, both_group);
+    let acc: |creg|::OpOutcome = blocks? broker_resolve(gate, reg, a1, SLOT_A1, 1u64, pol.intro_id, 1u64);
+    let intro_ok: bool = rdy == |cc|::ST_OK && j2.status == |cc|::ST_INTRO_PENDING && pol.status == |cc|::ST_INTRO_PENDING && pol.intro_id == j2.intro_id
+        && pol.peer_slot == SLOT_A2 && acc.status == |cc|::ST_INTRO_ACCEPTED;
+
+    // Create 2 direct channels (a1->a2 and a2->a1), hand endpoints to A1 & A2, and close broker copies!
+    mutable c12: [u64; 8];
+    mutable c21: [u64; 8];
+    let ch1: u64 = |kernel|::Kernel::channel(gate, @mutable c12);
+    let ch2: u64 = |kernel|::Kernel::channel(gate, @mutable c21);
+    transition intro_ok && ch1 == 0u64 && ch2 == 0u64 {
+        true -> blocks? handoff_and_rounds(gate, reg, a1, a2, c12[0u64], c12[1u64], c21[0u64], c21[1u64]),
+        _ -> (false)
+    }
+
+    machine handoff_and_rounds(
+        gate: @|kernel|::Gate,
+        reg: @mutable |creg|::CoordinationRegistry,
+        a1: ChildProc,
+        a2: ChildProc,
+        tx12: u64,
+        rx12: u64,
+        tx21: u64,
+        rx21: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Tell A1 (initiator=1) and A2 (initiator=0) to accept peer endpoints and establish direct shm+bell.
+        let g1: bool = blocks? |c|::send_cmd(gate, a1.tx, |c|::OP_COORD_ACCEPT_PEER, 1u64, 0u64, 0u64);
+        let e1: bool = blocks? |c|::send_ep_retry(gate, a1.tx, tx12);
+        let e2: bool = blocks? |c|::send_ep_retry(gate, a1.tx, rx21);
+        let g2: bool = blocks? |c|::send_cmd(gate, a2.tx, |c|::OP_COORD_ACCEPT_PEER, 0u64, 0u64, 0u64);
+        let e3: bool = blocks? |c|::send_ep_retry(gate, a2.tx, tx21);
+        let e4: bool = blocks? |c|::send_ep_retry(gate, a2.tx, rx12);
+        // Broker closes ALL four endpoints immediately — zero broker involvement in peer traffic!
+        let _c1: u64 = |kernel|::Kernel::close(gate, tx12);
+        let _c2: u64 = |kernel|::Kernel::close(gate, rx12);
+        let _c3: u64 = |kernel|::Kernel::close(gate, tx21);
+        let _c4: u64 = |kernel|::Kernel::close(gate, rx21);
+
+        let r1: |c|::Msg = blocks? |c|::recv_msg(gate, a1.rx);
+        let r2: |c|::Msg = blocks? |c|::recv_msg(gate, a2.rx);
+        let est_ok: bool = g1 && e1 && e2 && g2 && e3 && e4 && r1.ok && r1.w1 == 1u64 && r2.ok && r2.w1 == 1u64;
+
+        // Direct P2P round 1 (turn = 77) between A1 and A2 with ZERO broker relay.
+        let rd1: bool = est_ok && (blocks? run_p2p_round(gate, a1, a2, 77u64));
+
+        // Revoke A2's discovery authority -> new join MUST fail with ST_DENIED.
+        let rev_ok: bool = |creg|::registry_revoke_discovery(reg, SLOT_A2);
+        let j_rev: |creg|::OpOutcome = blocks? broker_join(gate, reg, a2, SLOT_A2, 1u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH);
+
+        // Established P2P shared-memory + notification link STILL works after discovery revocation (turn = 88)!
+        let rd2: bool = rd1 && rev_ok && j_rev.status == |cc|::ST_DENIED && (blocks? run_p2p_round(gate, a1, a2, 88u64));
+        rd2
+    }
+
+    machine run_p2p_round(
+        gate: @|kernel|::Gate,
+        a1: ChildProc,
+        a2: ChildProc,
+        turn: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let s1: bool = blocks? |c|::send_cmd(gate, a2.tx, |c|::OP_COORD_PEER_ROUND, 0u64, turn, 0u64);
+        let s2: bool = blocks? |c|::send_cmd(gate, a1.tx, |c|::OP_COORD_PEER_ROUND, 1u64, turn, 0u64);
+        let m1: |c|::Msg = blocks? |c|::recv_msg(gate, a1.rx);
+        let m2: |c|::Msg = blocks? |c|::recv_msg(gate, a2.rx);
+        s1 && s2 && m1.ok && m1.w1 == 1u64 && m2.ok && m2.w1 == 1u64
+    }
+}
+
+machine run_death_and_incarnation(
+    gate: @|kernel|::Gate,
+    image: u64,
+    reg: @mutable |creg|::CoordinationRegistry,
+    a1: @mutable ChildProc
+) -> bool
+    reaches none
+    blocks?
+{
+    // Confirm death of A1 via kernel `task::wait`; A1's launch stays BUSY while
+    // A2 still holds A1's P2P shared backing, and will release after A2 stops.
+    let _s: bool = blocks? |c|::send_cmd(gate, a1.tx, |c|::OP_STOP, 0u64, 0u64, 0u64);
+    let _k1: u64 = |kernel|::Kernel::close(gate, a1.tx);
+    let _k2: u64 = |kernel|::Kernel::close(gate, a1.rx);
+    let dead: bool = blocks? |c|::wait_returned_zero(gate, a1.child);
+    a1.live = false;
+    let busy_while_a2_holds: bool = |task|::release(gate, a1.launch) == |kernel|::BUSY;
+    |creg|::registry_retire_child(reg, SLOT_A1, 1u64);
+
+    // Stale incarnation (inc=1) MUST be rejected with ST_STALE_INCARNATION.
+    let stale: |creg|::OpOutcome = |creg|::registry_register(reg, SLOT_A1, 1u64, |cc|::EndpointId { w0: EP_BOTH_W0, w1: EP_BOTH_W1 }, |cc|::RESTRICT_BOTH);
+
+    // Spawn fresh child A3 admitted as (SLOT_A1, inc=2) -> elected new first participant!
+    mutable a3: ChildProc = blocks? spawn_coord_child(gate, image);
+    let a3_was_live: bool = a3.live;
+    let ad3: bool = |creg|::registry_admit_child(reg, SLOT_A1, 2u64, |cc|::GRANT_COORDINATION, digest_exec_a(), digest_loc_1());
+    let r_fresh: |creg|::OpOutcome = match a3_was_live && ad3 {
+        true -> blocks? broker_reg(gate, reg, a3, SLOT_A1, 2u64, EP_BOTH_W0, EP_BOTH_W1, |cc|::RESTRICT_BOTH),
+        false -> |creg|::OpOutcome {
+                status: |cc|::ST_UNAVAILABLE,
+                group: 0u64,
+                intro_id: 0u64,
+                peer_slot: 0u64
+            }
+    };
+    let s3: bool = blocks? stop_coord_child(gate, @mutable a3);
+    dead && busy_while_a2_holds && stale.status == |cc|::ST_STALE_INCARNATION && a3_was_live && ad3 && r_fresh.status == |cc|::ST_STARTED_FIRST
+        && s3
+}
