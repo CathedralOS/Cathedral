@@ -34,6 +34,9 @@ use {system}/time_host.omg as time_host;
 const ARG_SLAB_CAP: u64 = 16384;
 const MAX_ARGS: u64     = 64;
 const CHILD_MAX_ARGS: u64 = 48;
+// One NUL after each argument lets the interactive runner hand the exact
+// argv to a graphical terminal, including empty arguments and paths with spaces.
+const CHILD_SLAB_CAP: u64 = 16432;
 
 data ArgSlab {
     bytes: [u8; 16384];
@@ -44,7 +47,7 @@ data ArgSlab {
 }
 
 data ChildArgSlab {
-    bytes: [u8; 16384];
+    bytes: [u8; 16432];
     len: u64;
     starts: [u64; 48];
     ends: [u64; 48];
@@ -133,23 +136,24 @@ reaches none {
 
 machine child_push_arg(slab: @mutable ChildArgSlab, src: @[u8]) -> bool
 reaches none {
-    transition slab.count < CHILD_MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
+    transition slab.count < CHILD_MAX_ARGS && slab.len < CHILD_SLAB_CAP && src.length < CHILD_SLAB_CAP - slab.len {
         true -> {
             let start: u64 = slab.len;
             copy_bytes(src, @mutable slab.bytes, start, 0, src.length);
             let end: u64 = start + src.length;
             slab.starts[slab.count] = start;
             slab.ends[slab.count] = end;
-            slab.len = end;
+            slab.bytes[end] = 0;
+            slab.len = end + 1;
             slab.count = slab.count + 1;
             true
         },
         false -> false
     }
 
-    machine copy_bytes(src: @[u8], dst: @mutable [u8; 16384], dst_i: u64, src_i: u64, rem: u64)
+    machine copy_bytes(src: @[u8], dst: @mutable [u8; 16432], dst_i: u64, src_i: u64, rem: u64)
     terminates by rem {
-        transition rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
+        transition rem > 0 && src_i < src.length && dst_i < CHILD_SLAB_CAP {
             true -> {
                 dst[dst_i] = src[src_i];
                 copy_bytes(src, dst, dst_i + 1, src_i + 1, rem - 1)
@@ -162,11 +166,11 @@ reaches none {
 machine child_arg_at<'p>(slab: @'p ChildArgSlab, idx: u64) -> @'p [u8]
 reaches none {
     let raw_lo: u64 = match idx < slab.count && idx < CHILD_MAX_ARGS {
-        true -> |qmp|::clamp_u64(slab.starts[idx], ARG_SLAB_CAP),
+        true -> |qmp|::clamp_u64(slab.starts[idx], CHILD_SLAB_CAP),
         false -> 0
     };
     let raw_hi: u64 = match idx < slab.count && idx < CHILD_MAX_ARGS {
-        true -> |qmp|::clamp_u64(slab.ends[idx], ARG_SLAB_CAP),
+        true -> |qmp|::clamp_u64(slab.ends[idx], CHILD_SLAB_CAP),
         false -> 0
     };
     let lo: u64 = match raw_lo <= raw_hi { true -> raw_lo, false -> 0 };
@@ -2158,7 +2162,9 @@ reaches |launch_auth|::ProgramLaunch {
 
 machine run_interactive(slab: @ArgSlab) -> i32
 blocks?
-reaches |proc_auth|::StandardOutput
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
     + |proc_auth|::StandardError
     + |launch_auth|::ProgramLaunch
 terminates? {
@@ -2173,8 +2179,15 @@ terminates? {
                 && child_push_arg(@mutable cargs, "stdio,id=serial0,logfile=serial.log,logappend=off")
                 && child_push_arg(@mutable cargs, "-serial")
                 && child_push_arg(@mutable cargs, "chardev:serial0");
-            transition ok_args {
-                true -> {
+            transition {
+                !ok_args -> { |stderr|::ErrorConsole::write_line("qemu-runner: too many QEMU arguments"); 1 },
+                |qmp|::bytes_eq(arg_at(slab, 1), "--stage-interactive") -> {
+                    mutable path: PathBuf;
+                    let saved: bool = join_path(out_dir, "qemu.args", @mutable path)
+                        && (blocks? write_file_bytes(@path.bytes[..|qmp|::clamp_u64(path.len, 1024)], @cargs.bytes[..|qmp|::clamp_u64(cargs.len, CHILD_SLAB_CAP)]));
+                    match saved { true -> 0, false -> { |stderr|::ErrorConsole::write_line("qemu-runner: failed to write qemu.args"); 1 } }
+                },
+                _ -> {
                     |console|::Console::write("Booting; serial log: ");
                     |console|::Console::write(out_dir);
                     |console|::Console::write_line("/serial.log; Ctrl+C stops QEMU.");
@@ -2186,10 +2199,6 @@ terminates? {
                             1
                         }
                     }
-                },
-                false -> {
-                    |stderr|::ErrorConsole::write_line("qemu-runner --interactive: too many QEMU arguments");
-                    1
                 }
             }
         },
@@ -2321,7 +2330,7 @@ terminates? {
                             true -> blocks? run_capture(slab),
                             false -> match |qmp|::bytes_eq(cmd, "--save-png") {
                                 true -> blocks? run_save_png(slab),
-                                false -> match |qmp|::bytes_eq(cmd, "--interactive") {
+                                false -> match |qmp|::bytes_eq(cmd, "--interactive") || |qmp|::bytes_eq(cmd, "--stage-interactive") {
                                     true -> blocks? run_interactive(slab),
                                     false -> match |qmp|::bytes_eq(cmd, "--verify-smoke") {
                                         true -> match slab.count == 3 {

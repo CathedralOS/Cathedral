@@ -144,11 +144,15 @@ reaches none {
     }
 }
 
+machine interactive_mode(mode: @[u8]) -> bool reaches none {
+    |u|::bytes_eq(mode, "interactive") || |u|::bytes_eq(mode, "interactive-stage")
+}
+
 public machine is_valid_boot_mode(mode: @[u8]) -> bool
 reaches none {
     |u|::bytes_eq(mode, "build-only")
         || |u|::bytes_eq(mode, "smoke")
-        || |u|::bytes_eq(mode, "interactive")
+        || interactive_mode(mode)
         || |u|::bytes_eq(mode, "database-test")
         || |u|::bytes_eq(mode, "objects-test")
         || |u|::bytes_eq(mode, "objects-retention-test")
@@ -349,6 +353,11 @@ machine spawn_with_qemu<'a>(
 requires prefix.length <= 7 && (oa.count == 2 || oa.count == 4)
 blocks? terminates?
 reaches |launch_auth|::ProgramLaunch {
+    // The ordinary desktop uses QEMU's host display and sound backend. Keep
+    // automated suites headless; audio-test owns its own captured WAV backend.
+    let windowed: bool = prefix.length == 2 && (|u|::bytes_eq(prefix[0], "--interactive") || |u|::bytes_eq(prefix[0], "--stage-interactive"));
+    let device_option: @'a [u8] = match windowed { true -> "-device", false -> "-display" };
+    let device_value: @'a [u8] = match windowed { true -> "AC97", false -> "none" };
     let env: [@'a [u8]; 0] = [];
     let start: u64 = 7 - prefix.length;
     let p0: @'a [u8] = p_at(prefix, start, 0);
@@ -372,7 +381,7 @@ reaches |launch_auth|::ProgramLaunch {
                     "-m", memory_mib, "-device", "virtio-tablet-pci",
                     o0, o1, o2, o3,
                     "-drive", "format=raw,snapshot=on,file=fat:esp",
-                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", device_option, device_value,
                     "-device", "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
                     "-drive", disk_drive_arg,
                     "-device", "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA",
@@ -387,7 +396,7 @@ reaches |launch_auth|::ProgramLaunch {
                     "-m", memory_mib, "-device", "virtio-tablet-pci",
                     o0, o1, o2, o3,
                     "-drive", "format=raw,snapshot=on,file=fat:esp",
-                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", device_option, device_value,
                     "-nographic"
                 ];
                 blocks? |u|::spawn_inherit(exe, @av[start..(35 - ng_trim)], repo, @env[..])
@@ -401,7 +410,7 @@ reaches |launch_auth|::ProgramLaunch {
                     "-m", memory_mib, "-device", "virtio-tablet-pci",
                     o0, o1,
                     "-drive", "format=raw,snapshot=on,file=fat:esp",
-                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", device_option, device_value,
                     "-device", "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
                     "-drive", disk_drive_arg,
                     "-device", "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA",
@@ -416,7 +425,7 @@ reaches |launch_auth|::ProgramLaunch {
                     "-m", memory_mib, "-device", "virtio-tablet-pci",
                     o0, o1,
                     "-drive", "format=raw,snapshot=on,file=fat:esp",
-                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", device_option, device_value,
                     "-nographic"
                 ];
                 blocks? |u|::spawn_inherit(exe, @av[start..(33 - ng_trim)], repo, @env[..])
@@ -548,7 +557,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     transition is_valid_boot_mode(mode) {
         true -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir),
-        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, ipc-test, admission-test, matrix-test, matrix-storage-test, compositor-test, pointer-test, session-test, matrix-desktop-test, omega-desktop, or desktop*)")
+        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, interactive-stage, ipc-test, admission-test, matrix-test, matrix-storage-test, compositor-test, pointer-test, session-test, matrix-desktop-test, omega-desktop, or desktop*)")
     }
 
     machine run_boot(
@@ -646,7 +655,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         match ok_pp {
                             true -> blocks? |bnd|::stage_profile(
                                 repo, compiler, target, lib_root, llvm_dir, |u|::pslice(@prof_p),
-                                out_dir, mode, |u|::bytes_eq(mode, "interactive"), @mutable staged
+                                out_dir, mode, interactive_mode(mode), @mutable staged
                             ),
                             false -> false
                         }
@@ -716,9 +725,12 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         transition |u|::bytes_eq(mode, "smoke") {
             true -> blocks? run_smoke(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, disk_arg),
-            false -> match |u|::bytes_eq(mode, "interactive") {
+            false -> match interactive_mode(mode) {
                 true -> {
-                    let pre: [@'a [u8]; 2] = ["--interactive", out_dir];
+                    let command: @'a [u8] = match |u|::bytes_eq(mode, "interactive-stage") {
+                        true -> "--stage-interactive", false -> "--interactive"
+                    };
+                    let pre: [@'a [u8]; 2] = [command, out_dir];
                     blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo)
                 },
                 false -> match |u|::bytes_eq(mode, "audio-test") {
@@ -1366,6 +1378,7 @@ reaches none {
         && is_valid_boot_mode("smoke")
         && is_valid_boot_mode("minimal")
         && is_valid_boot_mode("interactive")
+        && is_valid_boot_mode("interactive-stage")
         && is_valid_boot_mode("database-test")
         && is_valid_boot_mode("objects-test")
         && is_valid_boot_mode("objects-retention-test")

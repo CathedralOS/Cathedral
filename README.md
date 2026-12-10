@@ -82,13 +82,23 @@ One technique here shares ground with [Theseus](https://www.theseus-os.com/): a 
 
 ### Repository layout &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
-Press **F5** (or run `python3 tools/boot-harness-rs/run.py --release --window`)
-to build and boot the pure-Omega UEFI kernel and desktop in QEMU/OVMF. Run
-`python3 tools/boot-harness-rs/run.py --smoke` for the standalone Ring-3 smoke
-boot or `--matrix-desktop-test --release` for the full nested desktop and
-persistence suite. See the [Omega launch setup](tools/boot-harness/README.md#f5-in-vs-code)
-for compiler, Python and firmware prerequisites, and [TASKS_RUST.md](TASKS_RUST.md)
-for active OS verification and handoff notes.
+Press **F5** and choose **Cathedral: Boot desktop (QEMU)** to open the desktop
+with AC'97 audio. The **Cathedral: Build & Boot Smoke in QEMU (Pure Omega)**
+configuration runs the standalone Ring-3 smoke check. On Linux the desktop
+launcher runs these commands from the repository root, using the compiler and
+QEMU on your path. Set `OVMF` and `OMEGA_LIBRARY_ROOT` if those installations
+need explicit paths. Set `LLVM_BIN` to the directory containing the LLVM
+linker tools when they are installed outside the harness defaults.
+
+```sh
+omega --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-stage 120000 512 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
+(cd build/boot-harness-rs/interactive-stage && xargs -0 qemu-system-x86_64 < qemu.args)
+```
+
+The QEMU process inherits the terminal's graphical session and audio settings.
+The automated `matrix-desktop-test` boot mode exercises the nested desktop and
+persistence suite. [OS verification and handoff](TASKS_RUST.md)
 
 ```text
 wiki/          specifications, design, architecture, explainers, proposals, drafts
