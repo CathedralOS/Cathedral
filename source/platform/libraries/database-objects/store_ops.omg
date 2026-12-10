@@ -1165,27 +1165,28 @@ public machine write_entry_meta(
 ) -> UnitOutcome
     reaches none
 {
-    let encoded: [u8; 64] = |metadata|::encode(@meta);
-    let roundtrip: |metadata|::MetadataOutcome = |metadata|::decode(@encoded[..]);
-    transition roundtrip {
+    let encoded_metadata: [u8; 64] = |metadata|::encode(@meta);
+    let metadata_decode_result: |metadata|::MetadataOutcome = |metadata|::decode(@encoded_metadata[..]);
+    transition metadata_decode_result {
         |metadata|::MetadataOutcome::Invalid -> (UnitOutcome::Err { error: |error|::StoreError::Invalid }),
-        |metadata|::MetadataOutcome::Valid { value } -> check_canon(engine, backing, root, id, head, meta, value, @encoded, charged)
+        |metadata|::MetadataOutcome::Valid { value as decoded_metadata } ->
+            check_canonical_metadata(engine, backing, root, id, head, meta, decoded_metadata, @encoded_metadata, charged)
     }
-    machine check_canon(
+    machine check_canonical_metadata(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        decoded: |metadata|::Metadata,
-        encoded: @[u8; 64],
+        requested_metadata: |metadata|::Metadata,
+        decoded_metadata: |metadata|::Metadata,
+        encoded_metadata: @[u8; 64],
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        transition |metadata|::metadata_equal(@decoded, @value) {
-            true -> check_name_collision(engine, backing, root, id, head, value, encoded, charged),
+        transition |metadata|::metadata_equal(@decoded_metadata, @requested_metadata) {
+            true -> check_name_collision(engine, backing, root, object_id, head, requested_metadata, encoded_metadata, charged),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Invalid })
         }
     }
@@ -1193,58 +1194,59 @@ public machine write_entry_meta(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        encoded: @[u8; 64],
+        requested_metadata: |metadata|::Metadata,
+        encoded_metadata: @[u8; 64],
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        transition |metadata|::field_is_empty(@value.name) {
-            true -> replace_indices(engine, backing, root, id, head, value, encoded, charged),
-            _ -> lookup_existing_name(engine, backing, root, id, head, value, encoded, charged)
+        transition |metadata|::field_is_empty(@requested_metadata.name) {
+            true -> replace_indices(engine, backing, root, object_id, head, requested_metadata, encoded_metadata, charged),
+            _ -> lookup_existing_name(engine, backing, root, object_id, head, requested_metadata, encoded_metadata, charged)
         }
     }
     machine lookup_existing_name(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        encoded: @[u8; 64],
+        requested_metadata: |metadata|::Metadata,
+        encoded_metadata: @[u8; 64],
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let dk: [u8; 42] = |records|::name_key(root, head.parent, @value.name);
-        mutable existing_buf: [u8; 8];
-        let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @dk[..], @mutable existing_buf[..]);
-        transition g {
-            |eng|::GetOutcome::NotFound -> replace_indices(engine, backing, root, id, head, value, encoded, charged),
+        let name_index_key: [u8; 42] = |records|::name_key(root, head.parent, @requested_metadata.name);
+        mutable existing_owner_id_bytes: [u8; 8];
+        let name_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @name_index_key[..], @mutable existing_owner_id_bytes[..]);
+        transition name_lookup_result {
+            |eng|::GetOutcome::NotFound -> replace_indices(engine, backing, root, object_id, head, requested_metadata, encoded_metadata, charged),
             |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> check_same_owner(engine, backing, root, id, head, value, encoded, @existing_buf, len, charged)
+            |eng|::GetOutcome::Found { len } ->
+                check_same_owner(engine, backing, root, object_id, head, requested_metadata, encoded_metadata, @existing_owner_id_bytes, len, charged)
         }
     }
     machine check_same_owner(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        encoded: @[u8; 64],
-        existing_buf: @[u8; 8],
+        requested_metadata: |metadata|::Metadata,
+        encoded_metadata: @[u8; 64],
+        existing_owner_id_bytes: @[u8; 8],
         len: u64,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        mutable expected_id: [u8; 8];
-        put_u64_be_slice(@mutable expected_id[..], 0u64, id);
-        transition len == 8u64 && slices_equal(@existing_buf[..], @expected_id[..]) {
-            true -> replace_indices(engine, backing, root, id, head, value, encoded, charged),
+        mutable expected_owner_id_bytes: [u8; 8];
+        put_u64_be_slice(@mutable expected_owner_id_bytes[..], 0u64, object_id);
+        transition len == 8u64 && slices_equal(@existing_owner_id_bytes[..], @expected_owner_id_bytes[..]) {
+            true -> replace_indices(engine, backing, root, object_id, head, requested_metadata, encoded_metadata, charged),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Conflict })
         }
     }
@@ -1252,125 +1254,125 @@ public machine write_entry_meta(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        encoded: @[u8; 64],
+        requested_metadata: |metadata|::Metadata,
+        encoded_metadata: @[u8; 64],
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let c: UnitOutcome = clear_entry_meta(engine, backing, root, id, head, charged);
-        transition c {
+        let index_clear_result: UnitOutcome = clear_entry_meta(engine, backing, root, object_id, head, charged);
+        transition index_clear_result {
             UnitOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            UnitOutcome::Ok -> write_edge(engine, backing, root, id, head, value, encoded, charged)
+            UnitOutcome::Ok -> write_edge(engine, backing, root, object_id, head, requested_metadata, encoded_metadata, charged)
         }
     }
     machine write_edge(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        encoded: @[u8; 64],
+        requested_metadata: |metadata|::Metadata,
+        encoded_metadata: @[u8; 64],
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let tk: [u8; 18] = |records|::edge_key(root, head.parent, id);
-        let def: |metadata|::Metadata = |metadata|::default_metadata();
+        let parent_edge_key: [u8; 18] = |records|::edge_key(root, head.parent, object_id);
+        let default_metadata: |metadata|::Metadata = |metadata|::default_metadata();
         let empty: [u8; 0] = [];
-        transition |metadata|::metadata_equal(@value, @def) {
-            true -> write_edge_bytes(engine, backing, root, id, head, value, @tk[..], @empty[..], charged),
-            _ -> write_edge_bytes(engine, backing, root, id, head, value, @tk[..], @encoded[..], charged)
+        transition |metadata|::metadata_equal(@requested_metadata, @default_metadata) {
+            true -> write_edge_bytes(engine, backing, root, object_id, head, requested_metadata, @parent_edge_key[..], @empty[..], charged),
+            _ -> write_edge_bytes(engine, backing, root, object_id, head, requested_metadata, @parent_edge_key[..], @encoded_metadata[..], charged)
         }
     }
     machine write_edge_bytes(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        tk: @[u8],
+        requested_metadata: |metadata|::Metadata,
+        parent_edge_key: @[u8],
         edge_bytes: @[u8],
         charged: @mutable Charged
     ) -> UnitOutcome
         requires edge_bytes.length <= 64u64
         reaches none
     {
-        let r: UnitOutcome = retain_small(engine, backing, tk, edge_bytes, charged);
-        transition r {
+        let edge_write_result: UnitOutcome = retain_small(engine, backing, parent_edge_key, edge_bytes, charged);
+        transition edge_write_result {
             UnitOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            UnitOutcome::Ok -> write_name_idx(engine, backing, root, id, head, value, charged)
+            UnitOutcome::Ok -> write_name_index_if_present(engine, backing, root, object_id, head, requested_metadata, charged)
         }
     }
-    machine write_name_idx(
+    machine write_name_index_if_present(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        transition |metadata|::field_is_empty(@value.name) {
-            true -> write_type_idx(engine, backing, root, id, head, value, charged),
-            _ -> do_write_name(engine, backing, root, id, head, value, charged)
+        transition |metadata|::field_is_empty(@requested_metadata.name) {
+            true -> write_media_type_index_if_present(engine, backing, root, object_id, head, requested_metadata, charged),
+            _ -> write_name_index(engine, backing, root, object_id, head, requested_metadata, charged)
         }
     }
-    machine do_write_name(
+    machine write_name_index(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let dk: [u8; 42] = |records|::name_key(root, head.parent, @value.name);
-        mutable id_buf: [u8; 8];
-        put_u64_be_slice(@mutable id_buf[..], 0u64, id);
-        let r: UnitOutcome = retain_small(engine, backing, @dk[..], @id_buf[..], charged);
-        transition r {
+        let name_index_key: [u8; 42] = |records|::name_key(root, head.parent, @requested_metadata.name);
+        mutable encoded_object_id: [u8; 8];
+        put_u64_be_slice(@mutable encoded_object_id[..], 0u64, object_id);
+        let name_write_result: UnitOutcome = retain_small(engine, backing, @name_index_key[..], @encoded_object_id[..], charged);
+        transition name_write_result {
             UnitOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            UnitOutcome::Ok -> write_type_idx(engine, backing, root, id, head, value, charged)
+            UnitOutcome::Ok -> write_media_type_index_if_present(engine, backing, root, object_id, head, requested_metadata, charged)
         }
     }
-    machine write_type_idx(
+    machine write_media_type_index_if_present(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        transition |metadata|::field_is_empty(@value.media_type) {
+        transition |metadata|::field_is_empty(@requested_metadata.media_type) {
             true -> (UnitOutcome::Ok),
-            _ -> do_write_type(engine, backing, root, id, head, value, charged)
+            _ -> write_media_type_index(engine, backing, root, object_id, head, requested_metadata, charged)
         }
     }
-    machine do_write_type(
+    machine write_media_type_index(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let yk: [u8; 50] = |records|::type_key(root, head.parent, @value.media_type, id);
+        let media_type_index_key: [u8; 50] = |records|::type_key(root, head.parent, @requested_metadata.media_type, object_id);
         let empty: [u8; 0] = [];
-        retain_small(engine, backing, @yk[..], @empty[..], charged)
+        retain_small(engine, backing, @media_type_index_key[..], @empty[..], charged)
     }
 }
