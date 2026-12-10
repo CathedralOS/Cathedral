@@ -15,12 +15,22 @@ public data MetadataHeadOutcome [copy] {
     case Err(error: |error|::StoreError);
 }
 
-machine abort_obj(engine: @mutable |eng|::Engine, error: |error|::StoreError) -> |ops|::ObjectOutcome reaches none {
+machine abort_obj(
+    engine: @mutable |eng|::Engine,
+    error: |error|::StoreError
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     _ = |eng|::engine_abort(engine);
     |ops|::ObjectOutcome::Err { error: error }
 }
 
-machine abort_unit(engine: @mutable |eng|::Engine, error: |error|::StoreError) -> |ops|::UnitOutcome reaches none {
+machine abort_unit(
+    engine: @mutable |eng|::Engine,
+    error: |error|::StoreError
+) -> |ops|::UnitOutcome
+    reaches none
+{
     _ = |eng|::engine_abort(engine);
     |ops|::UnitOutcome::Err { error: error }
 }
@@ -30,7 +40,9 @@ machine commit_obj(
     engine: @mutable |eng|::Engine,
     backing: @mutable [u8],
     object: |records|::Object
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     let r: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
     transition r {
         |eng|::TxOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: object }),
@@ -41,7 +53,9 @@ machine commit_obj(
 machine commit_unit(
     engine: @mutable |eng|::Engine,
     backing: @mutable [u8]
-) -> |ops|::UnitOutcome reaches none {
+) -> |ops|::UnitOutcome
+    reaches none
+{
     let r: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
     transition r {
         |eng|::TxOutcome::Ok -> (|ops|::UnitOutcome::Ok),
@@ -54,7 +68,9 @@ public machine store_head(
     backing: @[u8],
     root: u8,
     id: u64
-) -> |records|::HeadOutcome reaches none {
+) -> |records|::HeadOutcome
+    reaches none
+{
     |ops|::head_of(engine, backing, root, id)
 }
 
@@ -64,7 +80,9 @@ public machine store_within(
     root: u8,
     object: u64,
     scope: u64
-) -> |ops|::BoolOutcome reaches none {
+) -> |ops|::BoolOutcome
+    reaches none
+{
     |ops|::within_ancestry(engine, backing, root, object, scope)
 }
 
@@ -75,7 +93,9 @@ public machine store_list(
     parent: u64,
     after: u64,
     out: @mutable [u64]
-) -> |ops|::U64Outcome reaches none {
+) -> |ops|::U64Outcome
+    reaches none
+{
     let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
     transition chk {
         |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
@@ -90,119 +110,142 @@ public machine store_entries(
     parent: u64,
     after: u64,
     out: @mutable [|entry|::Entry]
-) -> |ops|::U64Outcome reaches none {
-    let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
-    transition chk {
+) -> |ops|::U64Outcome
+    reaches none
+{
+    let parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
+    transition parent_check_result {
         |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-        |ops|::UnitOutcome::Ok -> gather(engine, backing, root, parent, after, out)
+        |ops|::UnitOutcome::Ok -> list_entry_ids(engine, backing, root, parent, after, out)
     }
-    machine gather(
+    machine list_entry_ids(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
         parent: u64,
-        after: u64,
-        out: @mutable [|entry|::Entry]
-    ) -> |ops|::U64Outcome reaches none {
-        mutable ids: [u64; 51];
-        let limit: u64 = min_entries(out.length, |entry|::ENTRIES_PER_PAGE);
-        let listed: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, parent, after, @mutable ids[0..limit]);
-        transition listed {
+        after_child_id: u64,
+        output_entries: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
+        mutable child_ids: [u64; 51];
+        let page_capacity: u64 = min_entries(output_entries.length, |entry|::ENTRIES_PER_PAGE);
+        let child_listing_result: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, parent, after_child_id, @mutable child_ids[0..page_capacity]);
+        transition child_listing_result {
             |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> populate(engine, backing, root, @ids, value, out)
+            |ops|::U64Outcome::Ok { value } -> populate_entry_page(engine, backing, root, @child_ids, value, output_entries)
         }
     }
-    machine min_entries(a: u64, b: u64) -> u64
-    ensures result <= a && result <= b
-    reaches none {
-        transition a < b { true -> (a), _ -> (b) }
+    machine min_entries(
+        output_capacity: u64,
+        maximum_page_entries: u64
+    ) -> u64
+        ensures result <= output_capacity && result <= maximum_page_entries
+        reaches none
+    {
+        transition output_capacity < maximum_page_entries {
+            true -> (output_capacity),
+            _ -> (maximum_page_entries)
+        }
     }
-    machine populate(
+    machine populate_entry_page(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        count: u64,
-        out: @mutable [|entry|::Entry]
-    ) -> |ops|::U64Outcome reaches none {
-        transition count <= 51u64 && count <= out.length {
-            true -> loop_fill(engine, backing, root, ids, 0u64, count, out),
+        child_ids: @[u64; 51],
+        entry_count: u64,
+        output_entries: @mutable [|entry|::Entry]
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
+        transition entry_count <= 51u64 && entry_count <= output_entries.length {
+            true -> populate_next_entry(engine, backing, root, child_ids, 0u64, entry_count, output_entries),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine loop_fill(
+    machine populate_next_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        out: @mutable [|entry|::Entry]
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-    requires idx <= count && count <= 51u64 && count <= out.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        transition idx < count {
-            true -> fill_one(engine, backing, root, ids, idx, count, out),
-            _ -> (|ops|::U64Outcome::Ok { value: count })
+        requires entry_index <= entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
+        reaches none
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
+    {
+        transition entry_index < entry_count {
+            true -> read_child_head(engine, backing, root, child_ids, entry_index, entry_count, output_entries),
+            _ -> (|ops|::U64Outcome::Ok { value: entry_count })
         }
     }
-    machine fill_one(
+    machine read_child_head(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        out: @mutable [|entry|::Entry]
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-    requires idx < count && count <= 51u64 && count <= out.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        let id: u64 = ids[idx];
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
-        transition hr {
+        requires entry_index < entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
+        reaches none
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
+    {
+        let child_id: u64 = child_ids[entry_index];
+        let head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, child_id);
+        transition head_lookup_result {
             |records|::HeadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |records|::HeadOutcome::Valid { head } -> fill_meta(engine, backing, root, ids, idx, count, id, head, out)
+            |records|::HeadOutcome::Valid { head } ->
+                read_child_metadata(engine, backing, root, child_ids, entry_index, entry_count, child_id, head, output_entries)
         }
     }
-    machine fill_meta(
+    machine read_child_metadata(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        id: u64,
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        child_id: u64,
         head: |records|::Head,
-        out: @mutable [|entry|::Entry]
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-    requires idx < count && count <= 51u64 && count <= out.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, id, head);
-        transition mr {
+        requires entry_index < entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
+        reaches none
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
+    {
+        let metadata_lookup_result: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, child_id, head);
+        transition metadata_lookup_result {
             |ops|::MetaReadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::MetaReadOutcome::Ok { metadata } -> store_slot(engine, backing, root, ids, idx, count, id, head.revision, metadata, out)
+            |ops|::MetaReadOutcome::Ok { metadata } ->
+                store_entry(engine, backing, root, child_ids, entry_index, entry_count, child_id, head.revision, metadata, output_entries)
         }
     }
-    machine store_slot(
+    machine store_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        ids: @[u64; 51],
-        idx: u64,
-        count: u64,
-        id: u64,
-        rev: u64,
-        meta: |metadata|::Metadata,
-        out: @mutable [|entry|::Entry]
+        child_ids: @[u64; 51],
+        entry_index: u64,
+        entry_count: u64,
+        child_id: u64,
+        child_revision: u64,
+        child_metadata: |metadata|::Metadata,
+        output_entries: @mutable [|entry|::Entry]
     ) -> |ops|::U64Outcome
-    requires idx < count && count <= 51u64 && count <= out.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        out[idx] = |entry|::Entry { object: id, revision: rev, metadata: meta };
-        loop_fill(engine, backing, root, ids, idx + 1u64, count, out)
+        requires entry_index < entry_count && entry_count <= 51u64 && entry_count <= output_entries.length
+        reaches none
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(entry_count)
+    {
+        output_entries[entry_index] = |entry|::Entry {
+            object: child_id,
+            revision: child_revision,
+            metadata: child_metadata
+        };
+        populate_next_entry(engine, backing, root, child_ids, entry_index + 1u64, entry_count, output_entries)
     }
 }
 
@@ -211,7 +254,9 @@ public machine store_metadata(
     backing: @[u8],
     root: u8,
     id: u64
-) -> MetadataHeadOutcome reaches none {
+) -> MetadataHeadOutcome
+    reaches none
+{
     let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
     transition hr {
         |records|::HeadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
@@ -223,7 +268,9 @@ public machine store_metadata(
         root: u8,
         id: u64,
         head: |records|::Head
-    ) -> MetadataHeadOutcome reaches none {
+    ) -> MetadataHeadOutcome
+        reaches none
+    {
         let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, id, head);
         transition mr {
             |ops|::MetaReadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
@@ -239,7 +286,9 @@ public machine store_set_metadata(
     id: u64,
     expected: u64,
     value: |metadata|::Metadata
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
     transition tx {
         |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
@@ -252,7 +301,9 @@ public machine store_set_metadata(
         id: u64,
         expected: u64,
         value: |metadata|::Metadata
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
         transition hr {
             |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
@@ -267,7 +318,9 @@ public machine store_set_metadata(
         expected: u64,
         head: |records|::Head,
         value: |metadata|::Metadata
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition {
             head.revision != expected -> abort_obj(engine, |error|::StoreError::Conflict),
             head.revision == 0xffffffffffffffffu64 -> abort_obj(engine, |error|::StoreError::Capacity),
@@ -282,8 +335,9 @@ public machine store_set_metadata(
         head: |records|::Head,
         meta: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-    requires head.revision < 0xffffffffffffffffu64
-    reaches none {
+        requires head.revision < 0xffffffffffffffffu64
+        reaches none
+    {
         let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition qr {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
@@ -299,8 +353,9 @@ public machine store_set_metadata(
         value: |metadata|::Metadata,
         q: u64
     ) -> |ops|::ObjectOutcome
-    requires head.revision < 0xffffffffffffffffu64
-    reaches none {
+        requires head.revision < 0xffffffffffffffffu64
+        reaches none
+    {
         mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
         let w: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, id, head, value, @mutable charged);
         transition w {
@@ -316,13 +371,14 @@ public machine store_set_metadata(
         old_head: |records|::Head,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires old_head.revision < 0xffffffffffffffffu64
-    reaches none {
+        requires old_head.revision < 0xffffffffffffffffu64
+        reaches none
+    {
         let next_head: |records|::Head = |records|::Head {
             revision: old_head.revision + 1u64,
             manifest: old_head.manifest,
             len: old_head.len,
-            parent: old_head.parent,
+            parent: old_head.parent
         };
         let hbytes: [u8; 56] = |records|::encode_head(@next_head);
         let ek: [u8; 18] = |records|::event_key(root, id, next_head.revision);
@@ -340,7 +396,9 @@ public machine store_set_metadata(
         next_head: |records|::Head,
         hbytes: @[u8; 56],
         final_q: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let hk: [u8; 10] = |records|::head_key(root, id);
         let r2: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @hk[..], @hbytes[..]);
         transition r2 {
@@ -354,7 +412,9 @@ public machine store_set_metadata(
         root: u8,
         obj: |records|::Object,
         final_q: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let r3: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
         transition r3 {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -371,7 +431,9 @@ public machine store_lookup(
     root: u8,
     base: u64,
     path: @[u8]
-) -> |ops|::U64Outcome reaches none {
+) -> |ops|::U64Outcome
+    reaches none
+{
     let total: u64 = path.length;
     transition total == 0u64 || total > |metadata|::PATH_BYTES {
         true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
@@ -385,8 +447,9 @@ public machine store_lookup(
         path: @[u8],
         total: u64
     ) -> |ops|::U64Outcome
-    requires total >= 1u64 && total <= 256u64 && total == path.length
-    reaches none {
+        requires total >= 1u64 && total <= 256u64 && total == path.length
+        reaches none
+    {
         transition path[0] == 47u8 {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
             _ -> check_base(engine, backing, root, base, path, total)
@@ -400,27 +463,38 @@ public machine store_lookup(
         path: @[u8],
         total: u64
     ) -> |ops|::U64Outcome
-    requires total >= 1u64 && total <= 256u64 && total == path.length
-    reaches none {
+        requires total >= 1u64 && total <= 256u64 && total == path.length
+        reaches none
+    {
         let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, base);
         transition chk {
             |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
             |ops|::UnitOutcome::Ok -> walk_seg(engine, backing, root, base, path, 0u64, total)
         }
     }
-    machine find_slash(path: @[u8], idx: u64, total: u64) -> u64
-    requires idx <= total && total <= 256u64 && total == path.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+    machine find_slash(
+        path: @[u8],
+        idx: u64,
+        total: u64
+    ) -> u64
+        requires idx <= total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+    {
         transition idx < total {
             true -> check_slash(path, idx, total),
             _ -> (total)
         }
     }
-    machine check_slash(path: @[u8], idx: u64, total: u64) -> u64
-    requires idx < total && total <= 256u64 && total == path.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+    machine check_slash(
+        path: @[u8],
+        idx: u64,
+        total: u64
+    ) -> u64
+        requires idx < total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+    {
         transition path[idx] == 47u8 {
             true -> (idx),
             _ -> find_slash(path, idx + 1u64, total)
@@ -432,7 +506,9 @@ public machine store_lookup(
         root: u8,
         parent: u64,
         seg: @[u8]
-    ) -> |ops|::U64Outcome reaches none {
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
         let empty_media: [u8; 0] = [];
         let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(seg, @empty_media[..]);
         transition parsed {
@@ -446,7 +522,9 @@ public machine store_lookup(
         root: u8,
         parent: u64,
         name: @[u8; 32]
-    ) -> |ops|::U64Outcome reaches none {
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
         let dk: [u8; 42] = |records|::name_key(root, parent, name);
         mutable buf: [u8; 8];
         let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @dk[..], @mutable buf[..]);
@@ -456,7 +534,12 @@ public machine store_lookup(
             |eng|::GetOutcome::Found { len } -> parse_child_id(@buf, len)
         }
     }
-    machine parse_child_id(buf: @[u8; 8], len: u64) -> |ops|::U64Outcome reaches none {
+    machine parse_child_id(
+        buf: @[u8; 8],
+        len: u64
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
         transition len == 8u64 {
             true -> (|ops|::U64Outcome::Ok { value: |ops|::get_u64_be_slice(@buf[..], 0u64) }),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
@@ -471,9 +554,10 @@ public machine store_lookup(
         start: u64,
         total: u64
     ) -> |ops|::U64Outcome
-    requires start < total && total <= 256u64 && total == path.length
-    reaches none
-    terminates by start -> |nat|::Nat::IncreasingTo(total) {
+        requires start < total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by start -> |nat|::Nat::IncreasingTo(total)
+    {
         let end: u64 = find_slash(path, start, total);
         transition end > start && end <= total {
             true -> handle_seg(engine, backing, root, cur_id, path, start, end, total),
@@ -490,9 +574,10 @@ public machine store_lookup(
         end: u64,
         total: u64
     ) -> |ops|::U64Outcome
-    requires start < end && end <= total && total <= 256u64 && total == path.length
-    reaches none
-    terminates by start -> |nat|::Nat::IncreasingTo(total) {
+        requires start < end && end <= total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by start -> |nat|::Nat::IncreasingTo(total)
+    {
         let seg_len: u64 = end - start;
         transition seg_len == 1u64 && path[start] == 46u8 {
             true -> after_seg(engine, backing, root, cur_id, path, end, total),
@@ -509,9 +594,10 @@ public machine store_lookup(
         end: u64,
         total: u64
     ) -> |ops|::U64Outcome
-    requires start < end && end <= total && total <= 256u64 && total == path.length
-    reaches none
-    terminates by start -> |nat|::Nat::IncreasingTo(total) {
+        requires start < end && end <= total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by start -> |nat|::Nat::IncreasingTo(total)
+    {
         let r: |ops|::U64Outcome = lookup_child_name(engine, backing, root, cur_id, @path[start..end]);
         transition r {
             |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
@@ -527,9 +613,10 @@ public machine store_lookup(
         end: u64,
         total: u64
     ) -> |ops|::U64Outcome
-    requires end <= total && total <= 256u64 && total == path.length
-    reaches none
-    terminates by end -> |nat|::Nat::IncreasingTo(total) {
+        requires end <= total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by end -> |nat|::Nat::IncreasingTo(total)
+    {
         transition end == total {
             true -> (|ops|::U64Outcome::Ok { value: cur_id }),
             _ -> check_more(engine, backing, root, cur_id, path, end + 1u64, total)
@@ -544,9 +631,10 @@ public machine store_lookup(
         next_start: u64,
         total: u64
     ) -> |ops|::U64Outcome
-    requires next_start <= total && total <= 256u64 && total == path.length
-    reaches none
-    terminates by next_start -> |nat|::Nat::IncreasingTo(total) {
+        requires next_start <= total && total <= 256u64 && total == path.length
+        reaches none
+        terminates by next_start -> |nat|::Nat::IncreasingTo(total)
+    {
         transition next_start < total {
             true -> walk_seg(engine, backing, root, cur_id, path, next_start, total),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid })
@@ -563,7 +651,9 @@ public machine store_filter(
     media_type: @[u8],
     after: u64,
     out: @mutable [u64]
-) -> |ops|::U64Outcome reaches none {
+) -> |ops|::U64Outcome
+    reaches none
+{
     let pf: |metadata|::FieldOutcome = |metadata|::parse_field(media_type);
     transition pf {
         |metadata|::FieldOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
@@ -577,7 +667,9 @@ public machine store_filter(
         kind: [u8; 32],
         after: u64,
         out: @mutable [u64]
-    ) -> |ops|::U64Outcome reaches none {
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
         transition |metadata|::field_is_empty(@kind) || after == 0xffffffffffffffffu64 {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
             _ -> check_p(engine, backing, root, parent, kind, after + 1u64, out)
@@ -591,7 +683,9 @@ public machine store_filter(
         kind: [u8; 32],
         first_id: u64,
         out: @mutable [u64]
-    ) -> |ops|::U64Outcome reaches none {
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
         let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
         transition chk {
             |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
@@ -606,7 +700,9 @@ public machine store_filter(
         kind: [u8; 32],
         first_id: u64,
         out: @mutable [u64]
-    ) -> |ops|::U64Outcome reaches none {
+    ) -> |ops|::U64Outcome
+        reaches none
+    {
         let start_arr: [u8; 50] = |records|::type_key(root, parent, @kind, first_id);
         let sk: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_arr[..]);
         let limit: u64 = out.length;
@@ -616,7 +712,9 @@ public machine store_filter(
         engine: @|eng|::Engine,
         backing: @[u8],
         cur_key: |eng_page|::KeyBuf
-    ) -> |eng|::ScanOutcome reaches none {
+    ) -> |eng|::ScanOutcome
+        reaches none
+    {
         transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
             true -> (|eng|::engine_next_key_gte(engine, backing, @cur_key.bytes[0..cur_key.len])),
             _ -> (|eng|::ScanOutcome::Exhausted)
@@ -631,9 +729,10 @@ public machine store_filter(
         limit: u64,
         out: @mutable [u64]
     ) -> |ops|::U64Outcome
-    requires count <= limit && limit == out.length
-    reaches none
-    terminates by count -> |nat|::Nat::IncreasingTo(limit) {
+        requires count <= limit && limit == out.length
+        reaches none
+        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+    {
         transition count < limit {
             true -> step(engine, backing, prefix_arr, cur_key, count, limit, out),
             _ -> (|ops|::U64Outcome::Ok { value: count })
@@ -648,9 +747,10 @@ public machine store_filter(
         limit: u64,
         out: @mutable [u64]
     ) -> |ops|::U64Outcome
-    requires count < limit && limit == out.length
-    reaches none
-    terminates by count -> |nat|::Nat::IncreasingTo(limit) {
+        requires count < limit && limit == out.length
+        reaches none
+        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+    {
         let s: |eng|::ScanOutcome = scan_one(engine, backing, cur_key);
         transition s {
             |eng|::ScanOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: count }),
@@ -667,9 +767,10 @@ public machine store_filter(
         limit: u64,
         out: @mutable [u64]
     ) -> |ops|::U64Outcome
-    requires count < limit && limit == out.length
-    reaches none
-    terminates by count -> |nat|::Nat::IncreasingTo(limit) {
+        requires count < limit && limit == out.length
+        reaches none
+        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+    {
         transition found_key.len == 50u64 && |ops|::slices_equal(@found_key.bytes[0..42], @prefix_arr[0..42]) {
             true -> take_id(engine, backing, prefix_arr, found_key, count, limit, out),
             _ -> (|ops|::U64Outcome::Ok { value: count })
@@ -684,9 +785,10 @@ public machine store_filter(
         limit: u64,
         out: @mutable [u64]
     ) -> |ops|::U64Outcome
-    requires count < limit && limit == out.length && found_key.len == 50u64
-    reaches none
-    terminates by count -> |nat|::Nat::IncreasingTo(limit) {
+        requires count < limit && limit == out.length && found_key.len == 50u64
+        reaches none
+        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+    {
         let id: u64 = |ops|::get_u64_be_slice(@found_key.bytes[0..50], 42u64);
         out[count] = id;
         let next_count: u64 = count + 1u64;
@@ -699,7 +801,15 @@ public machine store_filter(
 }
 
 // Write manifest header directly into `out[0..17]`.
-machine write_manifest_header(out: @mutable [u8; 16689], mode: u8, len: u64, chunk_bytes: u32, count: u32) reaches none {
+machine write_manifest_header(
+    out: @mutable [u8; 16689],
+    mode: u8,
+    len: u64,
+    chunk_bytes: u32,
+    count: u32
+)
+    reaches none
+{
     out[0] = mode;
     |ops|::put_u64_le_slice(@mutable out[..], 1u64, len);
     out[9] = (chunk_bytes & 0xffu32) as u8;
@@ -712,46 +822,91 @@ machine write_manifest_header(out: @mutable [u8; 16689], mode: u8, len: u64, chu
     out[16] = ((count >> 24u32) & 0xffu32) as u8;
 }
 
-machine copy_digest_into(dst: @mutable [u8; 16689], base: u64, d: @[u8; 32])
-requires base <= 16689u64 - 32u64
-reaches none {
+machine copy_digest_into(
+    dst: @mutable [u8; 16689],
+    base: u64,
+    d: @[u8; 32]
+)
+    requires base <= 16689u64 - 32u64
+    reaches none
+{
     loop_c(dst, base, d, 0u64)
-    machine loop_c(dst: @mutable [u8; 16689], base: u64, d: @[u8; 32], idx: u64)
-    requires idx <= 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
-        transition idx < 32u64 { true -> step(dst, base, d, idx), _ -> done() }
+    machine loop_c(
+        dst: @mutable [u8; 16689],
+        base: u64,
+        d: @[u8; 32],
+        idx: u64
+    )
+        requires idx <= 32u64 && base <= 16689u64 - 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition idx < 32u64 {
+            true -> step(dst, base, d, idx),
+            _ -> done()
+        }
     }
-    machine step(dst: @mutable [u8; 16689], base: u64, d: @[u8; 32], idx: u64)
-    requires idx < 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+    machine step(
+        dst: @mutable [u8; 16689],
+        base: u64,
+        d: @[u8; 32],
+        idx: u64
+    )
+        requires idx < 32u64 && base <= 16689u64 - 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
         dst[base + idx] = d[idx];
         loop_c(dst, base, d, idx + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine read_digest_from(src: @[u8; 16689], base: u64) -> [u8; 32]
-requires base <= 16689u64 - 32u64
-reaches none {
+machine read_digest_from(
+    src: @[u8; 16689],
+    base: u64
+) -> [u8; 32]
+    requires base <= 16689u64 - 32u64
+    reaches none
+{
     mutable out: [u8; 32];
     loop_r(@mutable out, src, base, 0u64);
     out
-    machine loop_r(out: @mutable [u8; 32], src: @[u8; 16689], base: u64, idx: u64)
-    requires idx <= 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
-        transition idx < 32u64 { true -> step(out, src, base, idx), _ -> done() }
+    machine loop_r(
+        out: @mutable [u8; 32],
+        src: @[u8; 16689],
+        base: u64,
+        idx: u64
+    )
+        requires idx <= 32u64 && base <= 16689u64 - 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition idx < 32u64 {
+            true -> step(out, src, base, idx),
+            _ -> done()
+        }
     }
-    machine step(out: @mutable [u8; 32], src: @[u8; 16689], base: u64, idx: u64)
-    requires idx < 32u64 && base <= 16689u64 - 32u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(32u64) {
+    machine step(
+        out: @mutable [u8; 32],
+        src: @[u8; 16689],
+        base: u64,
+        idx: u64
+    )
+        requires idx < 32u64 && base <= 16689u64 - 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
         out[idx] = src[base + idx];
         loop_r(out, src, base, idx + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // Retain a manifest (up to 16689 bytes); only allocates the 16689-byte compare
@@ -763,8 +918,9 @@ machine retain_manifest(
     bytes: @[u8],
     charged: @mutable |ops|::Charged
 ) -> |ops|::UnitOutcome
-requires bytes.length <= |records|::MAX_MANIFEST_BYTES
-reaches none {
+    requires bytes.length <= |records|::MAX_MANIFEST_BYTES
+    reaches none
+{
     let existing: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, key);
     transition existing {
         |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
@@ -778,8 +934,9 @@ reaches none {
         bytes: @[u8],
         len: u64
     ) -> |ops|::UnitOutcome
-    requires bytes.length <= |records|::MAX_MANIFEST_BYTES
-    reaches none {
+        requires bytes.length <= |records|::MAX_MANIFEST_BYTES
+        reaches none
+    {
         transition len != bytes.length {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             _ -> fetch_compare(engine, backing, key, bytes)
@@ -791,8 +948,9 @@ reaches none {
         key: @[u8],
         bytes: @[u8]
     ) -> |ops|::UnitOutcome
-    requires bytes.length <= |records|::MAX_MANIFEST_BYTES
-    reaches none {
+        requires bytes.length <= |records|::MAX_MANIFEST_BYTES
+        reaches none
+    {
         mutable cmp_buf: [u8; 16689];
         let bl: u64 = bytes.length;
         let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, key, @mutable cmp_buf[0..bl]);
@@ -802,7 +960,14 @@ reaches none {
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) })
         }
     }
-    machine check_same(len: u64, bl: u64, got: @[u8], expected: @[u8]) -> |ops|::UnitOutcome reaches none {
+    machine check_same(
+        len: u64,
+        bl: u64,
+        got: @[u8],
+        expected: @[u8]
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         transition len == bl && |ops|::slices_equal(got, expected) {
             true -> (|ops|::UnitOutcome::Ok),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
@@ -814,7 +979,9 @@ reaches none {
         key: @[u8],
         bytes: @[u8],
         charged: @mutable |ops|::Charged
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let kl: u64 = key.length;
         let bl: u64 = bytes.length;
         transition kl > 0xffffffffffffffffu64 - bl {
@@ -829,7 +996,9 @@ reaches none {
         bytes: @[u8],
         acc: @mutable |ops|::Charged,
         delta: u64
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let q: |records|::QuotaOutcome = |records|::charge_quota(acc.bytes, delta);
         transition q {
             |records|::QuotaOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
@@ -843,7 +1012,9 @@ reaches none {
         bytes: @[u8],
         charged: @mutable |ops|::Charged,
         next: u64
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         charged.bytes = next;
         let r: |eng|::PutOutcome = |eng|::engine_put(engine, backing, key, bytes);
         transition r {
@@ -862,7 +1033,9 @@ public machine store_publish(
     expected: u64,
     bytes: @[u8],
     parent: u64
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     publish_impl(engine, backing, root, id, expected, bytes, parent, false, |metadata|::default_metadata())
 }
 
@@ -873,7 +1046,9 @@ public machine store_create_named(
     parent: u64,
     metadata: |metadata|::Metadata,
     bytes: @[u8]
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     transition |metadata|::field_is_empty(@metadata.name) {
         true -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
         _ -> check_canon(engine, backing, root, parent, metadata, bytes)
@@ -885,7 +1060,9 @@ public machine store_create_named(
         parent: u64,
         metadata: |metadata|::Metadata,
         bytes: @[u8]
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let enc: [u8; 64] = |metadata|::encode(@metadata);
         let dec: |metadata|::MetadataOutcome = |metadata|::decode(@enc[..]);
         transition dec {
@@ -901,7 +1078,9 @@ public machine store_create_named(
         metadata: |metadata|::Metadata,
         decoded: |metadata|::Metadata,
         bytes: @[u8]
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition |metadata|::metadata_equal(@metadata, @decoded) {
             true -> publish_impl(engine, backing, root, 0u64, 0u64, bytes, parent, true, metadata),
             _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid })
@@ -919,7 +1098,9 @@ machine publish_impl(
     parent: u64,
     has_meta: bool,
     meta: |metadata|::Metadata
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     let blen: u64 = bytes.length;
     transition {
         blen > |records|::MAX_BYTES -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::TooLarge }),
@@ -939,8 +1120,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        reaches none
+    {
         transition id == 0u64 {
             true -> prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta),
             _ -> precheck_head(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta)
@@ -958,8 +1140,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        reaches none
+    {
         let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
         transition hr {
             |records|::HeadOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
@@ -979,8 +1162,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        reaches none
+    {
         transition cur_rev != expected {
             true -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Conflict }),
             _ -> prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta)
@@ -998,8 +1182,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        reaches none
+    {
         mutable manifest_buf: [u8; 16689];
         transition blen <= |records|::INLINE_BYTES {
             true -> prep_inline(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, @mutable manifest_buf),
@@ -1019,8 +1204,9 @@ machine publish_impl(
         meta: |metadata|::Metadata,
         manifest_buf: @mutable [u8; 16689]
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::INLINE_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-    reaches none {
+        requires blen <= |records|::INLINE_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        reaches none
+    {
         let mlen: u64 = |layout|::encode_inline(4032u32, bytes, @mutable manifest_buf[..]);
         transition mlen <= |records|::MAX_MANIFEST_BYTES {
             true -> finish_prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, manifest_buf, mlen, 0u64),
@@ -1040,8 +1226,9 @@ machine publish_impl(
         meta: |metadata|::Metadata,
         manifest_buf: @mutable [u8; 16689]
     ) -> |ops|::ObjectOutcome
-    requires blen > |records|::INLINE_BYTES && blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-    reaches none {
+        requires blen > |records|::INLINE_BYTES && blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        reaches none
+    {
         let cc: u64 = |layout|::chunk_count(blen, 4032u32);
         transition cc >= 1u64 && cc <= 521u64 {
             true -> hash_chunks(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, manifest_buf, cc),
@@ -1062,49 +1249,86 @@ machine publish_impl(
         manifest_buf: @mutable [u8; 16689],
         cc: u64
     ) -> |ops|::ObjectOutcome
-    requires blen > |records|::INLINE_BYTES && blen <= |records|::MAX_BYTES && blen == bytes.length
-        && expected < 0xffffffffffffffffu64 && cc >= 1u64 && cc <= 521u64
-    reaches none {
+        requires blen > |records|::INLINE_BYTES
+            && blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && cc >= 1u64
+            && cc <= 521u64
+        reaches none
+    {
         write_manifest_header(manifest_buf, |layout|::MODE_CHUNKS, blen, 4032u32, cc as u32);
         hash_loop(bytes, blen, manifest_buf, 0u64, cc);
         let mlen: u64 = 17u64 + cc * 32u64;
         finish_prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, manifest_buf, mlen, cc)
     }
-    machine hash_loop(bytes: @[u8], blen: u64, manifest_buf: @mutable [u8; 16689], idx: u64, cc: u64)
-    requires idx <= cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(cc) {
+    machine hash_loop(
+        bytes: @[u8],
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64
+    )
+        requires idx <= cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+    {
         transition idx < cc {
             true -> hash_one(bytes, blen, manifest_buf, idx, cc),
             _ -> done()
         }
     }
-    machine hash_one(bytes: @[u8], blen: u64, manifest_buf: @mutable [u8; 16689], idx: u64, cc: u64)
-    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(cc) {
+    machine hash_one(
+        bytes: @[u8],
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64
+    )
+        requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+    {
         let base: u64 = idx * |records|::CHUNK_BYTES;
         transition base < blen {
             true -> compute_one(bytes, blen, manifest_buf, idx, cc, base),
             _ -> done()
         }
     }
-    machine compute_one(bytes: @[u8], blen: u64, manifest_buf: @mutable [u8; 16689], idx: u64, cc: u64, base: u64)
-    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length && base < blen
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(cc) {
+    machine compute_one(
+        bytes: @[u8],
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64,
+        base: u64
+    )
+        requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length && base < blen
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+    {
         let rem: u64 = blen - base;
         let clen: u64 = min_chunk(rem, |records|::CHUNK_BYTES);
         let d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @bytes[base..(base + clen)]);
         copy_digest_into(manifest_buf, 17u64 + idx * 32u64, @d);
         hash_loop(bytes, blen, manifest_buf, idx + 1u64, cc)
     }
-    machine min_chunk(a: u64, b: u64) -> u64
-    ensures result <= a && result <= b
-    reaches none {
-        transition a < b { true -> (a), _ -> (b) }
+    machine min_chunk(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= a && result <= b
+        reaches none
+    {
+        transition a < b {
+            true -> (a),
+            _ -> (b)
+        }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 
     machine finish_prepare(
         engine: @mutable |eng|::Engine,
@@ -1121,17 +1345,18 @@ machine publish_impl(
         mlen: u64,
         cc: u64
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         let manifest_digest: [u8; 32] = |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], @manifest_buf[0..mlen]);
         let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
         transition tx {
             |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::TxOutcome::Ok -> tx_check(
-                engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest
-            )
+            |eng|::TxOutcome::Ok -> tx_check(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, manifest_buf, mlen, cc, manifest_digest)
         }
     }
     machine tx_check(
@@ -1150,9 +1375,13 @@ machine publish_impl(
         cc: u64,
         manifest_digest: [u8; 32]
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         transition id == 0u64 {
             true -> tx_new_check(engine, backing, root, expected, bytes, blen, parent, has_meta, meta, manifest_buf, mlen, cc, manifest_digest),
             _ -> tx_update_check(engine, backing, root, id, expected, bytes, blen, has_meta, meta, manifest_buf, mlen, cc, manifest_digest)
@@ -1173,16 +1402,18 @@ machine publish_impl(
         cc: u64,
         manifest_digest: [u8; 32]
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
         transition chk {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> tx_load_quota(
-                engine, backing, root, 0u64, expected, true, parent, bytes, blen, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest
-            )
+            |ops|::UnitOutcome::Ok ->
+                tx_load_quota(engine, backing, root, 0u64, expected, true, parent, bytes, blen, has_meta, meta, manifest_buf, mlen, cc, manifest_digest)
         }
     }
     machine tx_update_check(
@@ -1200,16 +1431,18 @@ machine publish_impl(
         cc: u64,
         manifest_digest: [u8; 32]
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
         transition hr {
             |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
-            |records|::HeadOutcome::Valid { head } -> verify_tx_rev(
-                engine, backing, root, id, expected, head, bytes, blen, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest
-            )
+            |records|::HeadOutcome::Valid { head } ->
+                verify_tx_rev(engine, backing, root, id, expected, head, bytes, blen, has_meta, meta, manifest_buf, mlen, cc, manifest_digest)
         }
     }
     machine verify_tx_rev(
@@ -1228,15 +1461,17 @@ machine publish_impl(
         cc: u64,
         manifest_digest: [u8; 32]
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         transition old_head.revision != expected {
             true -> abort_obj(engine, |error|::StoreError::Conflict),
-            _ -> tx_load_quota(
-                engine, backing, root, id, expected, false, old_head.parent, bytes, blen, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest
-            )
+            _ ->
+                tx_load_quota(engine, backing, root, id, expected, false, old_head.parent, bytes, blen, has_meta, meta, manifest_buf, mlen, cc, manifest_digest)
         }
     }
     machine tx_load_quota(
@@ -1256,16 +1491,35 @@ machine publish_impl(
         cc: u64,
         manifest_digest: [u8; 32]
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition qr {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
-            |ops|::U64Outcome::Ok { value } -> tx_resolve_id(
-                engine, backing, root, id, expected, is_new, eff_parent, bytes, blen, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest, value
-            )
+            |ops|::U64Outcome::Ok { value } ->
+                tx_resolve_id(
+                    engine,
+                    backing,
+                    root,
+                    id,
+                    expected,
+                    is_new,
+                    eff_parent,
+                    bytes,
+                    blen,
+                    has_meta,
+                    meta,
+                    manifest_buf,
+                    mlen,
+                    cc,
+                    manifest_digest,
+                    value
+                )
         }
     }
     machine tx_resolve_id(
@@ -1286,19 +1540,51 @@ machine publish_impl(
         manifest_digest: [u8; 32],
         q: u64
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
         transition is_new {
-            true -> alloc_and_write(
-                engine, backing, root, expected, eff_parent, bytes, blen, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest, @mutable charged
-            ),
-            _ -> write_chunks_and_meta(
-                engine, backing, root, id, expected, false, eff_parent, bytes, blen, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest, @mutable charged
-            )
+            true ->
+                alloc_and_write(
+                    engine,
+                    backing,
+                    root,
+                    expected,
+                    eff_parent,
+                    bytes,
+                    blen,
+                    has_meta,
+                    meta,
+                    manifest_buf,
+                    mlen,
+                    cc,
+                    manifest_digest,
+                    @mutable charged
+                ),
+            _ ->
+                write_chunks_and_meta(
+                    engine,
+                    backing,
+                    root,
+                    id,
+                    expected,
+                    false,
+                    eff_parent,
+                    bytes,
+                    blen,
+                    has_meta,
+                    meta,
+                    manifest_buf,
+                    mlen,
+                    cc,
+                    manifest_digest,
+                    @mutable charged
+                )
         }
     }
     machine alloc_and_write(
@@ -1317,16 +1603,35 @@ machine publish_impl(
         manifest_digest: [u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         let a: |ops|::U64Outcome = |ops|::allocate_id(engine, backing, root, charged);
         transition a {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
-            |ops|::U64Outcome::Ok { value } -> write_chunks_and_meta(
-                engine, backing, root, value, expected, true, eff_parent, bytes, blen, has_meta, meta,
-                manifest_buf, mlen, cc, manifest_digest, charged
-            )
+            |ops|::U64Outcome::Ok { value } ->
+                write_chunks_and_meta(
+                    engine,
+                    backing,
+                    root,
+                    value,
+                    expected,
+                    true,
+                    eff_parent,
+                    bytes,
+                    blen,
+                    has_meta,
+                    meta,
+                    manifest_buf,
+                    mlen,
+                    cc,
+                    manifest_digest,
+                    charged
+                )
         }
     }
     machine retain_one_chunk(
@@ -1337,7 +1642,9 @@ machine publish_impl(
         d: @[u8; 32],
         charged: @mutable |ops|::Charged,
         chunk_scratch: @mutable [u8; 4032]
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         transition part.length <= |records|::CHUNK_BYTES {
             true -> do_retain_chunk(engine, backing, root, part, d, charged, chunk_scratch),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
@@ -1352,8 +1659,9 @@ machine publish_impl(
         charged: @mutable |ops|::Charged,
         chunk_scratch: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
-    requires part.length <= |records|::CHUNK_BYTES
-    reaches none {
+        requires part.length <= |records|::CHUNK_BYTES
+        reaches none
+    {
         let ck: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK, d);
         let r1: |ops|::UnitOutcome = |ops|::retain_record(engine, backing, @ck[..], part, charged, @mutable chunk_scratch[..]);
         transition r1 {
@@ -1367,7 +1675,9 @@ machine publish_impl(
         root: u8,
         d: @[u8; 32],
         charged: @mutable |ops|::Charged
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let kk: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK_INDEX, d);
         let empty: [u8; 0] = [];
         |ops|::retain_small(engine, backing, @kk[..], @empty[..], charged)
@@ -1384,9 +1694,10 @@ machine publish_impl(
         charged: @mutable |ops|::Charged,
         chunk_scratch: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
-    requires idx <= cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(cc) {
+        requires idx <= cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+    {
         transition idx < cc {
             true -> write_chunk_step(engine, backing, root, bytes, blen, manifest_buf, idx, cc, charged, chunk_scratch),
             _ -> (|ops|::UnitOutcome::Ok)
@@ -1404,9 +1715,10 @@ machine publish_impl(
         charged: @mutable |ops|::Charged,
         chunk_scratch: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
-    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(cc) {
+        requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+    {
         let base: u64 = idx * |records|::CHUNK_BYTES;
         transition base < blen {
             true -> do_chunk(engine, backing, root, bytes, blen, manifest_buf, idx, cc, base, charged, chunk_scratch),
@@ -1426,9 +1738,10 @@ machine publish_impl(
         charged: @mutable |ops|::Charged,
         chunk_scratch: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
-    requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length && base < blen
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(cc) {
+        requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length && base < blen
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+    {
         let clen: u64 = min_chunk(blen - base, |records|::CHUNK_BYTES);
         let d: [u8; 32] = read_digest_from(manifest_buf, 17u64 + idx * 32u64);
         let r: |ops|::UnitOutcome = retain_one_chunk(engine, backing, root, @bytes[base..(base + clen)], @d, charged, chunk_scratch);
@@ -1455,19 +1768,34 @@ machine publish_impl(
         manifest_digest: [u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        && mlen <= |records|::MAX_MANIFEST_BYTES && cc <= 521u64
-    reaches none {
+        requires blen <= |records|::MAX_BYTES
+            && blen == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && mlen <= |records|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+    {
         mutable chunk_scratch: [u8; 4032];
-        let r: |ops|::UnitOutcome = write_chunks_loop(
-            engine, backing, root, bytes, blen, manifest_buf, 0u64, cc, charged, @mutable chunk_scratch
-        );
+        let r: |ops|::UnitOutcome = write_chunks_loop(engine, backing, root, bytes, blen, manifest_buf, 0u64, cc, charged, @mutable chunk_scratch);
         transition r {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> write_manifest_and_head(
-                engine, backing, root, obj_id, expected + 1u64, is_new, eff_parent, blen, has_meta, meta,
-                manifest_buf, mlen, manifest_digest, charged
-            )
+            |ops|::UnitOutcome::Ok ->
+                write_manifest_and_head(
+                    engine,
+                    backing,
+                    root,
+                    obj_id,
+                    expected + 1u64,
+                    is_new,
+                    eff_parent,
+                    blen,
+                    has_meta,
+                    meta,
+                    manifest_buf,
+                    mlen,
+                    manifest_digest,
+                    charged
+                )
         }
     }
     machine write_manifest_and_head(
@@ -1486,17 +1814,30 @@ machine publish_impl(
         manifest_digest: [u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires mlen <= |records|::MAX_MANIFEST_BYTES
-    reaches none {
+        requires mlen <= |records|::MAX_MANIFEST_BYTES
+        reaches none
+    {
         let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @manifest_digest);
         let rm: |ops|::UnitOutcome = retain_manifest(engine, backing, @mk[..], @manifest_buf[0..mlen], charged);
         transition rm {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> write_event_head_edge(
-                engine, backing, root, obj_id,
-                |records|::Head { revision: new_rev, manifest: manifest_digest, len: blen, parent: eff_parent },
-                is_new, has_meta, meta, charged
-            )
+            |ops|::UnitOutcome::Ok ->
+                write_event_head_edge(
+                    engine,
+                    backing,
+                    root,
+                    obj_id,
+                    |records|::Head {
+                        revision: new_rev,
+                        manifest: manifest_digest,
+                        len: blen,
+                        parent: eff_parent
+                    },
+                    is_new,
+                    has_meta,
+                    meta,
+                    charged
+                )
         }
     }
     machine write_event_head_edge(
@@ -1509,7 +1850,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let hbytes: [u8; 56] = |records|::encode_head(@head);
         let ek: [u8; 18] = |records|::event_key(root, obj_id, head.revision);
         let r1: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @ek[..], @hbytes[..], charged);
@@ -1529,7 +1872,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let hk: [u8; 10] = |records|::head_key(root, obj_id);
         let r2: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @hk[..], @hbytes[..], charged);
         transition r2 {
@@ -1547,7 +1892,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition is_new {
             true -> write_e(engine, backing, root, obj_id, head, has_meta, meta, charged),
             _ -> maybe_meta(engine, backing, root, obj_id, head, has_meta, meta, charged)
@@ -1562,7 +1909,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let tk: [u8; 18] = |records|::edge_key(root, head.parent, obj_id);
         let empty: [u8; 0] = [];
         let r3: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @tk[..], @empty[..], charged);
@@ -1580,7 +1929,9 @@ machine publish_impl(
         has_meta: bool,
         meta: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition has_meta {
             true -> write_m(engine, backing, root, obj_id, head, meta, charged),
             _ -> charge_quota_key(engine, backing, root, obj_id, head, charged)
@@ -1594,7 +1945,9 @@ machine publish_impl(
         head: |records|::Head,
         meta: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let r4: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, obj_id, head, meta, charged);
         transition r4 {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -1608,7 +1961,9 @@ machine publish_impl(
         obj_id: u64,
         head: |records|::Head,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let qk: [u8; 2] = |records|::quota_key(root);
         let g: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @qk[..]);
         transition g {
@@ -1624,7 +1979,9 @@ machine publish_impl(
         obj_id: u64,
         head: |records|::Head,
         q: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let next_q: |records|::QuotaOutcome = |records|::charge_quota(q, 10u64);
         transition next_q {
             |records|::QuotaOutcome::Err { error } -> abort_obj(engine, error),
@@ -1638,7 +1995,9 @@ machine publish_impl(
         obj_id: u64,
         head: |records|::Head,
         final_q: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let rw: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
         transition rw {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -1656,7 +2015,9 @@ machine read_contents(
     head: |records|::Head,
     offset: u64,
     out: @mutable [u8]
-) -> |ops|::UnitOutcome reaches none {
+) -> |ops|::UnitOutcome
+    reaches none
+{
     let ek: [u8; 18] = |records|::event_key(root, id, head.revision);
     mutable ev_buf: [u8; 56];
     let ge: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @ek[..], @mutable ev_buf[..]);
@@ -1674,7 +2035,9 @@ machine read_contents(
         len: u64,
         offset: u64,
         out: @mutable [u8]
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let expected: [u8; 56] = |records|::encode_head(@head);
         transition len == 56u64 && |ops|::slices_equal(@ev_buf[..], @expected[..]) {
             true -> fetch_manifest(engine, backing, root, head, offset, out),
@@ -1688,7 +2051,9 @@ machine read_contents(
         head: |records|::Head,
         offset: u64,
         out: @mutable [u8]
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @head.manifest);
         mutable m_buf: [u8; 16689];
         let gm: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @mk[..], @mutable m_buf[..]);
@@ -1707,7 +2072,9 @@ machine read_contents(
         mlen: u64,
         offset: u64,
         out: @mutable [u8]
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         transition mlen <= |records|::MAX_MANIFEST_BYTES {
             true -> check_bounds(engine, backing, root, head, m_buf, mlen, offset, out),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
@@ -1723,17 +2090,15 @@ machine read_contents(
         offset: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires mlen <= |records|::MAX_MANIFEST_BYTES
-    reaches none {
+        requires mlen <= |records|::MAX_MANIFEST_BYTES
+        reaches none
+    {
         let kind: |records|::ManifestKind = |records|::validate_manifest(@head, @m_buf[0..mlen]);
         transition kind {
             |records|::ManifestKind::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
-            |records|::ManifestKind::Inline { payload_offset, payload_len } -> check_range_inline(
-                head.len, m_buf, payload_offset, payload_len, offset, out
-            ),
-            |records|::ManifestKind::Chunks { digests_offset, chunk_count } -> check_range_chunks(
-                engine, backing, root, head.len, m_buf, digests_offset, chunk_count, offset, out
-            )
+            |records|::ManifestKind::Inline { payload_offset, payload_len } -> check_range_inline(head.len, m_buf, payload_offset, payload_len, offset, out),
+            |records|::ManifestKind::Chunks { digests_offset, chunk_count } ->
+                check_range_chunks(engine, backing, root, head.len, m_buf, digests_offset, chunk_count, offset, out)
         }
     }
     machine check_range_inline(
@@ -1743,7 +2108,9 @@ machine read_contents(
         payload_len: u64,
         offset: u64,
         out: @mutable [u8]
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let olen: u64 = out.length;
         transition offset > head_len || olen > head_len - offset {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
@@ -1758,10 +2125,10 @@ machine read_contents(
         olen: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires olen == out.length
-    reaches none {
-        transition payload_offset == 17u64 && payload_len <= |records|::INLINE_BYTES
-            && offset <= payload_len && olen <= payload_len - offset {
+        requires olen == out.length
+        reaches none
+    {
+        transition payload_offset == 17u64 && payload_len <= |records|::INLINE_BYTES && offset <= payload_len && olen <= payload_len - offset {
             true -> do_copy_inline(m_buf, 17u64 + offset, olen, out),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
@@ -1772,8 +2139,9 @@ machine read_contents(
         olen: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires olen == out.length && olen <= 128u64 && src_off <= 145u64 && src_off <= 16689u64 - olen
-    reaches none {
+        requires olen == out.length && olen <= 128u64 && src_off <= 145u64 && src_off <= 16689u64 - olen
+        reaches none
+    {
         |ops|::copy_bytes(out, 0u64, @m_buf[..], src_off, olen);
         |ops|::UnitOutcome::Ok
     }
@@ -1787,12 +2155,15 @@ machine read_contents(
         chunk_count: u64,
         offset: u64,
         out: @mutable [u8]
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let olen: u64 = out.length;
         transition {
             offset > head_len || olen > head_len - offset -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
             olen == 0u64 -> (|ops|::UnitOutcome::Ok),
-            head_len > |records|::MAX_BYTES || digests_offset != 17u64 || chunk_count == 0u64 || chunk_count > 521u64 -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
+            head_len > |records|::MAX_BYTES || digests_offset != 17u64 || chunk_count == 0u64 || chunk_count > 521u64 ->
+                (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             _ -> start_chunks(engine, backing, root, head_len, m_buf, chunk_count, offset, offset + olen, out)
         }
     }
@@ -1807,9 +2178,14 @@ machine read_contents(
         end: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires head_len <= |records|::MAX_BYTES && chunk_count >= 1u64 && chunk_count <= 521u64
-        && offset < end && end <= head_len && end - offset == out.length
-    reaches none {
+        requires head_len <= |records|::MAX_BYTES
+            && chunk_count >= 1u64
+            && chunk_count <= 521u64
+            && offset < end
+            && end <= head_len
+            && end - offset == out.length
+        reaches none
+    {
         let first_idx: u64 = offset / |records|::CHUNK_BYTES;
         let end_idx: u64 = ((end - 1u64) / |records|::CHUNK_BYTES) + 1u64;
         transition first_idx <= end_idx && end_idx <= chunk_count {
@@ -1829,9 +2205,9 @@ machine read_contents(
         end: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires head_len <= |records|::MAX_BYTES && first_idx <= end_idx && end_idx <= 521u64
-        && offset < end && end <= head_len && end - offset == out.length
-    reaches none {
+        requires head_len <= |records|::MAX_BYTES && first_idx <= end_idx && end_idx <= 521u64 && offset < end && end <= head_len && end - offset == out.length
+        reaches none
+    {
         mutable chunk_buf: [u8; 4032];
         chunk_loop(engine, backing, root, head_len, m_buf, first_idx, end_idx, offset, end, @mutable chunk_buf, out)
     }
@@ -1847,9 +2223,9 @@ machine read_contents(
         chunk_buf: @mutable [u8; 4032],
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires head_len <= |records|::MAX_BYTES && idx < 521u64
-        && offset < end && end <= head_len && end - offset == out.length
-    reaches none {
+        requires head_len <= |records|::MAX_BYTES && idx < 521u64 && offset < end && end <= head_len && end - offset == out.length
+        reaches none
+    {
         let ck: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK, d);
         let gc: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @ck[..], @mutable chunk_buf[..]);
         transition gc {
@@ -1868,9 +2244,9 @@ machine read_contents(
         part_len: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires head_len <= |records|::MAX_BYTES && idx < 521u64
-        && offset < end && end <= head_len && end - offset == out.length
-    reaches none {
+        requires head_len <= |records|::MAX_BYTES && idx < 521u64 && offset < end && end <= head_len && end - offset == out.length
+        reaches none
+    {
         let base: u64 = idx * |records|::CHUNK_BYTES;
         transition base >= head_len || part_len > |records|::CHUNK_BYTES {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
@@ -1887,9 +2263,14 @@ machine read_contents(
         part_len: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires head_len <= |records|::MAX_BYTES && base < head_len && part_len <= |records|::CHUNK_BYTES
-        && offset < end && end <= head_len && end - offset == out.length
-    reaches none {
+        requires head_len <= |records|::MAX_BYTES
+            && base < head_len
+            && part_len <= |records|::CHUNK_BYTES
+            && offset < end
+            && end <= head_len
+            && end - offset == out.length
+        reaches none
+    {
         let expected_len: u64 = min_u64(head_len - base, |records|::CHUNK_BYTES);
         let got: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @chunk_buf[0..part_len]);
         transition part_len == expected_len && |records|::digest_equal(@got, d) {
@@ -1905,9 +2286,9 @@ machine read_contents(
         part_len: u64,
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires base <= |records|::MAX_BYTES && part_len <= |records|::CHUNK_BYTES
-        && offset < end && end <= |records|::MAX_BYTES && end - offset == out.length
-    reaches none {
+        requires base <= |records|::MAX_BYTES && part_len <= |records|::CHUNK_BYTES && offset < end && end <= |records|::MAX_BYTES && end - offset == out.length
+        reaches none
+    {
         let from: u64 = max_u64(offset, base);
         let to: u64 = min_u64(end, base + part_len);
         transition from <= to && from >= offset && from >= base {
@@ -1921,10 +2302,10 @@ machine read_contents(
         count: u64,
         chunk_buf: @[u8; 4032],
         out: @mutable [u8]
-    ) -> |ops|::UnitOutcome reaches none {
-        transition count <= 4032u64 && src_off <= 4032u64 - count
-            && count <= out.length && dst_off <= out.length - count
-            && dst_off <= 0x0000ffffffffffffu64 {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
+        transition count <= 4032u64 && src_off <= 4032u64 - count && count <= out.length && dst_off <= out.length - count && dst_off <= 0x0000ffffffffffffu64 {
             true -> copy_now(dst_off, src_off, count, chunk_buf, out),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
@@ -1936,10 +2317,9 @@ machine read_contents(
         chunk_buf: @[u8; 4032],
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires count <= 4032u64 && src_off <= 4032u64 - count
-        && count <= out.length && dst_off <= out.length - count
-        && dst_off <= 0x0000ffffffffffffu64
-    reaches none {
+        requires count <= 4032u64 && src_off <= 4032u64 - count && count <= out.length && dst_off <= out.length - count && dst_off <= 0x0000ffffffffffffu64
+        reaches none
+    {
         let src: @[u8] = @chunk_buf[..];
         transition src_off <= 4032u64 && src.length >= count && src_off <= src.length - count {
             true -> finish_copy(dst_off, src_off, count, src, out),
@@ -1953,23 +2333,41 @@ machine read_contents(
         src: @[u8],
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires count <= 4032u64 && src_off <= 4032u64
-        && src.length >= count && src_off <= src.length - count
-        && count <= out.length && dst_off <= out.length - count
-        && dst_off <= 0x0000ffffffffffffu64
-    reaches none {
+        requires count <= 4032u64
+            && src_off <= 4032u64
+            && src.length >= count
+            && src_off <= src.length - count
+            && count <= out.length
+            && dst_off <= out.length - count
+            && dst_off <= 0x0000ffffffffffffu64
+        reaches none
+    {
         |ops|::copy_bytes(out, dst_off, src, src_off, count);
         |ops|::UnitOutcome::Ok
     }
-    machine min_u64(a: u64, b: u64) -> u64
-    ensures result <= a && result <= b
-    reaches none {
-        transition a < b { true -> (a), _ -> (b) }
+    machine min_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= a && result <= b
+        reaches none
+    {
+        transition a < b {
+            true -> (a),
+            _ -> (b)
+        }
     }
-    machine max_u64(a: u64, b: u64) -> u64
-    ensures result >= a && result >= b
-    reaches none {
-        transition a > b { true -> (a), _ -> (b) }
+    machine max_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result >= a && result >= b
+        reaches none
+    {
+        transition a > b {
+            true -> (a),
+            _ -> (b)
+        }
     }
     machine chunk_loop(
         engine: @|eng|::Engine,
@@ -1984,10 +2382,10 @@ machine read_contents(
         chunk_buf: @mutable [u8; 4032],
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires head_len <= |records|::MAX_BYTES && idx <= end_idx && end_idx <= 521u64
-        && offset < end && end <= head_len && end - offset == out.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(end_idx) {
+        requires head_len <= |records|::MAX_BYTES && idx <= end_idx && end_idx <= 521u64 && offset < end && end <= head_len && end - offset == out.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end_idx)
+    {
         transition idx < end_idx {
             true -> step_chunk(engine, backing, root, head_len, m_buf, idx, end_idx, offset, end, chunk_buf, out),
             _ -> (|ops|::UnitOutcome::Ok)
@@ -2006,10 +2404,10 @@ machine read_contents(
         chunk_buf: @mutable [u8; 4032],
         out: @mutable [u8]
     ) -> |ops|::UnitOutcome
-    requires head_len <= |records|::MAX_BYTES && idx < end_idx && end_idx <= 521u64
-        && offset < end && end <= head_len && end - offset == out.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(end_idx) {
+        requires head_len <= |records|::MAX_BYTES && idx < end_idx && end_idx <= 521u64 && offset < end && end <= head_len && end - offset == out.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(end_idx)
+    {
         let d: [u8; 32] = read_digest_from(m_buf, 17u64 + idx * 32u64);
         let r: |ops|::UnitOutcome = fetch_and_copy_one(engine, backing, root, head_len, @d, idx, offset, end, chunk_buf, out);
         transition r {
@@ -2027,7 +2425,9 @@ public machine store_read(
     expected: u64,
     offset: u64,
     out: @mutable [u8]
-) -> |records|::HeadOutcome reaches none {
+) -> |records|::HeadOutcome
+    reaches none
+{
     let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
     transition hr {
         |records|::HeadOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
@@ -2042,7 +2442,9 @@ public machine store_read(
         head: |records|::Head,
         offset: u64,
         out: @mutable [u8]
-    ) -> |records|::HeadOutcome reaches none {
+    ) -> |records|::HeadOutcome
+        reaches none
+    {
         transition expected != 0u64 && expected != head.revision {
             true -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Conflict }),
             _ -> do_read(engine, backing, root, id, head, offset, out)
@@ -2056,7 +2458,9 @@ public machine store_read(
         head: |records|::Head,
         offset: u64,
         out: @mutable [u8]
-    ) -> |records|::HeadOutcome reaches none {
+    ) -> |records|::HeadOutcome
+        reaches none
+    {
         let r: |ops|::UnitOutcome = read_contents(engine, backing, root, id, head, offset, out);
         transition r {
             |ops|::UnitOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
@@ -2074,7 +2478,9 @@ public machine store_read_pinned(
     revision: u64,
     offset: u64,
     out: @mutable [u8]
-) -> |records|::HeadOutcome reaches none {
+) -> |records|::HeadOutcome
+    reaches none
+{
     transition slot >= |records|::PIN_SLOTS || revision == 0u64 || id == 0u64 {
         true -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Invalid }),
         _ -> fetch_pin(engine, backing, root, slot, id, revision, offset, out)
@@ -2088,7 +2494,9 @@ public machine store_read_pinned(
         revision: u64,
         offset: u64,
         out: @mutable [u8]
-    ) -> |records|::HeadOutcome reaches none {
+    ) -> |records|::HeadOutcome
+        reaches none
+    {
         let pk: [u8; 3] = |records|::pin_key(root, slot);
         mutable pbuf: [u8; 64];
         let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @pk[..], @mutable pbuf[..]);
@@ -2108,7 +2516,9 @@ public machine store_read_pinned(
         len: u64,
         offset: u64,
         out: @mutable [u8]
-    ) -> |records|::HeadOutcome reaches none {
+    ) -> |records|::HeadOutcome
+        reaches none
+    {
         transition len <= 64u64 {
             true -> check_pin(engine, backing, root, id, revision, |records|::decode_pin(@pbuf[0..len]), offset, out),
             _ -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Corrupt })
@@ -2123,7 +2533,9 @@ public machine store_read_pinned(
         decoded: |records|::PinOutcome,
         offset: u64,
         out: @mutable [u8]
-    ) -> |records|::HeadOutcome reaches none {
+    ) -> |records|::HeadOutcome
+        reaches none
+    {
         transition decoded {
             |records|::PinOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
             |records|::PinOutcome::Valid { object } -> match_pin(engine, backing, root, id, revision, object, offset, out)
@@ -2138,7 +2550,9 @@ public machine store_read_pinned(
         pinned: |records|::Object,
         offset: u64,
         out: @mutable [u8]
-    ) -> |records|::HeadOutcome reaches none {
+    ) -> |records|::HeadOutcome
+        reaches none
+    {
         transition pinned.id != id || pinned.head.revision != revision {
             true -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Conflict }),
             _ -> read_pin_body(engine, backing, root, id, pinned.head, offset, out)
@@ -2152,7 +2566,9 @@ public machine store_read_pinned(
         head: |records|::Head,
         offset: u64,
         out: @mutable [u8]
-    ) -> |records|::HeadOutcome reaches none {
+    ) -> |records|::HeadOutcome
+        reaches none
+    {
         let r: |ops|::UnitOutcome = read_contents(engine, backing, root, id, head, offset, out);
         transition r {
             |ops|::UnitOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
@@ -2168,7 +2584,9 @@ public machine store_copy(
     source: u64,
     expected: u64,
     parent: u64
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     let empty: [u8; 0] = [];
     store_copy_named(engine, backing, root, source, expected, parent, @empty[..])
 }
@@ -2181,7 +2599,9 @@ public machine store_copy_named(
     expected: u64,
     parent: u64,
     name: @[u8]
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     let empty_media: [u8; 0] = [];
     let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media[..]);
     transition parsed {
@@ -2196,7 +2616,9 @@ public machine store_copy_named(
         expected: u64,
         parent: u64,
         copy_name: [u8; 32]
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
         transition tx {
             |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
@@ -2211,7 +2633,9 @@ public machine store_copy_named(
         expected: u64,
         parent: u64,
         copy_name: [u8; 32]
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source);
         transition hr {
             |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
@@ -2227,7 +2651,9 @@ public machine store_copy_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition src.revision != expected {
             true -> abort_obj(engine, |error|::StoreError::Conflict),
             _ -> check_p(engine, backing, root, source, parent, copy_name, src)
@@ -2241,7 +2667,9 @@ public machine store_copy_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
         transition chk {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -2256,7 +2684,9 @@ public machine store_copy_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @src.manifest);
         let gm: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @mk[..]);
         transition gm {
@@ -2273,7 +2703,9 @@ public machine store_copy_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition qr {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
@@ -2289,13 +2721,15 @@ public machine store_copy_named(
         copy_name: [u8; 32],
         src: |records|::Head,
         q: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
         let new_head: |records|::Head = |records|::Head {
             revision: 1u64,
             manifest: src.manifest,
             len: src.len,
-            parent: parent,
+            parent: parent
         };
         let pr: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, @mutable charged);
         transition pr {
@@ -2312,7 +2746,9 @@ public machine store_copy_named(
         object: |records|::Object,
         copy_name: [u8; 32],
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, source, src);
         transition mr {
             |ops|::MetaReadOutcome::Err { error } -> abort_obj(engine, error),
@@ -2327,11 +2763,10 @@ public machine store_copy_named(
         copy_name: [u8; 32],
         media_type: [u8; 32],
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
-        let new_meta: |metadata|::Metadata = |metadata|::Metadata {
-            name: copy_name,
-            media_type: media_type,
-        };
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
+        let new_meta: |metadata|::Metadata = |metadata|::Metadata { name: copy_name, media_type: media_type };
         let wr: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, object.id, object.head, new_meta, charged);
         transition wr {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -2344,7 +2779,9 @@ public machine store_copy_named(
         root: u8,
         object: |records|::Object,
         final_q: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let rq: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
         transition rq {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -2360,7 +2797,9 @@ public machine store_copy_tree(
     source: u64,
     expected: u64,
     parent: u64
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     let empty: [u8; 0] = [];
     store_copy_tree_named(engine, backing, root, source, expected, parent, @empty[..])
 }
@@ -2373,7 +2812,9 @@ public machine store_copy_tree_named(
     expected: u64,
     parent: u64,
     name: @[u8]
-) -> |ops|::ObjectOutcome reaches none {
+) -> |ops|::ObjectOutcome
+    reaches none
+{
     let empty_media: [u8; 0] = [];
     let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media[..]);
     transition parsed {
@@ -2388,7 +2829,9 @@ public machine store_copy_tree_named(
         expected: u64,
         parent: u64,
         copy_name: [u8; 32]
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
         transition tx {
             |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
@@ -2403,7 +2846,9 @@ public machine store_copy_tree_named(
         expected: u64,
         parent: u64,
         copy_name: [u8; 32]
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source);
         transition hr {
             |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
@@ -2419,7 +2864,9 @@ public machine store_copy_tree_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition src.revision != expected {
             true -> abort_obj(engine, |error|::StoreError::Conflict),
             _ -> check_p(engine, backing, root, source, parent, copy_name, src)
@@ -2433,7 +2880,9 @@ public machine store_copy_tree_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
         transition chk {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -2448,7 +2897,9 @@ public machine store_copy_tree_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let w: |ops|::BoolOutcome = |ops|::within_ancestry(engine, backing, root, parent, source);
         transition w {
             |ops|::BoolOutcome::Err { error } -> abort_obj(engine, error),
@@ -2464,7 +2915,9 @@ public machine store_copy_tree_named(
         copy_name: [u8; 32],
         src: |records|::Head,
         inside: bool
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition inside {
             true -> abort_obj(engine, |error|::StoreError::Invalid),
             _ -> enumerate_tree(engine, backing, root, source, parent, copy_name, src)
@@ -2478,7 +2931,9 @@ public machine store_copy_tree_named(
         parent: u64,
         copy_name: [u8; 32],
         src: |records|::Head
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         mutable src_ids: [u64; 64];
         mutable src_heads: [|records|::Head; 64];
         src_ids[0] = source;
@@ -2498,9 +2953,10 @@ public machine store_copy_tree_named(
         idx: u64,
         len: u64
     ) -> |ops|::U64Outcome
-    requires idx <= len && len >= 1u64 && len <= 64u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        requires idx <= len && len >= 1u64 && len <= 64u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition idx < len {
             true -> bfs_expand(engine, backing, root, src_ids, src_heads, idx, len),
             _ -> (|ops|::U64Outcome::Ok { value: len })
@@ -2515,9 +2971,10 @@ public machine store_copy_tree_named(
         idx: u64,
         len: u64
     ) -> |ops|::U64Outcome
-    requires idx < len && len <= 64u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(64u64) {
+        requires idx < len && len <= 64u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+    {
         let node_id: u64 = src_ids[idx];
         let next_len: |ops|::U64Outcome = expand_one_node(engine, backing, root, src_ids, src_heads, node_id, len);
         transition next_len {
@@ -2534,9 +2991,10 @@ public machine store_copy_tree_named(
         next_idx: u64,
         next_len: u64
     ) -> |ops|::U64Outcome
-    requires next_idx <= 64u64
-    reaches none
-    terminates by next_idx -> |nat|::Nat::IncreasingTo(64u64) {
+        requires next_idx <= 64u64
+        reaches none
+        terminates by next_idx -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition next_idx <= next_len && next_len >= 1u64 && next_len <= 64u64 {
             true -> bfs_loop(engine, backing, root, src_ids, src_heads, next_idx, next_len),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
@@ -2551,8 +3009,9 @@ public machine store_copy_tree_named(
         node_id: u64,
         len: u64
     ) -> |ops|::U64Outcome
-    requires len <= 64u64
-    reaches none {
+        requires len <= 64u64
+        reaches none
+    {
         mutable found: [u64; 64];
         let listed: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, node_id, 0u64, @mutable found[..]);
         transition listed {
@@ -2570,8 +3029,9 @@ public machine store_copy_tree_named(
         found: @[u64; 64],
         c: u64
     ) -> |ops|::U64Outcome
-    requires len <= 64u64
-    reaches none {
+        requires len <= 64u64
+        reaches none
+    {
         transition c <= 64u64 {
             true -> push_children(engine, backing, root, src_ids, src_heads, len, found, 0u64, c),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
@@ -2588,9 +3048,10 @@ public machine store_copy_tree_named(
         ci: u64,
         c: u64
     ) -> |ops|::U64Outcome
-    requires len <= 64u64 && ci <= c && c <= 64u64
-    reaches none
-    terminates by ci -> |nat|::Nat::IncreasingTo(c) {
+        requires len <= 64u64 && ci <= c && c <= 64u64
+        reaches none
+        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+    {
         transition ci < c {
             true -> push_one(engine, backing, root, src_ids, src_heads, len, found, ci, c),
             _ -> (|ops|::U64Outcome::Ok { value: len })
@@ -2607,9 +3068,10 @@ public machine store_copy_tree_named(
         ci: u64,
         c: u64
     ) -> |ops|::U64Outcome
-    requires len <= 64u64 && ci < c && c <= 64u64
-    reaches none
-    terminates by ci -> |nat|::Nat::IncreasingTo(c) {
+        requires len <= 64u64 && ci < c && c <= 64u64
+        reaches none
+        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+    {
         transition len == 64u64 {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Capacity }),
             _ -> fetch_child_head(engine, backing, root, src_ids, src_heads, len, found, ci, c)
@@ -2626,9 +3088,10 @@ public machine store_copy_tree_named(
         ci: u64,
         c: u64
     ) -> |ops|::U64Outcome
-    requires len < 64u64 && ci < c && c <= 64u64
-    reaches none
-    terminates by ci -> |nat|::Nat::IncreasingTo(c) {
+        requires len < 64u64 && ci < c && c <= 64u64
+        reaches none
+        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+    {
         let child_id: u64 = found[ci];
         let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, child_id);
         transition hr {
@@ -2649,31 +3112,52 @@ public machine store_copy_tree_named(
         child_id: u64,
         head: |records|::Head
     ) -> |ops|::U64Outcome
-    requires len < 64u64 && ci < c && c <= 64u64
-    reaches none
-    terminates by ci -> |nat|::Nat::IncreasingTo(c) {
+        requires len < 64u64 && ci < c && c <= 64u64
+        reaches none
+        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+    {
         src_ids[len] = child_id;
         src_heads[len] = head;
         push_children(engine, backing, root, src_ids, src_heads, len + 1u64, found, ci + 1u64, c)
     }
 
-    machine find_copy_parent(src_ids: @[u64; 64], copy_ids: @[u64; 64], target_parent: u64, filled: u64) -> |ops|::U64Outcome
-    requires filled <= 64u64
-    reaches none {
-        scan(src_ids, copy_ids, target_parent, 0u64, filled)
-        machine scan(src_ids: @[u64; 64], copy_ids: @[u64; 64], target: u64, i: u64, filled: u64) -> |ops|::U64Outcome
-        requires i <= filled && filled <= 64u64
+    machine find_copy_parent(
+        src_ids: @[u64; 64],
+        copy_ids: @[u64; 64],
+        target_parent: u64,
+        filled: u64
+    ) -> |ops|::U64Outcome
+        requires filled <= 64u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(filled) {
+    {
+        scan(src_ids, copy_ids, target_parent, 0u64, filled)
+        machine scan(
+            src_ids: @[u64; 64],
+            copy_ids: @[u64; 64],
+            target: u64,
+            i: u64,
+            filled: u64
+        ) -> |ops|::U64Outcome
+            requires i <= filled && filled <= 64u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(filled)
+        {
             transition i < filled {
                 true -> check(src_ids, copy_ids, target, i, filled),
                 _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
             }
         }
-        machine check(src_ids: @[u64; 64], copy_ids: @[u64; 64], target: u64, i: u64, filled: u64) -> |ops|::U64Outcome
-        requires i < filled && filled <= 64u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(filled) {
+        machine check(
+            src_ids: @[u64; 64],
+            copy_ids: @[u64; 64],
+            target: u64,
+            i: u64,
+            filled: u64
+        ) -> |ops|::U64Outcome
+            requires i < filled && filled <= 64u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(filled)
+        {
             transition src_ids[i] == target {
                 true -> (|ops|::U64Outcome::Ok { value: copy_ids[i] }),
                 _ -> scan(src_ids, copy_ids, target, i + 1u64, filled)
@@ -2695,8 +3179,9 @@ public machine store_copy_tree_named(
         node_head: |records|::Head,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires idx < 64u64
-    reaches none {
+        requires idx < 64u64
+        reaches none
+    {
         transition node_id == source {
             true -> check_manifest_and_place(engine, backing, root, source, copy_name, node_id, node_head, parent, charged),
             _ -> lookup_parent(engine, backing, root, source, copy_name, src_ids, copy_ids, idx, node_id, node_head, charged)
@@ -2715,14 +3200,13 @@ public machine store_copy_tree_named(
         node_head: |records|::Head,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires idx < 64u64
-    reaches none {
+        requires idx < 64u64
+        reaches none
+    {
         let p: |ops|::U64Outcome = find_copy_parent(src_ids, copy_ids, node_head.parent, idx);
         transition p {
             |ops|::U64Outcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> check_manifest_and_place(
-                engine, backing, root, source, copy_name, node_id, node_head, value, charged
-            )
+            |ops|::U64Outcome::Ok { value } -> check_manifest_and_place(engine, backing, root, source, copy_name, node_id, node_head, value, charged)
         }
     }
     machine check_manifest_and_place(
@@ -2735,7 +3219,9 @@ public machine store_copy_tree_named(
         node_head: |records|::Head,
         new_parent: u64,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @node_head.manifest);
         let gm: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @mk[..]);
         transition gm {
@@ -2754,12 +3240,14 @@ public machine store_copy_tree_named(
         node_head: |records|::Head,
         new_parent: u64,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let new_head: |records|::Head = |records|::Head {
             revision: 1u64,
             manifest: node_head.manifest,
             len: node_head.len,
-            parent: new_parent,
+            parent: new_parent
         };
         let pr: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, charged);
         transition pr {
@@ -2777,7 +3265,9 @@ public machine store_copy_tree_named(
         node_head: |records|::Head,
         object: |records|::Object,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, node_id, node_head);
         transition mr {
             |ops|::MetaReadOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
@@ -2794,20 +3284,28 @@ public machine store_copy_tree_named(
         object: |records|::Object,
         src_meta: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let eff_name: [u8; 32] = pick_name(node_id == source, copy_name, src_meta.name);
-        let new_meta: |metadata|::Metadata = |metadata|::Metadata {
-            name: eff_name,
-            media_type: src_meta.media_type,
-        };
+        let new_meta: |metadata|::Metadata = |metadata|::Metadata { name: eff_name, media_type: src_meta.media_type };
         let wr: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, object.id, object.head, new_meta, charged);
         transition wr {
             |ops|::UnitOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: object })
         }
     }
-    machine pick_name(is_root: bool, override_name: [u8; 32], orig_name: [u8; 32]) -> [u8; 32] reaches none {
-        transition is_root { true -> (override_name), _ -> (orig_name) }
+    machine pick_name(
+        is_root: bool,
+        override_name: [u8; 32],
+        orig_name: [u8; 32]
+    ) -> [u8; 32]
+        reaches none
+    {
+        transition is_root {
+            true -> (override_name),
+            _ -> (orig_name)
+        }
     }
 
     machine copy_all(
@@ -2820,7 +3318,9 @@ public machine store_copy_tree_named(
         src_ids: @[u64; 64],
         src_heads: @[|records|::Head; 64],
         total: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         transition total >= 1u64 && total <= 64u64 {
             true -> load_q(engine, backing, root, source, parent, copy_name, src_ids, src_heads, total),
             _ -> abort_obj(engine, |error|::StoreError::Corrupt)
@@ -2837,8 +3337,9 @@ public machine store_copy_tree_named(
         src_heads: @[|records|::Head; 64],
         total: u64
     ) -> |ops|::ObjectOutcome
-    requires total >= 1u64 && total <= 64u64
-    reaches none {
+        requires total >= 1u64 && total <= 64u64
+        reaches none
+    {
         let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition qr {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
@@ -2857,18 +3358,30 @@ public machine store_copy_tree_named(
         total: u64,
         q: u64
     ) -> |ops|::ObjectOutcome
-    requires total >= 1u64 && total <= 64u64
-    reaches none {
+        requires total >= 1u64 && total <= 64u64
+        reaches none
+    {
         mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
         mutable copy_ids: [u64; 64];
         let zero_d: [u8; 32];
         let dummy_obj: |records|::Object = |records|::Object {
             id: 0u64,
-            head: |records|::Head { revision: 0u64, manifest: zero_d, len: 0u64, parent: 0u64 },
+            head: |records|::Head { revision: 0u64, manifest: zero_d, len: 0u64, parent: 0u64 }
         };
         let res: |ops|::ObjectOutcome = copy_loop(
-            engine, backing, root, source, parent, copy_name, src_ids, src_heads,
-            @mutable copy_ids, 0u64, total, dummy_obj, @mutable charged
+            engine,
+            backing,
+            root,
+            source,
+            parent,
+            copy_name,
+            src_ids,
+            src_heads,
+            @mutable copy_ids,
+            0u64,
+            total,
+            dummy_obj,
+            @mutable charged
         );
         transition res {
             |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
@@ -2890,9 +3403,10 @@ public machine store_copy_tree_named(
         first: |records|::Object,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires idx <= total && total >= 1u64 && total <= 64u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        requires idx <= total && total >= 1u64 && total <= 64u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+    {
         transition idx < total {
             true -> step_copy(engine, backing, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx, total, first, charged),
             _ -> (|ops|::ObjectOutcome::Ok { object: first })
@@ -2913,19 +3427,28 @@ public machine store_copy_tree_named(
         first: |records|::Object,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires idx < total && total >= 1u64 && total <= 64u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        requires idx < total && total >= 1u64 && total <= 64u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+    {
         let r: |ops|::ObjectOutcome = copy_one_node(
-            engine, backing, root, source, parent, copy_name, src_ids, copy_ids,
-            idx, src_ids[idx], src_heads[idx], charged
+            engine,
+            backing,
+            root,
+            source,
+            parent,
+            copy_name,
+            src_ids,
+            copy_ids,
+            idx,
+            src_ids[idx],
+            src_heads[idx],
+            charged
         );
         transition r {
             |ops|::ObjectOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |ops|::ObjectOutcome::Ok { object } -> record_and_next(
-                engine, backing, root, source, parent, copy_name, src_ids, src_heads,
-                copy_ids, idx, total, first, object, charged
-            )
+            |ops|::ObjectOutcome::Ok { object } ->
+                record_and_next(engine, backing, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx, total, first, object, charged)
         }
     }
     machine record_and_next(
@@ -2944,15 +3467,25 @@ public machine store_copy_tree_named(
         cur: |records|::Object,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-    requires idx < total && total >= 1u64 && total <= 64u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(total) {
+        requires idx < total && total >= 1u64 && total <= 64u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+    {
         copy_ids[idx] = cur.id;
         let next_first: |records|::Object = pick_first(idx == 0u64, cur, first);
         copy_loop(engine, backing, root, source, parent, copy_name, src_ids, src_heads, copy_ids, idx + 1u64, total, next_first, charged)
     }
-    machine pick_first(is_zero: bool, cur: |records|::Object, prev: |records|::Object) -> |records|::Object reaches none {
-        transition is_zero { true -> (cur), _ -> (prev) }
+    machine pick_first(
+        is_zero: bool,
+        cur: |records|::Object,
+        prev: |records|::Object
+    ) -> |records|::Object
+        reaches none
+    {
+        transition is_zero {
+            true -> (cur),
+            _ -> (prev)
+        }
     }
     machine commit_copy(
         engine: @mutable |eng|::Engine,
@@ -2960,7 +3493,9 @@ public machine store_copy_tree_named(
         root: u8,
         object: |records|::Object,
         final_q: u64
-    ) -> |ops|::ObjectOutcome reaches none {
+    ) -> |ops|::ObjectOutcome
+        reaches none
+    {
         let rq: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
         transition rq {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
@@ -2975,7 +3510,9 @@ public machine store_delete(
     root: u8,
     id: u64,
     expected: u64
-) -> |ops|::UnitOutcome reaches none {
+) -> |ops|::UnitOutcome
+    reaches none
+{
     let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
     transition tx {
         |eng|::TxOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
@@ -2987,7 +3524,9 @@ public machine store_delete(
         root: u8,
         id: u64,
         expected: u64
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
         transition hr {
             |records|::HeadOutcome::Err { error } -> abort_unit(engine, error),
@@ -3001,7 +3540,9 @@ public machine store_delete(
         id: u64,
         expected: u64,
         head: |records|::Head
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         transition head.revision != expected {
             true -> abort_unit(engine, |error|::StoreError::Conflict),
             _ -> check_empty(engine, backing, root, id, head)
@@ -3013,7 +3554,9 @@ public machine store_delete(
         root: u8,
         id: u64,
         head: |records|::Head
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         mutable one: [u64; 1];
         let listed: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, id, 0u64, @mutable one[..]);
         transition listed {
@@ -3028,7 +3571,9 @@ public machine store_delete(
         id: u64,
         head: |records|::Head,
         child_count: u64
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         transition child_count != 0u64 {
             true -> abort_unit(engine, |error|::StoreError::NotEmpty),
             _ -> load_q(engine, backing, root, id, head)
@@ -3040,7 +3585,9 @@ public machine store_delete(
         root: u8,
         id: u64,
         head: |records|::Head
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition qr {
             |ops|::U64Outcome::Err { error } -> abort_unit(engine, error),
@@ -3054,7 +3601,9 @@ public machine store_delete(
         id: u64,
         head: |records|::Head,
         q: u64
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
         let c: |ops|::UnitOutcome = |ops|::clear_entry_meta(engine, backing, root, id, head, @mutable charged);
         transition c {
@@ -3068,7 +3617,9 @@ public machine store_delete(
         root: u8,
         id: u64,
         charged: @mutable |ops|::Charged
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let hk: [u8; 10] = |records|::head_key(root, id);
         let rh: |ops|::UnitOutcome = |ops|::remove_if_present(engine, backing, @hk[..], charged);
         transition rh {
@@ -3081,7 +3632,9 @@ public machine store_delete(
         backing: @mutable [u8],
         root: u8,
         final_q: u64
-    ) -> |ops|::UnitOutcome reaches none {
+    ) -> |ops|::UnitOutcome
+        reaches none
+    {
         let rq: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
         transition rq {
             |ops|::UnitOutcome::Err { error } -> abort_unit(engine, error),
