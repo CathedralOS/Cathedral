@@ -1,15 +1,16 @@
 // Pure-Omega QEMU/OVMF boot, protocol-test, and desktop workload orchestrator.
 // Replaces `tools/boot-harness-rs/run.py` and `tools/boot-harness-rs/desktop_test.py`
-// by composing the existing pure-Omega `omega-kernel`, `qemu-runner`, and
-// `desktop-runner` tools directly.
+// by composing the existing pure-Omega `omega-kernel`, `bundle-v2`, `volume-cli`,
+// `storage-lab`, `qemu-runner`, and `desktop-runner` tools directly.
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
+use bundle.omg as bnd;
 use tools.omg as reg;
 use util.omg as u;
 
-// Classify desktop workload mode string; returns empty slice if not a desktop workload.
+// Classify desktop workload mode string for `desktop-runner`; returns empty slice if not one.
 public machine desktop_workload_name(mode: @[u8]) -> @[u8]
 reaches none {
     match |u|::bytes_eq(mode, "desktop") {
@@ -20,18 +21,61 @@ reaches none {
                 true -> "storage-capacity",
                 false -> match |u|::bytes_eq(mode, "desktop-omega-ui") {
                     true -> "omega-ui",
-                    false -> match |u|::bytes_eq(mode, "desktop-split") {
+                    false -> match |u|::bytes_eq(mode, "desktop-split") || |u|::bytes_eq(mode, "desktop-split-deep") {
                         true -> "split",
-                        false -> match |u|::bytes_eq(mode, "desktop-split-deep") {
-                            true -> "split-deep",
-                            false -> match |u|::bytes_eq(mode, "desktop-nested") {
-                                true -> "nested-desktop",
-                                false -> match |u|::bytes_eq(mode, "desktop-latency") {
-                                    true -> "latency",
-                                    false -> match |u|::bytes_eq(mode, "desktop-soak") {
-                                        true -> "soak",
-                                        false -> ""
-                                    }
+                        false -> match |u|::bytes_eq(mode, "desktop-nested") {
+                            true -> "nested-desktop",
+                            false -> match |u|::bytes_eq(mode, "desktop-latency") {
+                                true -> "latency",
+                                false -> match |u|::bytes_eq(mode, "desktop-soak") {
+                                    true -> "soak",
+                                    false -> ""
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+public machine protocol_marker(mode: @[u8]) -> @[u8]
+reaches none {
+    match |u|::bytes_eq(mode, "ipc-test") {
+        true -> "Cathedral IPC: channels, startup bundles, recursive admission and reclamation passed",
+        false -> match |u|::bytes_eq(mode, "admission-test") {
+            true -> "Cathedral admission: executable capabilities, recursive funded pools, load rollback, stale grants and sibling survival passed",
+            false -> match |u|::bytes_eq(mode, "matrix-test") {
+                true -> "Cathedral matrix: two identical worlds, local-only views, attenuated input and recovery passed",
+                false -> match |u|::bytes_eq(mode, "matrix-storage-test") {
+                    true -> "Cathedral matrix storage: scoped roots, recursive delegation, revocation, cheap copies, attenuated realms, programs from the realm, launched siblings and replacement passed",
+                    false -> ""
+                }
+            }
+        }
+    }
+}
+
+public machine profile_rel_for_mode(mode: @[u8]) -> @[u8]
+reaches none {
+    match |u|::bytes_eq(mode, "ipc-test") {
+        true -> "tools/boot-harness-rs/profiles/channels.json",
+        false -> match |u|::bytes_eq(mode, "admission-test") {
+            true -> "tools/boot-harness-rs/profiles/admission.json",
+            false -> match |u|::bytes_eq(mode, "matrix-test") {
+                true -> "tools/boot-harness-rs/profiles/matrix.json",
+                false -> match |u|::bytes_eq(mode, "matrix-storage-test") {
+                    true -> "tools/boot-harness-rs/profiles/matrix-storage.json",
+                    false -> match |u|::bytes_eq(mode, "compositor-test") {
+                        true -> "tools/boot-harness-rs/profiles/compositor.json",
+                        false -> match |u|::bytes_eq(mode, "pointer-test") {
+                            true -> "tools/boot-harness-rs/profiles/pointer.json",
+                            false -> match |u|::bytes_eq(mode, "session-test") {
+                                true -> "tools/boot-harness-rs/profiles/session.json",
+                                false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
+                                    true -> "tools/boot-harness-rs/profiles/matrix-desktop.json",
+                                    false -> "source/distribution/profile.json"
                                 }
                             }
                         }
@@ -47,7 +91,33 @@ reaches none {
     |u|::bytes_eq(mode, "build-only")
         || |u|::bytes_eq(mode, "smoke")
         || |u|::bytes_eq(mode, "interactive")
+        || |u|::bytes_eq(mode, "compositor-test")
+        || |u|::bytes_eq(mode, "pointer-test")
+        || |u|::bytes_eq(mode, "session-test")
+        || |u|::bytes_eq(mode, "matrix-desktop-test")
+        || |u|::bytes_eq(mode, "omega-desktop")
+        || protocol_marker(mode).length > 0
         || desktop_workload_name(mode).length > 0
+}
+
+machine desktop_spec_for_mode(mode: @[u8], reboot: bool) -> @[u8]
+reaches none {
+    match |u|::bytes_eq(mode, "desktop-split-deep") {
+        true -> match reboot { true -> "1,1,0,8,80,0,0,0|deep|", false -> "0,1,0,8,80,0,0,0|deep|" },
+        false -> match |u|::bytes_eq(mode, "desktop-nested") {
+            true -> match reboot { true -> "1,1,0,8,80,0,0,1|3|", false -> "0,1,0,8,80,0,0,1|3|" },
+            false -> match |u|::bytes_eq(mode, "desktop-latency") {
+                true -> match reboot { true -> "1,1,0,8,80,0,0,0|3|", false -> "0,1,0,8,80,0,0,0|3|" },
+                false -> match |u|::bytes_eq(mode, "desktop-soak") {
+                    true -> match reboot { true -> "1,1,0,8,80,0,0,1|2,3,0|", false -> "0,1,0,8,80,0,0,1|2,3,0|" },
+                    false -> match |u|::bytes_eq(mode, "desktop-service-imports") {
+                        true -> match reboot { true -> "1,1,0,8,80,0,0,0|undeclared|", false -> "0,1,0,8,80,0,0,0|undeclared|" },
+                        false -> match reboot { true -> "1,1,0,8,80,0,0,0||", false -> "0,1,0,8,80,0,0,0||" }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // Ensure the pure-Omega UEFI kernel image (`BOOTX64.EFI`) is built and cached
@@ -171,6 +241,134 @@ reaches none {
     }
 }
 
+// Format QEMU `-drive if=none,id=cathedral-data,format=raw,cache=writeback,file=<escaped>` value.
+machine format_disk_drive_arg(disk_path: @[u8], dst: @mutable |u|::PathBuf) -> bool
+reaches none {
+    let ok0: bool = |u|::p_set(dst, "if=none,id=cathedral-data,format=raw,cache=writeback,file=");
+    match ok0 {
+        true -> append_escaped(dst, disk_path, 0),
+        false -> false
+    }
+    machine append_escaped(dst: @mutable |u|::PathBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let ok: bool = match s[i] == 44 {
+                    true -> |u|::p_append(dst, ",,"),
+                    false -> |u|::p_append(dst, @s[i..(i + 1)])
+                };
+                match ok { true -> append_escaped(dst, s, i + 1), false -> false }
+            },
+            false -> true
+        }
+    }
+}
+
+// Assemble `<prefix...> -- <qemu ...> [ovmf] [esp] [ata-disk] [-nographic]` and spawn `exe`
+// without mutating an array of borrowed slices.
+machine spawn_with_qemu<'a>(
+    exe: @[u8],
+    prefix: @[@'a [u8]],
+    memory_mib: @'a [u8],
+    qemu_exe: @'a [u8],
+    oa: @'a OvmfArgs,
+    has_disk: bool,
+    disk_drive_arg: @'a [u8],
+    nographic: bool,
+    repo: @[u8]
+) -> i32
+requires prefix.length <= 7 && (oa.count == 2 || oa.count == 4)
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let env: [@'a [u8]; 0] = [];
+    let start: u64 = 7 - prefix.length;
+    let p0: @'a [u8] = p_at(prefix, start, 0);
+    let p1: @'a [u8] = p_at(prefix, start, 1);
+    let p2: @'a [u8] = p_at(prefix, start, 2);
+    let p3: @'a [u8] = p_at(prefix, start, 3);
+    let p4: @'a [u8] = p_at(prefix, start, 4);
+    let p5: @'a [u8] = p_at(prefix, start, 5);
+    let p6: @'a [u8] = p_at(prefix, start, 6);
+    let o0: @'a [u8] = |u|::pslice(@oa.toks[0]);
+    let o1: @'a [u8] = |u|::pslice(@oa.toks[1]);
+    let o2: @'a [u8] = |u|::pslice(@oa.toks[2]);
+    let o3: @'a [u8] = |u|::pslice(@oa.toks[3]);
+    let ng_trim: u64 = match nographic { true -> 0, false -> 1 };
+    match oa.count == 4 {
+        true -> match has_disk {
+            true -> {
+                let av: [@'a [u8]; 41] = [
+                    p0, p1, p2, p3, p4, p5, p6, "--",
+                    qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
+                    "-m", memory_mib, "-device", "virtio-tablet-pci",
+                    o0, o1, o2, o3,
+                    "-drive", "format=raw,snapshot=on,file=fat:esp",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-device", "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                    "-drive", disk_drive_arg,
+                    "-device", "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA",
+                    "-nographic"
+                ];
+                blocks? |u|::spawn_inherit(exe, @av[start..(41 - ng_trim)], repo, @env[..])
+            },
+            false -> {
+                let av: [@'a [u8]; 35] = [
+                    p0, p1, p2, p3, p4, p5, p6, "--",
+                    qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
+                    "-m", memory_mib, "-device", "virtio-tablet-pci",
+                    o0, o1, o2, o3,
+                    "-drive", "format=raw,snapshot=on,file=fat:esp",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-nographic"
+                ];
+                blocks? |u|::spawn_inherit(exe, @av[start..(35 - ng_trim)], repo, @env[..])
+            }
+        },
+        false -> match has_disk {
+            true -> {
+                let av: [@'a [u8]; 39] = [
+                    p0, p1, p2, p3, p4, p5, p6, "--",
+                    qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
+                    "-m", memory_mib, "-device", "virtio-tablet-pci",
+                    o0, o1,
+                    "-drive", "format=raw,snapshot=on,file=fat:esp",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-device", "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                    "-drive", disk_drive_arg,
+                    "-device", "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA",
+                    "-nographic"
+                ];
+                blocks? |u|::spawn_inherit(exe, @av[start..(39 - ng_trim)], repo, @env[..])
+            },
+            false -> {
+                let av: [@'a [u8]; 33] = [
+                    p0, p1, p2, p3, p4, p5, p6, "--",
+                    qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
+                    "-m", memory_mib, "-device", "virtio-tablet-pci",
+                    o0, o1,
+                    "-drive", "format=raw,snapshot=on,file=fat:esp",
+                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                    "-nographic"
+                ];
+                blocks? |u|::spawn_inherit(exe, @av[start..(33 - ng_trim)], repo, @env[..])
+            }
+        }
+    }
+
+    machine p_at<'b>(src: @[@'b [u8]], start: u64, slot: u64) -> @'b [u8]
+    requires start <= 7 && slot < 7
+    reaches none {
+        match slot >= start {
+            true -> match slot - start < src.length {
+                true -> src[slot - start],
+                false -> ""
+            },
+            false -> ""
+        }
+    }
+}
+
 public machine cmd_boot(
     repo: @[u8],
     compiler: @[u8],
@@ -188,8 +386,9 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     transition is_valid_boot_mode(mode) {
         true -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root),
-        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, or desktop*)")
+        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, ipc-test, admission-test, matrix-test, matrix-storage-test, compositor-test, pointer-test, session-test, matrix-desktop-test, omega-desktop, or desktop*)")
     }
+
     machine run_boot(
         repo: @[u8], compiler: @[u8], target: @[u8], mode: @[u8],
         timeout_ms: @[u8], memory_mib: @[u8], qemu_exe: @[u8], ovmf_path: @[u8], lib_root: @[u8]
@@ -209,7 +408,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 let ok_efi: bool = blocks? ensure_kernel_efi(repo, compiler, lib_root, |u|::pslice(@ok_bin), @mutable efi_bin);
                 let ok_out: bool = |u|::p_join3(repo, "build/boot-harness-rs", mode, @mutable out_dir);
                 transition ok_efi && ok_out {
-                    true -> blocks? stage_and_launch(
+                    true -> blocks? stage_esp_and_profile(
                         repo, compiler, target, mode, timeout_ms, memory_mib,
                         qemu_exe, ovmf_path, lib_root,
                         |u|::pslice(@qr_bin), |u|::pslice(@efi_bin), |u|::pslice(@out_dir)
@@ -220,7 +419,40 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             false -> |u|::fail("boot: failed to build omega-kernel or qemu-runner")
         }
     }
-    machine stage_and_launch<'a>(
+
+    machine resolve_profile_path<'a>(
+        repo: @[u8], compiler: @[u8], target: @[u8], mode: @[u8], lib_root: @[u8],
+        out_dir: @[u8], dst: @mutable |u|::PathBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        transition |u|::bytes_eq(mode, "omega-desktop") {
+            true -> {
+                mutable dc_bin: |u|::PathBuf;
+                mutable base_p: |u|::PathBuf;
+                let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 4, @mutable dc_bin))
+                    && |u|::p_join(repo, "source/distribution/profile.json", @mutable base_p)
+                    && |u|::p_join(out_dir, "omega-desktop.json", dst)
+                    && (blocks? |u|::ensure_dir(out_dir));
+                transition ok_p {
+                    true -> blocks? run_dc(repo, |u|::pslice(@dc_bin), |u|::pslice(@base_p), @dst.bytes[0..|u|::clamp_u64(dst.len, |u|::PATH_CAP)]),
+                    false -> false
+                }
+            },
+            false -> |u|::p_join(repo, profile_rel_for_mode(mode), dst)
+        }
+        machine run_dc<'b>(repo: @[u8], dc_bin: @[u8], src_p: @'b [u8], dst_p: @'b [u8]) -> bool
+        blocks? terminates?
+        reaches |launch_auth|::ProgramLaunch {
+            let env: [@'b [u8]; 0] = [];
+            let av: [@'b [u8]; 2] = [src_p, dst_p];
+            blocks? |u|::spawn_inherit(dc_bin, @av[..], repo, @env[..]) == 0
+        }
+    }
+
+    machine stage_esp_and_profile<'a>(
         repo: @[u8], compiler: @[u8], target: @[u8], mode: @[u8],
         timeout_ms: @[u8], memory_mib: @[u8], qemu_exe: @[u8], ovmf_path: @[u8], lib_root: @[u8],
         qr_bin: @[u8], efi_bin: @'a [u8], out_dir: @'a [u8]
@@ -230,28 +462,55 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         let env: [@'a [u8]; 0] = [];
-        let clear_bundle: @'a [u8] = match |u|::bytes_eq(mode, "smoke") { true -> "1", false -> "0" };
+        let is_smoke: bool = |u|::bytes_eq(mode, "smoke");
+        let clear_bundle: @'a [u8] = match is_smoke { true -> "1", false -> "0" };
         let av_st: [@'a [u8]; 4] = ["--stage-esp", out_dir, efi_bin, clear_bundle];
         mutable cap: |u|::OutBuf;
         let rc_st: i32 = blocks? |u|::spawn_capture(qr_bin, @av_st[..], repo, @env[..], @mutable cap);
         transition rc_st == 0 {
             true -> {
                 |u|::info("EFI image staged");
-                transition |u|::bytes_eq(mode, "build-only") {
-                    true -> 0,
-                    false -> blocks? resolve_and_run(
-                        repo, compiler, target, mode, timeout_ms, memory_mib,
-                        qemu_exe, ovmf_path, lib_root, qr_bin, out_dir
-                    )
+                mutable staged: |bnd|::StageResult;
+                staged.ok = true;
+                staged.has_disk = false;
+                staged.disk_path.len = 0;
+                staged.has_verify = false;
+                staged.verify_args_path.len = 0;
+                let ok_stage: bool = match is_smoke {
+                    true -> true,
+                    false -> {
+                        mutable prof_p: |u|::PathBuf;
+                        let ok_pp: bool = blocks? resolve_profile_path(repo, compiler, target, mode, lib_root, out_dir, @mutable prof_p);
+                        match ok_pp {
+                            true -> blocks? |bnd|::stage_profile(
+                                repo, compiler, target, lib_root, |u|::pslice(@prof_p),
+                                out_dir, mode, |u|::bytes_eq(mode, "interactive"), @mutable staged
+                            ),
+                            false -> false
+                        }
+                    }
+                };
+                transition ok_stage {
+                    true -> {
+                        transition |u|::bytes_eq(mode, "build-only") {
+                            true -> 0,
+                            false -> blocks? resolve_and_run(
+                                repo, compiler, target, mode, timeout_ms, memory_mib,
+                                qemu_exe, ovmf_path, lib_root, qr_bin, out_dir, @staged
+                            )
+                        }
+                    },
+                    false -> |u|::fail("boot: failed to stage profile bundle or disk volume")
                 }
             },
             false -> |u|::fail("boot: qemu-runner --stage-esp failed")
         }
     }
+
     machine resolve_and_run<'a>(
         repo: @[u8], compiler: @[u8], target: @[u8], mode: @[u8],
         timeout_ms: @[u8], memory_mib: @[u8], qemu_exe: @'a [u8], ovmf_path: @'a [u8], lib_root: @[u8],
-        qr_bin: @[u8], out_dir: @'a [u8]
+        qr_bin: @[u8], out_dir: @'a [u8], staged: @|bnd|::StageResult
     ) -> i32
     blocks? terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
@@ -265,103 +524,176 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             true -> {
                 mutable oa: OvmfArgs;
                 parse_lines_4(|u|::oslice(@cap), @mutable oa);
-                transition oa.count == 2 || oa.count == 4 {
+                mutable disk_arg: |u|::PathBuf;
+                let ok_da: bool = match staged.has_disk {
+                    true -> format_disk_drive_arg(|u|::pslice(@staged.disk_path), @mutable disk_arg),
+                    false -> { disk_arg.len = 0; true }
+                };
+                transition (oa.count == 2 || oa.count == 4) && ok_da {
                     true -> blocks? dispatch_qemu(
                         repo, compiler, target, mode, timeout_ms, memory_mib,
-                        qemu_exe, lib_root, qr_bin, out_dir, @oa
+                        qemu_exe, lib_root, qr_bin, out_dir, @oa, staged, |u|::pslice(@disk_arg)
                     ),
-                    false -> |u|::fail("boot: unexpected OVMF flag count from qemu-runner")
+                    false -> |u|::fail("boot: unexpected OVMF flag count or disk path")
                 }
             },
             false -> |u|::fail("boot: failed to resolve OVMF firmware")
         }
     }
+
     machine dispatch_qemu<'a>(
-        repo: @[u8], compiler: @[u8], target: @[u8], mode: @[u8],
+        repo: @[u8], compiler: @[u8], target: @[u8], mode: @'a [u8],
         timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8], lib_root: @[u8],
-        qr_bin: @[u8], out_dir: @'a [u8], oa: @'a OvmfArgs
+        qr_bin: @[u8], out_dir: @'a [u8], oa: @'a OvmfArgs, staged: @|bnd|::StageResult,
+        disk_arg: @'a [u8]
     ) -> i32
     requires oa.count == 2 || oa.count == 4
     blocks? terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-        let env: [@'a [u8]; 0] = [];
-        let o0: @'a [u8] = |u|::pslice(@oa.toks[0]);
-        let o1: @'a [u8] = |u|::pslice(@oa.toks[1]);
         transition |u|::bytes_eq(mode, "smoke") {
-            true -> {
-                let rc: i32 = match oa.count == 4 {
-                    true -> {
-                        let av: [@'a [u8]; 32] = [
-                            "--protocol", out_dir, timeout_ms, "Ring-3 fault ok", "--",
-                            qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
-                            "-m", memory_mib, "-device", "virtio-tablet-pci",
-                            o0, o1, |u|::pslice(@oa.toks[2]), |u|::pslice(@oa.toks[3]),
-                            "-drive", "format=raw,snapshot=on,file=fat:esp",
-                            "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none", "-nographic"
-                        ];
-                        blocks? |u|::spawn_inherit(qr_bin, @av[..], repo, @env[..])
-                    },
-                    false -> {
-                        let av: [@'a [u8]; 30] = [
-                            "--protocol", out_dir, timeout_ms, "Ring-3 fault ok", "--",
-                            qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
-                            "-m", memory_mib, "-device", "virtio-tablet-pci",
-                            o0, o1,
-                            "-drive", "format=raw,snapshot=on,file=fat:esp",
-                            "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none", "-nographic"
-                        ];
-                        blocks? |u|::spawn_inherit(qr_bin, @av[..], repo, @env[..])
-                    }
-                };
-                transition rc == 0 {
-                    true -> {
-                        mutable slog: |u|::PathBuf;
-                        _ = |u|::p_join(out_dir, "serial.log", @mutable slog);
-                        let env_v: [@[u8]; 0] = [];
-                        let av_v: [@[u8]; 2] = ["--verify-smoke", |u|::pslice(@slog)];
-                        blocks? |u|::spawn_inherit(qr_bin, @av_v[..], repo, @env_v[..])
-                    },
-                    false -> rc
-                }
-            },
+            true -> blocks? run_smoke(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, disk_arg),
             false -> match |u|::bytes_eq(mode, "interactive") {
-                true -> match oa.count == 4 {
-                    true -> {
-                        let av: [@'a [u8]; 29] = [
-                            "--interactive", out_dir, "--",
-                            qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
-                            "-m", memory_mib, "-device", "virtio-tablet-pci",
-                            o0, o1, |u|::pslice(@oa.toks[2]), |u|::pslice(@oa.toks[3]),
-                            "-drive", "format=raw,snapshot=on,file=fat:esp",
-                            "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none"
-                        ];
-                        blocks? |u|::spawn_inherit(qr_bin, @av[..], repo, @env[..])
-                    },
-                    false -> {
-                        let av: [@'a [u8]; 27] = [
-                            "--interactive", out_dir, "--",
-                            qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
-                            "-m", memory_mib, "-device", "virtio-tablet-pci",
-                            o0, o1,
-                            "-drive", "format=raw,snapshot=on,file=fat:esp",
-                            "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none"
-                        ];
-                        blocks? |u|::spawn_inherit(qr_bin, @av[..], repo, @env[..])
-                    }
+                true -> {
+                    let pre: [@'a [u8]; 2] = ["--interactive", out_dir];
+                    blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo)
                 },
-                false -> blocks? dispatch_desktop(
-                    repo, compiler, target, mode, timeout_ms, memory_mib,
-                    qemu_exe, lib_root, out_dir, oa
-                )
+                false -> match protocol_marker(mode).length > 0 {
+                    true -> blocks? run_protocol_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                    false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
+                        true -> blocks? run_matrix_desktop(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                        false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") {
+                            true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                            false -> blocks? dispatch_desktop(
+                                repo, compiler, target, mode, timeout_ms, memory_mib,
+                                qemu_exe, lib_root, out_dir, oa, staged, disk_arg
+                            )
+                        }
+                    }
+                }
             }
         }
     }
-    machine dispatch_desktop(
-        repo: @[u8], compiler: @[u8], target: @[u8], mode: @[u8],
-        timeout_ms: @[u8], memory_mib: @[u8], qemu_exe: @[u8], lib_root: @[u8],
-        out_dir: @[u8], oa: @OvmfArgs
+
+    machine run_smoke<'a>(
+        repo: @[u8], qr_bin: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
+        memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let pre: [@'a [u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", "Ring-3 fault ok"];
+        let rc: i32 = blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, false, disk_arg, true, repo);
+        transition rc == 0 {
+            true -> {
+                mutable slog: |u|::PathBuf;
+                _ = |u|::p_join(out_dir, "serial.log", @mutable slog);
+                let env_v: [@[u8]; 0] = [];
+                let av_v: [@[u8]; 2] = ["--verify-smoke", |u|::pslice(@slog)];
+                blocks? |u|::spawn_inherit(qr_bin, @av_v[..], repo, @env_v[..])
+            },
+            false -> rc
+        }
+    }
+
+    machine run_protocol_mode<'a>(
+        repo: @[u8], qr_bin: @[u8], mode: @'a [u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
+        memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let marker: @'a [u8] = protocol_marker(mode);
+        let pre: [@'a [u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", marker];
+        let rc: i32 = blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, true, repo);
+        transition rc == 0 && (|u|::bytes_eq(mode, "matrix-test") || |u|::bytes_eq(mode, "matrix-storage-test")) {
+            true -> {
+                mutable slog: |u|::PathBuf;
+                _ = |u|::p_join(out_dir, "serial.log", @mutable slog);
+                let vm: @[u8] = match |u|::bytes_eq(mode, "matrix-storage-test") { true -> "matrix-storage", false -> "matrix" };
+                let env_v: [@[u8]; 0] = [];
+                let av_v: [@[u8]; 3] = ["--verify-matrix", vm, |u|::pslice(@slog)];
+                blocks? |u|::spawn_inherit(qr_bin, @av_v[..], repo, @env_v[..])
+            },
+            false -> rc
+        }
+    }
+
+    machine run_matrix_desktop<'a>(
+        repo: @[u8], qr_bin: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
+        memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        let pre1: [@'a [u8]; 5] = ["--run-matrix-desktop-test", "boot1", "0", out_dir, timeout_ms];
+        let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+        transition rc1 == 0 {
+            true -> {
+                mutable src_log: |u|::PathBuf;
+                mutable dst_log: |u|::PathBuf;
+                let ok_cp: bool = |u|::p_join(out_dir, "serial.log", @mutable src_log)
+                    && |u|::p_join(out_dir, "first-boot-serial.log", @mutable dst_log)
+                    && (blocks? |u|::copy_file(|u|::pslice(@src_log), |u|::pslice(@dst_log)));
+                transition ok_cp {
+                    true -> {
+                        let pre2: [@'a [u8]; 5] = ["--run-matrix-desktop-test", "boot2", "0", out_dir, timeout_ms];
+                        blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
+                    },
+                    false -> |u|::fail("boot: failed copying matrix-desktop first-boot serial.log")
+                }
+            },
+            false -> rc1
+        }
+    }
+
+    machine run_qmp_suite<'a>(
+        repo: @[u8], qr_bin: @[u8], mode: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
+        memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+        mutable font_hex: |u|::PathBuf;
+        transition |u|::p_join(repo, "source/platform/libraries/bitmap-font/font.hex", @mutable font_hex) {
+            true -> blocks? launch_qmp(repo, qr_bin, mode, out_dir, timeout_ms, |u|::pslice(@font_hex), memory_mib, qemu_exe, oa, has_disk, disk_arg),
+            false -> |u|::fail("boot: failed building font.hex path")
+        }
+        machine launch_qmp<'b>(
+            repo: @[u8], qr_bin: @[u8], mode: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            font_hex: @'b [u8], memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            has_disk: bool, disk_arg: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |launch_auth|::ProgramLaunch {
+            match |u|::bytes_eq(mode, "session-test") {
+                true -> {
+                    let pre: [@'b [u8]; 5] = ["--run-session-test", "0", out_dir, timeout_ms, font_hex];
+                    blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
+                },
+                false -> {
+                    let flag: @'b [u8] = match |u|::bytes_eq(mode, "compositor-test") {
+                        true -> "--run-compositor-test",
+                        false -> match |u|::bytes_eq(mode, "pointer-test") {
+                            true -> "--run-pointer-test",
+                            false -> "--run-omega-desktop-test"
+                        }
+                    };
+                    let pre: [@'b [u8]; 4] = [flag, out_dir, timeout_ms, font_hex];
+                    blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
+                }
+            }
+        }
+    }
+
+    machine dispatch_desktop<'a>(
+        repo: @[u8], compiler: @[u8], target: @[u8], mode: @'a [u8],
+        timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8], lib_root: @[u8],
+        out_dir: @'a [u8], oa: @'a OvmfArgs, staged: @|bnd|::StageResult, disk_arg: @'a [u8]
     ) -> i32
     requires oa.count == 2 || oa.count == 4
     blocks? terminates?
@@ -369,63 +701,105 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         mutable dr_bin: |u|::PathBuf;
+        mutable aux_bin: |u|::PathBuf;
+        mutable slab_bin: |u|::PathBuf;
         mutable font_hex: |u|::PathBuf;
         let ok_dr: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 5, @mutable dr_bin))
             && |u|::p_join(repo, "source/platform/libraries/bitmap-font/font.hex", @mutable font_hex);
-        transition ok_dr {
-            true -> blocks? launch_desktop(
-                repo, |u|::pslice(@dr_bin), out_dir, timeout_ms, |u|::pslice(@font_hex),
-                desktop_workload_name(mode), memory_mib, qemu_exe, oa
+        let ok_aux: bool = match |u|::bytes_eq(mode, "desktop-latency") {
+            true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 7, @mutable aux_bin),
+            false -> match |u|::bytes_eq(mode, "desktop-soak") {
+                true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 6, @mutable aux_bin),
+                false -> |u|::p_set(@mutable aux_bin, "-")
+            }
+        };
+        let ok_sl: bool = match staged.has_verify {
+            true -> blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 27, @mutable slab_bin),
+            false -> true
+        };
+        transition ok_dr && ok_aux && ok_sl {
+            true -> blocks? run_desktop_boots(
+                repo, |u|::pslice(@dr_bin), |u|::pslice(@aux_bin), |u|::pslice(@slab_bin),
+                mode, out_dir, timeout_ms, |u|::pslice(@font_hex),
+                memory_mib, qemu_exe, oa, staged, disk_arg
             ),
-            false -> |u|::fail("boot: failed to build desktop-runner")
+            false -> |u|::fail("boot: failed to build desktop-runner or helper tools")
         }
     }
-    machine launch_desktop<'a>(
-        repo: @[u8], dr_bin: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
-        font_hex: @'a [u8], wl: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs
+
+    machine run_desktop_boots<'a>(
+        repo: @[u8], dr_bin: @[u8], aux_bin: @'a [u8], slab_bin: @[u8],
+        mode: @'a [u8], out_dir: @'a [u8], timeout_ms: @'a [u8], font_hex: @'a [u8],
+        memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs,
+        staged: @|bnd|::StageResult, disk_arg: @'a [u8]
     ) -> i32
     requires oa.count == 2 || oa.count == 4
     blocks? terminates?
-    reaches |launch_auth|::ProgramLaunch {
-        let env: [@'a [u8]; 0] = [];
-        let o0: @'a [u8] = |u|::pslice(@oa.toks[0]);
-        let o1: @'a [u8] = |u|::pslice(@oa.toks[1]);
-        let spec: @'a [u8] = "0,1,0,8,80,0,0,0||";
-        match oa.count == 4 {
-            true -> {
-                let av: [@'a [u8]; 34] = [
-                    "--run", out_dir, timeout_ms, font_hex, "-", wl, spec, "--",
-                    qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
-                    "-m", memory_mib, "-device", "virtio-tablet-pci",
-                    o0, o1, |u|::pslice(@oa.toks[2]), |u|::pslice(@oa.toks[3]),
-                    "-drive", "format=raw,snapshot=on,file=fat:esp",
-                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none"
-                ];
-                blocks? |u|::spawn_inherit(dr_bin, @av[..], repo, @env[..])
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+        let wl: @'a [u8] = desktop_workload_name(mode);
+        let sp1: @'a [u8] = desktop_spec_for_mode(mode, false);
+        let pre1: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp1];
+        let rc1: i32 = blocks? spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+        transition rc1 == 0 {
+            true -> match |u|::bytes_eq(mode, "desktop-storage-capacity") {
+                true -> 0,
+                false -> {
+                    let sp2: @'a [u8] = desktop_spec_for_mode(mode, true);
+                    let pre2: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp2];
+                    let rc2: i32 = blocks? spawn_with_qemu(dr_bin, @pre2[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
+                    transition rc2 == 0 && staged.has_verify {
+                        true -> blocks? run_verify_desktop(repo, slab_bin, |u|::pslice(@staged.verify_args_path)),
+                        false -> rc2
+                    }
+                }
             },
-            false -> {
-                let av: [@'a [u8]; 32] = [
-                    "--run", out_dir, timeout_ms, font_hex, "-", wl, spec, "--",
-                    qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
-                    "-m", memory_mib, "-device", "virtio-tablet-pci",
-                    o0, o1,
-                    "-drive", "format=raw,snapshot=on,file=fat:esp",
-                    "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none"
-                ];
-                blocks? |u|::spawn_inherit(dr_bin, @av[..], repo, @env[..])
-            }
+            false -> rc1
+        }
+    }
+
+    machine run_verify_desktop(repo: @[u8], slab_bin: @[u8], args_path: @[u8]) -> i32
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+        mutable at_arg: |u|::PathBuf;
+        let ok: bool = |u|::p_set(@mutable at_arg, "@") && |u|::p_append(@mutable at_arg, args_path);
+        transition ok {
+            true -> blocks? launch_v(repo, slab_bin, |u|::pslice(@at_arg)),
+            false -> |u|::fail("boot: failed building verify-desktop arg path")
+        }
+        machine launch_v<'b>(repo: @[u8], slab_bin: @[u8], at_arg: @'b [u8]) -> i32
+        blocks? terminates?
+        reaches |launch_auth|::ProgramLaunch {
+            let env: [@'b [u8]; 0] = [];
+            let av: [@'b [u8]; 4] = ["engines", "volume", "verify-desktop", at_arg];
+            blocks? |u|::spawn_inherit(slab_bin, @av[..], repo, @env[..])
         }
     }
 }
 
 public machine self_test() -> bool
 reaches none {
-    is_valid_boot_mode("build-only")
+    mutable darg: |u|::PathBuf;
+    let ok_d: bool = format_disk_drive_arg("/tmp/a,b/guest.raw", @mutable darg)
+        && |u|::bytes_eq(|u|::pslice(@darg), "if=none,id=cathedral-data,format=raw,cache=writeback,file=/tmp/a,,b/guest.raw");
+    ok_d
+        && is_valid_boot_mode("build-only")
         && is_valid_boot_mode("smoke")
         && is_valid_boot_mode("interactive")
+        && is_valid_boot_mode("ipc-test")
+        && is_valid_boot_mode("admission-test")
+        && is_valid_boot_mode("matrix-test")
+        && is_valid_boot_mode("matrix-storage-test")
+        && is_valid_boot_mode("compositor-test")
+        && is_valid_boot_mode("pointer-test")
+        && is_valid_boot_mode("session-test")
+        && is_valid_boot_mode("matrix-desktop-test")
+        && is_valid_boot_mode("omega-desktop")
         && is_valid_boot_mode("desktop")
         && is_valid_boot_mode("desktop-soak")
         && !is_valid_boot_mode("unknown-mode")
         && |u|::bytes_eq(desktop_workload_name("desktop-omega-ui"), "omega-ui")
+        && |u|::bytes_eq(desktop_workload_name("desktop-split-deep"), "split")
         && |u|::bytes_eq(desktop_workload_name("desktop-nested"), "nested-desktop")
+        && |u|::bytes_eq(desktop_spec_for_mode("desktop-nested", true), "1,1,0,8,80,0,0,1|3|")
+        && |u|::bytes_eq(profile_rel_for_mode("ipc-test"), "tools/boot-harness-rs/profiles/channels.json")
 }

@@ -12,7 +12,11 @@ build/tools/harness/omega-program --source-layout "$PWD" "$OMEGA_BIN" linux_x86_
 build/tools/harness/omega-program --check-boundary "$PWD" "$OMEGA_BIN" linux_x86_64
 build/tools/harness/omega-program --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 120000 256 /usr/bin/qemu-system-x86_64 -
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix-desktop-test 120000 256 /usr/bin/qemu-system-x86_64 -
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
 ```
+
+Supported `--boot` modes: `build-only`, `smoke`, `interactive`, `ipc-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `omega-desktop`, `desktop`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-soak`, `desktop-storage-capacity`, and `desktop-service-imports`.
 
 Individual native pure-Omega engines live beside `harness/`:
 [omega-kernel](omega-kernel/build.omg), [qemu-runner](qemu-runner/build.omg),
