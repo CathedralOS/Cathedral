@@ -8,6 +8,7 @@ use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
 use audio_wav.omg as awav;
 use bundle.omg as bnd;
+use kernel_image.omg as kernel_image;
 use tools.omg as reg;
 use util.omg as u;
 
@@ -184,90 +185,6 @@ reaches none {
                     }
                 }
             }
-        }
-    }
-}
-
-// Ensure the pure-Omega UEFI kernel image (`BOOTX64.EFI`) is built and cached
-// under `<repo>/build/boot-harness-rs/omega-kernel/out/omega-program.exe`.
-machine ensure_kernel_efi(
-    repo: @[u8],
-    compiler: @[u8],
-    lib_root: @[u8],
-    ok_tool: @[u8],
-    out_efi: @mutable |u|::PathBuf
-) -> bool
-blocks? terminates?
-reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
-      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    mutable work: |u|::PathBuf;
-    mutable ksrc: |u|::PathBuf;
-    mutable stamp: |u|::PathBuf;
-    mutable lib_dir: |u|::PathBuf;
-    let ok_lib: bool = match lib_root.length > 0 && !|u|::bytes_eq(lib_root, "-") {
-        true -> |u|::p_set(@mutable lib_dir, lib_root),
-        false -> |u|::p_join(repo, "../Omega/source/library", @mutable lib_dir)
-    };
-    let ok_p: bool = |u|::p_join(repo, "build/boot-harness-rs/omega-kernel", @mutable work)
-        && |u|::p_join(repo, "source/kernel", @mutable ksrc)
-        && |u|::p_join(|u|::pslice(@work), "out/omega-program.exe", out_efi)
-        && |u|::p_join(|u|::pslice(@work), "source.sha256", @mutable stamp)
-        && ok_lib;
-    transition ok_p {
-        true -> blocks? check_or_build(
-            repo, compiler, ok_tool,
-            |u|::pslice(@work), |u|::pslice(@ksrc),
-            @out_efi.bytes[0..|u|::clamp_u64(out_efi.len, |u|::PATH_CAP)], |u|::pslice(@stamp), |u|::pslice(@lib_dir)
-        ),
-        false -> false
-    }
-    machine check_or_build<'a>(
-        repo: @'a [u8], compiler: @'a [u8], ok_tool: @[u8],
-        work: @'a [u8], ksrc: @'a [u8], efi: @[u8], stamp: @[u8], lib_dir: @'a [u8]
-    ) -> bool
-    blocks? terminates?
-    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
-          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
-          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-        let env: [@'a [u8]; 0] = [];
-        let av_d: [@'a [u8]; 3] = ["--digest-tree", repo, ksrc];
-        mutable cap: |u|::OutBuf;
-        let rc_d: i32 = blocks? |u|::spawn_capture(ok_tool, @av_d[..], repo, @env[..], @mutable cap);
-        transition rc_d == 0 {
-            true -> {
-                let raw: @[u8] = |u|::oslice(@cap);
-                let expected: @[u8] = @raw[0..|u|::trim_right(raw)];
-                let exists: bool = blocks? |u|::is_regular_file(efi);
-                mutable saved: |u|::PathBuf;
-                let hit: bool = match exists {
-                    true -> match blocks? |u|::read_file_small(stamp, @mutable saved) {
-                        true -> {
-                            let sr: @[u8] = |u|::pslice(@saved);
-                            |u|::bytes_eq(@sr[0..|u|::trim_right(sr)], expected)
-                        },
-                        false -> false
-                    },
-                    false -> false
-                };
-                transition hit {
-                    true -> true,
-                    false -> {
-                        let ok_mk: bool = blocks? |u|::ensure_dir(work);
-                        let av_b: [@'a [u8]; 5] = ["--build", compiler, repo, work, lib_dir];
-                        let rc_b: i32 = match ok_mk {
-                            true -> blocks? |u|::spawn_inherit(ok_tool, @av_b[..], repo, @env[..]),
-                            false -> -1
-                        };
-                        let built: bool = rc_b == 0 && (blocks? |u|::is_regular_file(efi));
-                        match built {
-                            true -> { _ = blocks? |u|::write_file(stamp, expected); true },
-                            false -> false
-                        }
-                    }
-                }
-            },
-            false -> false
         }
     }
 }
@@ -567,7 +484,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 12, @mutable qr_bin));
         transition ok_tools {
             true -> {
-                let ok_efi: bool = blocks? ensure_kernel_efi(repo, compiler, lib_root, |u|::pslice(@ok_bin), @mutable efi_bin);
+                let ok_efi: bool = blocks? |kernel_image|::ensure(repo, compiler, target, lib_root, |u|::pslice(@ok_bin), @mutable efi_bin);
                 let ok_out: bool = |u|::p_join3(repo, "build/boot-harness-rs", mode, @mutable out_dir);
                 transition ok_efi && ok_out {
                     true -> blocks? stage_esp_and_profile(

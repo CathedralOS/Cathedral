@@ -1,0 +1,125 @@
+// Cache the UEFI image together with the inputs and host executables that produced it.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/cryptography/blake3.omg as blake3;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use tools.omg as reg;
+use util.omg as u;
+
+public machine ensure(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], builder: @[u8],
+    out_efi: @mutable |u|::PathBuf
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable work: |u|::PathBuf;
+    mutable stamp: |u|::PathBuf;
+    mutable library: |u|::PathBuf;
+    mutable packager: |u|::PathBuf;
+    let paths: bool = |u|::p_join(repo, "build/boot-harness-rs/omega-kernel", @mutable work)
+        && |u|::p_join(|u|::pslice(@work), "out/omega-program.exe", out_efi)
+        && |u|::p_join(|u|::pslice(@work), "image.inputs", @mutable stamp)
+        && match lib_root.length > 0 && !|u|::bytes_eq(lib_root, "-") {
+            true -> |u|::p_set(@mutable library, lib_root),
+            false -> |u|::p_join(repo, "../Omega/source/library", @mutable library)
+        };
+    transition paths {
+        true -> {
+            let have_packager: bool = blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 18, @mutable packager);
+            transition blocks? |u|::ensure_dir(|u|::pslice(@work)) {
+                true -> blocks? reuse_or_build(repo, compiler, builder, |u|::pslice(@library),
+                    |u|::pslice(@work), @out_efi.bytes[0..|u|::clamp_u64(out_efi.len, |u|::PATH_CAP)],
+                    |u|::pslice(@stamp), |u|::pslice(@packager), have_packager),
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine reuse_or_build<'a>(
+    repo: @'a [u8], compiler: @'a [u8], builder: @'a [u8], library: @'a [u8],
+    work: @'a [u8], efi: @'a [u8], stamp: @[u8], packager: @'a [u8], have_packager: bool
+) -> bool
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable before: |u|::PathBuf;
+    let measured: bool = have_packager && (blocks? inputs(repo, compiler, builder, library, packager, @mutable before));
+    mutable expected: |u|::PathBuf;
+    mutable saved: |u|::PathBuf;
+    let hit: bool = measured && (blocks? |u|::read_file_small(stamp, @mutable saved))
+        && (blocks? image_record(repo, builder, efi, @before, @mutable expected))
+        && |u|::bytes_eq(|u|::pslice(@saved), |u|::pslice(@expected));
+    transition hit {
+        true -> true,
+        false -> {
+            let env: [@'a [u8]; 0] = [];
+            let argv: [@'a [u8]; 5] = ["--build", compiler, repo, work, library];
+            let built: bool = (blocks? |u|::spawn_inherit(builder, @argv[..], repo, @env[..])) == 0
+                && (blocks? |u|::is_regular_file(efi));
+            mutable after: |u|::PathBuf;
+            match built && measured && (blocks? inputs(repo, compiler, builder, library, packager, @mutable after))
+                && |u|::bytes_eq(|u|::pslice(@before), |u|::pslice(@after))
+                && (blocks? image_record(repo, builder, efi, @after, @mutable expected)) {
+                true -> { _ = blocks? |u|::write_file(stamp, |u|::pslice(@expected)); },
+                false -> {}
+            };
+            built
+        }
+    }
+}
+
+machine inputs<'a>(
+    repo: @'a [u8], compiler: @'a [u8], builder: @'a [u8], library: @'a [u8], packager: @'a [u8],
+    out: @mutable |u|::PathBuf
+) -> bool
+blocks? terminates? reaches |launch_auth|::ProgramLaunch {
+    mutable source: |u|::PathBuf;
+    mutable entry: |u|::PathBuf;
+    mutable catalog: |u|::PathBuf;
+    let paths: bool = |u|::p_join(repo, "source", @mutable source)
+        && |u|::p_join(|u|::pslice(@source), "kernel/boot/uefi", @mutable entry)
+        && |u|::p_join(library, "packages.tsv", @mutable catalog);
+    transition paths {
+        true -> blocks? fingerprint(repo, compiler, builder, library, packager, |u|::pslice(@source),
+            |u|::pslice(@entry), |u|::pslice(@catalog), out),
+        false -> false
+    }
+    machine fingerprint<'b>(
+        repo: @'b [u8], compiler: @'b [u8], builder: @'b [u8], library: @'b [u8], packager: @'b [u8],
+        source: @'b [u8], entry: @'b [u8], catalog: @'b [u8], out: @mutable |u|::PathBuf
+    ) -> bool
+    blocks? terminates? reaches |launch_auth|::ProgramLaunch {
+        let env: [@'b [u8]; 0] = [];
+        let deps: [@'b [u8]; 7] = ["deps", source, entry, compiler, builder, packager, catalog];
+        let tree: [@'b [u8]; 3] = ["--digest-tree", library, library];
+        mutable rows: |u|::OutBuf;
+        mutable lib: |u|::OutBuf;
+        let complete: bool = (blocks? |u|::spawn_capture(packager, @deps[..], repo, @env[..], @mutable rows)) == 0
+            && rows.len > 0 && rows.len < |u|::OUT_CAP
+            && (blocks? |u|::spawn_capture(builder, @tree[..], repo, @env[..], @mutable lib)) == 0
+            && |u|::trim_right(|u|::oslice(@lib)) == 64;
+        match complete {
+            true -> {
+                let digest: [u8; 32] = |blake3|::hash_slice(|u|::oslice(@rows));
+                |u|::p_set(out, @digest[..]) && |u|::p_append(out, |u|::oslice(@lib))
+            },
+            false -> false
+        }
+    }
+}
+
+machine image_record<'a>(
+    repo: @'a [u8], builder: @[u8], efi: @'a [u8], inputs: @|u|::PathBuf, out: @mutable |u|::PathBuf
+) -> bool
+blocks? terminates? reaches |launch_auth|::ProgramLaunch {
+    let env: [@'a [u8]; 0] = [];
+    let argv: [@'a [u8]; 2] = ["--sha256", efi];
+    mutable image: |u|::OutBuf;
+    (blocks? |u|::spawn_capture(builder, @argv[..], repo, @env[..], @mutable image)) == 0
+        && |u|::trim_right(|u|::oslice(@image)) == 64
+        && |u|::p_set(out, |u|::pslice(inputs)) && |u|::p_append(out, |u|::oslice(@image))
+}
