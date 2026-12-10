@@ -334,78 +334,87 @@ machine zero_block(
 
 machine push_chunk_cv(
     hasher: @mutable Hasher,
-    initial_cv: @[u32; 8],
-    total_chunks: u64
+    chunk_cv: @[u32; 8],
+    completed_chunk_count: u64
 )
     requires hasher.stack_len < STACK_CAP
     reaches none
 {
-    let depth: u64 = hasher.stack_len;
-    mutable cur: [u32; 8] = [
-        initial_cv[0],
-        initial_cv[1],
-        initial_cv[2],
-        initial_cv[3],
-        initial_cv[4],
-        initial_cv[5],
-        initial_cv[6],
-        initial_cv[7]
+    let stack_depth: u64 = hasher.stack_len;
+    mutable right_cv: [u32; 8] = [
+        chunk_cv[0],
+        chunk_cv[1],
+        chunk_cv[2],
+        chunk_cv[3],
+        chunk_cv[4],
+        chunk_cv[5],
+        chunk_cv[6],
+        chunk_cv[7]
     ];
-    merge_loop(hasher, @mutable cur, total_chunks, depth);
+    merge_completed_subtrees(hasher, @mutable right_cv, completed_chunk_count, stack_depth);
     transition hasher.stack_len < STACK_CAP {
-        true -> store_cv(hasher, @cur),
+        true -> store_cv(hasher, @right_cv),
         _ -> done()
     }
-    machine merge_loop(
+    machine merge_completed_subtrees(
         hasher: @mutable Hasher,
-        cv: @mutable [u32; 8],
-        remaining: u64,
-        depth: u64
+        right_cv: @mutable [u32; 8],
+        subtree_count: u64,
+        stack_depth: u64
     )
-        requires depth <= STACK_CAP && hasher.stack_len == depth
+        requires stack_depth <= STACK_CAP && hasher.stack_len == stack_depth
         reaches none
-        terminates by depth -> |nat|::Nat::Descending
+        terminates by stack_depth -> |nat|::Nat::Descending
     {
-        transition (remaining & 1u64) == 0u64 && depth > 0u64 {
-            true -> merge_one(hasher, cv, remaining, depth),
+        transition (subtree_count & 1u64) == 0u64 && stack_depth > 0u64 {
+            true -> merge_top_subtree(hasher, right_cv, subtree_count, stack_depth),
             _ -> done()
         }
     }
-    machine merge_one(
+    machine merge_top_subtree(
         hasher: @mutable Hasher,
-        cv: @mutable [u32; 8],
-        remaining: u64,
-        depth: u64
+        right_cv: @mutable [u32; 8],
+        subtree_count: u64,
+        stack_depth: u64
     )
-        requires depth >= 1u64 && depth <= STACK_CAP && hasher.stack_len == depth
+        requires stack_depth >= 1u64 && stack_depth <= STACK_CAP && hasher.stack_len == stack_depth
         reaches none
-        terminates by depth -> |nat|::Nat::Descending
+        terminates by stack_depth -> |nat|::Nat::Descending
     {
-        let top_idx: u64 = depth - 1u64;
-        let left: [u32; 8] = hasher.stack[top_idx];
-        hasher.stack_len = top_idx;
-        mutable combined: [u32; 8];
-        compress_parent_into(@left, cv, PARENT, @mutable combined);
-        cv[0] = combined[0];
-        cv[1] = combined[1];
-        cv[2] = combined[2];
-        cv[3] = combined[3];
-        cv[4] = combined[4];
-        cv[5] = combined[5];
-        cv[6] = combined[6];
-        cv[7] = combined[7];
-        merge_loop(hasher, cv, remaining >> 1u64, top_idx)
+        let top_stack_index: u64 = stack_depth - 1u64;
+        let left_cv: [u32; 8] = hasher.stack[top_stack_index];
+        hasher.stack_len = top_stack_index;
+        mutable parent_cv: [u32; 8];
+        compress_parent_into(@left_cv, right_cv, PARENT, @mutable parent_cv);
+        right_cv[0] = parent_cv[0];
+        right_cv[1] = parent_cv[1];
+        right_cv[2] = parent_cv[2];
+        right_cv[3] = parent_cv[3];
+        right_cv[4] = parent_cv[4];
+        right_cv[5] = parent_cv[5];
+        right_cv[6] = parent_cv[6];
+        right_cv[7] = parent_cv[7];
+        merge_completed_subtrees(hasher, right_cv, subtree_count >> 1u64, top_stack_index)
     }
     machine store_cv(
         hasher: @mutable Hasher,
-        cv: @[u32; 8]
+        right_cv: @[u32; 8]
     )
         requires hasher.stack_len < STACK_CAP
         reaches none
     {
-        let pos: u64 = hasher.stack_len;
-        hasher.stack[pos] = [cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7]];
-        hasher.stack_len = pos + 1u64;
+        let stack_index: u64 = hasher.stack_len;
+        hasher.stack[stack_index] = [
+            right_cv[0],
+            right_cv[1],
+            right_cv[2],
+            right_cv[3],
+            right_cv[4],
+            right_cv[5],
+            right_cv[6],
+            right_cv[7]
+        ];
+        hasher.stack_len = stack_index + 1u64;
     }
     machine done()
         reaches none
