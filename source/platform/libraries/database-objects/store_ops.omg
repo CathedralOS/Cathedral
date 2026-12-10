@@ -951,63 +951,63 @@ public machine place_object(
 ) -> ObjectOutcome
     reaches none
 {
-    let alloc: U64Outcome = allocate_id(engine, backing, root, charged);
-    transition alloc {
+    let allocation_result: U64Outcome = allocate_id(engine, backing, root, charged);
+    transition allocation_result {
         U64Outcome::Err { error } -> (ObjectOutcome::Err { error: error }),
-        U64Outcome::Ok { value } -> write_records(engine, backing, root, value, head, charged)
+        U64Outcome::Ok { value } -> write_revision_event(engine, backing, root, value, head, charged)
     }
-    machine write_records(
+    machine write_revision_event(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
         charged: @mutable Charged
     ) -> ObjectOutcome
         reaches none
     {
-        let ek: [u8; 18] = |records|::event_key(root, id, head.revision);
-        let hbytes: [u8; 56] = |records|::encode_head(@head);
-        let r1: UnitOutcome = retain_small(engine, backing, @ek[..], @hbytes[..], charged);
-        transition r1 {
+        let event_key: [u8; 18] = |records|::event_key(root, object_id, head.revision);
+        let encoded_head: [u8; 56] = |records|::encode_head(@head);
+        let event_write_result: UnitOutcome = retain_small(engine, backing, @event_key[..], @encoded_head[..], charged);
+        transition event_write_result {
             UnitOutcome::Err { error } -> (ObjectOutcome::Err { error: error }),
-            UnitOutcome::Ok -> write_head(engine, backing, root, id, head, @hbytes, charged)
+            UnitOutcome::Ok -> write_object_head(engine, backing, root, object_id, head, @encoded_head, charged)
         }
     }
-    machine write_head(
+    machine write_object_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
-        hbytes: @[u8; 56],
+        encoded_head: @[u8; 56],
         charged: @mutable Charged
     ) -> ObjectOutcome
         reaches none
     {
-        let hk: [u8; 10] = |records|::head_key(root, id);
-        let r2: UnitOutcome = ensure_record(engine, backing, @hk[..], @hbytes[..], charged);
-        transition r2 {
+        let head_key: [u8; 10] = |records|::head_key(root, object_id);
+        let head_write_result: UnitOutcome = ensure_record(engine, backing, @head_key[..], @encoded_head[..], charged);
+        transition head_write_result {
             UnitOutcome::Err { error } -> (ObjectOutcome::Err { error: error }),
-            UnitOutcome::Ok -> write_edge(engine, backing, root, id, head, charged)
+            UnitOutcome::Ok -> write_parent_edge(engine, backing, root, object_id, head, charged)
         }
     }
-    machine write_edge(
+    machine write_parent_edge(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        id: u64,
+        object_id: u64,
         head: |records|::Head,
         charged: @mutable Charged
     ) -> ObjectOutcome
         reaches none
     {
-        let tk: [u8; 18] = |records|::edge_key(root, head.parent, id);
-        let empty: [u8; 0] = [];
-        let r3: UnitOutcome = ensure_record(engine, backing, @tk[..], @empty[..], charged);
-        transition r3 {
+        let parent_edge_key: [u8; 18] = |records|::edge_key(root, head.parent, object_id);
+        let empty_edge_value: [u8; 0] = [];
+        let edge_write_result: UnitOutcome = ensure_record(engine, backing, @parent_edge_key[..], @empty_edge_value[..], charged);
+        transition edge_write_result {
             UnitOutcome::Err { error } -> (ObjectOutcome::Err { error: error }),
-            UnitOutcome::Ok -> (ObjectOutcome::Ok { object: |records|::Object { id: id, head: head } })
+            UnitOutcome::Ok -> (ObjectOutcome::Ok { object: |records|::Object { id: object_id, head: head } })
         }
     }
 }
