@@ -1070,38 +1070,39 @@ public machine store_create_named(
 {
     transition |metadata|::field_is_empty(@metadata.name) {
         true -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
-        _ -> check_canon(engine, backing, root, parent, metadata, bytes)
+        _ -> validate_metadata_encoding(engine, backing, root, parent, metadata, bytes)
     }
-    machine check_canon(
+    machine validate_metadata_encoding(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        parent: u64,
+        root_namespace: u8,
+        parent_object_id: u64,
         metadata: |metadata|::Metadata,
-        bytes: @[u8]
+        payload_bytes: @[u8]
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let enc: [u8; 64] = |metadata|::encode(@metadata);
-        let dec: |metadata|::MetadataOutcome = |metadata|::decode(@enc[..]);
-        transition dec {
+        let encoded_metadata: [u8; 64] = |metadata|::encode(@metadata);
+        let metadata_decode_result: |metadata|::MetadataOutcome = |metadata|::decode(@encoded_metadata[..]);
+        transition metadata_decode_result {
             |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
-            |metadata|::MetadataOutcome::Valid { value } -> verify_eq(engine, backing, root, parent, metadata, value, bytes)
+            |metadata|::MetadataOutcome::Valid { value } ->
+                check_metadata_round_trip(engine, backing, root_namespace, parent_object_id, metadata, value, payload_bytes)
         }
     }
-    machine verify_eq(
+    machine check_metadata_round_trip(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        parent: u64,
+        root_namespace: u8,
+        parent_object_id: u64,
         metadata: |metadata|::Metadata,
-        decoded: |metadata|::Metadata,
-        bytes: @[u8]
+        decoded_metadata: |metadata|::Metadata,
+        payload_bytes: @[u8]
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        transition |metadata|::metadata_equal(@metadata, @decoded) {
-            true -> publish_impl(engine, backing, root, 0u64, 0u64, bytes, parent, true, metadata),
+        transition |metadata|::metadata_equal(@metadata, @decoded_metadata) {
+            true -> publish_impl(engine, backing, root_namespace, 0u64, 0u64, payload_bytes, parent_object_id, true, metadata),
             _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid })
         }
     }
@@ -1110,83 +1111,145 @@ public machine store_create_named(
 machine publish_impl(
     engine: @mutable |eng|::Engine,
     backing: @mutable [u8],
-    root: u8,
-    id: u64,
-    expected: u64,
-    bytes: @[u8],
-    parent: u64,
-    has_meta: bool,
-    meta: |metadata|::Metadata
+    root_namespace: u8,
+    object_id: u64,
+    expected_revision: u64,
+    payload_bytes: @[u8],
+    parent_object_id: u64,
+    has_explicit_metadata: bool,
+    publication_metadata: |metadata|::Metadata
 ) -> |ops|::ObjectOutcome
     reaches none
 {
-    let blen: u64 = bytes.length;
+    let payload_length: u64 = payload_bytes.length;
     transition {
-        blen > |records|::MAX_BYTES -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::TooLarge }),
-        (id == 0u64 && expected != 0u64) || (id != 0u64 && parent != 0u64) -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
-        expected == 0xffffffffffffffffu64 -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Capacity }),
-        _ -> precheck(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta)
+        payload_length > |records|::MAX_BYTES -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::TooLarge }),
+        (object_id == 0u64 && expected_revision != 0u64) || (object_id != 0u64 && parent_object_id != 0u64) ->
+            (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
+        expected_revision == 0xffffffffffffffffu64 -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Capacity }),
+        _ ->
+            check_before_preparing_publication(
+                engine,
+                backing,
+                root_namespace,
+                object_id,
+                expected_revision,
+                payload_bytes,
+                payload_length,
+                parent_object_id,
+                has_explicit_metadata,
+                publication_metadata
+            )
     }
-    machine precheck(
+    machine check_before_preparing_publication(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        bytes: @[u8],
-        blen: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        payload_bytes: @[u8],
+        payload_length: u64,
+        parent_object_id: u64,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        requires payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length && expected_revision < 0xffffffffffffffffu64
         reaches none
     {
-        transition id == 0u64 {
-            true -> prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta),
-            _ -> precheck_head(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta)
+        transition object_id == 0u64 {
+            true ->
+                prepare(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    payload_bytes,
+                    payload_length,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata
+                ),
+            _ ->
+                load_current_publication_head(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    payload_bytes,
+                    payload_length,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata
+                )
         }
     }
-    machine precheck_head(
+    machine load_current_publication_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        bytes: @[u8],
-        blen: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        payload_bytes: @[u8],
+        payload_length: u64,
+        parent_object_id: u64,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        requires payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length && expected_revision < 0xffffffffffffffffu64
         reaches none
     {
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
-        transition hr {
+        let current_head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root_namespace, object_id);
+        transition current_head_lookup {
             |records|::HeadOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |records|::HeadOutcome::Valid { head } -> check_pre_rev(engine, backing, root, id, expected, head.revision, bytes, blen, parent, has_meta, meta)
+            |records|::HeadOutcome::Valid { head } ->
+                check_current_publication_revision(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    head.revision,
+                    payload_bytes,
+                    payload_length,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata
+                )
         }
     }
-    machine check_pre_rev(
+    machine check_current_publication_revision(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        cur_rev: u64,
-        bytes: @[u8],
-        blen: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        current_revision: u64,
+        payload_bytes: @[u8],
+        payload_length: u64,
+        parent_object_id: u64,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        requires payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length && expected_revision < 0xffffffffffffffffu64
         reaches none
     {
-        transition cur_rev != expected {
+        transition current_revision != expected_revision {
             true -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Conflict }),
-            _ -> prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta)
+            _ ->
+                prepare(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    payload_bytes,
+                    payload_length,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata
+                )
         }
     }
     machine prepare(
