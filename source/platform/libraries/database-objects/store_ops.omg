@@ -814,129 +814,129 @@ public machine list_children(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        parent: u64,
-        first_child: u64,
-        out: @mutable [u64]
+        parent_id: u64,
+        first_child_id: u64,
+        child_ids: @mutable [u64]
     ) -> U64Outcome
         reaches none
     {
-        let sk_arr: [u8; 18] = |records|::edge_key(root, parent, first_child);
-        let sk: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@sk_arr[..]);
-        let limit: u64 = out.length;
-        scan_loop(engine, backing, root, parent, sk, 0u64, limit, out)
+        let first_edge_key_bytes: [u8; 18] = |records|::edge_key(root, parent_id, first_child_id);
+        let first_edge_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@first_edge_key_bytes[..]);
+        let output_capacity: u64 = child_ids.length;
+        scan_children(engine, backing, root, parent_id, first_edge_key, 0u64, output_capacity, child_ids)
     }
-    machine scan_one(
+    machine read_next_key(
         engine: @|eng|::Engine,
         backing: @[u8],
-        cur_key: |eng_page|::KeyBuf
+        search_key: |eng_page|::KeyBuf
     ) -> |eng|::ScanOutcome
         reaches none
     {
-        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
-            true -> (|eng|::engine_next_key_gte(engine, backing, @cur_key.bytes[0..cur_key.len])),
+        transition search_key.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> (|eng|::engine_next_key_gte(engine, backing, @search_key.bytes[0..search_key.len])),
             _ -> (|eng|::ScanOutcome::Exhausted)
         }
     }
-    machine scan_loop(
+    machine scan_children(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        parent: u64,
-        cur_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        parent_id: u64,
+        search_key: |eng_page|::KeyBuf,
+        child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> U64Outcome
-        requires count <= limit && limit == out.length
+        requires child_count <= output_capacity && output_capacity == child_ids.length
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        transition count < limit {
-            true -> step(engine, backing, root, parent, cur_key, count, limit, out),
-            _ -> (U64Outcome::Ok { value: count })
+        transition child_count < output_capacity {
+            true -> scan_next_edge(engine, backing, root, parent_id, search_key, child_count, output_capacity, child_ids),
+            _ -> (U64Outcome::Ok { value: child_count })
         }
     }
-    machine step(
+    machine scan_next_edge(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        parent: u64,
-        cur_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        parent_id: u64,
+        search_key: |eng_page|::KeyBuf,
+        child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> U64Outcome
-        requires count < limit && limit == out.length
+        requires child_count < output_capacity && output_capacity == child_ids.length
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        let s: |eng|::ScanOutcome = scan_one(engine, backing, cur_key);
-        transition s {
-            |eng|::ScanOutcome::Exhausted -> (U64Outcome::Ok { value: count }),
+        let scan_result: |eng|::ScanOutcome = read_next_key(engine, backing, search_key);
+        transition scan_result {
+            |eng|::ScanOutcome::Exhausted -> (U64Outcome::Ok { value: child_count }),
             |eng|::ScanOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len } -> check_match(engine, backing, root, parent, key, count, limit, out)
+            |eng|::ScanOutcome::Entry { key, len as _ } -> check_edge_key(engine, backing, root, parent_id, key, child_count, output_capacity, child_ids)
         }
     }
-    machine check_match(
+    machine check_edge_key(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        parent: u64,
+        parent_id: u64,
         found_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> U64Outcome
-        requires count < limit && limit == out.length
+        requires child_count < output_capacity && output_capacity == child_ids.length
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
         transition found_key.len == 18u64 && found_key.bytes[0] == root && found_key.bytes[1] == |records|::KIND_EDGE {
-            true -> check_parent_bytes(engine, backing, root, parent, found_key, count, limit, out),
-            _ -> (U64Outcome::Ok { value: count })
+            true -> check_edge_parent(engine, backing, root, parent_id, found_key, child_count, output_capacity, child_ids),
+            _ -> (U64Outcome::Ok { value: child_count })
         }
     }
-    machine check_parent_bytes(
+    machine check_edge_parent(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        parent: u64,
+        parent_id: u64,
         found_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> U64Outcome
-        requires count < limit && limit == out.length && found_key.len == 18u64
+        requires child_count < output_capacity && output_capacity == child_ids.length && found_key.len == 18u64
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        let kp: u64 = get_u64_be_slice(@found_key.bytes[0..18], 2u64);
-        transition kp == parent {
-            true -> record_child(engine, backing, root, parent, found_key, count, limit, out),
-            _ -> (U64Outcome::Ok { value: count })
+        let key_parent_id: u64 = get_u64_be_slice(@found_key.bytes[0..18], 2u64);
+        transition key_parent_id == parent_id {
+            true -> record_child(engine, backing, root, parent_id, found_key, child_count, output_capacity, child_ids),
+            _ -> (U64Outcome::Ok { value: child_count })
         }
     }
     machine record_child(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        parent: u64,
+        parent_id: u64,
         found_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> U64Outcome
-        requires count < limit && limit == out.length && found_key.len == 18u64
+        requires child_count < output_capacity && output_capacity == child_ids.length && found_key.len == 18u64
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
         let child_id: u64 = get_u64_be_slice(@found_key.bytes[0..18], 10u64);
-        out[count] = child_id;
-        let next_count: u64 = count + 1u64;
-        let nk: NextKeyOutcome = next_key_after(@found_key);
-        transition nk {
-            NextKeyOutcome::Exhausted -> (U64Outcome::Ok { value: next_count }),
-            NextKeyOutcome::Ok { key } -> scan_loop(engine, backing, root, parent, key, next_count, limit, out)
+        child_ids[child_count] = child_id;
+        let next_child_count: u64 = child_count + 1u64;
+        let successor_result: NextKeyOutcome = next_key_after(@found_key);
+        transition successor_result {
+            NextKeyOutcome::Exhausted -> (U64Outcome::Ok { value: next_child_count }),
+            NextKeyOutcome::Ok { key } -> scan_children(engine, backing, root, parent_id, key, next_child_count, output_capacity, child_ids)
         }
     }
 }
