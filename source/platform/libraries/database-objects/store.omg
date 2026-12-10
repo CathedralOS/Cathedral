@@ -802,64 +802,64 @@ public machine store_filter(
     }
 }
 
-// Write manifest header directly into `out[0..17]`.
+// Write manifest header directly into `manifest_bytes[0..17]`.
 machine write_manifest_header(
-    out: @mutable [u8; 16689],
-    mode: u8,
-    len: u64,
-    chunk_bytes: u32,
-    count: u32
+    manifest_bytes: @mutable [u8; 16689],
+    manifest_mode: u8,
+    payload_length: u64,
+    chunk_byte_size: u32,
+    chunk_count: u32
 )
     reaches none
 {
-    out[0] = mode;
-    |ops|::put_u64_le_slice(@mutable out[..], 1u64, len);
-    out[9] = (chunk_bytes & 0xffu32) as u8;
-    out[10] = ((chunk_bytes >> 8u32) & 0xffu32) as u8;
-    out[11] = ((chunk_bytes >> 16u32) & 0xffu32) as u8;
-    out[12] = ((chunk_bytes >> 24u32) & 0xffu32) as u8;
-    out[13] = (count & 0xffu32) as u8;
-    out[14] = ((count >> 8u32) & 0xffu32) as u8;
-    out[15] = ((count >> 16u32) & 0xffu32) as u8;
-    out[16] = ((count >> 24u32) & 0xffu32) as u8;
+    manifest_bytes[0] = manifest_mode;
+    |ops|::put_u64_le_slice(@mutable manifest_bytes[..], 1u64, payload_length);
+    manifest_bytes[9] = (chunk_byte_size & 0xffu32) as u8;
+    manifest_bytes[10] = ((chunk_byte_size >> 8u32) & 0xffu32) as u8;
+    manifest_bytes[11] = ((chunk_byte_size >> 16u32) & 0xffu32) as u8;
+    manifest_bytes[12] = ((chunk_byte_size >> 24u32) & 0xffu32) as u8;
+    manifest_bytes[13] = (chunk_count & 0xffu32) as u8;
+    manifest_bytes[14] = ((chunk_count >> 8u32) & 0xffu32) as u8;
+    manifest_bytes[15] = ((chunk_count >> 16u32) & 0xffu32) as u8;
+    manifest_bytes[16] = ((chunk_count >> 24u32) & 0xffu32) as u8;
 }
 
 machine copy_digest_into(
-    dst: @mutable [u8; 16689],
-    base: u64,
-    d: @[u8; 32]
+    manifest_bytes: @mutable [u8; 16689],
+    manifest_offset: u64,
+    digest_bytes: @[u8; 32]
 )
-    requires base <= 16689u64 - 32u64
+    requires manifest_offset <= 16689u64 - 32u64
     reaches none
 {
-    loop_c(dst, base, d, 0u64)
-    machine loop_c(
-        dst: @mutable [u8; 16689],
-        base: u64,
-        d: @[u8; 32],
-        idx: u64
+    copy_next_digest_byte(manifest_bytes, manifest_offset, digest_bytes, 0u64)
+    machine copy_next_digest_byte(
+        manifest_bytes: @mutable [u8; 16689],
+        manifest_offset: u64,
+        digest_bytes: @[u8; 32],
+        digest_byte_index: u64
     )
-        requires idx <= 32u64 && base <= 16689u64 - 32u64
+        requires digest_byte_index <= 32u64 && manifest_offset <= 16689u64 - 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by digest_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition idx < 32u64 {
-            true -> step(dst, base, d, idx),
+        transition digest_byte_index < 32u64 {
+            true -> copy_digest_byte(manifest_bytes, manifest_offset, digest_bytes, digest_byte_index),
             _ -> done()
         }
     }
-    machine step(
-        dst: @mutable [u8; 16689],
-        base: u64,
-        d: @[u8; 32],
-        idx: u64
+    machine copy_digest_byte(
+        manifest_bytes: @mutable [u8; 16689],
+        manifest_offset: u64,
+        digest_bytes: @[u8; 32],
+        digest_byte_index: u64
     )
-        requires idx < 32u64 && base <= 16689u64 - 32u64
+        requires digest_byte_index < 32u64 && manifest_offset <= 16689u64 - 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by digest_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        dst[base + idx] = d[idx];
-        loop_c(dst, base, d, idx + 1u64)
+        manifest_bytes[manifest_offset + digest_byte_index] = digest_bytes[digest_byte_index];
+        copy_next_digest_byte(manifest_bytes, manifest_offset, digest_bytes, digest_byte_index + 1u64)
     }
     machine done()
         reaches none
@@ -868,42 +868,42 @@ machine copy_digest_into(
 }
 
 machine read_digest_from(
-    src: @[u8; 16689],
-    base: u64
+    manifest_bytes: @[u8; 16689],
+    manifest_offset: u64
 ) -> [u8; 32]
-    requires base <= 16689u64 - 32u64
+    requires manifest_offset <= 16689u64 - 32u64
     reaches none
 {
-    mutable out: [u8; 32];
-    loop_r(@mutable out, src, base, 0u64);
-    out
-    machine loop_r(
-        out: @mutable [u8; 32],
-        src: @[u8; 16689],
-        base: u64,
-        idx: u64
+    mutable digest_bytes: [u8; 32];
+    read_next_digest_byte(@mutable digest_bytes, manifest_bytes, manifest_offset, 0u64);
+    digest_bytes
+    machine read_next_digest_byte(
+        digest_bytes: @mutable [u8; 32],
+        manifest_bytes: @[u8; 16689],
+        manifest_offset: u64,
+        digest_byte_index: u64
     )
-        requires idx <= 32u64 && base <= 16689u64 - 32u64
+        requires digest_byte_index <= 32u64 && manifest_offset <= 16689u64 - 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by digest_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition idx < 32u64 {
-            true -> step(out, src, base, idx),
+        transition digest_byte_index < 32u64 {
+            true -> read_digest_byte(digest_bytes, manifest_bytes, manifest_offset, digest_byte_index),
             _ -> done()
         }
     }
-    machine step(
-        out: @mutable [u8; 32],
-        src: @[u8; 16689],
-        base: u64,
-        idx: u64
+    machine read_digest_byte(
+        digest_bytes: @mutable [u8; 32],
+        manifest_bytes: @[u8; 16689],
+        manifest_offset: u64,
+        digest_byte_index: u64
     )
-        requires idx < 32u64 && base <= 16689u64 - 32u64
+        requires digest_byte_index < 32u64 && manifest_offset <= 16689u64 - 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by digest_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        out[idx] = src[base + idx];
-        loop_r(out, src, base, idx + 1u64)
+        digest_bytes[digest_byte_index] = manifest_bytes[manifest_offset + digest_byte_index];
+        read_next_digest_byte(digest_bytes, manifest_bytes, manifest_offset, digest_byte_index + 1u64)
     }
     machine done()
         reaches none
