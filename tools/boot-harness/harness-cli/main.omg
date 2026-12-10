@@ -399,60 +399,64 @@ machine emit_check_error(
 
 machine read_serial_file(
     path: @[u8],
-    out: @mutable SerialBuf
+    serial_buffer: @mutable SerialBuf
 ) -> bool
     blocks?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     terminates?
 {
-    out.len = 0;
+    serial_buffer.len = 0;
     transition path.length > 0 && |byte_obs|::no_nul(path) {
-        true -> blocks? do_open(path, out),
+        true -> blocks? open_serial_log(path, serial_buffer),
         false -> false
     }
 
-    machine do_open(
+    machine open_serial_log(
         path: @[u8],
-        out: @mutable SerialBuf
+        serial_buffer: @mutable SerialBuf
     ) -> bool
         requires |byte_obs|::no_nul(path)
         blocks?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
         terminates?
     {
-        let res: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
-        transition res {
+        let open_result: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition open_result {
             |fs|::OpenResult::Ok { file } -> {
-                let ok: bool = blocks? read_loop(file, out);
+                let read_succeeded: bool = blocks? read_log_chunks(file, serial_buffer);
                 _ = blocks? |fs|::Filesystem::close(file);
-                ok
+                read_succeeded
             },
             |fs|::OpenResult::Error { .. } -> false
         }
     }
 
-    machine read_loop(
+    machine read_log_chunks(
         file: |fs|::File,
-        out: @mutable SerialBuf
+        serial_buffer: @mutable SerialBuf
     ) -> bool
         blocks?
         reaches |fs_auth|::FilesystemContentRead
         terminates?
     {
-        let pos: u64 = clamp_u64(out.len, SERIAL_CAP);
-        transition pos < SERIAL_CAP {
+        let write_offset: u64 = clamp_u64(serial_buffer.len, SERIAL_CAP);
+        transition write_offset < SERIAL_CAP {
             true -> {
-                let want: u64 = SERIAL_CAP - pos;
-                let rd: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..SERIAL_CAP], want);
-                match rd {
+                let remaining_capacity: u64 = SERIAL_CAP - write_offset;
+                let read_result: |fs|::IoResult = blocks? |fs|::Filesystem::read(
+                    file,
+                    @mutable serial_buffer.bytes[write_offset..SERIAL_CAP],
+                    remaining_capacity
+                );
+                match read_result {
                     |fs|::IoResult::Ok { count } ->
                         match count == 0 {
                             true -> true,
                             false ->
-                                match count <= want {
+                                match count <= remaining_capacity {
                                     true -> {
-                                        out.len = pos + count;
-                                        blocks? read_loop(file, out)
+                                        serial_buffer.len = write_offset + count;
+                                        blocks? read_log_chunks(file, serial_buffer)
                                     },
                                     false -> false
                                 }
@@ -473,19 +477,19 @@ machine run_check_mode(
     reaches |proc_auth|::StandardError + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     terminates?
 {
-    mutable buf: SerialBuf;
-    transition blocks? read_serial_file(path, @mutable buf) {
+    mutable serial_buffer: SerialBuf;
+    transition blocks? read_serial_file(path, @mutable serial_buffer) {
         true -> {
-            let data: @[u8] = @buf.bytes[0..clamp_u64(buf.len, SERIAL_CAP)];
-            let code: u8 = match mode == 0 {
-                true -> |ms|::check_boot_milestones(data),
+            let log_bytes: @[u8] = @serial_buffer.bytes[0..clamp_u64(serial_buffer.len, SERIAL_CAP)];
+            let check_result: u8 = match mode == 0 {
+                true -> |ms|::check_boot_milestones(log_bytes),
                 false ->
                     match mode == 1 {
-                        true -> |ms|::check_boot_output(data),
-                        false -> |ms|::check_firmware_arrival(data)
+                        true -> |ms|::check_boot_output(log_bytes),
+                        false -> |ms|::check_firmware_arrival(log_bytes)
                     }
             };
-            emit_check_error(code)
+            emit_check_error(check_result)
         },
         false -> {
             |stderr|::ErrorConsole::write_line("harness-cli: failed to read serial log file");
