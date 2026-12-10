@@ -2190,7 +2190,7 @@ public machine collect_records_within(
 ) -> CollectionOutcome
     reaches none
 {
-    mutable result: Collection = Collection {
+    mutable collection_result: Collection = Collection {
         removed: 0u64,
         charged: 0u64,
         more: false,
@@ -2208,22 +2208,23 @@ public machine collect_records_within(
         |records|::KIND_CHUNK_INDEX,
         workspace,
         true,
-        @mutable result,
+        @mutable collection_result,
         @mutable retired,
         @mutable marks
     );
     transition validation_result {
         SweepOutcome::Err { error } -> (CollectionOutcome::Err { error: error }),
-        SweepOutcome::Done { spent } -> sweep_kinds(engine, backing, root, workspace, 0u64, @mutable result, @mutable retired, @mutable marks)
+        SweepOutcome::Done { spent } ->
+            sweep_retirement_kinds(engine, backing, root, workspace, 0u64, @mutable collection_result, @mutable retired, @mutable marks)
     }
 
-    machine sweep_kinds(
+    machine sweep_retirement_kinds(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        workspace: u64,
+        root_namespace: u8,
+        workspace_bytes: u64,
         record_kind_index: u64,
-        result: @mutable Collection,
+        collection_result: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet
     ) -> CollectionOutcome
@@ -2232,17 +2233,17 @@ public machine collect_records_within(
         terminates by record_kind_index -> |nat|::Nat::IncreasingTo(3u64)
     {
         transition record_kind_index < 3u64 {
-            true -> sweep_one_kind(engine, backing, root, workspace, record_kind_index, result, retired, marks),
-            _ -> apply_retirements(engine, backing, root, result, retired)
+            true -> sweep_one_retirement_kind(engine, backing, root_namespace, workspace_bytes, record_kind_index, collection_result, retired, marks),
+            _ -> apply_retirements(engine, backing, root_namespace, collection_result, retired)
         }
     }
-    machine sweep_one_kind(
+    machine sweep_one_retirement_kind(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        workspace: u64,
+        root_namespace: u8,
+        workspace_bytes: u64,
         record_kind_index: u64,
-        result: @mutable Collection,
+        collection_result: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet
     ) -> CollectionOutcome
@@ -2250,44 +2251,65 @@ public machine collect_records_within(
         reaches none
         terminates by record_kind_index -> |nat|::Nat::IncreasingTo(3u64)
     {
-        let kind: u8 = |window|::RETIREMENT_ORDER[record_kind_index];
-        let sweep_result: SweepOutcome = visit_windows(engine, backing, root, kind, workspace, false, result, retired, marks);
+        let retirement_record_kind: u8 = |window|::RETIREMENT_ORDER[record_kind_index];
+        let sweep_result: SweepOutcome = visit_windows(
+            engine,
+            backing,
+            root_namespace,
+            retirement_record_kind,
+            workspace_bytes,
+            false,
+            collection_result,
+            retired,
+            marks
+        );
         transition sweep_result {
             SweepOutcome::Err { error } -> (CollectionOutcome::Err { error: error }),
-            SweepOutcome::Done { spent } -> after_kind(engine, backing, root, workspace, record_kind_index, result, retired, marks, spent)
+            SweepOutcome::Done { spent as retirement_limit_reached } ->
+                continue_after_retirement_kind(
+                    engine,
+                    backing,
+                    root_namespace,
+                    workspace_bytes,
+                    record_kind_index,
+                    collection_result,
+                    retired,
+                    marks,
+                    retirement_limit_reached
+                )
         }
     }
-    machine after_kind(
+    machine continue_after_retirement_kind(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        workspace: u64,
+        root_namespace: u8,
+        workspace_bytes: u64,
         record_kind_index: u64,
-        result: @mutable Collection,
+        collection_result: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        spent: bool
+        retirement_limit_reached: bool
     ) -> CollectionOutcome
         requires record_kind_index < 3u64
         reaches none
         terminates by record_kind_index -> |nat|::Nat::IncreasingTo(3u64)
     {
-        transition spent {
-            true -> mark_more_and_apply(engine, backing, root, result, retired),
-            _ -> sweep_kinds(engine, backing, root, workspace, record_kind_index + 1u64, result, retired, marks)
+        transition retirement_limit_reached {
+            true -> mark_remaining_work_and_apply(engine, backing, root_namespace, collection_result, retired),
+            _ -> sweep_retirement_kinds(engine, backing, root_namespace, workspace_bytes, record_kind_index + 1u64, collection_result, retired, marks)
         }
     }
-    machine mark_more_and_apply(
+    machine mark_remaining_work_and_apply(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        result: @mutable Collection,
+        root_namespace: u8,
+        collection_result: @mutable Collection,
         retired: @mutable RetiredList
     ) -> CollectionOutcome
         reaches none
     {
-        result.more = true;
-        apply_retirements(engine, backing, root, result, retired)
+        collection_result.more = true;
+        apply_retirements(engine, backing, root_namespace, collection_result, retired)
     }
     machine apply_retirements(
         engine: @mutable |eng|::Engine,
