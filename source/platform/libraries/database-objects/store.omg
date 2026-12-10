@@ -2182,36 +2182,36 @@ machine read_contents(
     engine: @|eng|::Engine,
     backing: @[u8],
     root: u8,
-    id: u64,
+    object_id: u64,
     head: |records|::Head,
-    offset: u64,
-    out: @mutable [u8]
+    read_offset: u64,
+    destination_bytes: @mutable [u8]
 ) -> |ops|::UnitOutcome
     reaches none
 {
-    let ek: [u8; 18] = |records|::event_key(root, id, head.revision);
-    mutable ev_buf: [u8; 56];
-    let ge: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @ek[..], @mutable ev_buf[..]);
-    transition ge {
+    let event_key: [u8; 18] = |records|::event_key(root, object_id, head.revision);
+    mutable event_bytes: [u8; 56];
+    let event_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @event_key[..], @mutable event_bytes[..]);
+    transition event_lookup_result {
         |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
         |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> verify_event(engine, backing, root, head, @ev_buf, len, offset, out)
+        |eng|::GetOutcome::Found { len } -> verify_revision_event(engine, backing, root, head, @event_bytes, len, read_offset, destination_bytes)
     }
-    machine verify_event(
+    machine verify_revision_event(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
         head: |records|::Head,
-        ev_buf: @[u8; 56],
-        len: u64,
-        offset: u64,
-        out: @mutable [u8]
+        event_bytes: @[u8; 56],
+        event_length: u64,
+        read_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let expected: [u8; 56] = |records|::encode_head(@head);
-        transition len == 56u64 && |ops|::slices_equal(@ev_buf[..], @expected[..]) {
-            true -> fetch_manifest(engine, backing, root, head, offset, out),
+        let expected_event_bytes: [u8; 56] = |records|::encode_head(@head);
+        transition event_length == 56u64 && |ops|::slices_equal(@event_bytes[..], @expected_event_bytes[..]) {
+            true -> fetch_manifest(engine, backing, root, head, read_offset, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -2220,56 +2220,57 @@ machine read_contents(
         backing: @[u8],
         root: u8,
         head: |records|::Head,
-        offset: u64,
-        out: @mutable [u8]
+        read_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @head.manifest);
-        mutable m_buf: [u8; 16689];
-        let gm: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @mk[..], @mutable m_buf[..]);
-        transition gm {
+        let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @head.manifest);
+        mutable manifest_buffer: [u8; 16689];
+        let manifest_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @manifest_key[..], @mutable manifest_buffer[..]);
+        transition manifest_lookup_result {
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> validate_m(engine, backing, root, head, @m_buf, len, offset, out)
+            |eng|::GetOutcome::Found { len } -> check_manifest_length(engine, backing, root, head, @manifest_buffer, len, read_offset, destination_bytes)
         }
     }
-    machine validate_m(
+    machine check_manifest_length(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
         head: |records|::Head,
-        m_buf: @[u8; 16689],
-        mlen: u64,
-        offset: u64,
-        out: @mutable [u8]
+        manifest_buffer: @[u8; 16689],
+        manifest_length: u64,
+        read_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition mlen <= |records|::MAX_MANIFEST_BYTES {
-            true -> check_bounds(engine, backing, root, head, m_buf, mlen, offset, out),
+        transition manifest_length <= |records|::MAX_MANIFEST_BYTES {
+            true -> validate_manifest_and_read(engine, backing, root, head, manifest_buffer, manifest_length, read_offset, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine check_bounds(
+    machine validate_manifest_and_read(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
         head: |records|::Head,
-        m_buf: @[u8; 16689],
-        mlen: u64,
-        offset: u64,
-        out: @mutable [u8]
+        manifest_buffer: @[u8; 16689],
+        manifest_length: u64,
+        read_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires mlen <= |records|::MAX_MANIFEST_BYTES
+        requires manifest_length <= |records|::MAX_MANIFEST_BYTES
         reaches none
     {
-        let kind: |records|::ManifestKind = |records|::validate_manifest(@head, @m_buf[0..mlen]);
-        transition kind {
+        let validated_manifest: |records|::ManifestKind = |records|::validate_manifest(@head, @manifest_buffer[0..manifest_length]);
+        transition validated_manifest {
             |records|::ManifestKind::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
-            |records|::ManifestKind::Inline { payload_offset, payload_len } -> check_range_inline(head.len, m_buf, payload_offset, payload_len, offset, out),
+            |records|::ManifestKind::Inline { payload_offset, payload_len } ->
+                check_range_inline(head.len, manifest_buffer, payload_offset, payload_len, read_offset, destination_bytes),
             |records|::ManifestKind::Chunks { digests_offset, chunk_count } ->
-                check_range_chunks(engine, backing, root, head.len, m_buf, digests_offset, chunk_count, offset, out)
+                check_range_chunks(engine, backing, root, head.len, manifest_buffer, digests_offset, chunk_count, read_offset, destination_bytes)
         }
     }
     machine check_range_inline(
