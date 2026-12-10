@@ -573,81 +573,82 @@ public machine validate_manifest(
 ) -> ManifestKind
     reaches none
 {
-    let n: u64 = bytes.length;
-    transition n < |layout|::HEADER_BYTES || n > MAX_MANIFEST_BYTES {
+    let manifest_length: u64 = bytes.length;
+    transition manifest_length < |layout|::HEADER_BYTES || manifest_length > MAX_MANIFEST_BYTES {
         true -> corrupt(),
-        _ -> check_digest(head, bytes, n)
+        _ -> check_manifest_digest(head, bytes, manifest_length)
     }
-    machine check_digest(
+    machine check_manifest_digest(
         head: @Head,
         bytes: @[u8],
-        n: u64
+        manifest_length: u64
     ) -> ManifestKind
-        requires n >= 17u64 && n <= MAX_MANIFEST_BYTES && n == bytes.length
+        requires manifest_length >= 17u64 && manifest_length <= MAX_MANIFEST_BYTES && manifest_length == bytes.length
         reaches none
     {
-        let got: [u8; 32] = |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], bytes);
-        transition digest_equal(@got, @head.manifest) {
-            true -> check_header(head, bytes, n),
+        let computed_digest: [u8; 32] = |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], bytes);
+        transition digest_equal(@computed_digest, @head.manifest) {
+            true -> check_manifest_header(head, bytes, manifest_length),
             _ -> corrupt()
         }
     }
-    machine check_header(
+    machine check_manifest_header(
         head: @Head,
         bytes: @[u8],
-        n: u64
+        manifest_length: u64
     ) -> ManifestKind
-        requires n >= 17u64 && n <= MAX_MANIFEST_BYTES && n == bytes.length
+        requires manifest_length >= 17u64 && manifest_length <= MAX_MANIFEST_BYTES && manifest_length == bytes.length
         reaches none
     {
-        let len_field: u64 = get_u64_le(bytes, 1u64);
-        let chunk_field: u64 = get_u32_le(bytes, 9u64) as u64;
-        let count: u64 = get_u32_le(bytes, 13u64) as u64;
+        let payload_length_field: u64 = get_u64_le(bytes, 1u64);
+        let chunk_size_field: u64 = get_u32_le(bytes, 9u64) as u64;
+        let digest_count: u64 = get_u32_le(bytes, 13u64) as u64;
         let mode: u8 = bytes[0];
-        transition len_field != head.len || chunk_field != CHUNK_BYTES {
+        transition payload_length_field != head.len || chunk_size_field != CHUNK_BYTES {
             true -> corrupt(),
-            _ -> check_mode(head.len, mode, count, n)
+            _ -> check_manifest_mode(head.len, mode, digest_count, manifest_length)
         }
     }
-    machine check_mode(
-        head_len: u64,
+    machine check_manifest_mode(
+        head_payload_length: u64,
         mode: u8,
-        count: u64,
-        n: u64
+        digest_count: u64,
+        manifest_length: u64
     ) -> ManifestKind
-        requires n >= 17u64 && n <= MAX_MANIFEST_BYTES
+        requires manifest_length >= 17u64 && manifest_length <= MAX_MANIFEST_BYTES
         reaches none
     {
         transition {
-            mode == |layout|::MODE_INLINE -> check_inline(head_len, count, n),
-            mode == |layout|::MODE_CHUNKS -> check_chunks(head_len, count, n),
+            mode == |layout|::MODE_INLINE -> check_inline_manifest(head_payload_length, digest_count, manifest_length),
+            mode == |layout|::MODE_CHUNKS -> check_chunked_manifest(head_payload_length, digest_count, manifest_length),
             _ -> corrupt()
         }
     }
-    machine check_inline(
-        head_len: u64,
-        count: u64,
-        n: u64
+    machine check_inline_manifest(
+        head_payload_length: u64,
+        digest_count: u64,
+        manifest_length: u64
     ) -> ManifestKind
-        requires n >= 17u64 && n <= MAX_MANIFEST_BYTES
+        requires manifest_length >= 17u64 && manifest_length <= MAX_MANIFEST_BYTES
         reaches none
     {
-        transition head_len <= INLINE_BYTES && count == 0u64 && n - 17u64 == head_len {
-            true -> (ManifestKind::Inline { payload_offset: 17u64, payload_len: head_len }),
+        transition head_payload_length <= INLINE_BYTES && digest_count == 0u64 && manifest_length - 17u64 == head_payload_length {
+            true -> (ManifestKind::Inline { payload_offset: 17u64, payload_len: head_payload_length }),
             _ -> corrupt()
         }
     }
-    machine check_chunks(
-        head_len: u64,
-        count: u64,
-        n: u64
+    machine check_chunked_manifest(
+        head_payload_length: u64,
+        digest_count: u64,
+        manifest_length: u64
     ) -> ManifestKind
-        requires n >= 17u64 && n <= MAX_MANIFEST_BYTES
+        requires manifest_length >= 17u64 && manifest_length <= MAX_MANIFEST_BYTES
         reaches none
     {
-        let expected_chunks: u64 = |layout|::chunk_count(head_len, 4032u32);
-        transition head_len > INLINE_BYTES && head_len <= MAX_BYTES && count == expected_chunks && count <= 521u64 && n - 17u64 == count * 32u64 {
-            true -> (ManifestKind::Chunks { digests_offset: 17u64, chunk_count: count }),
+        let expected_chunk_count: u64 = |layout|::chunk_count(head_payload_length, 4032u32);
+        transition head_payload_length > INLINE_BYTES && head_payload_length <= MAX_BYTES && digest_count == expected_chunk_count && digest_count <= 521u64
+                && manifest_length - 17u64 == digest_count * 32u64 {
+            true -> (ManifestKind::Chunks { digests_offset: 17u64, chunk_count: digest_count }),
             _ -> corrupt()
         }
     }
