@@ -23,7 +23,9 @@ public const LOOKUP: u64 = 16u64;
 public const FILTER: u64 = 17u64;
 public const CREATE_NAMED: u64 = 18u64;
 public const ENTRIES: u64 = 19u64;
-public const LAST: u64 = ENTRIES;
+public const BATCH: u64 = 20u64;
+public const BATCH_STATUS: u64 = 21u64;
+public const LAST: u64 = BATCH_STATUS;
 
 public const MAX_BYTES: u64 = |memory|::MAX_PAGES * |memory|::PAGE_BYTES;
 public const READ_BYTES: u64 = 32u64;
@@ -36,7 +38,7 @@ public const ROOTS: u64 = 2u64;
 public const HEALTH: [u8; 6] = [104u8, 101u8, 97u8, 108u8, 116u8, 104u8]; // "health"
 
 public const TOO_LARGE: u64 = 0xfffffffffffffff9u64; // -7
-public const MISSING: u64 = 0xfffffffffffffffeu64;   // -2
+public const MISSING: u64 = 0xfffffffffffffffeu64; // -2
 
 const HALF_U64: u64 = 0x8000000000000000u64;
 const MAX_U64: u64 = 0xffffffffffffffffu64;
@@ -83,13 +85,22 @@ public data StampOutcome [copy] {
     case Err(code: u64);
 }
 
-machine wrapping_sub(a: u64, b: u64) -> u64 reaches none {
+machine wrapping_sub(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+{
     transition a >= b {
         true -> (a - b),
         false -> wrap(a, b)
     }
-    machine wrap(a: u64, b: u64) -> u64 reaches none
-    requires a < b
+    machine wrap(
+        a: u64,
+        b: u64
+    ) -> u64
+        reaches none
+        requires a < b
     {
         let bm1: u64 = b - 1u64;
         let dm1: u64 = bm1 - a;
@@ -97,42 +108,73 @@ machine wrapping_sub(a: u64, b: u64) -> u64 reaches none {
     }
 }
 
-machine wrapping_add(a: u64, b: u64) -> u64 reaches none {
+machine wrapping_add(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+{
     let headroom: u64 = MAX_U64 - b;
     transition a <= headroom {
         true -> (a + b),
         false -> wrap(a, headroom)
     }
-    machine wrap(a: u64, headroom: u64) -> u64 reaches none
-    requires a > headroom
+    machine wrap(
+        a: u64,
+        headroom: u64
+    ) -> u64
+        reaches none
+        requires a > headroom
     {
         let am1: u64 = a - 1u64;
         (am1 - headroom)
     }
 }
 
-public machine deadline(now: u64, requested: u64, budget: u64) -> DeadlineResult reaches none {
+public machine deadline(
+    now: u64,
+    requested: u64,
+    budget: u64
+) -> DeadlineResult
+    reaches none
+{
     transition budget != 0u64 && budget < HALF_U64 {
         true -> compute_remaining(now, requested, budget),
         false -> (DeadlineResult::Invalid)
     }
-    machine compute_remaining(now: u64, requested: u64, budget: u64) -> DeadlineResult reaches none
-    requires budget != 0u64 && budget < HALF_U64
+    machine compute_remaining(
+        now: u64,
+        requested: u64,
+        budget: u64
+    ) -> DeadlineResult
+        reaches none
+        requires budget != 0u64 && budget < HALF_U64
     {
         transition requested == 0u64 {
             true -> finish(now, budget, budget),
             false -> check_remaining(now, wrapping_sub(requested, now), budget)
         }
     }
-    machine check_remaining(now: u64, remaining: u64, budget: u64) -> DeadlineResult reaches none
-    requires budget != 0u64 && budget < HALF_U64
+    machine check_remaining(
+        now: u64,
+        remaining: u64,
+        budget: u64
+    ) -> DeadlineResult
+        reaches none
+        requires budget != 0u64 && budget < HALF_U64
     {
         transition remaining != 0u64 && remaining < HALF_U64 {
             true -> finish(now, remaining, budget),
             false -> (DeadlineResult::Invalid)
         }
     }
-    machine finish(now: u64, remaining: u64, budget: u64) -> DeadlineResult reaches none {
+    machine finish(
+        now: u64,
+        remaining: u64,
+        budget: u64
+    ) -> DeadlineResult
+        reaches none
+    {
         let clamped: u64 = min_u64(remaining, budget);
         let raw: u64 = wrapping_add(now, clamped);
         let result: u64 = nonzero_deadline(raw);
@@ -141,11 +183,26 @@ public machine deadline(now: u64, requested: u64, budget: u64) -> DeadlineResult
             false -> (DeadlineResult::Invalid)
         }
     }
-    machine min_u64(a: u64, b: u64) -> u64 reaches none {
-        transition a <= b { true -> (a), false -> (b) }
+    machine min_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        reaches none
+    {
+        transition a <= b {
+            true -> (a),
+            false -> (b)
+        }
     }
-    machine nonzero_deadline(v: u64) -> u64 reaches none {
-        transition v == 0u64 { true -> (MAX_U64), false -> (v) }
+    machine nonzero_deadline(
+        v: u64
+    ) -> u64
+        reaches none
+    {
+        transition v == 0u64 {
+            true -> (MAX_U64),
+            false -> (v)
+        }
     }
 }
 
@@ -154,21 +211,36 @@ public data WordsResult [copy] {
     case Invalid;
 }
 
-public machine pack(words: [u64; 8]) -> [u8; 64] reaches none {
+public machine pack(
+    words: [u64; 8]
+) -> [u8; 64]
+    reaches none
+{
     mutable bytes: [u8; 64];
     write_words(@mutable bytes, words, 0u64);
     (bytes)
-    machine write_words(bytes: @mutable [u8; 64], words: [u64; 8], i: u64) reaches none
-    requires i <= 8u64
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    machine write_words(
+        bytes: @mutable [u8; 64],
+        words: [u64; 8],
+        i: u64
+    )
+        reaches none
+        requires i <= 8u64
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
     {
         transition i < 8u64 {
             true -> step(bytes, words, i),
-            false -> {}
+            false -> {
+            }
         }
-        machine step(bytes: @mutable [u8; 64], words: [u64; 8], i: u64) reaches none
-        requires i < 8u64
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        machine step(
+            bytes: @mutable [u8; 64],
+            words: [u64; 8],
+            i: u64
+        )
+            reaches none
+            requires i < 8u64
+            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
         {
             let w: u64 = words[i];
             let base: u64 = i * 8u64;
@@ -185,29 +257,47 @@ public machine pack(words: [u64; 8]) -> [u8; 64] reaches none {
     }
 }
 
-public machine unpack(bytes: @[u8]) -> WordsResult reaches none {
+public machine unpack(
+    bytes: @[u8]
+) -> WordsResult
+    reaches none
+{
     transition bytes.length == 64u64 {
         true -> parse(bytes),
         false -> (WordsResult::Invalid)
     }
-    machine parse(bytes: @[u8]) -> WordsResult reaches none
-    requires bytes.length == 64u64
+    machine parse(
+        bytes: @[u8]
+    ) -> WordsResult
+        reaches none
+        requires bytes.length == 64u64
     {
         mutable words: [u64; 8];
         read_words(@mutable words, bytes, 0u64);
         (WordsResult::Valid { words: words })
     }
-    machine read_words(words: @mutable [u64; 8], bytes: @[u8], i: u64) reaches none
-    requires bytes.length == 64u64 && i <= 8u64
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    machine read_words(
+        words: @mutable [u64; 8],
+        bytes: @[u8],
+        i: u64
+    )
+        reaches none
+        requires bytes.length == 64u64 && i <= 8u64
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
     {
         transition i < 8u64 {
             true -> step(words, bytes, i),
-            false -> {}
+            false -> {
+            }
         }
-        machine step(words: @mutable [u64; 8], bytes: @[u8], i: u64) reaches none
-        requires bytes.length == 64u64 && i < 8u64
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        machine step(
+            words: @mutable [u64; 8],
+            bytes: @[u8],
+            i: u64
+        )
+            reaches none
+            requires bytes.length == 64u64 && i < 8u64
+            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
         {
             let base: u64 = i * 8u64;
             let b0: u64 = bytes[base] as u64;
@@ -218,25 +308,26 @@ public machine unpack(bytes: @[u8]) -> WordsResult reaches none {
             let b5: u64 = bytes[base + 5u64] as u64;
             let b6: u64 = bytes[base + 6u64] as u64;
             let b7: u64 = bytes[base + 7u64] as u64;
-            words[i] = b0
-                | (b1 << 8u64)
-                | (b2 << 16u64)
-                | (b3 << 24u64)
-                | (b4 << 32u64)
-                | (b5 << 40u64)
-                | (b6 << 48u64)
-                | (b7 << 56u64);
+            words[i] = b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64);
             read_words(words, bytes, i + 1u64)
         }
     }
 }
 
-public machine error(status: u64) -> [u8; 64] reaches none {
+public machine error(
+    status: u64
+) -> [u8; 64]
+    reaches none
+{
     pack([status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
 }
 
-public machine word(bytes: @[u8], index: u64) -> u64 reaches none
-requires bytes.length >= 64u64 && index <= 7u64
+public machine word(
+    bytes: @[u8],
+    index: u64
+) -> u64
+    reaches none
+    requires bytes.length >= 64u64 && index <= 7u64
 {
     let base: u64 = index * 8u64;
     let b0: u64 = bytes[base] as u64;
@@ -250,113 +341,163 @@ requires bytes.length >= 64u64 && index <= 7u64
     (b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64))
 }
 
-public machine request_new(op: u64, object: u64, expected: u64, argument: u64, len: u64) -> Request reaches none {
-    (Request {
-        op: op,
-        object: object,
-        expected: expected,
-        argument: argument,
-        len: len,
-        scopes: [0u64, 0u64],
-        deadline: 0u64
-    })
+public machine request_new(
+    op: u64,
+    object: u64,
+    expected: u64,
+    argument: u64,
+    len: u64
+) -> Request
+    reaches none
+{
+    (Request { op: op, object: object, expected: expected, argument: argument, len: len, scopes: [0u64, 0u64], deadline: 0u64 })
 }
 
-public machine request_words(req: Request) -> [u64; 8] reaches none {
-    ([
-        req.op,
-        req.object,
-        req.expected,
-        req.argument,
-        req.len,
-        req.scopes[0u64],
-        req.scopes[1u64],
-        req.deadline
-    ])
+public machine request_words(
+    req: Request
+) -> [u64; 8]
+    reaches none
+{
+    ([req.op, req.object, req.expected, req.argument, req.len, req.scopes[0u64], req.scopes[1u64], req.deadline])
 }
 
-public machine request_encode(req: Request) -> [u8; 64] reaches none {
+public machine request_encode(
+    req: Request
+) -> [u8; 64]
+    reaches none
+{
     pack(request_words(req))
 }
 
-public machine request_decode(bytes: @[u8]) -> RequestResult reaches none {
+public machine request_decode(
+    bytes: @[u8]
+) -> RequestResult
+    reaches none
+{
     transition unpack(bytes) {
-        WordsResult::Valid { words } -> (RequestResult::Valid { request: Request {
-            op: words[0u64],
-            object: words[1u64],
-            expected: words[2u64],
-            argument: words[3u64],
-            len: words[4u64],
-            scopes: [words[5u64], words[6u64]],
-            deadline: words[7u64]
-        } }),
+        WordsResult::Valid { words } ->
+            (RequestResult::Valid {
+                request: Request {
+                    op: words[0u64],
+                    object: words[1u64],
+                    expected: words[2u64],
+                    argument: words[3u64],
+                    len: words[4u64],
+                    scopes: [words[5u64], words[6u64]],
+                    deadline: words[7u64]
+                }
+            }),
         WordsResult::Invalid -> (RequestResult::Invalid)
     }
 }
 
-public machine request_subjects(req: Request) -> Subjects reaches none {
+public machine request_subjects(
+    req: Request
+) -> Subjects
+    reaches none
+{
     transition req.op == CREATE_NAMED || (req.op == PUBLISH && req.object == 0u64) {
         true -> (Subjects { ids: [req.argument, 0u64], count: 1u64 }),
         false -> check_copy(req)
     }
-    machine check_copy(req: Request) -> Subjects reaches none {
+    machine check_copy(
+        req: Request
+    ) -> Subjects
+        reaches none
+    {
         transition req.op == COPY || req.op == COPY_TREE {
             true -> (Subjects { ids: [req.object, req.argument], count: 2u64 }),
             false -> check_collect(req)
         }
     }
-    machine check_collect(req: Request) -> Subjects reaches none {
-        transition req.op == COLLECT {
+    machine check_collect(
+        req: Request
+    ) -> Subjects
+        reaches none
+    {
+        transition req.op == COLLECT || req.op == BATCH || req.op == BATCH_STATUS {
             true -> (Subjects { ids: [0u64, 0u64], count: 0u64 }),
             false -> (Subjects { ids: [req.object, 0u64], count: 1u64 })
         }
     }
 }
 
-public machine reply_encode(reply: Reply) -> [u8; 64] reaches none {
+public machine reply_encode(
+    reply: Reply
+) -> [u8; 64]
+    reaches none
+{
     pack([0u64, reply.object, reply.revision, reply.length, reply.extra, 0u64, 0u64, 0u64])
 }
 
-public machine reply_decode(bytes: @[u8]) -> ReplyOutcome reaches none {
+public machine reply_decode(
+    bytes: @[u8]
+) -> ReplyOutcome
+    reaches none
+{
     transition unpack(bytes) {
         WordsResult::Valid { words } -> check_status(words),
         WordsResult::Invalid -> (ReplyOutcome::Err { code: |user|::IO_ERROR })
     }
-    machine check_status(words: [u64; 8]) -> ReplyOutcome reaches none {
+    machine check_status(
+        words: [u64; 8]
+    ) -> ReplyOutcome
+        reaches none
+    {
         transition words[0u64] == 0u64 {
-            true -> (ReplyOutcome::Ok { reply: Reply {
-                object: words[1u64],
-                revision: words[2u64],
-                length: words[3u64],
-                extra: words[4u64]
-            } }),
+            true -> (ReplyOutcome::Ok { reply: Reply { object: words[1u64], revision: words[2u64], length: words[3u64], extra: words[4u64] } }),
             false -> (ReplyOutcome::Err { code: words[0u64] })
         }
     }
 }
 
-public machine stamp(words: @mutable [u64; 8], scope: u64) -> StampOutcome reaches none {
+public machine stamp(
+    words: @mutable [u64; 8],
+    scope: u64
+) -> StampOutcome
+    reaches none
+{
     transition scope == 0u64 || words[5u64] == scope || words[6u64] == scope {
         true -> (StampOutcome::Ok),
         false -> fill_first(words, scope)
     }
-    machine fill_first(words: @mutable [u64; 8], scope: u64) -> StampOutcome reaches none {
+    machine fill_first(
+        words: @mutable [u64; 8],
+        scope: u64
+    ) -> StampOutcome
+        reaches none
+    {
         transition words[5u64] == 0u64 {
             true -> set_first(words, scope),
             false -> fill_second(words, scope)
         }
     }
-    machine set_first(words: @mutable [u64; 8], scope: u64) -> StampOutcome reaches none {
+    machine set_first(
+        words: @mutable [u64; 8],
+        scope: u64
+    ) -> StampOutcome
+        reaches none
+    {
         words[5u64] = scope;
         (StampOutcome::Ok)
     }
-    machine fill_second(words: @mutable [u64; 8], scope: u64) -> StampOutcome reaches none {
+    machine fill_second(
+        words: @mutable [u64; 8],
+        scope: u64
+    ) -> StampOutcome
+        reaches none
+    {
         transition words[6u64] == 0u64 {
             true -> set_second(words, scope),
             false -> (StampOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine set_second(words: @mutable [u64; 8], scope: u64) -> StampOutcome reaches none {
+    machine set_second(
+        words: @mutable [u64; 8],
+        scope: u64
+    ) -> StampOutcome
+        reaches none
+    {
         words[6u64] = scope;
         (StampOutcome::Ok)
     }

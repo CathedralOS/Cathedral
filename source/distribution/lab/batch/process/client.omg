@@ -1,0 +1,1669 @@
+// Client for explicit atomic storage batch verification across three cold boots.
+// Exercises: 2-file atomic replace, input-only prerequisite (N != M), competing-edit
+// refusal with zero partial writes, edit-and-restore revision rejection, scoped
+// observation vs mutation authority without hidden-object leaks, idempotent replay
+// vs identity-reuse refusal, duplicate-target/oversize/multi-mutation rollback, and
+// cold-boot FaultGate reconciliation before and after commit.
+use {omega}/language/core/math/nat.omg;
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {wire}/metadata.omg;
+use {wire}/batch.omg as batch_wire;
+use {blake3}/blake3.omg;
+use {runtime}/kernel.omg;
+use {runtime}/link.omg;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/connection/call.omg;
+use {runtime}/time.omg;
+
+data Client {
+    peer: |conn|::Peer;
+    clock: u64;
+    ctrl_recv: u64;
+    ctrl_send: u64;
+}
+
+data ExchangeResult [copy] {
+    case Ok(words: [u64; 8]);
+    case Failed(code: u64);
+}
+
+machine write_msg(
+    gate: @|kernel|::Gate,
+    bytes: @[u8]
+)
+    reaches none
+{
+    mutable buf: [u8; 256];
+    let n: u64 = min_u64(bytes.length, 256u64);
+    copy_to_256(@mutable buf, bytes, n, 0u64);
+    let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @buf, n);
+    machine min_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= a && result <= b
+        reaches none
+    {
+        transition a <= b {
+            true -> (a),
+            _ -> (b)
+        }
+    }
+    machine copy_to_256(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n <= src.length && i <= n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(dst, src, n, i),
+            _ -> done()
+        }
+    }
+    machine step(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n <= src.length && i < n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[i] = src[i];
+        copy_to_256(dst, src, n, i + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine copy_into_page(
+    page: @mutable [u8; 4096],
+    off: u64,
+    src: @[u8]
+)
+    requires src.length <= 4096u64 && off <= 4096u64 - src.length
+    reaches none
+{
+    loop_cp(page, off, src, 0u64, src.length)
+    machine loop_cp(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(page, off, src, i, n),
+            _ -> done()
+        }
+    }
+    machine step(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i < n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        page[off + i] = src[i];
+        loop_cp(page, off, src, i + 1u64, n)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine copy_into_32(
+    dst: @mutable [u8; 32],
+    src: @[u8]
+)
+    requires src.length <= 32u64
+    reaches none
+{
+    loop_cp(dst, src, 0u64, src.length)
+    machine loop_cp(
+        dst: @mutable [u8; 32],
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n == src.length && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(dst, src, i, n),
+            _ -> done()
+        }
+    }
+    machine step(
+        dst: @mutable [u8; 32],
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i < n && n == src.length && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[i] = src[i];
+        loop_cp(dst, src, i + 1u64, n)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine make_meta(
+    name: @[u8],
+    media_type: @[u8]
+) -> [u8; 64]
+    requires name.length <= 32u64 && media_type.length <= 32u64
+    reaches none
+{
+    mutable m: |metadata|::Metadata;
+    copy_into_32(@mutable m.name, name);
+    copy_into_32(@mutable m.media_type, media_type);
+    |metadata|::encode(@m)
+}
+
+machine compute_batch_digest(
+    page: @[u8; 4096],
+    total: u64
+) -> [u8; 32]
+    requires total <= 4096u64
+    reaches none
+{
+    mutable h: |blake3|::Hasher = |blake3|::init();
+    |blake3|::update_slice(@mutable h, @|batch_wire|::BATCH_DOMAIN[..]);
+    transition h.block_len <= 64u64 && h.blocks_compressed < 16u64 && h.stack_len < 33u64 && h.chunk_counter < 0xffffffffu64 {
+        true -> finish(@mutable h, page, total),
+        _ -> zero32()
+    }
+    machine finish(
+        h: @mutable |blake3|::Hasher,
+        page: @[u8; 4096],
+        total: u64
+    ) -> [u8; 32]
+        requires total <= 4096u64 && h.block_len <= 64u64 && h.blocks_compressed < 16u64 && h.stack_len < 33u64 && h.chunk_counter < 0xffffffffu64
+        reaches none
+    {
+        |blake3|::update_slice(h, @page[0..total]);
+        transition h.block_len <= 64u64 && h.stack_len <= 33u64 {
+            true -> (|blake3|::finalize(h)),
+            _ -> zero32()
+        }
+    }
+    machine zero32(
+    ) -> [u8; 32]
+        reaches none
+    {
+        let z: [u8; 32];
+        z
+    }
+}
+
+machine seal_page(
+    gate: @|kernel|::Gate,
+    page: @[u8; 4096],
+    len: u64
+) -> u64
+    requires len >= 1u64 && len <= 4096u64
+    reaches none
+    blocks?
+{
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition h > 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_it(gate, h, page, len),
+        _ -> (0u64)
+    }
+    machine write_it(
+        gate: @|kernel|::Gate,
+        h: u64,
+        page: @[u8; 4096],
+        len: u64
+    ) -> u64
+        requires len >= 1u64 && len <= 4096u64
+        reaches none
+        blocks?
+    {
+        let s: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, page, len);
+        transition s == 0u64 {
+            true -> blocks? freeze_it(gate, h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine freeze_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let s: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition s == 0u64 {
+            true -> (h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine drop_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        0u64
+    }
+}
+
+machine call_inline(
+    gate: @|kernel|::Gate,
+    client: @mutable Client,
+    req: @[u64; 8],
+    att: u64
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable client.peer, client.clock, req, att);
+    transition rep {
+        |call|::CallReply::Received { frame, notification } -> check_len(frame),
+        _ -> (ExchangeResult::Failed { code: 1u64 })
+    }
+    machine check_len(
+        frame: |conn|::Frame
+    ) -> ExchangeResult
+        reaches none
+    {
+        transition frame.bytes == 64u64 {
+            true -> (ExchangeResult::Ok { words: frame.payload }),
+            _ -> (ExchangeResult::Failed { code: 2u64 })
+        }
+    }
+}
+
+machine payload_byte(
+    words: @[u64; 8],
+    i: u64
+) -> u8
+    requires i < 32u64
+    reaches none
+{
+    let wi: u64 = 4u64 + (i / 8u64);
+    let shift: u64 = (i & 7u64) * 8u64;
+    ((words[wi] >> shift) & 0xffu64) as u8
+}
+
+machine publish_small(
+    gate: @|kernel|::Gate,
+    client: @mutable Client,
+    id: u64,
+    expected: u64,
+    parent: u64,
+    data: @[u8]
+) -> u64
+    requires data.length >= 1u64 && data.length <= 128u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable page: [u8; 4096];
+    copy_into_page(@mutable page, 0u64, data);
+    let h: u64 = blocks? seal_page(gate, @page, data.length);
+    transition h == 0u64 {
+        true -> (0u64),
+        _ -> blocks? send_pub(gate, client, id, expected, parent, data.length, h)
+    }
+    machine send_pub(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        id: u64,
+        expected: u64,
+        parent: u64,
+        len: u64,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [|wire|::PUBLISH, id, expected, parent, len, 0u64, 0u64, 0u64];
+        let r: ExchangeResult = blocks? call_inline(gate, client, @req, h);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        transition r {
+            ExchangeResult::Ok { words } -> check_pub(@words),
+            ExchangeResult::Failed { code } -> (0u64)
+        }
+    }
+    machine check_pub(
+        words: @[u64; 8]
+    ) -> u64
+        reaches none
+    {
+        transition words[0u64] == 0u64 {
+            true -> (words[1u64]),
+            _ -> (0u64)
+        }
+    }
+}
+
+machine read_expect(
+    gate: @|kernel|::Gate,
+    client: @mutable Client,
+    id: u64,
+    expected_rev: u64,
+    expected_bytes: @[u8]
+) -> bool
+    requires expected_bytes.length <= 32u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [
+        |wire|::READ,
+        id,
+        expected_rev,
+        0u64,
+        expected_bytes.length,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let r: ExchangeResult = blocks? call_inline(gate, client, @req, 0u64);
+    transition r {
+        ExchangeResult::Ok { words } -> check_reply(@words, id, expected_rev, expected_bytes),
+        ExchangeResult::Failed { code } -> (false)
+    }
+    machine check_reply(
+        words: @[u64; 8],
+        id: u64,
+        expected_rev: u64,
+        expected_bytes: @[u8]
+    ) -> bool
+        requires expected_bytes.length <= 32u64
+        reaches none
+    {
+        transition words[0u64] == 0u64 && words[1u64] == id && words[2u64] == expected_rev && words[3u64] == expected_bytes.length {
+            true -> cmp_bytes(words, expected_bytes, 0u64, expected_bytes.length),
+            _ -> (false)
+        }
+    }
+    machine cmp_bytes(
+        words: @[u64; 8],
+        expected_bytes: @[u8],
+        i: u64,
+        n: u64
+    ) -> bool
+        requires i <= n && n == expected_bytes.length && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(words, expected_bytes, i, n),
+            _ -> (true)
+        }
+        machine step(
+            words: @[u64; 8],
+            expected_bytes: @[u8],
+            i: u64,
+            n: u64
+        ) -> bool
+            requires i < n && n == expected_bytes.length && n <= 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            transition payload_byte(words, i) == expected_bytes[i] {
+                true -> cmp_bytes(words, expected_bytes, i + 1u64, n),
+                _ -> (false)
+            }
+        }
+    }
+}
+
+machine submit_batch_page(
+    gate: @|kernel|::Gate,
+    client: @mutable Client,
+    req_id: u64,
+    page: @[u8; 4096],
+    total: u64,
+    s0: u64,
+    s1: u64
+) -> ExchangeResult
+    requires total >= 48u64 && total <= 4096u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let h: u64 = blocks? seal_page(gate, page, total);
+    transition h == 0u64 {
+        true -> (ExchangeResult::Failed { code: 99u64 }),
+        _ -> blocks? send_it(gate, client, req_id, total, s0, s1, h)
+    }
+    machine send_it(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        req_id: u64,
+        total: u64,
+        s0: u64,
+        s1: u64,
+        h: u64
+    ) -> ExchangeResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [|wire|::BATCH, 0u64, req_id, 0u64, total, s0, s1, 0u64];
+        let r: ExchangeResult = blocks? call_inline(gate, client, @req, h);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        r
+    }
+}
+
+machine query_status(
+    gate: @|kernel|::Gate,
+    client: @mutable Client,
+    req_id: u64,
+    entry_idx: u64,
+    has_digest: bool,
+    digest: @[u8; 32],
+    s0: u64,
+    s1: u64
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    transition has_digest {
+        true -> blocks? with_digest(gate, client, req_id, entry_idx, digest, s0, s1),
+        _ -> blocks? without_digest(gate, client, req_id, entry_idx, s0, s1)
+    }
+    machine without_digest(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        req_id: u64,
+        entry_idx: u64,
+        s0: u64,
+        s1: u64
+    ) -> ExchangeResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [
+            |wire|::BATCH_STATUS,
+            0u64,
+            req_id,
+            entry_idx,
+            0u64,
+            s0,
+            s1,
+            0u64
+        ];
+        blocks? call_inline(gate, client, @req, 0u64)
+    }
+    machine with_digest(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        req_id: u64,
+        entry_idx: u64,
+        digest: @[u8; 32],
+        s0: u64,
+        s1: u64
+    ) -> ExchangeResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable page: [u8; 4096];
+        copy_into_page(@mutable page, 0u64, @digest[..]);
+        let h: u64 = blocks? seal_page(gate, @page, 32u64);
+        transition h == 0u64 {
+            true -> (ExchangeResult::Failed { code: 98u64 }),
+            _ -> blocks? send_st(gate, client, req_id, entry_idx, s0, s1, h)
+        }
+    }
+    machine send_st(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        req_id: u64,
+        entry_idx: u64,
+        s0: u64,
+        s1: u64,
+        h: u64
+    ) -> ExchangeResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [
+            |wire|::BATCH_STATUS,
+            0u64,
+            req_id,
+            entry_idx,
+            32u64,
+            s0,
+            s1,
+            0u64
+        ];
+        let r: ExchangeResult = blocks? call_inline(gate, client, @req, h);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        r
+    }
+}
+
+// Build a 2-precond, 2-replace canonical batch page in `page`. Returns exact total length.
+machine build_two_replace_batch(
+    req_id: u64,
+    p0_obj: u64,
+    p0_rev: u64,
+    p1_obj: u64,
+    p1_rev: u64,
+    m0_obj: u64,
+    m0_bytes: @[u8],
+    m1_obj: u64,
+    m1_bytes: @[u8],
+    page: @mutable [u8; 4096]
+) -> u64
+    requires m0_bytes.length <= 256u64 && m1_bytes.length <= 256u64
+    ensures result >= 144u64 && result <= 4096u64
+    reaches none
+{
+    // 48 + 2*16 + 2*32 = 144
+    let base: u64 = 144u64;
+    let off0: u64 = base;
+    let off1: u64 = base + m0_bytes.length;
+    let total: u64 = off1 + m1_bytes.length;
+    mutable desc: |batch_wire|::BatchDescriptor;
+    desc.request_id = req_id;
+    desc.precond_count = 2u64;
+    desc.mutation_count = 2u64;
+    desc.total_bytes = total;
+    desc.payload_base = base;
+    desc.preconds[0u64] = |batch_wire|::BatchPrecond { object: p0_obj, expected_revision: p0_rev };
+    desc.preconds[1u64] = |batch_wire|::BatchPrecond { object: p1_obj, expected_revision: p1_rev };
+    desc.mutations[0u64] = |batch_wire|::BatchMutation {
+        kind: |batch_wire|::BATCH_OP_REPLACE,
+        target: m0_obj,
+        payload_offset: off0,
+        payload_len: m0_bytes.length
+    };
+    desc.mutations[1u64] = |batch_wire|::BatchMutation {
+        kind: |batch_wire|::BATCH_OP_REPLACE,
+        target: m1_obj,
+        payload_offset: off1,
+        payload_len: m1_bytes.length
+    };
+    let ignored: u64 = |batch_wire|::encode_descriptor(@desc, @mutable page[..]);
+    copy_into_page(page, off0, m0_bytes);
+    copy_into_page(page, off1, m1_bytes);
+    total
+}
+
+// Build a 1-precond or 2-precond, 1-replace canonical batch page in `page`.
+machine build_one_replace_batch(
+    req_id: u64,
+    n_pre: u64,
+    p0_obj: u64,
+    p0_rev: u64,
+    p1_obj: u64,
+    p1_rev: u64,
+    m0_obj: u64,
+    m0_bytes: @[u8],
+    page: @mutable [u8; 4096]
+) -> u64
+    requires n_pre <= 2u64 && m0_bytes.length <= 256u64
+    ensures result >= 80u64 && result <= 4096u64
+    reaches none
+{
+    let base: u64 = 48u64 + n_pre * 16u64 + 32u64;
+    let total: u64 = base + m0_bytes.length;
+    mutable desc: |batch_wire|::BatchDescriptor;
+    desc.request_id = req_id;
+    desc.precond_count = n_pre;
+    desc.mutation_count = 1u64;
+    desc.total_bytes = total;
+    desc.payload_base = base;
+    desc.preconds[0u64] = |batch_wire|::BatchPrecond { object: p0_obj, expected_revision: p0_rev };
+    desc.preconds[1u64] = |batch_wire|::BatchPrecond { object: p1_obj, expected_revision: p1_rev };
+    desc.mutations[0u64] = |batch_wire|::BatchMutation {
+        kind: |batch_wire|::BATCH_OP_REPLACE,
+        target: m0_obj,
+        payload_offset: base,
+        payload_len: m0_bytes.length
+    };
+    let ignored: u64 = |batch_wire|::encode_descriptor(@desc, @mutable page[..]);
+    copy_into_page(page, base, m0_bytes);
+    total
+}
+
+machine signal_and_wait_go(
+    gate: @|kernel|::Gate,
+    client: @Client,
+    cmd: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let msg: [u64; 8] = [cmd, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let s: u64 = |ipc_main|::send(gate, client.ctrl_send, @msg, 8u64);
+    transition s == 8u64 {
+        true -> blocks? wait_go(gate, client, cmd),
+        _ -> (false)
+    }
+    machine wait_go(
+        gate: @|kernel|::Gate,
+        client: @Client,
+        cmd: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable rep: [u64; 8];
+        let rx: |ipc_main|::Received = blocks? |ipc_main|::receive(gate, client.ctrl_recv, @mutable rep);
+        transition rx {
+            |ipc_main|::Received::Message { bytes } -> (bytes == 8u64 && rep[0u64] == cmd),
+            _ -> (false)
+        }
+    }
+}
+
+machine boot1_phase(
+    gate: @|kernel|::Gate,
+    client: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // 1. Seed initial objects 1..7.
+    let s_api1: [u8; 6] = "api-v1";
+    let s_main1: [u8; 7] = "main-v1";
+    let s_inp1: [u8; 8] = "input-v1";
+    let s_sub: [u8; 8] = "sub-root";
+    let s_sa1: [u8; 8] = "sub-a-v1";
+    let s_sb1: [u8; 8] = "sub-b-v1";
+    let s_sec: [u8; 9] = "secret-v1";
+    let id1: u64 = blocks? publish_small(gate, client, 0u64, 0u64, 0u64, @s_api1[..]);
+    let id2: u64 = blocks? publish_small(gate, client, 0u64, 0u64, 0u64, @s_main1[..]);
+    let id3: u64 = blocks? publish_small(gate, client, 0u64, 0u64, 0u64, @s_inp1[..]);
+    let id4: u64 = blocks? publish_small(gate, client, 0u64, 0u64, 0u64, @s_sub[..]);
+    let id5: u64 = blocks? publish_small(gate, client, 0u64, 0u64, id4, @s_sa1[..]);
+    let id6: u64 = blocks? publish_small(gate, client, 0u64, 0u64, id4, @s_sb1[..]);
+    let id7: u64 = blocks? publish_small(gate, client, 0u64, 0u64, 0u64, @s_sec[..]);
+    transition id1 == 1u64 && id2 == 2u64 && id3 == 3u64 && id4 == 4u64 && id5 == 5u64 && id6 == 6u64 && id7 == 7u64 {
+        true -> blocks? case1_two_replace(gate, client),
+        _ -> (20u64)
+    }
+
+    // Case 1: 2-file atomic replace (req_id = 101).
+    machine case1_two_replace(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable page101: [u8; 4096];
+        let s_api2: [u8; 6] = "api-v2";
+        let s_main2: [u8; 7] = "main-v2";
+        let len101: u64 = build_two_replace_batch(101u64, 1u64, 1u64, 2u64, 1u64, 1u64, @s_api2[..], 2u64, @s_main2[..], @mutable page101);
+        let d101: [u8; 32] = compute_batch_digest(@page101, len101);
+        let r: ExchangeResult = blocks? submit_batch_page(gate, client, 101u64, @page101, len101, 0u64, 0u64);
+        transition r {
+            ExchangeResult::Ok { words } -> blocks? verify_case1(gate, client, @words, @page101, len101, @d101),
+            ExchangeResult::Failed { code } -> (21u64)
+        }
+    }
+
+    machine verify_case1(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        w: @[u64; 8],
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s_api2: [u8; 6] = "api-v2";
+        let s_main2: [u8; 7] = "main-v2";
+        let ok_w: bool = w[0u64] == 0u64 && w[1u64] == 101u64 && w[2u64] == 2u64 && w[3u64] == 1u64 && w[4u64] == 2u64 && w[5u64] == 2u64 && w[6u64] == 2u64
+            && w[7u64] == 1u64;
+        let r1: bool = blocks? read_expect(gate, client, 1u64, 2u64, @s_api2[..]);
+        let r2: bool = blocks? read_expect(gate, client, 2u64, 2u64, @s_main2[..]);
+        transition ok_w && r1 && r2 {
+            true -> blocks? case2_input_only(gate, client, page101, len101, d101),
+            _ -> (22u64)
+        }
+    }
+
+    // Case 2: Input-only prerequisite (3 @ rev 1) + output replace (2 @ rev 2 -> rev 3), N=2 != M=1.
+    machine case2_input_only(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable page: [u8; 4096];
+        let s_main3: [u8; 7] = "main-v3";
+        let len: u64 = build_one_replace_batch(102u64, 2u64, 3u64, 1u64, 2u64, 2u64, 2u64, @s_main3[..], @mutable page);
+        let r: ExchangeResult = blocks? submit_batch_page(gate, client, 102u64, @page, len, 0u64, 0u64);
+        transition r {
+            ExchangeResult::Ok { words } -> blocks? verify_case2(gate, client, @words, page101, len101, d101),
+            ExchangeResult::Failed { code } -> (23u64)
+        }
+    }
+
+    machine verify_case2(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        w: @[u64; 8],
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s_main3: [u8; 7] = "main-v3";
+        let s_inp1: [u8; 8] = "input-v1";
+        let ok_w: bool = w[0u64] == 0u64 && w[1u64] == 102u64 && w[2u64] == 1u64 && w[3u64] == 2u64 && w[4u64] == 3u64 && w[7u64] == 2u64;
+        let r2: bool = blocks? read_expect(gate, client, 2u64, 3u64, @s_main3[..]);
+        let r3: bool = blocks? read_expect(gate, client, 3u64, 1u64, @s_inp1[..]);
+        transition ok_w && r2 && r3 {
+            true -> blocks? case3_conflict_and_restore(gate, client, page101, len101, d101),
+            _ -> (24u64)
+        }
+    }
+
+    // Case 3 & 4: Competing edit on input-only prerequisite refuses entire batch (0 partial writes),
+    // and editing back to original bytes still refuses old revision 1.
+    machine case3_conflict_and_restore(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s_inp2: [u8; 8] = "input-v2";
+        let p3: u64 = blocks? publish_small(gate, client, 3u64, 1u64, 0u64, @s_inp2[..]);
+        mutable page: [u8; 4096];
+        let s_bad1: [u8; 5] = "bad-1";
+        let s_bad2: [u8; 5] = "bad-2";
+        let len: u64 = build_two_replace_batch(103u64, 3u64, 1u64, 1u64, 2u64, 1u64, @s_bad1[..], 2u64, @s_bad2[..], @mutable page);
+        let r: ExchangeResult = blocks? submit_batch_page(gate, client, 103u64, @page, len, 0u64, 0u64);
+        transition r {
+            ExchangeResult::Ok { words } -> blocks? check_c3(gate, client, p3, @words, page101, len101, d101),
+            ExchangeResult::Failed { code } -> (25u64)
+        }
+    }
+
+    machine check_c3(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        p3: u64,
+        w: @[u64; 8],
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s_api2: [u8; 6] = "api-v2";
+        let s_main3: [u8; 7] = "main-v3";
+        let r1: bool = blocks? read_expect(gate, client, 1u64, 2u64, @s_api2[..]);
+        let r2: bool = blocks? read_expect(gate, client, 2u64, 3u64, @s_main3[..]);
+        // Now restore object 3 back to exact original bytes ("input-v1") at rev 3 and verify rev 1 still fails.
+        let s_inp1: [u8; 8] = "input-v1";
+        let p3b: u64 = blocks? publish_small(gate, client, 3u64, 2u64, 0u64, @s_inp1[..]);
+        mutable page: [u8; 4096];
+        let s_br: [u8; 11] = "bad-restore";
+        let len: u64 = build_one_replace_batch(104u64, 1u64, 3u64, 1u64, 0u64, 0u64, 1u64, @s_br[..], @mutable page);
+        let r_rest: ExchangeResult = blocks? submit_batch_page(gate, client, 104u64, @page, len, 0u64, 0u64);
+        let ok_c3: bool = p3 == 3u64 && w[0u64] == |abi_user|::WOULD_BLOCK && r1 && r2 && p3b == 3u64;
+        transition r_rest {
+            ExchangeResult::Ok { words } -> blocks? check_c4(gate, client, ok_c3 && words[0u64] == |abi_user|::WOULD_BLOCK, page101, len101, d101),
+            ExchangeResult::Failed { code } -> (26u64)
+        }
+    }
+
+    machine check_c4(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        prev_ok: bool,
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s_api2: [u8; 6] = "api-v2";
+        let still1: bool = blocks? read_expect(gate, client, 1u64, 2u64, @s_api2[..]);
+        transition prev_ok && still1 {
+            true -> blocks? case5_scopes(gate, client, page101, len101, d101),
+            _ -> (27u64)
+        }
+    }
+
+    // Case 5: Scoped authority (scope = 4): observe root 4 + replace 5 & 6 succeeds;
+    // mutate root 4, check foreign 7, check nonexistent 999, mutate foreign 7 ALL DENIED;
+    // cross-scope BATCH_STATUS(101) returns UNKNOWN.
+    machine case5_scopes(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Positive scoped batch (req_id=105): 3 preconds (4@1, 5@1, 6@1), 2 replaces (5, 6).
+        mutable page: [u8; 4096];
+        let s_a2: [u8; 8] = "sub-a-v2";
+        let s_b2: [u8; 8] = "sub-b-v2";
+        // 48 + 3*16 + 2*32 = 160
+        let base: u64 = 160u64;
+        let total: u64 = base + 16u64;
+        mutable desc: |batch_wire|::BatchDescriptor;
+        desc.request_id = 105u64;
+        desc.precond_count = 3u64;
+        desc.mutation_count = 2u64;
+        desc.total_bytes = total;
+        desc.payload_base = base;
+        desc.preconds[0u64] = |batch_wire|::BatchPrecond { object: 4u64, expected_revision: 1u64 };
+        desc.preconds[1u64] = |batch_wire|::BatchPrecond { object: 5u64, expected_revision: 1u64 };
+        desc.preconds[2u64] = |batch_wire|::BatchPrecond { object: 6u64, expected_revision: 1u64 };
+        desc.mutations[0u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_REPLACE,
+            target: 5u64,
+            payload_offset: base,
+            payload_len: 8u64
+        };
+        desc.mutations[1u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_REPLACE,
+            target: 6u64,
+            payload_offset: base + 8u64,
+            payload_len: 8u64
+        };
+        let ig: u64 = |batch_wire|::encode_descriptor(@desc, @mutable page[..]);
+        copy_into_page(@mutable page, base, @s_a2[..]);
+        copy_into_page(@mutable page, base + 8u64, @s_b2[..]);
+        let r_ok: ExchangeResult = blocks? submit_batch_page(gate, client, 105u64, @page, total, 4u64, 0u64);
+        transition r_ok {
+            ExchangeResult::Ok { words } -> blocks? check_c5_pos(gate, client, @words, page101, len101, d101),
+            ExchangeResult::Failed { code } -> (28u64)
+        }
+    }
+
+    machine check_c5_pos(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        w: @[u64; 8],
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s_a2: [u8; 8] = "sub-a-v2";
+        let s_b2: [u8; 8] = "sub-b-v2";
+        let r5: bool = blocks? read_expect(gate, client, 5u64, 2u64, @s_a2[..]);
+        let r6: bool = blocks? read_expect(gate, client, 6u64, 2u64, @s_b2[..]);
+        transition w[0u64] == 0u64 && w[7u64] == 3u64 && r5 && r6 {
+            true -> blocks? check_c5_neg(gate, client, page101, len101, d101),
+            _ -> (29u64)
+        }
+    }
+
+    machine check_c5_neg(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable page: [u8; 4096];
+        let s_pwn: [u8; 3] = "pwn";
+        // 106: mutate scope root 4 -> DENIED
+        let l106: u64 = build_one_replace_batch(106u64, 0u64, 0u64, 0u64, 0u64, 0u64, 4u64, @s_pwn[..], @mutable page);
+        let r106: ExchangeResult = blocks? submit_batch_page(gate, client, 106u64, @page, l106, 4u64, 0u64);
+        // 107: foreign hidden object 7 in precond -> DENIED
+        let l107: u64 = build_one_replace_batch(107u64, 1u64, 7u64, 1u64, 0u64, 0u64, 5u64, @s_pwn[..], @mutable page);
+        let r107: ExchangeResult = blocks? submit_batch_page(gate, client, 107u64, @page, l107, 4u64, 0u64);
+        // 108: non-existent object 999 in precond -> identical DENIED (no existence leak)
+        let l108: u64 = build_one_replace_batch(108u64, 1u64, 999u64, 1u64, 0u64, 0u64, 5u64, @s_pwn[..], @mutable page);
+        let r108: ExchangeResult = blocks? submit_batch_page(gate, client, 108u64, @page, l108, 4u64, 0u64);
+        // 109: foreign object 7 in mutation -> DENIED
+        let l109: u64 = build_one_replace_batch(109u64, 0u64, 0u64, 0u64, 0u64, 0u64, 7u64, @s_pwn[..], @mutable page);
+        let r109: ExchangeResult = blocks? submit_batch_page(gate, client, 109u64, @page, l109, 4u64, 0u64);
+        // Cross-scope BATCH_STATUS(101) under scope 4 -> UNKNOWN
+        let z: [u8; 32];
+        let r_cs: ExchangeResult = blocks? query_status(gate, client, 101u64, 0u64, false, @z, 4u64, 0u64);
+        let ok_all: bool = is_err(r106, |abi_user|::DENIED) && is_err(r107, |abi_user|::DENIED) && is_err(r108, |abi_user|::DENIED) && is_err(
+            r109,
+            |abi_user|::DENIED
+        ) && is_state(r_cs, |batch_wire|::BATCH_STATE_UNKNOWN);
+        transition ok_all {
+            true -> blocks? case6_replay_and_status(gate, client, page101, len101, d101),
+            _ -> (30u64)
+        }
+    }
+
+    machine is_err(
+        r: ExchangeResult,
+        expected_code: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } -> (words[0u64] == expected_code),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine is_state(
+        r: ExchangeResult,
+        st: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } -> (words[0u64] == 0u64 && words[1u64] == st),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    // Case 6: Idempotent replay of 101, refusal of 101 with different bytes, BATCH_STATUS digest checks.
+    machine case6_replay_and_status(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        page101: @[u8; 4096],
+        len101: u64,
+        d101: @[u8; 32]
+    ) -> u64
+        requires len101 >= 48u64 && len101 <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Replay exact same 101 -> OK with exact original revisions (1->2, 2->2, seq=1).
+        let r_same: ExchangeResult = blocks? submit_batch_page(gate, client, 101u64, page101, len101, 0u64, 0u64);
+        // Reuse req_id=101 with different payload -> INVALID_ARGUMENT.
+        mutable bad_page: [u8; 4096];
+        let s_hack: [u8; 8] = "api-hack";
+        let s_m2: [u8; 7] = "main-v2";
+        let l_bad: u64 = build_two_replace_batch(101u64, 1u64, 1u64, 2u64, 1u64, 1u64, @s_hack[..], 2u64, @s_m2[..], @mutable bad_page);
+        let r_diff: ExchangeResult = blocks? submit_batch_page(gate, client, 101u64, @bad_page, l_bad, 0u64, 0u64);
+        // BATCH_STATUS(101, entry=0, d101) -> COMMITTED (1, 2)
+        let st0: ExchangeResult = blocks? query_status(gate, client, 101u64, 0u64, true, d101, 0u64, 0u64);
+        // BATCH_STATUS(101, entry=1, d101) -> COMMITTED (2, 2)
+        let st1: ExchangeResult = blocks? query_status(gate, client, 101u64, 1u64, true, d101, 0u64, 0u64);
+        // BATCH_STATUS(101, wrong_digest) -> MISMATCH
+        let wd: [u8; 32] = flip_first_byte(d101);
+        let st_mis: ExchangeResult = blocks? query_status(gate, client, 101u64, 0u64, true, @wd, 0u64, 0u64);
+        // BATCH_STATUS(999999) -> UNKNOWN with retention window (cur_seq=3, min_ret=1, retention=32)
+        let z: [u8; 32];
+        let st_unk: ExchangeResult = blocks? query_status(gate, client, 999999u64, 0u64, false, @z, 0u64, 0u64);
+        let ok: bool = check_replay_ok(r_same) && is_err(r_diff, |abi_user|::INVALID_ARGUMENT) && check_status_entry(st0, 2u64, 1u64, 2u64, 1u64)
+            && check_status_entry(st1, 2u64, 2u64, 2u64, 1u64) && is_state(st_mis, |batch_wire|::BATCH_STATE_MISMATCH) && check_unknown_window(
+            st_unk,
+            3u64,
+            1u64,
+            32u64
+        );
+        transition ok {
+            true -> blocks? case7_invalid_and_meta_rollback(gate, client),
+            _ -> (31u64)
+        }
+    }
+
+    machine flip_first_byte(
+        src: @[u8; 32]
+    ) -> [u8; 32]
+        reaches none
+    {
+        mutable out: [u8; 32];
+        copy_d(@mutable out, src, 0u64);
+        out[0u64] = out[0u64] ^ 1u8;
+        out
+        machine copy_d(
+            out: @mutable [u8; 32],
+            src: @[u8; 32],
+            i: u64
+        )
+            requires i <= 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            transition i < 32u64 {
+                true -> step(out, src, i),
+                _ -> done()
+            }
+        }
+        machine step(
+            out: @mutable [u8; 32],
+            src: @[u8; 32],
+            i: u64
+        )
+            requires i < 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            out[i] = src[i];
+            copy_d(out, src, i + 1u64)
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine check_replay_ok(
+        r: ExchangeResult
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } ->
+                (words[0u64] == 0u64 && words[1u64] == 101u64 && words[2u64] == 2u64 && words[3u64] == 1u64 && words[4u64] == 2u64 && words[5u64] == 2u64
+                    && words[6u64] == 2u64 && words[7u64] == 1u64),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine check_status_entry(
+        r: ExchangeResult,
+        mcount: u64,
+        id: u64,
+        rev: u64,
+        seq: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } ->
+                (words[0u64] == 0u64 && words[1u64] == |batch_wire|::BATCH_STATE_COMMITTED && words[2u64] == mcount && words[3u64] == id && words[4u64] == rev
+                    && words[7u64] == seq),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine check_unknown_window(
+        r: ExchangeResult,
+        cur_seq: u64,
+        min_ret: u64,
+        ret: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } ->
+                (words[0u64] == 0u64 && words[1u64] == |batch_wire|::BATCH_STATE_UNKNOWN && words[2u64] == cur_seq && words[3u64] == min_ret && words[4u64] == ret),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    // Case 7: Duplicate target refusal, oversize refusal, atomic SET_METADATA + CREATE_NAMED,
+    // and multi-mutation rollback on duplicate sibling name.
+    machine case7_invalid_and_meta_rollback(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable page: [u8; 4096];
+        let s_dup: [u8; 3] = "dup";
+        // Duplicate target [REPLACE 1, REPLACE 1] -> INVALID_ARGUMENT
+        let l_dup: u64 = build_two_replace_batch(112u64, 1u64, 2u64, 2u64, 3u64, 1u64, @s_dup[..], 1u64, @s_dup[..], @mutable page);
+        let r_dup: ExchangeResult = blocks? submit_batch_page(gate, client, 112u64, @page, l_dup, 0u64, 0u64);
+        // Oversize r.len > MAX_BYTES -> TOO_LARGE
+        let req_big: [u64; 8] = [
+            |wire|::BATCH,
+            0u64,
+            113u64,
+            0u64,
+            |wire|::MAX_BYTES + 1u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let r_big: ExchangeResult = blocks? call_inline(gate, client, @req_big, 0u64);
+
+        // Atomic SET_METADATA(5, "alpha") + CREATE_NAMED(parent=4, "beta", "beta-v1") -> seq=4, id=8
+        let n_alpha: [u8; 5] = "alpha";
+        let n_beta: [u8; 4] = "beta";
+        let t_txt: [u8; 10] = "text/plain";
+        let b_beta: [u8; 7] = "beta-v1";
+        let m_alpha: [u8; 64] = make_meta(@n_alpha[..], @t_txt[..]);
+        let m_beta: [u8; 64] = make_meta(@n_beta[..], @t_txt[..]);
+        // 48 + 1*16 + 2*32 = 128
+        let base110: u64 = 128u64;
+        let tot110: u64 = base110 + 64u64 + 64u64 + 7u64;
+        mutable d110: |batch_wire|::BatchDescriptor;
+        d110.request_id = 110u64;
+        d110.precond_count = 1u64;
+        d110.mutation_count = 2u64;
+        d110.total_bytes = tot110;
+        d110.payload_base = base110;
+        d110.preconds[0u64] = |batch_wire|::BatchPrecond { object: 5u64, expected_revision: 2u64 };
+        d110.mutations[0u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_SET_METADATA,
+            target: 5u64,
+            payload_offset: base110,
+            payload_len: 64u64
+        };
+        d110.mutations[1u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_CREATE_NAMED,
+            target: 4u64,
+            payload_offset: base110 + 64u64,
+            payload_len: 71u64
+        };
+        let ig1: u64 = |batch_wire|::encode_descriptor(@d110, @mutable page[..]);
+        copy_into_page(@mutable page, base110, @m_alpha[..]);
+        copy_into_page(@mutable page, base110 + 64u64, @m_beta[..]);
+        copy_into_page(@mutable page, base110 + 128u64, @b_beta[..]);
+        let r110: ExchangeResult = blocks? submit_batch_page(gate, client, 110u64, @page, tot110, 0u64, 0u64);
+
+        // Multi-mutation rollback (req_id=111): REPLACE(1, "rolled-back") + duplicate CREATE_NAMED(parent=4, "beta") -> WOULD_BLOCK!
+        let s_rb: [u8; 11] = "rolled-back";
+        let base111: u64 = 112u64; // 48 + 0*16 + 2*32
+        let tot111: u64 = base111 + 11u64 + 71u64;
+        mutable d111: |batch_wire|::BatchDescriptor;
+        d111.request_id = 111u64;
+        d111.precond_count = 0u64;
+        d111.mutation_count = 2u64;
+        d111.total_bytes = tot111;
+        d111.payload_base = base111;
+        d111.mutations[0u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_REPLACE,
+            target: 1u64,
+            payload_offset: base111,
+            payload_len: 11u64
+        };
+        d111.mutations[1u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_CREATE_NAMED,
+            target: 4u64,
+            payload_offset: base111 + 11u64,
+            payload_len: 71u64
+        };
+        let ig2: u64 = |batch_wire|::encode_descriptor(@d111, @mutable page[..]);
+        copy_into_page(@mutable page, base111, @s_rb[..]);
+        copy_into_page(@mutable page, base111 + 11u64, @m_beta[..]);
+        copy_into_page(@mutable page, base111 + 75u64, @b_beta[..]);
+        let r111: ExchangeResult = blocks? submit_batch_page(gate, client, 111u64, @page, tot111, 0u64, 0u64);
+
+        let s_api2: [u8; 6] = "api-v2";
+        let ok_b8: bool = blocks? read_expect(gate, client, 8u64, 1u64, @b_beta[..]);
+        let ok_a1: bool = blocks? read_expect(gate, client, 1u64, 2u64, @s_api2[..]);
+        let ok7: bool = is_err(r_dup, |abi_user|::INVALID_ARGUMENT) && is_err(r_big, |wire|::TOO_LARGE) && check_110_ok(r110) && is_err(
+            r111,
+            |abi_user|::WOULD_BLOCK
+        ) && ok_b8 && ok_a1;
+        transition ok7 {
+            true -> blocks? case8_stall_before_commit(gate, client),
+            _ -> (32u64)
+        }
+    }
+
+    machine check_110_ok(
+        r: ExchangeResult
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } ->
+                (words[0u64] == 0u64 && words[1u64] == 110u64 && words[2u64] == 2u64 && words[3u64] == 5u64 && words[4u64] == 3u64 && words[5u64] == 8u64
+                    && words[6u64] == 1u64 && words[7u64] == 4u64),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    // Case 8: Arm FaultGate phase 1 (before commit) via supervisor and submit BATCH(200).
+    machine case8_stall_before_commit(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let msg: [u8; 38] = "Cathedral batch: boot 1 checks passed\n";
+        write_msg(gate, @msg[..]);
+        let armed: bool = blocks? signal_and_wait_go(gate, client, 1u64);
+        transition armed {
+            true -> blocks? submit_200(gate, client),
+            _ -> (33u64)
+        }
+    }
+
+    machine submit_200(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable page: [u8; 4096];
+        let s1: [u8; 11] = "pre-crash-1";
+        let s2: [u8; 11] = "pre-crash-2";
+        let len: u64 = build_two_replace_batch(200u64, 1u64, 2u64, 2u64, 3u64, 1u64, @s1[..], 2u64, @s2[..], @mutable page);
+        // Stalls inside storage service before commit until QEMU power-off.
+        let ignored: ExchangeResult = blocks? submit_batch_page(gate, client, 200u64, @page, len, 0u64, 0u64);
+        34u64
+    }
+}
+
+machine boot2_phase(
+    gate: @|kernel|::Gate,
+    client: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Verify req_id=200 did NOT commit across crash-before-commit, and req_id=101 STILL reconciles.
+    mutable p200: [u8; 4096];
+    let s1: [u8; 11] = "pre-crash-1";
+    let s2: [u8; 11] = "pre-crash-2";
+    let l200: u64 = build_two_replace_batch(200u64, 1u64, 2u64, 2u64, 3u64, 1u64, @s1[..], 2u64, @s2[..], @mutable p200);
+    let d200: [u8; 32] = compute_batch_digest(@p200, l200);
+    let st200: ExchangeResult = blocks? query_status(gate, client, 200u64, 0u64, true, @d200, 0u64, 0u64);
+
+    mutable p101: [u8; 4096];
+    let s_api2: [u8; 6] = "api-v2";
+    let s_main2: [u8; 7] = "main-v2";
+    let l101: u64 = build_two_replace_batch(101u64, 1u64, 1u64, 2u64, 1u64, 1u64, @s_api2[..], 2u64, @s_main2[..], @mutable p101);
+    let d101: [u8; 32] = compute_batch_digest(@p101, l101);
+    let st101: ExchangeResult = blocks? query_status(gate, client, 101u64, 0u64, true, @d101, 0u64, 0u64);
+
+    let s_main3: [u8; 7] = "main-v3";
+    let r1: bool = blocks? read_expect(gate, client, 1u64, 2u64, @s_api2[..]);
+    let r2: bool = blocks? read_expect(gate, client, 2u64, 3u64, @s_main3[..]);
+    let ok: bool = is_unknown_seq(st200, 4u64) && is_committed_seq(st101, 1u64, 2u64, 1u64) && r1 && r2;
+    transition ok {
+        true -> blocks? arm_and_submit_201(gate, client),
+        _ -> (40u64)
+    }
+
+    machine is_unknown_seq(
+        r: ExchangeResult,
+        cur_seq: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } -> (words[0u64] == 0u64 && words[1u64] == |batch_wire|::BATCH_STATE_UNKNOWN && words[2u64] == cur_seq),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine is_committed_seq(
+        r: ExchangeResult,
+        id: u64,
+        rev: u64,
+        seq: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } ->
+                (words[0u64] == 0u64 && words[1u64] == |batch_wire|::BATCH_STATE_COMMITTED && words[3u64] == id && words[4u64] == rev && words[7u64] == seq),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine arm_and_submit_201(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let msg: [u8; 45] = "Cathedral batch: boot 2 recovery verified ok\n";
+        write_msg(gate, @msg[..]);
+        let armed: bool = blocks? signal_and_wait_go(gate, client, 2u64);
+        transition armed {
+            true -> blocks? submit_201(gate, client),
+            _ -> (41u64)
+        }
+    }
+
+    machine submit_201(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable page: [u8; 4096];
+        let s1: [u8; 14] = "after-commit-1";
+        let s2: [u8; 14] = "after-commit-2";
+        let len: u64 = build_two_replace_batch(201u64, 1u64, 2u64, 2u64, 3u64, 1u64, @s1[..], 2u64, @s2[..], @mutable page);
+        // Commits durably on ATA disk, then stalls BEFORE reply (lost reply / crash after commit).
+        let ignored: ExchangeResult = blocks? submit_batch_page(gate, client, 201u64, @page, len, 0u64, 0u64);
+        42u64
+    }
+}
+
+machine boot3_phase(
+    gate: @|kernel|::Gate,
+    client: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Reconcile req_id=201 across cold reboot after lost reply.
+    mutable p201: [u8; 4096];
+    let s1: [u8; 14] = "after-commit-1";
+    let s2: [u8; 14] = "after-commit-2";
+    let l201: u64 = build_two_replace_batch(201u64, 1u64, 2u64, 2u64, 3u64, 1u64, @s1[..], 2u64, @s2[..], @mutable p201);
+    let d201: [u8; 32] = compute_batch_digest(@p201, l201);
+    let st0: ExchangeResult = blocks? query_status(gate, client, 201u64, 0u64, true, @d201, 0u64, 0u64);
+    let st1: ExchangeResult = blocks? query_status(gate, client, 201u64, 1u64, true, @d201, 0u64, 0u64);
+    let wd: [u8; 32] = flip0(@d201);
+    let st_mis: ExchangeResult = blocks? query_status(gate, client, 201u64, 0u64, true, @wd, 0u64, 0u64);
+
+    // Verify both objects atomically updated to their new bytes and revisions.
+    let r1: bool = blocks? read_expect(gate, client, 1u64, 3u64, @s1[..]);
+    let r2: bool = blocks? read_expect(gate, client, 2u64, 4u64, @s2[..]);
+
+    // Replay exact same 201 -> idempotent OK with exact revisions (1->3, 2->4, seq=5).
+    let r_same: ExchangeResult = blocks? submit_batch_page(gate, client, 201u64, @p201, l201, 0u64, 0u64);
+    // Resubmit 201 with different bytes -> INVALID_ARGUMENT across reboot.
+    mutable p_diff: [u8; 4096];
+    let s_bad: [u8; 14] = "after-commit-X";
+    let l_diff: u64 = build_two_replace_batch(201u64, 1u64, 2u64, 2u64, 3u64, 1u64, @s_bad[..], 2u64, @s2[..], @mutable p_diff);
+    let r_diff: ExchangeResult = blocks? submit_batch_page(gate, client, 201u64, @p_diff, l_diff, 0u64, 0u64);
+
+    let ok: bool = check_st(st0, 1u64, 3u64, 2u64, 4u64, 5u64) && check_st(st1, 2u64, 4u64, 2u64, 4u64, 5u64) && is_mismatch(st_mis) && r1 && r2
+        && check_replay_201(r_same) && is_invalid(r_diff);
+    transition ok {
+        true -> blocks? finish_boot3(gate, client),
+        _ -> (50u64)
+    }
+
+    machine flip0(
+        src: @[u8; 32]
+    ) -> [u8; 32]
+        reaches none
+    {
+        mutable out: [u8; 32];
+        cp(@mutable out, src, 0u64);
+        out[0u64] = out[0u64] ^ 0xffu8;
+        out
+        machine cp(
+            out: @mutable [u8; 32],
+            src: @[u8; 32],
+            i: u64
+        )
+            requires i <= 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            transition i < 32u64 {
+                true -> step(out, src, i),
+                _ -> done()
+            }
+        }
+        machine step(
+            out: @mutable [u8; 32],
+            src: @[u8; 32],
+            i: u64
+        )
+            requires i < 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            out[i] = src[i];
+            cp(out, src, i + 1u64)
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine check_st(
+        r: ExchangeResult,
+        id: u64,
+        rev: u64,
+        last_id: u64,
+        last_rev: u64,
+        seq: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } ->
+                (words[0u64] == 0u64 && words[1u64] == |batch_wire|::BATCH_STATE_COMMITTED && words[2u64] == 2u64 && words[3u64] == id && words[4u64] == rev
+                    && words[5u64] == last_id && words[6u64] == last_rev && words[7u64] == seq),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine is_mismatch(
+        r: ExchangeResult
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } -> (words[0u64] == 0u64 && words[1u64] == |batch_wire|::BATCH_STATE_MISMATCH),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine check_replay_201(
+        r: ExchangeResult
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } ->
+                (words[0u64] == 0u64 && words[1u64] == 201u64 && words[2u64] == 2u64 && words[3u64] == 1u64 && words[4u64] == 3u64 && words[5u64] == 2u64
+                    && words[6u64] == 4u64 && words[7u64] == 5u64),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine is_invalid(
+        r: ExchangeResult
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            ExchangeResult::Ok { words } -> (words[0u64] == |abi_user|::INVALID_ARGUMENT),
+            ExchangeResult::Failed { code } -> (false)
+        }
+    }
+
+    machine finish_boot3(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored_c: u64 = blocks? |conn|::close(gate, @mutable client.peer);
+        let done_msg: [u64; 8] = [3u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s: u64 = |ipc_main|::send(gate, client.ctrl_send, @done_msg, 8u64);
+        let i0: u64 = |kernel|::Kernel::close(gate, client.ctrl_recv);
+        let i1: u64 = |kernel|::Kernel::close(gate, client.ctrl_send);
+        transition s == 8u64 {
+            true -> (0u64),
+            _ -> (51u64)
+        }
+    }
+}
+
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let cr: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let cs: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let lnk: u64 = |link|::at(gate, 0u64);
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition cr < |kernel|::ERROR_BASE && cs < |kernel|::ERROR_BASE && lnk < |kernel|::ERROR_BASE && clock < |kernel|::ERROR_BASE {
+        true -> blocks? read_clock(gate, cr, cs, lnk, clock),
+        _ -> (10u64)
+    }
+
+    machine read_clock(
+        gate: @|kernel|::Gate,
+        cr: u64,
+        cs: u64,
+        lnk: u64,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Failed { code } -> (11u64),
+            |time|::Tick::Read { value } -> blocks? connect_link(gate, cr, cs, lnk, clock, |time|::after(value, 300u64))
+        }
+    }
+
+    machine connect_link(
+        gate: @|kernel|::Gate,
+        cr: u64,
+        cs: u64,
+        lnk: u64,
+        clock: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let opened: |ipc_main|::Opened = |link|::connect(gate, lnk);
+        transition opened {
+            |ipc_main|::Opened::Failed { code } -> (12u64),
+            |ipc_main|::Opened::Ready { channel } -> blocks? do_connect(gate, cr, cs, clock, channel.sender, channel.receiver, deadline)
+        }
+    }
+
+    machine do_connect(
+        gate: @|kernel|::Gate,
+        cr: u64,
+        cs: u64,
+        clock: u64,
+        sender: u64,
+        receiver: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable client: Client;
+        client.clock = clock;
+        client.ctrl_recv = cr;
+        client.ctrl_send = cs;
+        let st: u64 = blocks? |conn|::connect(gate, @mutable client.peer, sender, receiver, deadline);
+        transition st == 0u64 {
+            true -> blocks? probe_boot_phase(gate, @mutable client),
+            _ -> (13u64)
+        }
+    }
+
+    machine probe_boot_phase(
+        gate: @|kernel|::Gate,
+        client: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [|wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let r: ExchangeResult = blocks? call_inline(gate, client, @req, 0u64);
+        transition r {
+            ExchangeResult::Ok { words } -> blocks? route_boot(gate, client, @words),
+            ExchangeResult::Failed { code } -> (14u64)
+        }
+    }
+
+    machine route_boot(
+        gate: @|kernel|::Gate,
+        client: @mutable Client,
+        w: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            w[0u64] == |wire|::MISSING -> blocks? boot1_phase(gate, client),
+            w[0u64] == 0u64 && w[2u64] == 2u64 -> blocks? boot2_phase(gate, client),
+            w[0u64] == 0u64 && w[2u64] == 3u64 -> blocks? boot3_phase(gate, client),
+            _ -> (15u64)
+        }
+    }
+}

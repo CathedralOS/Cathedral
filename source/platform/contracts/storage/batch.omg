@@ -1,0 +1,656 @@
+// Explicit atomic storage batch wire codec matching wiki/spec/storage/atomic_batches.md.
+//
+// A BATCH request attaches a sealed immutable kernel memory object containing:
+//   [0..48]                          Header (magic, request_id, flags, precond_count, mutation_count, total_bytes)
+//   [48..48 + N*16]                  N revision prerequisites: (object: u64, expected_revision: u64)
+//   [48 + N*16..48 + N*16 + M*32]    M mutations: (kind: u64, target: u64, payload_offset: u64, payload_len: u64)
+//   [payload_base..total_bytes]      Prepared mutation payloads (bytes or 64-byte Metadata [+ body])
+//
+// All bounds are explicit:
+//   MAX_BATCH_PRECONDS       = 16
+//   MAX_BATCH_MUTATIONS      = 8
+//   MAX_BATCH_BYTES          = MAX_BYTES (2 MiB total sealed request object)
+//   BATCH_OUTCOME_RETENTION  = 32 most recent committed batches per root
+use {omega}/language/core/math/nat.omg;
+use storage.omg;
+use metadata.omg;
+
+// Little-endian "CHBATCH1"
+public const BATCH_MAGIC: u64 = 0x3148435441424843u64;
+
+public const BATCH_HEADER_BYTES: u64 = 48u64;
+public const BATCH_PRECOND_BYTES: u64 = 16u64;
+public const BATCH_MUTATION_BYTES: u64 = 32u64;
+
+public const MAX_BATCH_PRECONDS: u64 = 16u64;
+public const MAX_BATCH_MUTATIONS: u64 = 8u64;
+// 48 + 16 * 16 + 8 * 32 = 560 bytes; always fits inside the first 4 KiB page.
+public const BATCH_MAX_DESCRIPTOR_BYTES: u64 = 560u64;
+public const MAX_BATCH_BYTES: u64 = |storage|::MAX_BYTES;
+// Durable reconciliation retention window per root (funded out of root quota).
+public const BATCH_OUTCOME_RETENTION: u64 = 32u64;
+
+// Mutation kinds.
+public const BATCH_OP_REPLACE: u64 = 1u64;
+public const BATCH_OP_SET_METADATA: u64 = 2u64;
+public const BATCH_OP_CREATE: u64 = 3u64;
+public const BATCH_OP_CREATE_NAMED: u64 = 4u64;
+
+// BATCH_STATUS reconciliation states (word 1 of reply packet when word 0 == 0).
+public const BATCH_STATE_COMMITTED: u64 = 1u64;
+public const BATCH_STATE_UNKNOWN: u64 = 2u64;
+public const BATCH_STATE_MISMATCH: u64 = 3u64;
+
+// Domain separation string for BLAKE3 request digest: "cathedral.storage.batch.v1\0" (27 bytes).
+public const BATCH_DOMAIN: [u8; 27] = [
+    99u8,
+    97u8,
+    116u8,
+    104u8,
+    101u8,
+    100u8,
+    114u8,
+    97u8,
+    108u8,
+    46u8,
+    115u8,
+    116u8,
+    111u8,
+    114u8,
+    97u8,
+    103u8,
+    101u8,
+    46u8,
+    98u8,
+    97u8,
+    116u8,
+    99u8,
+    104u8,
+    46u8,
+    118u8,
+    49u8,
+    0u8
+];
+
+public data BatchPrecond [copy] {
+    object: u64;
+    expected_revision: u64;
+}
+
+public data BatchMutation [copy] {
+    kind: u64;
+    target: u64;
+    payload_offset: u64;
+    payload_len: u64;
+}
+
+public data BatchDescriptor [copy] {
+    request_id: u64;
+    precond_count: u64;
+    mutation_count: u64;
+    total_bytes: u64;
+    payload_base: u64;
+    preconds: [BatchPrecond; 16];
+    mutations: [BatchMutation; 8];
+}
+
+public data DescriptorOutcome [copy] {
+    case Valid(descriptor: BatchDescriptor);
+    case Invalid;
+    case TooLarge;
+}
+
+public machine descriptor_size(
+    precond_count: u64,
+    mutation_count: u64
+) -> u64
+    requires precond_count <= MAX_BATCH_PRECONDS && mutation_count <= MAX_BATCH_MUTATIONS
+    ensures result >= BATCH_HEADER_BYTES && result <= BATCH_MAX_DESCRIPTOR_BYTES
+    reaches none
+{
+    BATCH_HEADER_BYTES + precond_count * BATCH_PRECOND_BYTES + mutation_count * BATCH_MUTATION_BYTES
+}
+
+machine put_u64_le(
+    out: @mutable [u8],
+    off: u64,
+    value: u64
+)
+    requires out.length >= 8u64 && off <= out.length - 8u64 && off <= 0xfffffffffffffff7u64
+    reaches none
+{
+    out[off] = (value & 0xffu64) as u8;
+    out[off + 1u64] = ((value >> 8u64) & 0xffu64) as u8;
+    out[off + 2u64] = ((value >> 16u64) & 0xffu64) as u8;
+    out[off + 3u64] = ((value >> 24u64) & 0xffu64) as u8;
+    out[off + 4u64] = ((value >> 32u64) & 0xffu64) as u8;
+    out[off + 5u64] = ((value >> 40u64) & 0xffu64) as u8;
+    out[off + 6u64] = ((value >> 48u64) & 0xffu64) as u8;
+    out[off + 7u64] = ((value >> 56u64) & 0xffu64) as u8;
+}
+
+machine get_u64_le(
+    bytes: @[u8],
+    off: u64
+) -> u64
+    requires bytes.length >= 8u64 && off <= bytes.length - 8u64 && off <= 0xfffffffffffffff7u64
+    reaches none
+{
+    let b0: u64 = bytes[off] as u64;
+    let b1: u64 = bytes[off + 1u64] as u64;
+    let b2: u64 = bytes[off + 2u64] as u64;
+    let b3: u64 = bytes[off + 3u64] as u64;
+    let b4: u64 = bytes[off + 4u64] as u64;
+    let b5: u64 = bytes[off + 5u64] as u64;
+    let b6: u64 = bytes[off + 6u64] as u64;
+    let b7: u64 = bytes[off + 7u64] as u64;
+    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+}
+
+// Encode a validated batch descriptor header + tables into `out`.
+// Returns the exact descriptor byte length (payload_base), or 0 on invalid bounds.
+public machine encode_descriptor(
+    desc: @BatchDescriptor,
+    out: @mutable [u8]
+) -> u64
+    reaches none
+{
+    transition desc.request_id != 0u64 && desc.precond_count <= MAX_BATCH_PRECONDS && desc.mutation_count >= 1u64 && desc.mutation_count <= MAX_BATCH_MUTATIONS
+            && desc.total_bytes <= MAX_BATCH_BYTES {
+        true -> write_all(desc, out),
+        _ -> (0u64)
+    }
+
+    machine write_all(
+        desc: @BatchDescriptor,
+        out: @mutable [u8]
+    ) -> u64
+        requires desc.precond_count <= MAX_BATCH_PRECONDS && desc.mutation_count >= 1u64 && desc.mutation_count <= MAX_BATCH_MUTATIONS
+        reaches none
+    {
+        let mut_base: u64 = BATCH_HEADER_BYTES + desc.precond_count * BATCH_PRECOND_BYTES;
+        let sz: u64 = mut_base + desc.mutation_count * BATCH_MUTATION_BYTES;
+        transition out.length >= sz && desc.total_bytes >= sz {
+            true -> write_tables(desc, out, mut_base, sz),
+            _ -> (0u64)
+        }
+    }
+
+    machine write_tables(
+        desc: @BatchDescriptor,
+        out: @mutable [u8],
+        mut_base: u64,
+        sz: u64
+    ) -> u64
+        requires desc.precond_count <= MAX_BATCH_PRECONDS
+            && desc.mutation_count >= 1u64
+            && desc.mutation_count <= MAX_BATCH_MUTATIONS
+            && mut_base <= 304u64
+            && sz >= BATCH_HEADER_BYTES
+            && sz <= BATCH_MAX_DESCRIPTOR_BYTES
+            && out.length >= sz
+        reaches none
+    {
+        put_u64_le(out, 0u64, BATCH_MAGIC);
+        put_u64_le(out, 8u64, desc.request_id);
+        put_u64_le(out, 16u64, 0u64);
+        put_u64_le(out, 24u64, desc.precond_count);
+        put_u64_le(out, 32u64, desc.mutation_count);
+        put_u64_le(out, 40u64, desc.total_bytes);
+        write_preconds(desc, out, 0u64, desc.precond_count);
+        write_mutations(desc, out, mut_base, 0u64, desc.mutation_count);
+        sz
+    }
+
+    machine write_preconds(
+        desc: @BatchDescriptor,
+        out: @mutable [u8],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n <= MAX_BATCH_PRECONDS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step_p(desc, out, i, n),
+            _ -> done()
+        }
+        machine step_p(
+            desc: @BatchDescriptor,
+            out: @mutable [u8],
+            i: u64,
+            n: u64
+        )
+            requires i < n && n <= MAX_BATCH_PRECONDS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            let off: u64 = BATCH_HEADER_BYTES + i * BATCH_PRECOND_BYTES;
+            transition off <= 544u64 && out.length >= 16u64 && off <= out.length - 16u64 {
+                true -> emit_p(desc, out, i, n, off),
+                _ -> done()
+            }
+        }
+        machine emit_p(
+            desc: @BatchDescriptor,
+            out: @mutable [u8],
+            i: u64,
+            n: u64,
+            off: u64
+        )
+            requires i < n && n <= MAX_BATCH_PRECONDS && off <= 544u64 && out.length >= 16u64 && off <= out.length - 16u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            put_u64_le(out, off, desc.preconds[i].object);
+            put_u64_le(out, off + 8u64, desc.preconds[i].expected_revision);
+            write_preconds(desc, out, i + 1u64, n)
+        }
+    }
+
+    machine write_mutations(
+        desc: @BatchDescriptor,
+        out: @mutable [u8],
+        base: u64,
+        j: u64,
+        m: u64
+    )
+        requires j <= m && m <= MAX_BATCH_MUTATIONS && base <= 304u64
+        reaches none
+        terminates by j -> |nat|::Nat::IncreasingTo(m)
+    {
+        transition j < m {
+            true -> step_m(desc, out, base, j, m),
+            _ -> done()
+        }
+        machine step_m(
+            desc: @BatchDescriptor,
+            out: @mutable [u8],
+            base: u64,
+            j: u64,
+            m: u64
+        )
+            requires j < m && m <= MAX_BATCH_MUTATIONS && base <= 304u64
+            reaches none
+            terminates by j -> |nat|::Nat::IncreasingTo(m)
+        {
+            let off: u64 = base + j * BATCH_MUTATION_BYTES;
+            transition off <= 528u64 && out.length >= 32u64 && off <= out.length - 32u64 {
+                true -> emit_m(desc, out, base, j, m, off),
+                _ -> done()
+            }
+        }
+        machine emit_m(
+            desc: @BatchDescriptor,
+            out: @mutable [u8],
+            base: u64,
+            j: u64,
+            m: u64,
+            off: u64
+        )
+            requires j < m && m <= MAX_BATCH_MUTATIONS && base <= 304u64 && off <= 528u64 && out.length >= 32u64 && off <= out.length - 32u64
+            reaches none
+            terminates by j -> |nat|::Nat::IncreasingTo(m)
+        {
+            put_u64_le(out, off, desc.mutations[j].kind);
+            put_u64_le(out, off + 8u64, desc.mutations[j].target);
+            put_u64_le(out, off + 16u64, desc.mutations[j].payload_offset);
+            put_u64_le(out, off + 24u64, desc.mutations[j].payload_len);
+            write_mutations(desc, out, base, j + 1u64, m)
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Decode and structurally validate a batch descriptor prefix from a sealed memory object.
+// `bytes` must contain at least `min(declared_total, BATCH_MAX_DESCRIPTOR_BYTES)` bytes
+// read from offset 0 of the sealed request object.
+public machine decode_descriptor(
+    bytes: @[u8],
+    expected_request_id: u64,
+    declared_total: u64
+) -> DescriptorOutcome
+    reaches none
+{
+    transition {
+        declared_total > MAX_BATCH_BYTES -> (DescriptorOutcome::TooLarge),
+        declared_total < BATCH_HEADER_BYTES || bytes.length < BATCH_HEADER_BYTES || expected_request_id == 0u64 -> (DescriptorOutcome::Invalid),
+        _ -> parse_header(bytes, expected_request_id, declared_total)
+    }
+
+    machine parse_header(
+        bytes: @[u8],
+        expected_request_id: u64,
+        declared_total: u64
+    ) -> DescriptorOutcome
+        requires bytes.length >= BATCH_HEADER_BYTES && declared_total >= BATCH_HEADER_BYTES && declared_total <= MAX_BATCH_BYTES
+        reaches none
+    {
+        let magic: u64 = get_u64_le(bytes, 0u64);
+        let req_id: u64 = get_u64_le(bytes, 8u64);
+        let flags: u64 = get_u64_le(bytes, 16u64);
+        let n: u64 = get_u64_le(bytes, 24u64);
+        let m: u64 = get_u64_le(bytes, 32u64);
+        let total: u64 = get_u64_le(bytes, 40u64);
+        transition {
+            magic != BATCH_MAGIC || req_id != expected_request_id || flags != 0u64 || total != declared_total -> (DescriptorOutcome::Invalid),
+            n > MAX_BATCH_PRECONDS || m > MAX_BATCH_MUTATIONS -> (DescriptorOutcome::TooLarge),
+            m == 0u64 -> (DescriptorOutcome::Invalid),
+            _ -> parse_tables(bytes, req_id, n, m, total)
+        }
+    }
+
+    machine parse_tables(
+        bytes: @[u8],
+        req_id: u64,
+        n: u64,
+        m: u64,
+        total: u64
+    ) -> DescriptorOutcome
+        requires n <= MAX_BATCH_PRECONDS && m >= 1u64 && m <= MAX_BATCH_MUTATIONS && total <= MAX_BATCH_BYTES
+        reaches none
+    {
+        let mut_base: u64 = BATCH_HEADER_BYTES + n * BATCH_PRECOND_BYTES;
+        let payload_base: u64 = mut_base + m * BATCH_MUTATION_BYTES;
+        transition total < payload_base || bytes.length < payload_base {
+            true -> (DescriptorOutcome::Invalid),
+            _ -> fill_descriptor(bytes, req_id, n, m, total, mut_base, payload_base)
+        }
+    }
+
+    machine fill_descriptor(
+        bytes: @[u8],
+        req_id: u64,
+        n: u64,
+        m: u64,
+        total: u64,
+        mut_base: u64,
+        payload_base: u64
+    ) -> DescriptorOutcome
+        requires n <= MAX_BATCH_PRECONDS
+            && m >= 1u64
+            && m <= MAX_BATCH_MUTATIONS
+            && total <= MAX_BATCH_BYTES
+            && mut_base <= 304u64
+            && payload_base <= BATCH_MAX_DESCRIPTOR_BYTES
+            && bytes.length >= payload_base
+            && total >= payload_base
+        reaches none
+    {
+        mutable desc: BatchDescriptor;
+        desc.request_id = req_id;
+        desc.precond_count = n;
+        desc.mutation_count = m;
+        desc.total_bytes = total;
+        desc.payload_base = payload_base;
+        let p_ok: bool = read_preconds(bytes, @mutable desc, 0u64, n);
+        transition p_ok {
+            true -> read_and_validate_muts(bytes, @mutable desc, mut_base, 0u64, m, payload_base, total),
+            _ -> (DescriptorOutcome::Invalid)
+        }
+    }
+
+    machine read_preconds(
+        bytes: @[u8],
+        desc: @mutable BatchDescriptor,
+        i: u64,
+        n: u64
+    ) -> bool
+        requires i <= n && n <= MAX_BATCH_PRECONDS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step_rp(bytes, desc, i, n),
+            _ -> (true)
+        }
+        machine step_rp(
+            bytes: @[u8],
+            desc: @mutable BatchDescriptor,
+            i: u64,
+            n: u64
+        ) -> bool
+            requires i < n && n <= MAX_BATCH_PRECONDS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            let off: u64 = BATCH_HEADER_BYTES + i * BATCH_PRECOND_BYTES;
+            transition off <= 544u64 && bytes.length >= 16u64 && off <= bytes.length - 16u64 {
+                true -> parse_rp(bytes, desc, i, n, off),
+                _ -> (false)
+            }
+        }
+        machine parse_rp(
+            bytes: @[u8],
+            desc: @mutable BatchDescriptor,
+            i: u64,
+            n: u64,
+            off: u64
+        ) -> bool
+            requires i < n && n <= MAX_BATCH_PRECONDS && off <= 544u64 && bytes.length >= 16u64 && off <= bytes.length - 16u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            let obj: u64 = get_u64_le(bytes, off);
+            let rev: u64 = get_u64_le(bytes, off + 8u64);
+            transition obj == 0u64 || rev == 0u64 {
+                true -> (false),
+                _ -> store_rp(bytes, desc, i, n, obj, rev)
+            }
+        }
+        machine store_rp(
+            bytes: @[u8],
+            desc: @mutable BatchDescriptor,
+            i: u64,
+            n: u64,
+            obj: u64,
+            rev: u64
+        ) -> bool
+            requires i < n && n <= MAX_BATCH_PRECONDS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
+            desc.preconds[i] = BatchPrecond { object: obj, expected_revision: rev };
+            read_preconds(bytes, desc, i + 1u64, n)
+        }
+    }
+
+    machine read_and_validate_muts(
+        bytes: @[u8],
+        desc: @mutable BatchDescriptor,
+        base: u64,
+        j: u64,
+        m: u64,
+        payload_base: u64,
+        total: u64
+    ) -> DescriptorOutcome
+        requires j <= m && m >= 1u64 && m <= MAX_BATCH_MUTATIONS && base <= 304u64 && total <= MAX_BATCH_BYTES && payload_base <= total
+        reaches none
+        terminates by j -> |nat|::Nat::IncreasingTo(m)
+    {
+        transition j < m {
+            true -> step_rm(bytes, desc, base, j, m, payload_base, total),
+            _ -> check_dups(desc, m)
+        }
+        machine step_rm(
+            bytes: @[u8],
+            desc: @mutable BatchDescriptor,
+            base: u64,
+            j: u64,
+            m: u64,
+            payload_base: u64,
+            total: u64
+        ) -> DescriptorOutcome
+            requires j < m && m >= 1u64 && m <= MAX_BATCH_MUTATIONS && base <= 304u64 && total <= MAX_BATCH_BYTES && payload_base <= total
+            reaches none
+            terminates by j -> |nat|::Nat::IncreasingTo(m)
+        {
+            let off: u64 = base + j * BATCH_MUTATION_BYTES;
+            transition off <= 528u64 && bytes.length >= 32u64 && off <= bytes.length - 32u64 {
+                true -> parse_rm(bytes, desc, base, j, m, payload_base, total, off),
+                _ -> (DescriptorOutcome::Invalid)
+            }
+        }
+        machine parse_rm(
+            bytes: @[u8],
+            desc: @mutable BatchDescriptor,
+            base: u64,
+            j: u64,
+            m: u64,
+            payload_base: u64,
+            total: u64,
+            off: u64
+        ) -> DescriptorOutcome
+            requires j < m
+                && m >= 1u64
+                && m <= MAX_BATCH_MUTATIONS
+                && base <= 304u64
+                && total <= MAX_BATCH_BYTES
+                && payload_base <= total
+                && off <= 528u64
+                && bytes.length >= 32u64
+                && off <= bytes.length - 32u64
+            reaches none
+            terminates by j -> |nat|::Nat::IncreasingTo(m)
+        {
+            let kind: u64 = get_u64_le(bytes, off);
+            let target: u64 = get_u64_le(bytes, off + 8u64);
+            let poff: u64 = get_u64_le(bytes, off + 16u64);
+            let plen: u64 = get_u64_le(bytes, off + 24u64);
+            let slice_ok: bool = poff >= payload_base && plen <= total && poff <= total - plen;
+            let kind_ok: bool = (kind == BATCH_OP_REPLACE && target != 0u64) || (kind == BATCH_OP_SET_METADATA && target != 0u64 && plen == |metadata|::BYTES)
+                || (kind == BATCH_OP_CREATE) || (kind == BATCH_OP_CREATE_NAMED && plen >= |metadata|::BYTES);
+            transition slice_ok && kind_ok {
+                true -> store_rm(bytes, desc, base, j, m, payload_base, total, kind, target, poff, plen),
+                _ -> (DescriptorOutcome::Invalid)
+            }
+        }
+        machine store_rm(
+            bytes: @[u8],
+            desc: @mutable BatchDescriptor,
+            base: u64,
+            j: u64,
+            m: u64,
+            payload_base: u64,
+            total: u64,
+            kind: u64,
+            target: u64,
+            poff: u64,
+            plen: u64
+        ) -> DescriptorOutcome
+            requires j < m && m >= 1u64 && m <= MAX_BATCH_MUTATIONS && base <= 304u64 && total <= MAX_BATCH_BYTES && payload_base <= total
+            reaches none
+            terminates by j -> |nat|::Nat::IncreasingTo(m)
+        {
+            desc.mutations[j] = BatchMutation {
+                kind: kind,
+                target: target,
+                payload_offset: poff,
+                payload_len: plen
+            };
+            read_and_validate_muts(bytes, desc, base, j + 1u64, m, payload_base, total)
+        }
+    }
+
+    machine check_dups(
+        desc: @BatchDescriptor,
+        m: u64
+    ) -> DescriptorOutcome
+        requires m >= 1u64 && m <= MAX_BATCH_MUTATIONS
+        reaches none
+    {
+        transition no_duplicate_targets(desc, 0u64, m) {
+            true -> (DescriptorOutcome::Valid { descriptor: copy_desc(desc) }),
+            _ -> (DescriptorOutcome::Invalid)
+        }
+    }
+
+    machine copy_desc(
+        desc: @BatchDescriptor
+    ) -> BatchDescriptor
+        reaches none
+    {
+        BatchDescriptor {
+            request_id: desc.request_id,
+            precond_count: desc.precond_count,
+            mutation_count: desc.mutation_count,
+            total_bytes: desc.total_bytes,
+            payload_base: desc.payload_base,
+            preconds: desc.preconds,
+            mutations: desc.mutations
+        }
+    }
+
+    machine is_in_place(
+        kind: u64
+    ) -> bool
+        reaches none
+    {
+        kind == BATCH_OP_REPLACE || kind == BATCH_OP_SET_METADATA
+    }
+
+    machine has_dup_after(
+        desc: @BatchDescriptor,
+        target: u64,
+        k: u64,
+        m: u64
+    ) -> bool
+        requires k <= m && m <= MAX_BATCH_MUTATIONS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(m)
+    {
+        transition k < m {
+            true -> cmp_pair(desc, target, k, m),
+            _ -> (false)
+        }
+        machine cmp_pair(
+            desc: @BatchDescriptor,
+            target: u64,
+            k: u64,
+            m: u64
+        ) -> bool
+            requires k < m && m <= MAX_BATCH_MUTATIONS
+            reaches none
+            terminates by k -> |nat|::Nat::IncreasingTo(m)
+        {
+            transition is_in_place(desc.mutations[k].kind) && desc.mutations[k].target == target {
+                true -> (true),
+                _ -> has_dup_after(desc, target, k + 1u64, m)
+            }
+        }
+    }
+
+    machine no_duplicate_targets(
+        desc: @BatchDescriptor,
+        i: u64,
+        m: u64
+    ) -> bool
+        requires i <= m && m <= MAX_BATCH_MUTATIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(m)
+    {
+        transition i < m {
+            true -> check_outer(desc, i, m),
+            _ -> (true)
+        }
+        machine check_outer(
+            desc: @BatchDescriptor,
+            i: u64,
+            m: u64
+        ) -> bool
+            requires i < m && m <= MAX_BATCH_MUTATIONS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(m)
+        {
+            transition is_in_place(desc.mutations[i].kind) && has_dup_after(desc, desc.mutations[i].target, i + 1u64, m) {
+                true -> (false),
+                _ -> no_duplicate_targets(desc, i + 1u64, m)
+            }
+        }
+    }
+}

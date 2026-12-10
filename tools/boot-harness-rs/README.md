@@ -16,7 +16,7 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
-Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `database-test`, `objects-test`, `objects-retention-test`, `ipc-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `omega-desktop`, `desktop`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `ipc-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `omega-desktop`, `desktop`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 Individual native pure-Omega engines live beside `harness/`:
 [omega-kernel](omega-kernel/build.omg), [qemu-runner](qemu-runner/build.omg),
@@ -56,6 +56,7 @@ If F5 builds with no QEMU window, check the terminal: pre-object-program images 
 - `cathedral-harness --boot ... minimal`: boots [profiles/minimal.json](profiles/minimal.json) running a bare separately compiled Omega `hello` user ELF.
 - `cathedral-harness --boot ... database-test`: runs [profiles/database.json](profiles/database.json) on a 4 MiB guarded CoW volume across two abrupt cold boots (explicit heap funding, exhaustion/fault reclamation, live commit, QEMU kill, cold recovery, and `volume-cli verify-guest`).
 - `cathedral-harness --boot ... objects-test` and `objects-retention-test`: run [profiles/objects.json](profiles/objects.json) / [profiles/objects-retention.json](profiles/objects-retention.json) on a 32 MiB guarded CoW volume across abrupt cold boots with `volume-cli verify-objects` / `verify-retention`.
+- `cathedral-harness --boot ... batch-test`: runs [profiles/batch.json](profiles/batch.json) across three cold boots on a 32 MiB guarded CoW volume exercising explicit atomic storage batches (`BATCH` / `BATCH_STATUS`), N-prerequisite / M-mutation atomicity, scope isolation, FaultGate crash-before-commit and lost-reply recovery, BLAKE3 digest reconciliation, and `volume-cli verify-guards`.
 - `cathedral-harness --boot ... ipc-test`: runs [profiles/channels.json](profiles/channels.json) (channels, endpoint transfers, atomic initial-bundle rejection, ancestor CPU cap, sponsored channels, and recursive supervisor budgets).
 - `cathedral-harness --boot ... admission-test`: runs [profiles/admission.json](profiles/admission.json) (recursive executable pools, load rollback, account funding, sibling survival).
 - `cathedral-harness --boot ... matrix-test`: runs [profiles/matrix.json](profiles/matrix.json) with `qemu-runner --verify-matrix matrix` (two matrix instances and two leaf apps checking local views, clamped capture, attenuated keys, ancestor revoke, resize, and replacement).

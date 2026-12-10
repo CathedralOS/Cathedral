@@ -41,6 +41,8 @@ use {system}/filesystem_host.omg as paths;
 use {system}/stderr.omg as stderr;
 use {vol}/header.omg as vol_hdr;
 use {eng}/superblock.omg as superblock;
+use {db_fmt}/records.omg as db_rec;
+use {storage_c}/batch.omg as batch_wire;
 
 const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
 
@@ -760,9 +762,104 @@ terminates? {
     sp1[0] = sp1[0] ^ 1u8;
     let sb_neg: bool = |superblock|::superblock_select_into(@sp0, @sp1, @id_one.id, pages, @mutable picked) != 0u64;
 
-    transition parse_ok && hdr_pos && hdr_neg && sb_pos && sb_neg && |lab|::lab_self_test() {
+    transition parse_ok && hdr_pos && hdr_neg && sb_pos && sb_neg && batch_codec_self_test() && |lab|::lab_self_test() {
         true -> pass_test(),
         _ -> fail("FAIL: volume-cli self-test failed")
+    }
+
+    machine batch_codec_self_test() -> bool reaches none {
+        // 4a. Batch descriptor round-trip (2 preconds, 2 mutations).
+        mutable desc: |batch_wire|::BatchDescriptor;
+        desc.request_id = 42u64;
+        desc.precond_count = 2u64;
+        desc.mutation_count = 2u64;
+        desc.total_bytes = 160u64;
+        desc.payload_base = 144u64;
+        desc.preconds[0u64] = |batch_wire|::BatchPrecond { object: 1u64, expected_revision: 3u64 };
+        desc.preconds[1u64] = |batch_wire|::BatchPrecond { object: 2u64, expected_revision: 5u64 };
+        desc.mutations[0u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_REPLACE,
+            target: 1u64,
+            payload_offset: 144u64,
+            payload_len: 8u64,
+        };
+        desc.mutations[1u64] = |batch_wire|::BatchMutation {
+            kind: |batch_wire|::BATCH_OP_REPLACE,
+            target: 2u64,
+            payload_offset: 152u64,
+            payload_len: 8u64,
+        };
+        mutable buf: [u8; 560];
+        let enc_len: u64 = |batch_wire|::encode_descriptor(@desc, @mutable buf[..]);
+        let pos_desc: bool = enc_len == 144u64 && match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+            |batch_wire|::DescriptorOutcome::Valid { descriptor } -> (
+                descriptor.request_id == 42u64
+                    && descriptor.precond_count == 2u64
+                    && descriptor.mutation_count == 2u64
+                    && descriptor.preconds[1u64].expected_revision == 5u64
+                    && descriptor.mutations[1u64].target == 2u64
+            ),
+            _ -> false
+        };
+        // Negative twins: mismatched req_id, nonzero flags, duplicate target, oversize precond count.
+        let neg_req: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 43u64, 160u64) {
+            |batch_wire|::DescriptorOutcome::Invalid -> true,
+            _ -> false
+        };
+        buf[16] = 1u8;
+        let neg_flags: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+            |batch_wire|::DescriptorOutcome::Invalid -> true,
+            _ -> false
+        };
+        buf[16] = 0u8;
+        desc.mutations[1u64].target = 1u64;
+        let ig_dup: u64 = |batch_wire|::encode_descriptor(@desc, @mutable buf[..]);
+        let neg_dup: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+            |batch_wire|::DescriptorOutcome::Invalid -> true,
+            _ -> false
+        };
+        buf[24] = 17u8;
+        let neg_big: bool = match |batch_wire|::decode_descriptor(@buf[0..144], 42u64, 160u64) {
+            |batch_wire|::DescriptorOutcome::TooLarge -> true,
+            _ -> false
+        };
+
+        // 4b. Durable BatchOutcomeRecord & BatchRingEntry codecs (positive + negative twins).
+        mutable rec: |db_rec|::BatchOutcomeRecord;
+        rec.seq = 7u64;
+        rec.mutation_count = 2u64;
+        rec.digest[0u64] = 0xabu8;
+        rec.digest[31u64] = 0xcdu8;
+        rec.scope0 = 4u64;
+        rec.scope1 = 0u64;
+        rec.results[0u64] = |db_rec|::BatchResultEntry { object: 1u64, revision: 2u64 };
+        rec.results[1u64] = |db_rec|::BatchResultEntry { object: 2u64, revision: 3u64 };
+        let obytes: [u8; 192] = |db_rec|::encode_batch_outcome(@rec);
+        let pos_out: bool = match |db_rec|::decode_batch_outcome(@obytes[..]) {
+            |db_rec|::BatchOutcomeDecode::Valid { record } -> (
+                record.seq == 7u64 && record.mutation_count == 2u64
+                    && record.digest[0u64] == 0xabu8 && record.digest[31u64] == 0xcdu8
+                    && record.scope0 == 4u64 && record.results[1u64].revision == 3u64
+            ),
+            _ -> false
+        };
+        let neg_out_trunc: bool = match |db_rec|::decode_batch_outcome(@obytes[0..191]) {
+            |db_rec|::BatchOutcomeDecode::Err { error } -> true,
+            _ -> false
+        };
+        let ring: |db_rec|::BatchRingEntry = |db_rec|::BatchRingEntry { scope0: 4u64, scope1: 9u64, request_id: 101u64 };
+        let rbytes: [u8; 24] = |db_rec|::encode_batch_ring(@ring);
+        let pos_ring: bool = match |db_rec|::decode_batch_ring(@rbytes[..]) {
+            |db_rec|::BatchRingDecode::Valid { entry } -> (
+                entry.scope0 == 4u64 && entry.scope1 == 9u64 && entry.request_id == 101u64
+            ),
+            _ -> false
+        };
+        let neg_ring: bool = match |db_rec|::decode_batch_ring(@rbytes[0..23]) {
+            |db_rec|::BatchRingDecode::Err { error } -> true,
+            _ -> false
+        };
+        pos_desc && neg_req && neg_flags && neg_dup && neg_big && pos_out && neg_out_trunc && pos_ring && neg_ring
     }
 
     machine pass_test() -> i32 reaches |process_auth|::StandardOutput {

@@ -26,8 +26,8 @@ End-to-end pure-Omega profile/user-ELF/`BUNDLE.BIN`/32 MiB guarded volume stagin
 - **Matrix wake-hint livelock repair (`source/distribution/matrix/process/connections/scene.omg`, `program/main.omg`):** moved the `peer_idle_on_wake` skip guard from `scene::step` to top-of-turn `main::scene_turn` so synchronous callers (`scene::command_object` for `READ_PIXEL` and `selection::transport`) always poll `context.scene` unconditionally.
 - **Verified live under QEMU/OVMF (`-m 256`, TCG) via pure-Omega `cathedral-harness --boot` (20/20 suites PASS, against `Omega:main` `ab36a529` post-`CathedralOS/Omega#10775`):**
   - Core & desktop suites: `smoke`, `minimal`, `ipc-test`, `admission-test`, `matrix-test` (`--verify-matrix matrix`), `matrix-storage-test` (`--verify-matrix matrix-storage`), `compositor-test` (all 786,432 pixels), `pointer-test`, `session-test` (120 drag reports, 0 lost motion), `matrix-desktop-test` (both cold boots, 315 ms nested key-to-scanout), `omega-desktop`, `desktop` (both cold boots + `storage-lab verify-desktop` on 1,496 records; `type-character` 204.7–208.8 ms, `save-note` 290.9 ms), `desktop-omega-ui` (both cold boots), `desktop-split` (both cold boots on unmodified `Split` with 0 VEX/AVX instructions across all 22 desktop ELFs after `Omega#10775`, `enter-user` 5609.5 ms), `desktop-nested` (depth 3, both cold boots), `desktop-service-imports` (both cold boots with pure-Omega `CTHIMP03` patching), and `desktop-storage-capacity` (default fixture + `volume-cli capacity-fixture` + 2 cold boots + `verify-unchanged` 0 physical bytes differ).
-  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), and `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records).
-  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `resource-budgets --self-test`, `--self-test-all` (27/27 tools), `--source-layout` (`683 Omega package edges (0 Rust)`), and `--check-boundary`.
+  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records), and `batch-test` (3 cold boots with `FaultGate` crash-before-commit and lost-reply/crash-after-commit + BLAKE3 digest reconciliation + `verify-guards` — **21/21 live QEMU/OVMF suites PASS**).
+  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `resource-budgets --self-test`, `volume-cli --self-test` (including batch descriptor/outcome/ring codec twins), `--self-test-all` (27/27 tools), `--source-layout` (`690 Omega package edges (0 Rust)`), and `--check-boundary`.
 
 ### Current Omega verification (2026-12-09)
 
@@ -5297,31 +5297,17 @@ for this outcome. This docs ratification claims no runtime implementation.
 
 ## Explicit atomic storage batches
 
-**Open; scope ratified, not a general isolation blocker.** Expose the
+**Implemented and live-verified (2026-12-10, pure Omega).** Exposed the
 [atomic batch contract](wiki/spec/storage/atomic_batches.md) through the ordinary
-storage service and client API. Reuse `source-rs/platform/libraries/database-objects/`
-transactions, `source-rs/platform/services/storage/service.rs` and
-`source-rs/platform/contracts/storage.rs`; internal atomic helpers do not establish
-the public N-prerequisite/M-mutation path.
+storage service (`BATCH = 20`, `BATCH_STATUS = 21`) and delegated Matrix scope
+path (`operations::LAST = BATCH_STATUS`):
 
-- Demonstrate a client replacing two files together after checking both revisions,
-  plus checking an input-only file while writing a different output. A competing
-  change to any prerequisite must refuse the entire batch with no partial writes.
-- Carry authority, exact incarnation/revision identity and stable request/payload
-  custody across the service boundary. Reject foreign objects, missing write
-  authority, stale/reused identities and post-validation shared-buffer mutation.
-- Admit funded, bounded work without holding transaction-wide locks during caller
-  preparation. Capacity/oversize refusal must not split or partially apply a batch.
-  Preserve existing storage and required change-capture policies.
-- Exercise crash/restart before and after commit and lost replies. Reconcile the
-  exact request's outcome; uncertainty must not become a false refusal or blind
-  retry. State and fund reconciliation retention, and reject identity reuse with
-  different contents. Pin focused invalid controls and real service evidence.
-
-Done is a usable service batch with recovery and refusal evidence, not only a host
-engine test. Query/predicate tracking, automatic read-set capture, CRDT merging and
-cross-service distributed commit are not acceptance requirements. No runtime
-implementation is claimed by this ratification.
+- **Wire contract & explicit bounds (`source/platform/contracts/storage/{storage,batch}.omg`, `source/platform/contracts/reference/storage/operations.omg`):** sealed immutable kernel memory object carrying up to `MAX_BATCH_PRECONDS = 16` revision prerequisites and `MAX_BATCH_MUTATIONS = 8` mutations (`REPLACE`, `SET_METADATA`, `CREATE`, `CREATE_NAMED`) within `MAX_BATCH_BYTES = 2 MiB`, domain-separated BLAKE3 request digest (`cathedral.storage.batch.v1`), and explicit per-root durable outcome retention (`BATCH_OUTCOME_RETENTION = 32`).
+- **Durable CoW engine & service (`source/platform/libraries/database-objects/format/records.omg`, `source/platform/services/storage/process/{batch,dispatch}.omg`):** validates sealed attachment and decodes descriptor into private stack, stream-hashes canonical bytes, enforces observation/write scope authority across all prerequisites and mutations (scope root observable in prerequisites but not mutable; foreign and non-existent objects return identical `DENIED` with zero existence oracle), runs pressure collection, verifies all `N` prerequisites and applies all `M` mutations + funded ring-retained `KIND_BATCH_OUTCOME`/`KIND_BATCH_RING`/`KIND_BATCH_SEQ` records in one single CoW B+tree transaction (`engine_abort` leaves zero partial writes), and reconciles via scope-isolated `BATCH_STATUS` (`COMMITTED`, `UNKNOWN` with retention window, or `MISMATCH` on digest conflict).
+- **Verified (hosted + live 3-boot QEMU/OVMF against `Omega:main` `ab36a529`):**
+  - `tools/volume-cli --self-test` (`PASS: volume-cli self-tests`): positive/negative twins for `encode_descriptor`/`decode_descriptor` and `BatchOutcomeRecord`/`BatchRingEntry` codecs.
+  - `cathedral-harness --boot ... batch-test` (`source/distribution/lab/batch/`, `tools/boot-harness-rs/profiles/batch.json`): 3 cold boots over a 32 MiB guarded CoW volume proving 2-file atomic replace, input-only prerequisite (`N != M`), competing-edit refusal with zero partial writes, edit-and-restore revision rejection, scoped authority & hidden-object non-leak, idempotent replay vs identity-reuse refusal, duplicate-target/oversize/sibling-collision multi-mutation rollback, real `FaultGate` phase 1 abrupt crash before commit + cold recovery (`UNKNOWN`, zero partial writes), real `FaultGate` phase 2 abrupt lost-reply/crash after commit + cold reconciliation (`COMMITTED`, exact digest + both updated objects), clean `CLOSE` + `Returned(0)` with zero leaked kernel budgets, and `GUARDS OK` after every boot.
+  - Regression checks: `objects-test` (2 cold boots, 24/32 exact live records, `GUARDS OK`), `matrix-storage-test` (Matrix scoped storage delegation PASS), `--source-layout` (`690 Omega package edges (0 Rust)`), `--check-boundary`, and `omega source format --check`.
 
 ## Reference deletion and scoped erasure
 
