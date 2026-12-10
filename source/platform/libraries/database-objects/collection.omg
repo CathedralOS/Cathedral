@@ -1629,178 +1629,241 @@ machine sweep_window(
     }
 }
 
-// Visit one record kind through as many subdivided windows as `workspace` requires.
-// `is_validate = true` validates chunk indices ('k'); `false` sweeps into `retired`.
+// Visit one record kind through as many subdivided windows as `workspace_bytes` requires.
+// `validate_chunk_indexes = true` validates chunk indices ('k'); `false` sweeps into `retired`.
 machine visit_windows(
     engine: @|eng|::Engine,
     backing: @[u8],
-    root: u8,
-    kind: u8,
-    workspace: u64,
-    is_validate: bool,
-    result: @mutable Collection,
+    root_id: u8,
+    record_kind: u8,
+    workspace_bytes: u64,
+    validate_chunk_indexes: bool,
+    collection: @mutable Collection,
     retired: @mutable RetiredList,
     marks: @mutable MarkSet
 ) -> SweepOutcome
     reaches none
 {
-    loop_win(engine, backing, root, kind, workspace, is_validate, result, retired, marks, 0u64, 1u64, 256u64, 256u64, 512u64)
+    visit_remaining_windows(
+        engine,
+        backing,
+        root_id,
+        record_kind,
+        workspace_bytes,
+        validate_chunk_indexes,
+        collection,
+        retired,
+        marks,
+        0u64,
+        1u64,
+        256u64,
+        256u64,
+        512u64
+    )
 
-    // Invariant: potential == rem_buckets + span strictly decreases on both split
-    // (span -> span / 2) and window advance (rem_buckets -> rem_buckets - span).
-    machine loop_win(
+    // The traversal measure is the remaining bucket count plus the current window size.
+    // Splitting reduces the window size, and advancing reduces the remaining bucket count.
+    machine visit_remaining_windows(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        is_validate: bool,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        validate_chunk_indexes: bool,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        index: u64,
-        count: u64,
-        span: u64,
-        rem_buckets: u64,
-        potential: u64
+        window_index: u64,
+        window_count: u64,
+        buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires count >= 1u64
-            && count <= 256u64
-            && span >= 1u64
-            && span <= 256u64
-            && index <= count
-            && rem_buckets <= 256u64
-            && potential == rem_buckets + span
+        requires window_count >= 1u64
+            && window_count <= 256u64
+            && buckets_per_window >= 1u64
+            && buckets_per_window <= 256u64
+            && window_index <= window_count
+            && remaining_buckets <= 256u64
+            && traversal_measure == remaining_buckets + buckets_per_window
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        transition index < count && rem_buckets >= span {
-            true -> step_win(engine, backing, root, kind, workspace, is_validate, result, retired, marks, index, count, span, rem_buckets, potential),
+        transition window_index < window_count && remaining_buckets >= buckets_per_window {
+            true ->
+                mark_and_visit_window(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    validate_chunk_indexes,
+                    collection,
+                    retired,
+                    marks,
+                    window_index,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets,
+                    traversal_measure
+                ),
             _ -> (SweepOutcome::Done { spent: false })
         }
     }
-    machine step_win(
+    machine mark_and_visit_window(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        is_validate: bool,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        validate_chunk_indexes: bool,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        index: u64,
-        count: u64,
-        span: u64,
-        rem_buckets: u64,
-        potential: u64
+        window_index: u64,
+        window_count: u64,
+        buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires count >= 1u64
-            && count <= 256u64
-            && span >= 1u64
-            && span <= 256u64
-            && index < count
-            && rem_buckets >= span
-            && rem_buckets <= 256u64
-            && potential == rem_buckets + span
+        requires window_count >= 1u64
+            && window_count <= 256u64
+            && buckets_per_window >= 1u64
+            && buckets_per_window <= 256u64
+            && window_index < window_count
+            && remaining_buckets >= buckets_per_window
+            && remaining_buckets <= 256u64
+            && traversal_measure == remaining_buckets + buckets_per_window
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        let win: |window|::Window = |window|::window_of(kind, index, count);
-        let mr: MarkResult = mark_window(engine, backing, root, win, workspace, marks);
-        transition mr {
+        let collection_window: |window|::Window = |window|::window_of(record_kind, window_index, window_count);
+        let mark_result: MarkResult = mark_window(engine, backing, root_id, collection_window, workspace_bytes, marks);
+        transition mark_result {
             MarkResult::Err { error } -> (SweepOutcome::Err { error: error }),
             MarkResult::Overflow ->
-                split_win(engine, backing, root, kind, workspace, is_validate, result, retired, marks, index, count, span, rem_buckets, potential),
+                split_window(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    validate_chunk_indexes,
+                    collection,
+                    retired,
+                    marks,
+                    window_index,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets,
+                    traversal_measure
+                ),
             MarkResult::Fit ->
-                run_visit(engine, backing, root, kind, workspace, is_validate, result, retired, marks, win, index, count, span, rem_buckets, potential)
+                run_visit(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    validate_chunk_indexes,
+                    collection,
+                    retired,
+                    marks,
+                    collection_window,
+                    window_index,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets,
+                    traversal_measure
+                )
         }
     }
-    machine split_win(
+    machine split_window(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        is_validate: bool,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        validate_chunk_indexes: bool,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        index: u64,
-        count: u64,
-        span: u64,
-        rem_buckets: u64,
-        potential: u64
+        window_index: u64,
+        window_count: u64,
+        buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires count >= 1u64
-            && count <= 256u64
-            && span >= 1u64
-            && span <= 256u64
-            && index < count
-            && rem_buckets >= span
-            && rem_buckets <= 256u64
-            && potential == rem_buckets + span
+        requires window_count >= 1u64
+            && window_count <= 256u64
+            && buckets_per_window >= 1u64
+            && buckets_per_window <= 256u64
+            && window_index < window_count
+            && remaining_buckets >= buckets_per_window
+            && remaining_buckets <= 256u64
+            && traversal_measure == remaining_buckets + buckets_per_window
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        transition count > 128u64 || span < 2u64 {
+        transition window_count > 128u64 || buckets_per_window < 2u64 {
             true -> (SweepOutcome::Err { error: |error|::StoreError::Workspace }),
             _ ->
                 check_split(
                     engine,
                     backing,
-                    root,
-                    kind,
-                    workspace,
-                    is_validate,
-                    result,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    validate_chunk_indexes,
+                    collection,
                     retired,
                     marks,
-                    index * 2u64,
-                    count * 2u64,
-                    span / 2u64,
-                    rem_buckets,
-                    potential
+                    window_index * 2u64,
+                    window_count * 2u64,
+                    buckets_per_window / 2u64,
+                    remaining_buckets,
+                    traversal_measure
                 )
         }
     }
     machine check_split(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        is_validate: bool,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        validate_chunk_indexes: bool,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        next_index: u64,
-        next_count: u64,
-        next_span: u64,
-        rem_buckets: u64,
-        potential: u64
+        next_window_index: u64,
+        next_window_count: u64,
+        next_buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires rem_buckets <= 256u64
+        requires remaining_buckets <= 256u64
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        transition next_count >= 1u64 && next_count <= 256u64 && next_span >= 1u64 && next_span <= 256u64 && next_index <= next_count {
+        transition next_window_count >= 1u64 && next_window_count <= 256u64 && next_buckets_per_window >= 1u64 && next_buckets_per_window <= 256u64
+                && next_window_index <= next_window_count {
             true ->
                 finish_split(
                     engine,
                     backing,
-                    root,
-                    kind,
-                    workspace,
-                    is_validate,
-                    result,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    validate_chunk_indexes,
+                    collection,
                     retired,
                     marks,
-                    next_index,
-                    next_count,
-                    next_span,
-                    rem_buckets,
-                    potential
+                    next_window_index,
+                    next_window_count,
+                    next_buckets_per_window,
+                    remaining_buckets,
+                    traversal_measure
                 ),
             _ -> (SweepOutcome::Err { error: |error|::StoreError::Workspace })
         }
@@ -1808,46 +1871,66 @@ machine visit_windows(
     machine finish_split(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        is_validate: bool,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        validate_chunk_indexes: bool,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        next_index: u64,
-        next_count: u64,
-        next_span: u64,
-        rem_buckets: u64,
-        potential: u64
+        next_window_index: u64,
+        next_window_count: u64,
+        next_buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires next_count >= 1u64 && next_count <= 256u64 && next_span >= 1u64 && next_span <= 256u64 && next_index <= next_count && rem_buckets <= 256u64
+        requires next_window_count >= 1u64
+            && next_window_count <= 256u64
+            && next_buckets_per_window >= 1u64
+            && next_buckets_per_window <= 256u64
+            && next_window_index <= next_window_count
+            && remaining_buckets <= 256u64
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        let next_pot: u64 = rem_buckets + next_span;
-        transition next_pot < potential {
+        let next_traversal_measure: u64 = remaining_buckets + next_buckets_per_window;
+        transition next_traversal_measure < traversal_measure {
             true ->
-                loop_win(engine, backing, root, kind, workspace, is_validate, result, retired, marks, next_index, next_count, next_span, rem_buckets, next_pot),
+                visit_remaining_windows(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    validate_chunk_indexes,
+                    collection,
+                    retired,
+                    marks,
+                    next_window_index,
+                    next_window_count,
+                    next_buckets_per_window,
+                    remaining_buckets,
+                    next_traversal_measure
+                ),
             _ -> (SweepOutcome::Err { error: |error|::StoreError::Workspace })
         }
     }
-    machine inc_windows(
-        result: @mutable Collection
+    machine count_visited_window(
+        collection: @mutable Collection
     )
         reaches none
     {
-        transition result.windows < 0xffffffffffffffffu64 {
-            true -> do_inc(result),
+        transition collection.windows < 0xffffffffffffffffu64 {
+            true -> do_inc(collection),
             _ -> done()
         }
         machine do_inc(
-            result: @mutable Collection
+            collection: @mutable Collection
         )
-            requires result.windows < 0xffffffffffffffffu64
+            requires collection.windows < 0xffffffffffffffffu64
             reaches none
         {
-            result.windows = result.windows + 1u64;
+            collection.windows = collection.windows + 1u64;
         }
         machine done()
             reaches none
@@ -1857,136 +1940,214 @@ machine visit_windows(
     machine run_visit(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        is_validate: bool,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        validate_chunk_indexes: bool,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        win: |window|::Window,
-        index: u64,
-        count: u64,
-        span: u64,
-        rem_buckets: u64,
-        potential: u64
+        collection_window: |window|::Window,
+        window_index: u64,
+        window_count: u64,
+        buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires count >= 1u64
-            && count <= 256u64
-            && span >= 1u64
-            && span <= 256u64
-            && index < count
-            && rem_buckets >= span
-            && rem_buckets <= 256u64
-            && potential == rem_buckets + span
+        requires window_count >= 1u64
+            && window_count <= 256u64
+            && buckets_per_window >= 1u64
+            && buckets_per_window <= 256u64
+            && window_index < window_count
+            && remaining_buckets >= buckets_per_window
+            && remaining_buckets <= 256u64
+            && traversal_measure == remaining_buckets + buckets_per_window
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        inc_windows(result);
-        result.marked = max_u64(result.marked, marks.len);
-        transition is_validate {
-            true -> do_validate(engine, backing, root, kind, workspace, result, retired, marks, win, index, count, span, rem_buckets, potential),
-            _ -> do_sweep(engine, backing, root, kind, workspace, result, retired, marks, win, index, count, span, rem_buckets, potential)
+        count_visited_window(collection);
+        collection.marked = max_u64(collection.marked, marks.len);
+        transition validate_chunk_indexes {
+            true ->
+                do_validate(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    collection,
+                    retired,
+                    marks,
+                    collection_window,
+                    window_index,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets,
+                    traversal_measure
+                ),
+            _ ->
+                do_sweep(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    collection,
+                    retired,
+                    marks,
+                    collection_window,
+                    window_index,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets,
+                    traversal_measure
+                )
         }
     }
     machine do_validate(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        win: |window|::Window,
-        index: u64,
-        count: u64,
-        span: u64,
-        rem_buckets: u64,
-        potential: u64
+        collection_window: |window|::Window,
+        window_index: u64,
+        window_count: u64,
+        buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires count >= 1u64
-            && count <= 256u64
-            && span >= 1u64
-            && span <= 256u64
-            && index < count
-            && rem_buckets >= span
-            && rem_buckets <= 256u64
-            && potential == rem_buckets + span
+        requires window_count >= 1u64
+            && window_count <= 256u64
+            && buckets_per_window >= 1u64
+            && buckets_per_window <= 256u64
+            && window_index < window_count
+            && remaining_buckets >= buckets_per_window
+            && remaining_buckets <= 256u64
+            && traversal_measure == remaining_buckets + buckets_per_window
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        let v: |ops|::UnitOutcome = validate_chunks_in_window(engine, backing, root, win, marks);
-        transition v {
+        let validation_result: |ops|::UnitOutcome = validate_chunks_in_window(engine, backing, root_id, collection_window, marks);
+        transition validation_result {
             |ops|::UnitOutcome::Err { error } -> (SweepOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok ->
-                loop_win(engine, backing, root, kind, workspace, true, result, retired, marks, index + 1u64, count, span, rem_buckets - span, rem_buckets)
+                visit_remaining_windows(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    true,
+                    collection,
+                    retired,
+                    marks,
+                    window_index + 1u64,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets - buckets_per_window,
+                    remaining_buckets
+                )
         }
     }
     machine do_sweep(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        win: |window|::Window,
-        index: u64,
-        count: u64,
-        span: u64,
-        rem_buckets: u64,
-        potential: u64
+        collection_window: |window|::Window,
+        window_index: u64,
+        window_count: u64,
+        buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64
     ) -> SweepOutcome
-        requires count >= 1u64
-            && count <= 256u64
-            && span >= 1u64
-            && span <= 256u64
-            && index < count
-            && rem_buckets >= span
-            && rem_buckets <= 256u64
-            && potential == rem_buckets + span
+        requires window_count >= 1u64
+            && window_count <= 256u64
+            && buckets_per_window >= 1u64
+            && buckets_per_window <= 256u64
+            && window_index < window_count
+            && remaining_buckets >= buckets_per_window
+            && remaining_buckets <= 256u64
+            && traversal_measure == remaining_buckets + buckets_per_window
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        let sw: SweepOutcome = sweep_window(engine, backing, root, win, marks, retired);
-        transition sw {
+        let sweep_result: SweepOutcome = sweep_window(engine, backing, root_id, collection_window, marks, retired);
+        transition sweep_result {
             SweepOutcome::Err { error } -> (SweepOutcome::Err { error: error }),
             SweepOutcome::Done { spent } ->
-                after_sweep(engine, backing, root, kind, workspace, result, retired, marks, index, count, span, rem_buckets, potential, spent)
+                after_sweep(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    collection,
+                    retired,
+                    marks,
+                    window_index,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets,
+                    traversal_measure,
+                    spent
+                )
         }
     }
     machine after_sweep(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        kind: u8,
-        workspace: u64,
-        result: @mutable Collection,
+        root_id: u8,
+        record_kind: u8,
+        workspace_bytes: u64,
+        collection: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
-        index: u64,
-        count: u64,
-        span: u64,
-        rem_buckets: u64,
-        potential: u64,
+        window_index: u64,
+        window_count: u64,
+        buckets_per_window: u64,
+        remaining_buckets: u64,
+        traversal_measure: u64,
         spent: bool
     ) -> SweepOutcome
-        requires count >= 1u64
-            && count <= 256u64
-            && span >= 1u64
-            && span <= 256u64
-            && index < count
-            && rem_buckets >= span
-            && rem_buckets <= 256u64
-            && potential == rem_buckets + span
+        requires window_count >= 1u64
+            && window_count <= 256u64
+            && buckets_per_window >= 1u64
+            && buckets_per_window <= 256u64
+            && window_index < window_count
+            && remaining_buckets >= buckets_per_window
+            && remaining_buckets <= 256u64
+            && traversal_measure == remaining_buckets + buckets_per_window
         reaches none
-        terminates by potential -> |nat|::Nat::Descending
+        terminates by traversal_measure -> |nat|::Nat::Descending
     {
         transition spent {
             true -> (SweepOutcome::Done { spent: true }),
-            _ -> loop_win(engine, backing, root, kind, workspace, false, result, retired, marks, index + 1u64, count, span, rem_buckets - span, rem_buckets)
+            _ ->
+                visit_remaining_windows(
+                    engine,
+                    backing,
+                    root_id,
+                    record_kind,
+                    workspace_bytes,
+                    false,
+                    collection,
+                    retired,
+                    marks,
+                    window_index + 1u64,
+                    window_count,
+                    buckets_per_window,
+                    remaining_buckets - buckets_per_window,
+                    remaining_buckets
+                )
         }
     }
 }
