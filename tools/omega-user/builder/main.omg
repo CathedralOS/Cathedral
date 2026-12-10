@@ -187,7 +187,9 @@ reaches none {
                 let line: @[u8] = @raw[pos..line_end];
                 let ok: bool = match starts_with(line, "FILE\t") && line.length > 5 {
                     true -> o_append(dst, @line[5..line.length]) && o_append(dst, "\n"),
-                    false -> true
+                    false -> match pos == 0 && bytes_eq(line, "WRAPPER_INPUTS") {
+                        true -> o_append(dst, "WRAPPER_INPUTS\n"), false -> true
+                    }
                 };
                 let next: u64 = match nl < raw.length { true -> nl + 1, false -> raw.length };
                 transition ok && next > pos && next <= raw.length {
@@ -542,7 +544,8 @@ reaches |proc_auth|::StandardError
                     true -> true,
                     false -> blocks? do_compile(
                         repo, compiler, target, machine_s, is_x64, src_dir, packager, elf_tool,
-                        out_dir, tsv_p, native_d, build_omg, prog_p, app_bin, prof_p, comp_env, @empty_env[0..0]
+                        out_dir, tsv_p, native_d, build_omg, prog_p, app_bin, prof_p, comp_env, @empty_env[0..0],
+                        starts_with(@tsv_buf.bytes[0..clamp_u64(tsv_buf.len, OUT_CAP)], "WRAPPER_INPUTS\n")
                     )
                 }
             }
@@ -554,7 +557,7 @@ reaches |proc_auth|::StandardError
         src_dir: @'a [u8], packager: @[u8], elf_tool: @[u8],
         out_dir: @'a [u8], tsv_p: @'a [u8], native_d: @'a [u8], build_omg: @'a [u8],
         prog_p: @'a [u8], app_bin: @'a [u8], prof_p: @'a [u8],
-        comp_env: @[@'a [u8]], empty_env: @[@'a [u8]]
+        comp_env: @[@'a [u8]], empty_env: @[@'a [u8]], wrapper: bool
     ) -> bool
     blocks? terminates?
     reaches |proc_auth|::StandardError
@@ -565,11 +568,19 @@ reaches |proc_auth|::StandardError
           + |fs_auth|::FilesystemMetadataMutation
           + |fs_auth|::FilesystemNamespaceMutation
           + |launch_auth|::ProgramLaunch {
-        let a_x64: [@'a [u8]; 8] = ["build", "--target", target, "--disable-optimization", "SelectedPackedVectorPromotion", "--build-dir", native_d, build_omg];
-        let a_a64: [@'a [u8]; 6] = ["build", "--target", target, "--build-dir", native_d, build_omg];
+        let a_x64: [@'a [u8]; 18] = [
+            "build", "--target", target, "--disable-optimization", "SelectedPackedVectorPromotion", "--build-dir", native_d, build_omg,
+            "--build-input", "build.omg", "--optional-build-input", "main.omg", "--optional-build-input", "link.json",
+            "--optional-build-input", "process.json", "--optional-build-input", ".gitignore"
+        ];
+        let a_a64: [@'a [u8]; 16] = [
+            "build", "--target", target, "--build-dir", native_d, build_omg,
+            "--build-input", "build.omg", "--optional-build-input", "main.omg", "--optional-build-input", "link.json",
+            "--optional-build-input", "process.json", "--optional-build-input", ".gitignore"
+        ];
         let rc_bld: i32 = match is_x64 {
-            true -> blocks? spawn_inherit(compiler, @a_x64[..], src_dir, comp_env),
-            false -> blocks? spawn_inherit(compiler, @a_a64[..], src_dir, comp_env)
+            true -> blocks? spawn_inherit(compiler, @a_x64[0..match wrapper { true -> 18, false -> 8 }], src_dir, comp_env),
+            false -> blocks? spawn_inherit(compiler, @a_a64[0..match wrapper { true -> 16, false -> 6 }], src_dir, comp_env)
         };
         transition rc_bld == 0 {
             false -> false,
@@ -712,6 +723,8 @@ reaches none {
     mutable tsv: OutBuf;
     let ok3: bool = filter_deps_tsv("ROOT\t/a\nFILE\t/a/x.omg\tdeadbeef\nFILE\t/a/y.omg\tcafebabe\n", @mutable tsv)
         && bytes_eq(@tsv.bytes[0..clamp_u64(tsv.len, OUT_CAP)], "/a/x.omg\tdeadbeef\n/a/y.omg\tcafebabe\n");
+    let wrapper_ok: bool = filter_deps_tsv("WRAPPER_INPUTS\r\nROOT\t/a\r\nFILE\t/a/link.json\tabcd\r\n", @mutable tsv)
+        && bytes_eq(@tsv.bytes[0..clamp_u64(tsv.len, OUT_CAP)], "WRAPPER_INPUTS\n/a/link.json\tabcd\n");
     mutable so: PathBuf;
     let ok4: bool = parse_origin_so("$ORIGIN/libapp.so\n", @mutable so)
         && bytes_eq(pslice(@so), "libapp.so")
@@ -722,7 +735,7 @@ reaches none {
     let ok5: bool = parse_symbol_entry("noise\nomega_entry\t4096\n", @mutable sym, @mutable ent)
         && bytes_eq(pslice(@sym), "omega_entry")
         && bytes_eq(pslice(@ent), "4096");
-    ok1 && ok2 && ok3 && ok4 && ok5
+    ok1 && ok2 && ok3 && wrapper_ok && ok4 && ok5
 }
 
 // --- CLI Entry ---
