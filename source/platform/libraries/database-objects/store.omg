@@ -257,22 +257,22 @@ public machine store_metadata(
 ) -> MetadataHeadOutcome
     reaches none
 {
-    let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
-    transition hr {
+    let head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
+    transition head_lookup {
         |records|::HeadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
-        |records|::HeadOutcome::Valid { head } -> fetch_meta(engine, backing, root, id, head)
+        |records|::HeadOutcome::Valid { head } -> read_metadata_for_head(engine, backing, root, id, head)
     }
-    machine fetch_meta(
+    machine read_metadata_for_head(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         head: |records|::Head
     ) -> MetadataHeadOutcome
         reaches none
     {
-        let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, id, head);
-        transition mr {
+        let metadata_lookup: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root_namespace, object_id, head);
+        transition metadata_lookup {
             |ops|::MetaReadOutcome::Err { error } -> (MetadataHeadOutcome::Err { error: error }),
             |ops|::MetaReadOutcome::Ok { metadata } -> (MetadataHeadOutcome::Ok { head: head, metadata: metadata })
         }
@@ -289,85 +289,94 @@ public machine store_set_metadata(
 ) -> |ops|::ObjectOutcome
     reaches none
 {
-    let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-    transition tx {
+    let transaction_begin_result: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+    transition transaction_begin_result {
         |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
-        |eng|::TxOutcome::Ok -> in_tx(engine, backing, root, id, expected, value)
+        |eng|::TxOutcome::Ok -> load_metadata_head(engine, backing, root, id, expected, value)
     }
-    machine in_tx(
+    machine load_metadata_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        value: |metadata|::Metadata
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        updated_metadata: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
-        transition hr {
+        let head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root_namespace, object_id);
+        transition head_lookup {
             |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
-            |records|::HeadOutcome::Valid { head } -> check_rev(engine, backing, root, id, expected, head, value)
+            |records|::HeadOutcome::Valid { head } ->
+                check_metadata_revision(engine, backing, root_namespace, object_id, expected_revision, head, updated_metadata)
         }
     }
-    machine check_rev(
+    machine check_metadata_revision(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata
+        updated_metadata: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
         reaches none
     {
         transition {
-            head.revision != expected -> abort_obj(engine, |error|::StoreError::Conflict),
+            head.revision != expected_revision -> abort_obj(engine, |error|::StoreError::Conflict),
             head.revision == 0xffffffffffffffffu64 -> abort_obj(engine, |error|::StoreError::Capacity),
-            _ -> load_quota(engine, backing, root, id, head, value)
+            _ -> load_metadata_quota(engine, backing, root_namespace, object_id, head, updated_metadata)
         }
     }
-    machine load_quota(
+    machine load_metadata_quota(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         head: |records|::Head,
-        meta: |metadata|::Metadata
+        updated_metadata: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
         requires head.revision < 0xffffffffffffffffu64
         reaches none
     {
-        let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
-        transition qr {
+        let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root_namespace);
+        transition quota_read_result {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
-            |ops|::U64Outcome::Ok { value } -> apply_edit(engine, backing, root, id, head, meta, value)
+            |ops|::U64Outcome::Ok { value } -> write_updated_metadata(engine, backing, root_namespace, object_id, head, updated_metadata, value)
         }
     }
-    machine apply_edit(
+    machine write_updated_metadata(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         head: |records|::Head,
-        value: |metadata|::Metadata,
-        q: u64
+        updated_metadata: |metadata|::Metadata,
+        initial_charged_bytes: u64
     ) -> |ops|::ObjectOutcome
         requires head.revision < 0xffffffffffffffffu64
         reaches none
     {
-        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
-        let w: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, id, head, value, @mutable charged);
-        transition w {
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: initial_charged_bytes };
+        let metadata_write_result: |ops|::UnitOutcome = |ops|::write_entry_meta(
+            engine,
+            backing,
+            root_namespace,
+            object_id,
+            head,
+            updated_metadata,
+            @mutable charged
+        );
+        transition metadata_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> write_event_and_head(engine, backing, root, id, head, @mutable charged)
+            |ops|::UnitOutcome::Ok -> write_event_and_head(engine, backing, root_namespace, object_id, head, @mutable charged)
         }
     }
     machine write_event_and_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         old_head: |records|::Head,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
@@ -380,45 +389,45 @@ public machine store_set_metadata(
             len: old_head.len,
             parent: old_head.parent
         };
-        let hbytes: [u8; 56] = |records|::encode_head(@next_head);
-        let ek: [u8; 18] = |records|::event_key(root, id, next_head.revision);
-        let r1: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @ek[..], @hbytes[..], charged);
-        transition r1 {
+        let encoded_head: [u8; 56] = |records|::encode_head(@next_head);
+        let revision_event_key: [u8; 18] = |records|::event_key(root_namespace, object_id, next_head.revision);
+        let revision_event_write_result: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @revision_event_key[..], @encoded_head[..], charged);
+        transition revision_event_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> put_head(engine, backing, root, id, next_head, @hbytes, charged.bytes)
+            |ops|::UnitOutcome::Ok -> put_head(engine, backing, root_namespace, object_id, next_head, @encoded_head, charged.bytes)
         }
     }
     machine put_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         next_head: |records|::Head,
-        hbytes: @[u8; 56],
-        final_q: u64
+        encoded_head: @[u8; 56],
+        final_charged_bytes: u64
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let hk: [u8; 10] = |records|::head_key(root, id);
-        let r2: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @hk[..], @hbytes[..]);
-        transition r2 {
+        let head_key: [u8; 10] = |records|::head_key(root_namespace, object_id);
+        let head_write_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @head_key[..], @encoded_head[..]);
+        transition head_write_result {
             |eng|::PutOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
-            _ -> finish_quota(engine, backing, root, |records|::Object { id: id, head: next_head }, final_q)
+            _ -> write_metadata_quota(engine, backing, root_namespace, |records|::Object { id: object_id, head: next_head }, final_charged_bytes)
         }
     }
-    machine finish_quota(
+    machine write_metadata_quota(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        obj: |records|::Object,
-        final_q: u64
+        root_namespace: u8,
+        updated_object: |records|::Object,
+        final_charged_bytes: u64
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let r3: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
-        transition r3 {
+        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_charged_bytes);
+        transition quota_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, obj)
+            |ops|::UnitOutcome::Ok -> commit_obj(engine, backing, updated_object)
         }
     }
 }
