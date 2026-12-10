@@ -14,10 +14,11 @@ table into [process/main.omg](process/main.omg) and [process/session.omg](proces
 - [process/audio.omg](process/audio.omg) starts the AC'97 driver and mixer with
   a private pair of command and reply channels. The desktop profile grants the
   device only to the driver, with `device_if_present` set so a machine without
-  AC'97 still boots. The shell reaps both children if either leaves. The three
-  static links from the root Matrix carry stream commands, read-only ring
-  attachments and scoped policy requests. With those links and six static
-  launches the profile leaves 21 dynamic task slots.
+  AC'97 still boots. The shell reaps both children if either leaves. The fifth startup endpoint given to the root Matrix lets it
+  delegate six channel halves to the mixer on its first playback request.
+  Separate channels carry stream commands, read-only ring attachments and
+  scoped policy requests. Six static service launches leave 24 dynamic task
+  slots.
 - [process/control.omg](process/control.omg) owns the retained v4 shared
   control connection to the root matrix and bounded synchronous exchanges.
 - [process/provider.omg](process/provider.omg) and

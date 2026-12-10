@@ -17,8 +17,6 @@ use {kernel_contracts}/user.omg as uabi;
 use {omega}/language/core/math/nat.omg;
 use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
-use {runtime}/link.omg;
-use {runtime}/ipc/main.omg as ipc;
 use {runtime}/main.omg as rtm;
 use {runtime}/memory/main.omg as rmem;
 use {runtime}/time.omg;
@@ -40,8 +38,8 @@ public AudioServiceProvider satisfies |entry|::Program {
     }
 }
 
-// A service side boot link publishes the request receiver first and its
-// reply sender second. Only the root Matrix is listed as the client.
+// Only the root Matrix owns the sender used to hand these channel halves to
+// the service, in command, ring-open and owner-policy order.
 data PeerPorts [copy] {
     receive: u64;
     reply: u64;
@@ -55,25 +53,103 @@ data Routes [copy] {
     desktop: bool;
 }
 
-machine bind_root(
+// Sleep until the first playback client appears. Once the root starts
+// delegating, all six endpoints must arrive before the same deadline. The
+// receiver has a single owner, so wait-ready followed by endpoint_receive
+// cannot race another reader.
+machine receive_routes(
     gate: @|kernel|::Gate,
-    index: u64,
-    ports: @mutable PeerPorts
+    clock: u64,
+    setup: u64,
+    handles: @mutable [u64; 6]
 ) -> bool
     reaches none
+    blocks?
+    terminates?
 {
-    let name: u64 = |link|::at(gate, index);
-    transition name < |kernel|::ERROR_BASE {
-        true ->
-            match |link|::connect(gate, name) {
-                |ipc|::Opened::Ready { channel } -> {
-                    ports.receive = channel.sender;
-                    ports.reply = channel.receiver;
-                    true
+    let now: u64 = read_tick(gate, clock);
+    blocks? receive_one(gate, clock, setup, handles, 0u64, |time|::after(now, 0x7fffffffffffffffu64))
+
+    machine receive_one(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        setup: u64,
+        handles: @mutable [u64; 6],
+        index: u64,
+        deadline: u64
+    ) -> bool
+        requires index < 6u64
+        reaches none
+        blocks?
+        terminates by index -> |nat|::Nat::IncreasingTo(6u64)
+    {
+        mutable waits: [u64; 48];
+        waits[0] = setup;
+        let ready: u64 = blocks? |kernel|::Kernel::ipc_wait_many(gate, @waits, 1u64, deadline);
+        transition ready == 0u64 {
+            true -> blocks? receive(gate, clock, setup, handles, index, deadline),
+            false -> false
+        }
+    }
+
+    machine receive(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        setup: u64,
+        handles: @mutable [u64; 6],
+        index: u64,
+        deadline: u64
+    ) -> bool
+        requires index < 6u64
+        reaches none
+        blocks?
+        terminates by index -> |nat|::Nat::IncreasingTo(6u64)
+    {
+        mutable packet: [u64; 10];
+        let length: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, setup, @mutable packet);
+        transition is_err(length) {
+            true -> false,
+            false -> {
+                handles[index] = packet[1];
+                let valid: bool = length == 8u64 && packet[0] == 8u64 && packet[1] != 0u64 && packet[2] == index;
+                transition {
+                    !valid -> false,
+                    index == 5u64 -> true,
+                    _ -> {
+                        let bound: u64 = match index == 0u64 {
+                            true -> |time|::after(read_tick(gate, clock), 300u64),
+                            false -> deadline
+                        };
+                        blocks? receive_one(gate, clock, setup, handles, index + 1u64, bound)
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine close_routes(
+    gate: @|kernel|::Gate,
+    handles: @[u64; 6],
+    index: u64
+)
+    requires index <= 6u64
+    reaches none
+    terminates by index -> |nat|::Nat::IncreasingTo(6u64)
+{
+    transition index < 6u64 {
+        true -> {
+            match handles[index] != 0u64 {
+                true -> {
+                    _ = |kernel|::Kernel::close(gate, handles[index]);
                 },
-                _ -> false
-            },
-        _ -> false
+                _ -> {
+                }
+            };
+            close_routes(gate, handles, index + 1u64)
+        },
+        false -> {
+        }
     }
 }
 
@@ -1539,17 +1615,20 @@ public machine run_service(
     {
         mutable routes: Routes;
         transition {
-            env.count == 2u64 -> {
+            env.count == 3u64 -> {
+                mutable handles: [u64; 6];
+                let ok: bool = blocks? receive_routes(gate, clk, env.endpoints[2], @mutable handles);
+                _ = |kernel|::Kernel::close(gate, env.endpoints[2]);
                 routes.desktop = true;
-                let ok: bool = bind_root(gate, 0u64, @mutable routes.commands) && bind_root(gate, 1u64, @mutable routes.rings) && bind_root(
-                    gate,
-                    2u64,
-                    @mutable routes.policy
-                );
-                match ok {
+                routes.commands = PeerPorts { receive: handles[0], reply: handles[1] };
+                routes.rings = PeerPorts { receive: handles[2], reply: handles[3] };
+                routes.policy = PeerPorts { receive: handles[4], reply: handles[5] };
+                let result: u64 = match ok {
                     true -> blocks? allocate_ring(gate, clk, env.endpoints[0], env.endpoints[1], @routes, dev_denied_ok),
-                    false -> (|uabi|::BAD_HANDLE)
-                }
+                    false -> (|uabi|::IO_ERROR)
+                };
+                close_routes(gate, @handles, 0u64);
+                result
             },
             env.count == 5u64 -> blocks? connect_lab(gate, clk, env, @mutable routes, dev_denied_ok),
             _ -> (|uabi|::BAD_HANDLE)

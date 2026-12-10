@@ -1,6 +1,6 @@
 // The desktop owner holds the two launch grants. Only the driver receives a
 // device lease; the mixer receives the complementary halves of two private
-// channels and connects to the root Matrix through composition-owned links.
+// channels and the private setup receiver paired with the root Matrix.
 use {runtime}/ipc/main.omg as ipc;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
@@ -23,22 +23,37 @@ public machine configured(
 
 public machine start(
     gate: @|kernel|::Gate,
-    children: @mutable Children
+    children: @mutable Children,
+    setup_receiver: @mutable u64
 ) -> bool
     reaches none
     blocks?
 {
     let driver: u64 = |task|::launch(gate, |protocol|::STAGE_AUDIO_DRIVER);
     let mixer: u64 = |task|::launch(gate, |protocol|::STAGE_AUDIO_MIXER);
-    transition driver < |kernel|::ERROR_BASE && mixer < |kernel|::ERROR_BASE {
-        true -> blocks? open_pair(gate, children, driver, mixer),
-        _ -> false
-    }
+    let setup: u64 = $setup_receiver;
+    $setup_receiver = 0u64;
+    let started: bool = setup != 0u64 && driver < |kernel|::ERROR_BASE && mixer < |kernel|::ERROR_BASE && (blocks? open_pair(
+        gate,
+        children,
+        setup,
+        driver,
+        mixer
+    ));
+    match !started && setup != 0u64 {
+        true -> {
+            _ = |kernel|::Kernel::close(gate, setup);
+        },
+        _ -> {
+        }
+    };
+    started
 }
 
 machine open_pair(
     gate: @|kernel|::Gate,
     children: @mutable Children,
+    setup: u64,
     driver: u64,
     mixer: u64
 ) -> bool
@@ -46,7 +61,7 @@ machine open_pair(
     blocks?
 {
     transition |ipc|::open(gate) {
-        |ipc|::Opened::Ready { channel } -> blocks? open_reply(gate, children, driver, mixer, channel),
+        |ipc|::Opened::Ready { channel } -> blocks? open_reply(gate, children, setup, driver, mixer, channel),
         _ -> false
     }
 }
@@ -54,6 +69,7 @@ machine open_pair(
 machine open_reply(
     gate: @|kernel|::Gate,
     children: @mutable Children,
+    setup: u64,
     driver: u64,
     mixer: u64,
     request: |ipc|::Channel
@@ -62,7 +78,7 @@ machine open_reply(
     blocks?
 {
     transition |ipc|::open(gate) {
-        |ipc|::Opened::Ready { channel } -> blocks? launch(gate, children, driver, mixer, request, channel),
+        |ipc|::Opened::Ready { channel } -> blocks? launch(gate, children, setup, driver, mixer, request, channel),
         _ -> {
             _ = |ipc|::close(gate, request);
             false
@@ -73,6 +89,7 @@ machine open_reply(
 machine launch(
     gate: @|kernel|::Gate,
     children: @mutable Children,
+    setup: u64,
     driver: u64,
     mixer: u64,
     request: |ipc|::Channel,
@@ -85,7 +102,7 @@ machine launch(
     let driver_ports: [u64; 5] = [request.receiver, reply.sender, 0u64, 0u64, 0u64];
     let driver_ticket: u64 = blocks? |task|::spawn(gate, driver, 0u64, @driver_ports, 2u64, @loans, 0u64);
     transition driver_ticket < |kernel|::ERROR_BASE {
-        true -> blocks? start_mixer(gate, children, driver_ticket, mixer, request.sender, reply.receiver, @loans),
+        true -> blocks? start_mixer(gate, children, setup, driver_ticket, mixer, request.sender, reply.receiver, @loans),
         _ -> {
             _ = |ipc|::close(gate, request);
             _ = |ipc|::close(gate, reply);
@@ -97,6 +114,7 @@ machine launch(
 machine start_mixer(
     gate: @|kernel|::Gate,
     children: @mutable Children,
+    setup: u64,
     driver_ticket: u64,
     mixer: u64,
     sender: u64,
@@ -106,8 +124,8 @@ machine start_mixer(
     reaches none
     blocks?
 {
-    let ports: [u64; 5] = [sender, receiver, 0u64, 0u64, 0u64];
-    let ticket: u64 = blocks? |task|::spawn(gate, mixer, 0u64, @ports, 2u64, loans, 0u64);
+    let ports: [u64; 5] = [sender, receiver, setup, 0u64, 0u64];
+    let ticket: u64 = blocks? |task|::spawn(gate, mixer, 0u64, @ports, 3u64, loans, 0u64);
     transition ticket < |kernel|::ERROR_BASE {
         true -> {
             children.driver = driver_ticket;
