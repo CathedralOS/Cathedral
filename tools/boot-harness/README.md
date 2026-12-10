@@ -10,10 +10,12 @@ the observed boot results, failure controls, and remaining limits.
 
 ## Firmware physical entry
 
-On an OVMF/QEMU x86-64 setup, run the small firmware-return fixture using
+On an OVMF/QEMU x86-64 setup, build and run the pure-Omega [harness-cli](harness-cli/build.omg)
+against the small firmware-return fixture:
 
 ```sh
-python3 tools/boot-harness/run.py --firmware-arrival
+"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/tools/boot-harness-cli tools/boot-harness/harness-cli/build.omg
+./build/tools/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" arrival 30000 build/boot-harness/arrival qemu-system-x86_64 -
 ```
 
 This builds a fresh EFI application bound directly to `uefi_x86_64::PhysicalEntry`.
@@ -26,48 +28,16 @@ direct freestanding physical arrival and return without granting storage, invoki
 table calls, or installing interrupts. The kernel smoke still requires all kernel markers and
 eight timer wakes.
 
-## F5 in VS Code
-
-Open the Cathedral repository folder, select **Cathedral (Omega): Build & Boot
-in QEMU** in Run and Debug, then press **F5**. The existing Rust desktop launch
-entries remain available. This entry uses the same fresh-image harness below;
-it does not attach an Omega source debugger.
-
-Install Python 3.10+, QEMU and OVMF as described below. The launch uses `python`
-on Windows and `python3` on macOS/Linux. By default, it builds the compiler from
-the sibling `../Omega` checkout (requiring its Rust toolchain). Alternatively,
-set `OMEGA_BIN` to an optimized compiler binary, or `OMEGA_REPO` to the Omega
-checkout, in the environment inherited by VS Code. Isolated Cathedral worktrees
-need one of these overrides when Omega is not their sibling.
-
-For a new checkout, set the two reviewed condition records described below,
-then run `python tools/boot-harness/run.py --prepare --build-only`
-(use `python3` on macOS/Linux), completing any package review requested by
-the compiler. F5 does not bypass dependency review. Each launch recompiles the
-Omega kernel before opening QEMU; a failed build never boots an old image.
-
-QEMU opens a firmware display window. Kernel progress is currently reported
-over serial in the VS Code terminal, from `Hello from Omega` through the
-memory, mapping and segment-table checks through `Segments ready`, then
-`........Timer wakes 8`. The installed timer loop stays live; there is no Omega
-desktop yet. Close the QEMU window to end the run. Use `--smoke` from a
-terminal for the automated, headless milestone check.
-
 ## Run
 
-Python 3.10+ is required on every host. Bash and PowerShell wrappers call the
-same implementation:
+Build and run the standalone pure-Omega [harness-cli](harness-cli/build.omg) directly (no Python required):
 
-```text
-python tools/boot-harness/run.py --compiler PATH_TO_OMEGA --prepare --build-only --bootstrap-assumptions BOOTSTRAP_FILE --interrupt-delivery-assumptions DELIVERY_FILE
-python tools/boot-harness/run.py --compiler PATH_TO_OMEGA --smoke --bootstrap-assumptions BOOTSTRAP_FILE --interrupt-delivery-assumptions DELIVERY_FILE
+```sh
+"$OMEGA_BIN" build --target linux_x86_64 --build-dir build/tools/boot-harness-cli tools/boot-harness/harness-cli/build.omg
+./build/tools/boot-harness-cli/omega-program --self-test
+./build/tools/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" build-only 30000 build/boot-harness/run - -
+./build/tools/boot-harness-cli/omega-program --run "$(pwd)" "$OMEGA_BIN" smoke 30000 build/boot-harness/smoke qemu-system-x86_64 -
 ```
-
-Alternatively use `run.sh` or `run.ps1` with the same arguments.
-`--prepare` runs ordinary `omega packages update` for dependency review; pending
-decisions stop the command. Review them and resume using the compiler's
-instructions. Nothing is automatically accepted.
-Add `--timings` to print compiler stage durations during the fresh image build.
 
 The timer installation requires two explicitly reviewed platform conditions.
 Pass their exact records with `--bootstrap-assumptions FILE` and
@@ -222,10 +192,10 @@ Logs, firmware copies and the ESP stay in a unique retained `run-*` directory
 under `--build-dir` (default `build/boot-harness`). Concurrent invocations never
 share images or logs. No network device is attached and reboot is disabled.
 
-Host-only stale-image and milestone controls:
+Host-only milestone and parser self-test:
 
-```text
-python tools/boot-harness/test_harness.py
+```sh
+./build/tools/boot-harness-cli/omega-program --self-test
 ```
 
 ## Hosted boot policy checks

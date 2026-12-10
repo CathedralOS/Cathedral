@@ -577,6 +577,198 @@ reaches |proc_auth|::StandardOutput
     }
 }
 
+machine ensure_dir(path: @[u8]) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? check_or_make(path),
+        false -> false
+    }
+    machine check_or_make(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks?
+    terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path) {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_dir(@meta),
+            _ -> match blocks? |fs|::Filesystem::create_dir_all(path as + |paths|::Path) {
+                |fs|::UnitResult::Ok -> true,
+                _ -> false
+            }
+        }
+    }
+}
+
+machine resolve_ovmf_pair(
+    qemu_path: @[u8],
+    repo_root: @[u8],
+    env_ovmf: @[u8],
+    out_code: @mutable PathBuf,
+    out_vars: @mutable PathBuf
+) -> bool
+blocks?
+terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    out_code.len = 0;
+    out_vars.len = 0;
+    transition env_ovmf.length > 0 && !|ms|::bytes_eq(env_ovmf, "-") {
+        true -> match blocks? is_regular_file(env_ovmf) {
+            true -> append_bytes(out_code, env_ovmf) && append_bytes(out_vars, "-"),
+            false -> false
+        },
+        false -> {
+            mutable qdir: PathBuf;
+            mutable qpar: PathBuf;
+            _ = parent_dir(qemu_path, @mutable qdir);
+            let qd: @[u8] = @qdir.bytes[0..clamp_u64(qdir.len, 4096)];
+            _ = parent_dir(qd, @mutable qpar);
+            let qp: @[u8] = @qpar.bytes[0..clamp_u64(qpar.len, 4096)];
+            let r1: bool = blocks? try_pair(qd, "share/edk2-x86_64-code.fd", "share/edk2-i386-vars.fd", out_code, out_vars);
+            let r2: bool = match r1 { true -> true, false -> blocks? try_pair(qp, "share/qemu/edk2-x86_64-code.fd", "share/qemu/edk2-i386-vars.fd", out_code, out_vars) };
+            let r3: bool = match r2 { true -> true, false -> blocks? try_pair("/usr/share/OVMF", "OVMF_CODE.fd", "OVMF_VARS.fd", out_code, out_vars) };
+            let r4: bool = match r3 { true -> true, false -> blocks? try_pair("/usr/share/edk2/x64", "OVMF_CODE.fd", "OVMF_VARS.fd", out_code, out_vars) };
+            match r4 { true -> true, false -> blocks? try_pair(repo_root, "reference_code/rust-osdev/ovmf-prebuilt/OVMF_CODE.fd", "reference_code/rust-osdev/ovmf-prebuilt/OVMF_VARS.fd", out_code, out_vars) }
+        }
+    }
+
+    machine try_pair(dir: @[u8], cr: @[u8], vr: @[u8], oc: @mutable PathBuf, ov: @mutable PathBuf) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        oc.len = 0; ov.len = 0;
+        let ok_j: bool = join_path(dir, cr, oc) && join_path(dir, vr, ov);
+        transition ok_j {
+            true -> blocks? is_regular_file(@oc.bytes[0..clamp_u64(oc.len, 4096)])
+                && blocks? is_regular_file(@ov.bytes[0..clamp_u64(ov.len, 4096)]),
+            false -> false
+        }
+    }
+}
+
+// Pure-Omega replacement for `tools/boot-harness/run.py`:
+// builds UEFI image (default kernel or firmware-arrival fixture), stages `esp/EFI/BOOT/BOOTX64.EFI`,
+// resolves OVMF, and runs QEMU boot verification (or stops after staging for `build-only`).
+machine cmd_build_and_boot(
+    repo_root: @[u8],
+    compiler: @[u8],
+    mode_s: @[u8],
+    timeout_ms: u64,
+    run_dir: @[u8],
+    qemu_path: @[u8],
+    ovmf_arg: @[u8],
+    lib_root: @[u8]
+) -> i32
+blocks?
+terminates?
+reaches |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |time_host|::TimeHost {
+    let build_only: bool = |ms|::bytes_eq(mode_s, "build-only");
+    let arrival: bool = |ms|::bytes_eq(mode_s, "arrival");
+    let mode_code: u8 = match build_only {
+        true -> 3,
+        false -> match |ms|::bytes_eq(mode_s, "interactive") {
+            true -> 0,
+            false -> match |ms|::bytes_eq(mode_s, "smoke") {
+                true -> 1,
+                false -> match arrival { true -> 2, false -> 9 }
+            }
+        }
+    };
+    transition mode_code <= 3 && timeout_ms > 0 {
+        false -> { |stderr|::ErrorConsole::write_line("harness-cli --run: invalid mode or timeout"); 2 },
+        true -> {
+            mutable entry_p: PathBuf;
+            mutable compile_d: PathBuf;
+            mutable esp_d: PathBuf;
+            mutable efi_d: PathBuf;
+            mutable boot_d: PathBuf;
+            mutable src_efi: PathBuf;
+            mutable dst_efi: PathBuf;
+            mutable env_buf: PathBuf;
+            env_buf.len = 0;
+            let ok_env: bool = match lib_root.length > 0 && !|ms|::bytes_eq(lib_root, "-") {
+                true -> append_bytes(@mutable env_buf, "OMEGA_LIBRARY_ROOT=") && append_bytes(@mutable env_buf, lib_root),
+                false -> true
+            };
+            let rel_entry: @[u8] = match arrival {
+                true -> "tools/boot-harness/firmware-arrival/build.omg",
+                false -> "source/kernel/boot/uefi/build.omg"
+            };
+            let ok_p: bool = ok_env
+                && join_path(repo_root, rel_entry, @mutable entry_p)
+                && join_path(run_dir, "compile", @mutable compile_d)
+                && join_path(run_dir, "esp", @mutable esp_d)
+                && join_path(@esp_d.bytes[0..clamp_u64(esp_d.len, 4096)], "EFI", @mutable efi_d)
+                && join_path(@efi_d.bytes[0..clamp_u64(efi_d.len, 4096)], "BOOT", @mutable boot_d)
+                && join_path(@compile_d.bytes[0..clamp_u64(compile_d.len, 4096)], "omega-program.exe", @mutable src_efi)
+                && join_path(@boot_d.bytes[0..clamp_u64(boot_d.len, 4096)], "BOOTX64.EFI", @mutable dst_efi);
+            let ok_dirs: bool = ok_p
+                && blocks? ensure_dir(run_dir)
+                && blocks? ensure_dir(@compile_d.bytes[0..clamp_u64(compile_d.len, 4096)])
+                && blocks? ensure_dir(@esp_d.bytes[0..clamp_u64(esp_d.len, 4096)])
+                && blocks? ensure_dir(@efi_d.bytes[0..clamp_u64(efi_d.len, 4096)])
+                && blocks? ensure_dir(@boot_d.bytes[0..clamp_u64(boot_d.len, 4096)]);
+            transition ok_dirs {
+                false -> { |stderr|::ErrorConsole::write_line("harness-cli --run: failed to prepare run directories"); 1 },
+                true -> {
+                    let ok_bld: bool = blocks? run_omega_build(
+                        compiler,
+                        repo_root,
+                        @compile_d.bytes[0..clamp_u64(compile_d.len, 4096)],
+                        @entry_p.bytes[0..clamp_u64(entry_p.len, 4096)],
+                        @env_buf.bytes[0..clamp_u64(env_buf.len, 4096)]
+                    );
+                    let ok_stage: bool = ok_bld && blocks? |boot|::copy_file(
+                        @src_efi.bytes[0..clamp_u64(src_efi.len, 4096)],
+                        @dst_efi.bytes[0..clamp_u64(dst_efi.len, 4096)]
+                    );
+                    transition ok_stage {
+                        false -> { |stderr|::ErrorConsole::write_line("harness-cli --run: build or ESP staging failed"); 1 },
+                        true -> {
+                            |console|::Console::write("Fresh image: ");
+                            |console|::Console::write_line(@dst_efi.bytes[0..clamp_u64(dst_efi.len, 4096)]);
+                            match build_only {
+                                true -> 0,
+                                false -> {
+                                    mutable fw_c: PathBuf;
+                                    mutable fw_v: PathBuf;
+                                    match blocks? resolve_ovmf_pair(qemu_path, repo_root, ovmf_arg, @mutable fw_c, @mutable fw_v) {
+                                        true -> blocks? |boot|::run_boot(
+                                            mode_code,
+                                            timeout_ms,
+                                            run_dir,
+                                            qemu_path,
+                                            @fw_c.bytes[0..clamp_u64(fw_c.len, 4096)],
+                                            @fw_v.bytes[0..clamp_u64(fw_v.len, 4096)]
+                                        ),
+                                        false -> { |stderr|::ErrorConsole::write_line("OVMF firmware unavailable; pass explicit OVMF path or install QEMU firmware."); 1 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    machine run_omega_build<'a>(compiler: @[u8], repo_root: @[u8], cdir: @'a [u8], entry: @'a [u8], env_entry: @'a [u8]) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env_arr: [@'a [u8]; 1] = [env_entry];
+        let env_slice: @[@'a [u8]] = match env_entry.length > 0 { true -> @env_arr[0..1], false -> @env_arr[0..0] };
+        let bld_args: [@'a [u8]; 6] = ["build", "--build-dir", cdir, "--target", "uefi_x86_64", entry];
+        blocks? spawn_and_wait_ok(compiler, @bld_args[..], repo_root, env_slice)
+    }
+}
+
 public machine main()
 blocks?
 reaches |proc_auth|::ProcessArguments
@@ -595,7 +787,7 @@ terminates? {
     |proc_exit|::ProcessExit::exit_process(code);
 
     machine usage() -> i32 reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: harness-cli --self-test | --check-milestones <log> | --check-smoke <log> | --check-arrival <log> | --run-policies <compiler> <repo> <target> <tmp-dir> [omega-lib-root] | --resolve-ovmf <qemu> <repo> <ovmf|-> | --boot <interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu> <fw-code> <fw-vars|->");
+        |stderr|::ErrorConsole::write_line("usage: harness-cli --self-test | --check-milestones <log> | --check-smoke <log> | --check-arrival <log> | --run-policies <compiler> <repo> <target> <tmp-dir> [omega-lib-root] | --resolve-ovmf <qemu> <repo> <ovmf|-> | --boot <interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu> <fw-code> <fw-vars|-> | --run <repo> <compiler> <build-only|interactive|smoke|arrival> <timeout-ms> <run-dir> <qemu|-> <ovmf|-> [omega-lib-root]");
         2
     }
 
@@ -633,7 +825,10 @@ terminates? {
                                         true -> blocks? dispatch_resolve_ovmf(),
                                         false -> match |ms|::bytes_eq(s1, "--boot") {
                                             true -> blocks? dispatch_boot(),
-                                            false -> usage()
+                                            false -> match |ms|::bytes_eq(s1, "--run") {
+                                                true -> blocks? dispatch_run(),
+                                                false -> usage()
+                                            }
                                         }
                                     }
                                 }
@@ -641,6 +836,65 @@ terminates? {
                         }
                     }
                 }
+            },
+            false -> usage()
+        }
+    }
+
+    machine dispatch_run() -> i32
+    blocks?
+    reaches |proc_auth|::ProcessArguments
+        + |proc_auth|::StandardOutput
+        + |proc_auth|::StandardError
+        + |fs_auth|::FilesystemContentRead
+        + |fs_auth|::FilesystemContentWrite
+        + |fs_auth|::FilesystemMetadataQuery
+        + |fs_auth|::FilesystemMetadataMutation
+        + |fs_auth|::FilesystemNamespaceMutation
+        + |launch_auth|::ProgramLaunch
+        + |time_host|::TimeHost
+    terminates? {
+        mutable a2: ArgBuf;
+        mutable a3: ArgBuf;
+        mutable a4: ArgBuf;
+        mutable a5: ArgBuf;
+        mutable a6: ArgBuf;
+        mutable a7: ArgBuf;
+        mutable a8: ArgBuf;
+        mutable a9: ArgBuf;
+        mutable a10: ArgBuf;
+        let ok_req: bool = read_arg_status(2, @mutable a2) == 1
+            && read_arg_status(3, @mutable a3) == 1
+            && read_arg_status(4, @mutable a4) == 1
+            && read_arg_status(5, @mutable a5) == 1
+            && read_arg_status(6, @mutable a6) == 1
+            && read_arg_status(7, @mutable a7) == 1
+            && read_arg_status(8, @mutable a8) == 1;
+        let st9: u8 = read_arg_status(9, @mutable a9);
+        let st10: u8 = read_arg_status(10, @mutable a10);
+        let tms: u64 = |boot|::parse_pos_u64(@a5.bytes[0..clamp_u64(a5.len, 4096)]);
+        transition ok_req && (st9 == 0 || (st9 == 1 && st10 == 0)) {
+            true -> match st9 == 1 {
+                true -> blocks? cmd_build_and_boot(
+                    @a2.bytes[0..clamp_u64(a2.len, 4096)],
+                    @a3.bytes[0..clamp_u64(a3.len, 4096)],
+                    @a4.bytes[0..clamp_u64(a4.len, 4096)],
+                    tms,
+                    @a6.bytes[0..clamp_u64(a6.len, 4096)],
+                    @a7.bytes[0..clamp_u64(a7.len, 4096)],
+                    @a8.bytes[0..clamp_u64(a8.len, 4096)],
+                    @a9.bytes[0..clamp_u64(a9.len, 4096)]
+                ),
+                false -> blocks? cmd_build_and_boot(
+                    @a2.bytes[0..clamp_u64(a2.len, 4096)],
+                    @a3.bytes[0..clamp_u64(a3.len, 4096)],
+                    @a4.bytes[0..clamp_u64(a4.len, 4096)],
+                    tms,
+                    @a6.bytes[0..clamp_u64(a6.len, 4096)],
+                    @a7.bytes[0..clamp_u64(a7.len, 4096)],
+                    @a8.bytes[0..clamp_u64(a8.len, 4096)],
+                    "-"
+                )
             },
             false -> usage()
         }
