@@ -323,7 +323,7 @@ public machine ensure_record(
     let existing: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, key);
     transition existing {
         |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> put_now(engine, backing, key, bytes),
+        |eng|::GetOutcome::Found { len as _ } -> put_now(engine, backing, key, bytes),
         |eng|::GetOutcome::NotFound -> charge_and_put(engine, backing, key, bytes, charged)
     }
     machine charge_and_put(
@@ -335,11 +335,11 @@ public machine ensure_record(
     ) -> UnitOutcome
         reaches none
     {
-        let kl: u64 = key.length;
-        let bl: u64 = bytes.length;
-        transition kl > 0xffffffffffffffffu64 - bl {
+        let key_length: u64 = key.length;
+        let value_length: u64 = bytes.length;
+        transition key_length > 0xffffffffffffffffu64 - value_length {
             true -> (UnitOutcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> apply_charge(engine, backing, key, bytes, charged, kl + bl)
+            _ -> apply_charge(engine, backing, key, bytes, charged, key_length + value_length)
         }
     }
     machine apply_charge(
@@ -347,15 +347,15 @@ public machine ensure_record(
         backing: @mutable [u8],
         key: @[u8],
         bytes: @[u8],
-        acc: @mutable Charged,
-        delta: u64
+        quota_counter: @mutable Charged,
+        added_bytes: u64
     ) -> UnitOutcome
         reaches none
     {
-        let q: |records|::QuotaOutcome = |records|::charge_quota(acc.bytes, delta);
-        transition q {
+        let quota_charge_result: |records|::QuotaOutcome = |records|::charge_quota(quota_counter.bytes, added_bytes);
+        transition quota_charge_result {
             |records|::QuotaOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            |records|::QuotaOutcome::Updated { charged } -> commit_charge(engine, backing, key, bytes, acc, charged)
+            |records|::QuotaOutcome::Updated { charged } -> commit_charge(engine, backing, key, bytes, quota_counter, charged)
         }
     }
     machine commit_charge(
@@ -364,11 +364,11 @@ public machine ensure_record(
         key: @[u8],
         bytes: @[u8],
         charged: @mutable Charged,
-        next: u64
+        updated_charge: u64
     ) -> UnitOutcome
         reaches none
     {
-        charged.bytes = next;
+        charged.bytes = updated_charge;
         put_now(engine, backing, key, bytes)
     }
     machine put_now(
@@ -379,8 +379,8 @@ public machine ensure_record(
     ) -> UnitOutcome
         reaches none
     {
-        let r: |eng|::PutOutcome = |eng|::engine_put(engine, backing, key, bytes);
-        transition r {
+        let record_write_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, key, bytes);
+        transition record_write_result {
             |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
             |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
             |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
@@ -412,13 +412,13 @@ public machine retain_record(
         backing: @[u8],
         key: @[u8],
         bytes: @[u8],
-        len: u64,
+        stored_value_length: u64,
         scratch: @mutable [u8]
     ) -> UnitOutcome
         requires scratch.length >= bytes.length
         reaches none
     {
-        transition len != bytes.length {
+        transition stored_value_length != bytes.length {
             true -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             _ -> fetch_and_compare(engine, backing, key, bytes, scratch)
         }
@@ -433,23 +433,23 @@ public machine retain_record(
         requires scratch.length >= bytes.length
         reaches none
     {
-        let bl: u64 = bytes.length;
-        let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, key, @mutable scratch[0..bl]);
-        transition g {
-            |eng|::GetOutcome::Found { len } -> check_eq(len, bl, @scratch[0..bl], bytes),
+        let value_length: u64 = bytes.length;
+        let record_read_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, key, @mutable scratch[0..value_length]);
+        transition record_read_result {
+            |eng|::GetOutcome::Found { len } -> compare_stored_value(len, value_length, @scratch[0..value_length], bytes),
             |eng|::GetOutcome::NotFound -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
         }
     }
-    machine check_eq(
-        len: u64,
-        bl: u64,
-        got: @[u8],
-        expected: @[u8]
+    machine compare_stored_value(
+        stored_value_length: u64,
+        value_length: u64,
+        stored_value: @[u8],
+        expected_value: @[u8]
     ) -> UnitOutcome
         reaches none
     {
-        transition len == bl && slices_equal(got, expected) {
+        transition stored_value_length == value_length && slices_equal(stored_value, expected_value) {
             true -> (UnitOutcome::Ok),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
@@ -463,11 +463,11 @@ public machine retain_record(
     ) -> UnitOutcome
         reaches none
     {
-        let kl: u64 = key.length;
-        let bl: u64 = bytes.length;
-        transition kl > 0xffffffffffffffffu64 - bl {
+        let key_length: u64 = key.length;
+        let value_length: u64 = bytes.length;
+        transition key_length > 0xffffffffffffffffu64 - value_length {
             true -> (UnitOutcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> apply_charge(engine, backing, key, bytes, charged, kl + bl)
+            _ -> apply_charge(engine, backing, key, bytes, charged, key_length + value_length)
         }
     }
     machine apply_charge(
@@ -475,30 +475,30 @@ public machine retain_record(
         backing: @mutable [u8],
         key: @[u8],
         bytes: @[u8],
-        acc: @mutable Charged,
-        delta: u64
+        quota_counter: @mutable Charged,
+        added_bytes: u64
     ) -> UnitOutcome
         reaches none
     {
-        let q: |records|::QuotaOutcome = |records|::charge_quota(acc.bytes, delta);
-        transition q {
+        let quota_charge_result: |records|::QuotaOutcome = |records|::charge_quota(quota_counter.bytes, added_bytes);
+        transition quota_charge_result {
             |records|::QuotaOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            |records|::QuotaOutcome::Updated { charged } -> do_put(engine, backing, key, bytes, acc, charged)
+            |records|::QuotaOutcome::Updated { charged } -> commit_charge_and_put(engine, backing, key, bytes, quota_counter, charged)
         }
     }
-    machine do_put(
+    machine commit_charge_and_put(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         key: @[u8],
         bytes: @[u8],
         charged: @mutable Charged,
-        next: u64
+        updated_charge: u64
     ) -> UnitOutcome
         reaches none
     {
-        charged.bytes = next;
-        let r: |eng|::PutOutcome = |eng|::engine_put(engine, backing, key, bytes);
-        transition r {
+        charged.bytes = updated_charge;
+        let record_write_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, key, bytes);
+        transition record_write_result {
             |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
             |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
             |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
