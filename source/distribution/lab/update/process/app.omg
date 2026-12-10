@@ -1,0 +1,1144 @@
+// Update-aware component instance (compiled as distinct v1 and v2 ELFs)
+// supporting scoped state persistence, authorized UPDATE_PREPARE handling,
+// unauthorized-control probes, and atomic storage batch publication.
+use {matrix}/matrix.omg;
+use {storage}/storage.omg as store;
+use {storage}/batch.omg as batch_wire;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rt;
+use {runtime}/server/main.omg as server;
+use {runtime}/server/owner.omg;
+use {runtime}/services/endpoints.omg;
+use {runtime}/services/main.omg as services;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use wire.omg;
+
+data AppState {
+    version: u64;
+    clock: u64;
+    control: |server|::Server;
+    parent: |services|::Services;
+    store: |conn|::Peer;
+    mode: u64;
+    chk_obj: u64;
+    chk_rev: u64;
+    chk_val: u64;
+    saved_seq: u64;
+    saved_val: u64;
+    prepare_count: u64;
+    last_req: u64;
+    last_target_ver: u64;
+    page: [u8; 4096];
+}
+
+public machine run(
+    gate: @|kernel|::Gate,
+    version: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let startup: |rt|::Startup = |rt|::start(gate);
+    transition startup {
+        |rt|::Startup::Ready { environment } -> blocks? open_clock(gate, version, @environment),
+        _ -> (1u64)
+    }
+
+    machine open_clock(
+        gate: @|kernel|::Gate,
+        version: u64,
+        env: @|rt|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        transition clock < |kernel|::ERROR_BASE {
+            true -> blocks? read_start(gate, version, env, clock),
+            _ -> (2u64)
+        }
+    }
+
+    machine read_start(
+        gate: @|kernel|::Gate,
+        version: u64,
+        env: @|rt|::Environment,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? setup(gate, version, env, clock, |time|::after(value, 300u64)),
+            |time|::Tick::Failed { code } -> (3u64)
+        }
+    }
+
+    machine setup(
+        gate: @|kernel|::Gate,
+        version: u64,
+        env: @|rt|::Environment,
+        clock: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: AppState;
+        st.version = version;
+        st.clock = clock;
+        let ctrl_st: u64 = blocks? |owner|::open(gate, @mutable st.control, deadline);
+        transition ctrl_st == 0u64 {
+            true -> blocks? open_parent(gate, env, @mutable st, deadline),
+            _ -> (4u64)
+        }
+    }
+
+    machine open_parent(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment,
+        st: @mutable AppState,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p_st: u64 = blocks? |services|::open(gate, @mutable st.parent, env, deadline);
+        transition p_st == 0u64 {
+            true -> blocks? acquire_interaction(gate, st),
+            _ -> (5u64)
+        }
+    }
+
+    machine acquire_interaction(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clk: u64 = st.clock;
+        let i_st: u64 = blocks? |services|::interaction(gate, @mutable st.parent, clk, 1u64, 1u64);
+        transition i_st == 0u64 {
+            true -> blocks? acquire_storage_0(gate, st),
+            _ -> (6u64)
+        }
+    }
+
+    machine acquire_storage_0(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clk: u64 = st.clock;
+        let p0: |endpoints|::Part = blocks? |endpoints|::acquire(gate, @mutable st.parent, clk, 2u64, 0u64);
+        transition p0 {
+            |endpoints|::Part::Granted { endpoint } -> blocks? acquire_storage_1(gate, st, endpoint),
+            |endpoints|::Part::Refused { code } -> (7u64)
+        }
+    }
+
+    machine acquire_storage_1(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        sender: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clk: u64 = st.clock;
+        let p1: |endpoints|::Part = blocks? |endpoints|::acquire(gate, @mutable st.parent, clk, 2u64, 1u64);
+        transition p1 {
+            |endpoints|::Part::Granted { endpoint } -> blocks? connect_storage(gate, st, sender, endpoint),
+            |endpoints|::Part::Refused { code } -> close_sender(gate, sender)
+        }
+    }
+
+    machine close_sender(
+        gate: @|kernel|::Gate,
+        sender: u64
+    ) -> u64
+        reaches none
+    {
+        let ignored: u64 = |kernel|::Kernel::close(gate, sender);
+        8u64
+    }
+
+    machine connect_storage(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        sender: u64,
+        receiver: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, st.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? do_connect(gate, st, sender, receiver, |time|::after(value, 300u64)),
+            |time|::Tick::Failed { code } -> (9u64)
+        }
+    }
+
+    machine do_connect(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        sender: u64,
+        receiver: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s_st: u64 = blocks? |conn|::connect(gate, @mutable st.store, sender, receiver, deadline);
+        transition s_st == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> (10u64)
+        }
+    }
+}
+
+machine serve(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, st.clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? poll_ctrl(gate, st, value),
+        |time|::Tick::Failed { code } -> (1u64)
+    }
+
+    machine poll_ctrl(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let event: |server|::Event = blocks? |server|::poll(gate, @mutable st.control, now);
+        transition event {
+            |server|::Event::Failed { code } -> (0u64),
+            |server|::Event::Pending -> blocks? wait_ctrl(gate, st, now),
+            |server|::Event::Request { frame } -> blocks? handle_frame(gate, st, frame)
+        }
+    }
+
+    machine wait_ctrl(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        |server|::watch(@st.control, @mutable set);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        blocks? serve(gate, st)
+    }
+
+    machine handle_frame(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition frame.bytes == 64u64 {
+            true -> blocks? dispatch(gate, st, frame.payload),
+            _ -> (1u64)
+        }
+    }
+}
+
+machine reply_continue(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let status: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+    transition status == 0u64 {
+        true -> blocks? serve(gate, st),
+        _ -> (0u64)
+    }
+}
+
+machine storage_info(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState
+) -> |wire|::CallResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let clk: u64 = st.clock;
+    let req: [u64; 8] = [
+        |matrix|::STORAGE_INFO,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    blocks? |wire|::call_words(gate, @mutable st.store, clk, @req, 600u64)
+}
+
+machine storage_op(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    op: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64,
+    w7: u64
+) -> |wire|::CallResult
+    requires op <= 255u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let info: |wire|::CallResult = blocks? storage_info(gate, st);
+    transition info {
+        |wire|::CallResult::Ok { words, bytes } -> blocks? with_info(gate, st, words, op, w1, w2, w3, w4, w5, w6, w7),
+        |wire|::CallResult::Failed { code } -> (|wire|::CallResult::Failed { code: code })
+    }
+
+    machine with_info(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        info_w: [u64; 8],
+        op: u64,
+        w1: u64,
+        w2: u64,
+        w3: u64,
+        w4: u64,
+        w5: u64,
+        w6: u64,
+        w7: u64
+    ) -> |wire|::CallResult
+        requires op <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition info_w[0] == 0u64 {
+            true -> blocks? send_stamped(gate, st, info_w[1], op, w1, w2, w3, w4, w5, w6, w7),
+            _ -> (|wire|::CallResult::Ok { words: info_w, bytes: 64u64 })
+        }
+    }
+
+    machine send_stamped(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        rev: u64,
+        op: u64,
+        w1: u64,
+        w2: u64,
+        w3: u64,
+        w4: u64,
+        w5: u64,
+        w6: u64,
+        w7: u64
+    ) -> |wire|::CallResult
+        requires op <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clk: u64 = st.clock;
+        let w0: u64 = ((rev & 0xffffffffffffu64) << 16u64) | (|matrix|::STORAGE_BASE + op);
+        let req: [u64; 8] = [w0, w1, w2, w3, w4, w5, w6, w7];
+        blocks? |wire|::call_words(gate, @mutable st.store, clk, @req, 1200u64)
+    }
+}
+
+machine dispatch(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let op: u64 = words[0];
+    let info_reply: [u64; 8] = [
+        0u64,
+        st.version,
+        st.saved_seq,
+        st.saved_val,
+        st.prepare_count,
+        st.last_req,
+        st.last_target_ver,
+        0u64
+    ];
+    transition {
+        op == |matrix|::HEALTH -> blocks? reply_continue(gate, st, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+        op == |matrix|::LOSS -> blocks? reply_continue(gate, st, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+        op == |matrix|::UPDATE_PREPARE -> blocks? handle_update_prepare(gate, st, words),
+        op == |wire|::OP_INFO -> blocks? reply_continue(gate, st, info_reply),
+        op == |wire|::OP_WRITE_STATE -> blocks? handle_write_state(gate, st, words),
+        op == |wire|::OP_READ_STATE -> blocks? handle_read_state(gate, st, words),
+        op == |wire|::OP_SET_BEHAVIOR -> blocks? handle_set_behavior(gate, st, words),
+        op == |wire|::OP_TRY_UNAUTH -> blocks? handle_try_unauth(gate, st, words),
+        op == |wire|::OP_BATCH_SWAP -> blocks? handle_batch_swap(gate, st, words),
+        op == |wire|::OP_STORAGE_INFO -> blocks? handle_storage_info_proxy(gate, st),
+        op >= |wire|::OP_STORAGE_BASE && op <= |wire|::OP_STORAGE_BASE + 255u64 -> blocks? handle_storage_proxy(gate, st, op - |wire|::OP_STORAGE_BASE, words),
+        _ -> blocks? reply_continue(gate, st, [|kernel|::DENIED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+}
+
+machine handle_set_behavior(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    st.mode = words[1];
+    st.chk_obj = words[2];
+    st.chk_rev = words[3];
+    st.chk_val = words[4];
+    blocks? reply_continue(gate, st, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+}
+
+machine put_u64_page(
+    page: @mutable [u8; 4096],
+    off: u64,
+    val: u64
+)
+    requires off <= 4088u64
+    reaches none
+{
+    page[off] = (val & 255u64) as u8;
+    page[off + 1u64] = ((val >> 8u64) & 255u64) as u8;
+    page[off + 2u64] = ((val >> 16u64) & 255u64) as u8;
+    page[off + 3u64] = ((val >> 24u64) & 255u64) as u8;
+    page[off + 4u64] = ((val >> 32u64) & 255u64) as u8;
+    page[off + 5u64] = ((val >> 40u64) & 255u64) as u8;
+    page[off + 6u64] = ((val >> 48u64) & 255u64) as u8;
+    page[off + 7u64] = ((val >> 56u64) & 255u64) as u8;
+}
+
+machine freeze_page(
+    gate: @|kernel|::Gate,
+    page: @[u8; 4096],
+    len: u64
+) -> u64
+    requires len >= 1u64 && len <= 4096u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition handle != 0u64 && handle < |kernel|::ERROR_BASE {
+        true -> blocks? write_it(gate, handle, page, len),
+        _ -> (handle)
+    }
+    machine write_it(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        page: @[u8; 4096],
+        len: u64
+    ) -> u64
+        requires len >= 1u64 && len <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ws: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, 0u64, page, len);
+        transition ws == 0u64 {
+            true -> blocks? freeze_it(gate, handle),
+            _ -> blocks? drop_fail(gate, handle, ws)
+        }
+    }
+    machine freeze_it(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let fs: u64 = blocks? |kernel|::Kernel::object_freeze(gate, handle);
+        transition fs == 0u64 {
+            true -> (handle),
+            _ -> blocks? drop_fail(gate, handle, fs)
+        }
+    }
+    machine drop_fail(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        code
+    }
+}
+
+machine storage_publish(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    obj_id: u64,
+    exp_rev: u64,
+    parent: u64,
+    len: u64,
+    p0: u64,
+    p1: u64,
+    p2: u64
+) -> |wire|::CallResult
+    requires len <= 24u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let info: |wire|::CallResult = blocks? storage_info(gate, st);
+    transition info {
+        |wire|::CallResult::Ok { words, bytes } -> blocks? checked_info(gate, st, words, obj_id, exp_rev, parent, len, p0, p1, p2),
+        |wire|::CallResult::Failed { code } -> (|wire|::CallResult::Failed { code: code })
+    }
+
+    machine checked_info(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        iw: [u64; 8],
+        obj_id: u64,
+        exp_rev: u64,
+        parent: u64,
+        len: u64,
+        p0: u64,
+        p1: u64,
+        p2: u64
+    ) -> |wire|::CallResult
+        requires len <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition iw[0] == 0u64 {
+            true -> blocks? dispatch_len(gate, st, iw[1], obj_id, exp_rev, parent, len, p0, p1, p2),
+            _ -> (|wire|::CallResult::Ok { words: iw, bytes: 64u64 })
+        }
+    }
+
+    machine dispatch_len(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        bind_rev: u64,
+        obj_id: u64,
+        exp_rev: u64,
+        parent: u64,
+        len: u64,
+        p0: u64,
+        p1: u64,
+        p2: u64
+    ) -> |wire|::CallResult
+        requires len <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clk: u64 = st.clock;
+        let w0: u64 = ((bind_rev & 0xffffffffffffu64) << 16u64) | (|matrix|::STORAGE_BASE + |store|::PUBLISH);
+        let req: [u64; 8] = [w0, obj_id, exp_rev, parent, len, 0u64, 0u64, 0u64];
+        transition len == 0u64 {
+            true -> blocks? |wire|::call_words(gate, @mutable st.store, clk, @req, 1200u64),
+            _ -> blocks? send_with_obj(gate, st, clk, req, len, p0, p1, p2)
+        }
+    }
+
+    machine send_with_obj(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        clk: u64,
+        req: [u64; 8],
+        len: u64,
+        p0: u64,
+        p1: u64,
+        p2: u64
+    ) -> |wire|::CallResult
+        requires len >= 1u64 && len <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        put_u64_page(@mutable st.page, 0u64, p0);
+        put_u64_page(@mutable st.page, 8u64, p1);
+        put_u64_page(@mutable st.page, 16u64, p2);
+        let mem: u64 = blocks? freeze_page(gate, @st.page, len);
+        transition mem != 0u64 && mem < |kernel|::ERROR_BASE {
+            true -> blocks? do_call_obj(gate, st, clk, req, mem),
+            _ -> (|wire|::CallResult::Failed { code: mem })
+        }
+    }
+
+    machine do_call_obj(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        clk: u64,
+        req: [u64; 8],
+        mem: u64
+    ) -> |wire|::CallResult
+        reaches none
+        blocks?
+        terminates?
+    {
+        let res: |wire|::CallResult = blocks? |wire|::call_object(gate, @mutable st.store, clk, @req, mem, 1200u64);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, mem);
+        res
+    }
+}
+
+machine handle_write_state(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    req_words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let obj_id: u64 = req_words[1];
+    let exp_rev: u64 = req_words[2];
+    let seq: u64 = req_words[3];
+    let val: u64 = req_words[4];
+    let info: |wire|::CallResult = blocks? storage_info(gate, st);
+    transition info {
+        |wire|::CallResult::Ok { words, bytes } -> blocks? do_publish(gate, st, words, obj_id, exp_rev, seq, val),
+        |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+
+    machine do_publish(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        iw: [u64; 8],
+        obj_id: u64,
+        exp_rev: u64,
+        seq: u64,
+        val: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition iw[0] == 0u64 {
+            true -> blocks? send_pub(gate, st, iw[2], obj_id, exp_rev, seq, val),
+            _ -> blocks? reply_continue(gate, st, iw)
+        }
+    }
+
+    machine send_pub(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        realm: u64,
+        obj_id: u64,
+        exp_rev: u64,
+        seq: u64,
+        val: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let parent: u64 = match obj_id == 0u64 {
+            true -> realm,
+            false -> 0u64
+        };
+        let res: |wire|::CallResult = blocks? storage_publish(gate, st, obj_id, exp_rev, parent, 16u64, seq, val, 0u64);
+        transition res {
+            |wire|::CallResult::Ok { words, bytes } -> blocks? finish_pub(gate, st, words, seq, val),
+            |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine finish_pub(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        rw: [u64; 8],
+        seq: u64,
+        val: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition rw[0] == 0u64 {
+            true -> {
+                st.saved_seq = seq;
+                st.saved_val = val;
+                blocks? reply_continue(gate, st, [0u64, rw[1], rw[2], 0u64, 0u64, 0u64, 0u64, 0u64])
+            },
+            _ -> blocks? reply_continue(gate, st, rw)
+        }
+    }
+}
+
+machine handle_read_state(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    req_words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let obj_id: u64 = req_words[1];
+    let head: |wire|::CallResult = blocks? storage_op(gate, st, |store|::HEAD, obj_id, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    transition head {
+        |wire|::CallResult::Ok { words, bytes } -> blocks? read_at_rev(gate, st, obj_id, words),
+        |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+
+    machine read_at_rev(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        obj_id: u64,
+        hw: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition hw[0] == 0u64 {
+            true -> blocks? do_read(gate, st, obj_id, hw[2], hw[3]),
+            _ -> blocks? reply_continue(gate, st, hw)
+        }
+    }
+
+    machine do_read(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        obj_id: u64,
+        rev: u64,
+        len: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rlen: u64 = match len <= 32u64 {
+            true -> len,
+            false -> 32u64
+        };
+        let rd: |wire|::CallResult = blocks? storage_op(gate, st, |store|::READ, obj_id, rev, 0u64, rlen, 0u64, 0u64, 0u64);
+        transition rd {
+            |wire|::CallResult::Ok { words, bytes } -> blocks? reply_read(gate, st, rev, words),
+            |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine reply_read(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        rev: u64,
+        rw: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition rw[0] == 0u64 {
+            true -> blocks? reply_continue(gate, st, [0u64, rev, rw[4], rw[5], rw[3], 0u64, 0u64, 0u64]),
+            _ -> blocks? reply_continue(gate, st, rw)
+        }
+    }
+}
+
+machine handle_update_prepare(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let req_id: u64 = words[1];
+    let target_ver: u64 = words[2];
+    let incarnation: u64 = words[4];
+    st.prepare_count = st.prepare_count +% 1u64;
+    st.last_req = req_id;
+    st.last_target_ver = target_ver;
+    let mode: u64 = st.mode;
+    transition {
+        mode == |wire|::MODE_EXIT_ON_PREPARE -> (0u64),
+        mode == |wire|::MODE_DEFER -> blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_DEFER, req_id, incarnation, 0u64, 0u64, 0u64, 0u64]),
+        mode == |wire|::MODE_REJECT -> blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_REJECT, req_id, incarnation, 0u64, 0u64, 0u64, 0u64]),
+        mode == |wire|::MODE_FORGE_REQ ->
+            blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_READY, req_id +% 999u64, incarnation, 0u64, 0u64, 0u64, 0u64]),
+        mode == |wire|::MODE_FORGE_INC ->
+            blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_READY, req_id, incarnation +% 77u64, 0u64, 0u64, 0u64, 0u64]),
+        mode == |wire|::MODE_STALL -> blocks? stall_and_reply(gate, st, req_id, incarnation),
+        _ -> blocks? checkpoint_and_ready(gate, st, req_id, incarnation)
+    }
+
+    machine stall_and_reply(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        req_id: u64,
+        incarnation: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Sleep past Stock Matrix UPDATE_TICKS (120) so the notice times out,
+        // then send a late READY reply which Stock Matrix must drain cleanly.
+        blocks? |wire|::sleep_ticks(gate, st.clock, 180u64);
+        blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_READY, req_id, incarnation, 0u64, 0u64, 0u64, 0u64])
+    }
+
+    machine checkpoint_and_ready(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        req_id: u64,
+        incarnation: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let obj: u64 = st.chk_obj;
+        let rev: u64 = st.chk_rev;
+        let val: u64 = st.chk_val;
+        transition obj != 0u64 {
+            true -> blocks? save_checkpoint(gate, st, req_id, incarnation, obj, rev, val),
+            _ -> blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_READY, req_id, incarnation, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine save_checkpoint(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        req_id: u64,
+        incarnation: u64,
+        obj: u64,
+        rev: u64,
+        val: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let res: |wire|::CallResult = blocks? storage_publish(gate, st, obj, rev, 0u64, 16u64, |wire|::CHECKPOINT_SEQ, val, 0u64);
+        transition res {
+            |wire|::CallResult::Ok { words, bytes } -> blocks? finish_checkpoint(gate, st, req_id, incarnation, words, val),
+            |wire|::CallResult::Failed { code } ->
+                blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_REJECT, req_id, incarnation, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine finish_checkpoint(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        req_id: u64,
+        incarnation: u64,
+        rw: [u64; 8],
+        val: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition rw[0] == 0u64 {
+            true -> {
+                st.saved_seq = |wire|::CHECKPOINT_SEQ;
+                st.saved_val = val;
+                blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_READY, req_id, incarnation, rw[2], 0u64, 0u64, 0u64])
+            },
+            _ -> blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_REJECT, req_id, incarnation, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+}
+
+machine handle_try_unauth(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    req_words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let target_slot: u64 = req_words[1];
+    let clk: u64 = st.clock;
+    let r1: [u64; 8] = [
+        |matrix|::UPDATE_NOTIFY,
+        target_slot,
+        901u64,
+        2u64,
+        1u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let res1: |wire|::CallResult = blocks? |wire|::call_words(gate, @mutable st.parent.broker, clk, @r1, 300u64);
+    let rc1: u64 = extract_rc(res1);
+    let r2: [u64; 8] = [
+        |matrix|::UPDATE_STATUS,
+        target_slot,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let res2: |wire|::CallResult = blocks? |wire|::call_words(gate, @mutable st.parent.broker, clk, @r2, 300u64);
+    let rc2: u64 = extract_rc(res2);
+    blocks? reply_continue(gate, st, [0u64, rc1, rc2, 0u64, 0u64, 0u64, 0u64, 0u64])
+
+    machine extract_rc(
+        res: |wire|::CallResult
+    ) -> u64
+        reaches none
+    {
+        transition res {
+            |wire|::CallResult::Ok { words, bytes } -> (words[0]),
+            |wire|::CallResult::Failed { code } -> (code)
+        }
+    }
+}
+
+machine handle_storage_info_proxy(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let res: |wire|::CallResult = blocks? storage_info(gate, st);
+    transition res {
+        |wire|::CallResult::Ok { words, bytes } -> blocks? reply_continue(gate, st, words),
+        |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+}
+
+machine handle_storage_proxy(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    op: u64,
+    req_words: [u64; 8]
+) -> u64
+    requires op <= 255u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition op == |store|::PUBLISH && req_words[4] <= 24u64 {
+        true -> blocks? proxy_publish(gate, st, req_words[1], req_words[2], req_words[3], req_words[4], req_words[5], req_words[6], req_words[7]),
+        _ -> blocks? proxy_plain(gate, st, op, req_words)
+    }
+
+    machine proxy_publish(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        obj_id: u64,
+        exp_rev: u64,
+        parent: u64,
+        len: u64,
+        p0: u64,
+        p1: u64,
+        p2: u64
+    ) -> u64
+        requires len <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let res: |wire|::CallResult = blocks? storage_publish(gate, st, obj_id, exp_rev, parent, len, p0, p1, p2);
+        transition res {
+            |wire|::CallResult::Ok { words, bytes } -> blocks? reply_continue(gate, st, words),
+            |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine proxy_plain(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        op: u64,
+        req_words: [u64; 8]
+    ) -> u64
+        requires op <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let res: |wire|::CallResult = blocks? storage_op(
+            gate,
+            st,
+            op,
+            req_words[1],
+            req_words[2],
+            req_words[3],
+            req_words[4],
+            req_words[5],
+            req_words[6],
+            req_words[7]
+        );
+        transition res {
+            |wire|::CallResult::Ok { words, bytes } -> blocks? reply_continue(gate, st, words),
+            |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+}
+
+// Atomically swap LaunchRef and ReleaseMeta in a single CHBATCH1 storage batch.
+// req_words = [OP_BATCH_SWAP, ref_obj, ref_rev, meta_obj, meta_rev, new_target_obj, req_id, new_ver]
+machine handle_batch_swap(
+    gate: @|kernel|::Gate,
+    st: @mutable AppState,
+    req_words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ref_obj: u64 = req_words[1];
+    let ref_rev: u64 = req_words[2];
+    let meta_obj: u64 = req_words[3];
+    let meta_rev: u64 = req_words[4];
+    let new_target: u64 = req_words[5];
+    let req_id: u64 = req_words[6];
+    let new_ver: u64 = req_words[7];
+    let info: |wire|::CallResult = blocks? storage_info(gate, st);
+    transition info {
+        |wire|::CallResult::Ok { words, bytes } -> blocks? build_batch(gate, st, words, ref_obj, ref_rev, meta_obj, meta_rev, new_target, req_id, new_ver),
+        |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+    }
+
+    machine build_batch(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        iw: [u64; 8],
+        ref_obj: u64,
+        ref_rev: u64,
+        meta_obj: u64,
+        meta_rev: u64,
+        new_target: u64,
+        req_id: u64,
+        new_ver: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition iw[0] == 0u64 {
+            true -> blocks? create_and_send(gate, st, iw[1], ref_obj, ref_rev, meta_obj, meta_rev, new_target, req_id, new_ver),
+            _ -> blocks? reply_continue(gate, st, iw)
+        }
+    }
+
+    machine create_and_send(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        bind_rev: u64,
+        ref_obj: u64,
+        ref_rev: u64,
+        meta_obj: u64,
+        meta_rev: u64,
+        new_target: u64,
+        req_id: u64,
+        new_ver: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Header (48) + 2 preconds (32) + 2 mutations (64) + 2*16 payloads (32) = 176 bytes.
+        put_u64_page(@mutable st.page, 0u64, |batch_wire|::BATCH_MAGIC);
+        put_u64_page(@mutable st.page, 8u64, req_id);
+        put_u64_page(@mutable st.page, 16u64, 0u64); // flags
+        put_u64_page(@mutable st.page, 24u64, 2u64); // precond_count
+        put_u64_page(@mutable st.page, 32u64, 2u64); // mutation_count
+        put_u64_page(@mutable st.page, 40u64, 176u64); // total_bytes
+        // Precond 0: (ref_obj, ref_rev)
+        put_u64_page(@mutable st.page, 48u64, ref_obj);
+        put_u64_page(@mutable st.page, 56u64, ref_rev);
+        // Precond 1: (meta_obj, meta_rev)
+        put_u64_page(@mutable st.page, 64u64, meta_obj);
+        put_u64_page(@mutable st.page, 72u64, meta_rev);
+        // Mutation 0: REPLACE ref_obj with [new_target, new_ver] at byte offset 144, len 16
+        put_u64_page(@mutable st.page, 80u64, |batch_wire|::BATCH_OP_REPLACE);
+        put_u64_page(@mutable st.page, 88u64, ref_obj);
+        put_u64_page(@mutable st.page, 96u64, 144u64);
+        put_u64_page(@mutable st.page, 104u64, 16u64);
+        // Mutation 1: REPLACE meta_obj with [new_ver, new_target] at byte offset 160, len 16
+        put_u64_page(@mutable st.page, 112u64, |batch_wire|::BATCH_OP_REPLACE);
+        put_u64_page(@mutable st.page, 120u64, meta_obj);
+        put_u64_page(@mutable st.page, 128u64, 160u64);
+        put_u64_page(@mutable st.page, 136u64, 16u64);
+        // Payloads (byte offsets 144..176)
+        put_u64_page(@mutable st.page, 144u64, new_target);
+        put_u64_page(@mutable st.page, 152u64, new_ver);
+        put_u64_page(@mutable st.page, 160u64, new_ver);
+        put_u64_page(@mutable st.page, 168u64, new_target);
+        let mem: u64 = blocks? freeze_page(gate, @st.page, 176u64);
+        transition mem != 0u64 && mem < |kernel|::ERROR_BASE {
+            true -> blocks? send_batch(gate, st, bind_rev, mem, req_id),
+            _ -> blocks? reply_continue(gate, st, [mem, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine send_batch(
+        gate: @|kernel|::Gate,
+        st: @mutable AppState,
+        bind_rev: u64,
+        mem: u64,
+        req_id: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clk: u64 = st.clock;
+        let w0: u64 = ((bind_rev & 0xffffffffffffu64) << 16u64) | (|matrix|::STORAGE_BASE + |store|::BATCH);
+        let req: [u64; 8] = [w0, 0u64, req_id, 0u64, 176u64, 0u64, 0u64, 0u64];
+        let res: |wire|::CallResult = blocks? |wire|::call_object(gate, @mutable st.store, clk, @req, mem, 1200u64);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, mem);
+        transition res {
+            |wire|::CallResult::Ok { words, bytes } -> blocks? reply_continue(gate, st, words),
+            |wire|::CallResult::Failed { code } -> blocks? reply_continue(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+}

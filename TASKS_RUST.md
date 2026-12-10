@@ -5232,31 +5232,20 @@ documentation change. ABI spelling/handle representation are engineering work.
 
 ## Independent installation and component-owned activation
 
-**Open; owner boundary settled.** Implement the ordinary app update path from
-[installation and activation](wiki/spec/execution/updates.md), reusing executable
-admission, storage publication, scoped service connections and notifications.
-Begin with a real installed app, not a kernel hot-swap framework.
+**Implemented and live-verified (2026-12-10, pure Omega).** Implemented the
+ordinary app update path from
+[installation and activation](wiki/spec/execution/updates.md) across the Matrix
+contracts, Stock Matrix owner-control lifecycle, and ordinary storage/admission
+primitives with zero kernel hot-swap machinery:
 
-- Install immutable v2 and publish its future-launch reference while v1 is
-  running. Prove v1 remains usable and a new launch uses exact v2; retain old
-  backing until its actual users release it. Failed candidate admission or
-  reference publication must not select an incomplete image.
-- Route an update request through the instance owner's explicitly authorized
-  control connection. Notification submission/failure is the updater's boundary;
-  no acknowledgement, a deferred app or an unresponsive app must not hold
-  installation open. Reject signalling/control attempts without the right.
-- Exercise one independent instance deferring and another saving/restarting under
-  its owner. Readiness replies, if used locally, bind to the correct request and
-  process incarnation. Compatible old/new service traffic and persistent state
-  must remain usable; stopping a matrix still retires its subtree.
-- Keep install/load/recovery orchestration in platform services and lifecycle
-  owners. Kernel changes expose only the enforcement needed by this path. Preserve
-  custody through notification failure, process death and eventual reclamation.
-
-Done is an ordinary app update exercised through the distribution with the above
-positive and rejection evidence. Global live-adoption metrics, mandatory module
-migration, live kernel replacement and a universal distributed transaction are
-not prerequisites. No runtime evidence is claimed by this docs ratification.
+- **Contracts (`source/platform/contracts/matrix/matrix.omg`, `source/platform/contracts/reference/matrix.omg`):** added owner-only `UPDATE_NOTIFY = 140`, child-control `UPDATE_PREPARE = 141`, and owner-only `UPDATE_STATUS = 142`, plus explicit flags (`UPDATE_FLAG_NOTIFY`, `UPDATE_FLAG_RESTART`), child decisions (`READY`, `DEFER`, `REJECT`), and incarnation-bound states (`NONE`, `PENDING`, `READY`, `DEFERRED`, `REJECTED`, `TIMED_OUT`, `EXITED`, `INVALID`).
+- **Stock Matrix owner-authorized non-blocking notification (`source/distribution/matrix/process/{shared/state,children/forward,children/lifecycle,children/construction/construction,program/commands}.omg`):**
+  - `notify_update` accepts only authenticated owner-control requests, submits `[UPDATE_PREPARE, req_id, target_ver, target_obj, incarnation, flags, 0, 0]` to the target child's owner-control connection, records per-slot `UpdateNotice` (`PENDING`) with a `UPDATE_TICKS = 120` timeout, and replies immediately (`[0, incarnation, req_id, ...]`) so deferred or unresponsive children never block the updater. Empty/broken slots immediately return `PEER_CLOSED`; unauthorized interaction attempts return `DENIED`.
+  - `settled_update` enforces exact `(slot, incarnation, request_id)` binding and trailing-zero validation, classifying replies into `READY` (with optional `checkpoint_rev`), `DEFERRED`, `REJECTED`, `TIMED_OUT` (late replies drained silently without promoting status), `EXITED`, or `INVALID` on forged/malformed replies.
+  - `lifecycle::retire_update_notice` preserves `UPDATE_STATE_EXITED` across automatic reaping when a child exits during `UPDATE_PREPARE` while clearing non-pending notices on explicit retirement, and `construction::{start_lent,start_reserved}` + `update_status` incarnation checks prevent any prior occupant's status from leaking to a replacement child.
+- **Verified (live 2-boot QEMU/OVMF against `Omega:main` `ab36a529`):**
+  - `cathedral-harness --boot ... update-test` (`source/distribution/lab/update/`, `tools/boot-harness-rs/profiles/update.json`, `tools/boot-harness-rs/harness/{boot,bundle}.omg`): boots two separately compiled native app ELFs (`native-v1` and `native-v2`) seeded on a 32 MiB guarded CoW volume; proves failed corrupt-candidate admission refusal leaves `LaunchRef` and live v1 fleet (`Instance A`, `Instance B`, nested `Instance C`) intact; installs immutable `v2_obj` via `COPY` and atomically publishes `LaunchRef` + `ReleaseMeta` via `CHBATCH1` `BATCH` (with negative stale-revision refusal twin) while v1 instances remain running and usable; launches fresh `Instance D` on exact v2 alongside running v1 fleet and cleans up superseded staging objects via `DELETE` + `COLLECT`; proves child interaction `UPDATE_NOTIFY`/`UPDATE_STATUS` returns `DENIED`; proves Instance A saves a durable checkpoint on `UPDATE_PREPARE`, reports `READY`, restarts under owner onto v2 with cleared prior notice, reads exact v1 checkpoint, and writes post-update v2 state; proves Instance B replies `DEFER` and stays running on v1 alongside v2 A; proves Instance D `STALL` returns immediately (`< 80 ticks`), times out to `UPDATE_STATE_TIMED_OUT`, drains late reply silently without promoting status, rejects forged `request_id` and forged `incarnation` (`UPDATE_STATE_INVALID`), records `UPDATE_STATE_EXITED` on exit-during-prepare, and returns `PEER_CLOSED` on empty slot; proves `STOP(nested)` retires nested Matrix + child C cleanly without disturbing siblings A and B; and proves across cold reboot (Boot 2) that `LaunchRef` still selects v2 and v2 state survives (`Returned(0)` + `GUARDS OK` after both boots).
+  - Regression checks: `matrix-storage-test` (`ok`), `matrix-test` (`ok`), `matrix-desktop-test` (both cold boots, 252 ms nested key-to-scanout), `--self-test`, `--format-check`, `--source-layout` (`714 Omega package edges (0 Rust)`), and `--check-boundary`.
 
 ## Object-rooted watches and durable capture
 
