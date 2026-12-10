@@ -1,0 +1,1300 @@
+// Client for live 3-boot QEMU/OVMF verification of object-rooted change watches,
+// before/after REPARENT matching, parent scrubbing, live overflow + RESYNC,
+// durable subscriptions, mandatory always-on audit, fail-closed capacity refusal,
+// ACK retention beyond ack, policy edits, and crash recovery.
+use {omega}/language/core/math/nat.omg;
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {wire}/metadata.omg;
+use {wire}/batch.omg as batch_wire;
+use {wire}/watch.omg as watch_wire;
+use {runtime}/kernel.omg;
+use {runtime}/link.omg;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/connection/call.omg;
+use {runtime}/time.omg;
+
+data Client {
+    peer: |conn|::Peer;
+    clock: u64;
+    ctrl_recv: u64;
+    ctrl_send: u64;
+}
+
+data ExchangeResult [copy] {
+    case Ok(words: [u64; 8]);
+    case Failed(code: u64);
+}
+
+data PollResult [copy] {
+    ok: bool;
+    status: u64;
+    hdr: |watch_wire|::WatchBatchHeader;
+    ev_count: u64;
+    evs: [|watch_wire|::WatchEvent; 8];
+}
+
+machine copy_into_32(
+    dst: @mutable [u8; 32],
+    src: @[u8]
+)
+    requires src.length <= 32u64
+    reaches none
+{
+    loop_cp(dst, src, 0u64, src.length)
+    machine loop_cp(
+        dst: @mutable [u8; 32],
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n == src.length && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(dst, src, i, n),
+            _ -> done()
+        }
+    }
+    machine step(
+        dst: @mutable [u8; 32],
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i < n && n == src.length && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[i] = src[i];
+        loop_cp(dst, src, i + 1u64, n)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine copy_into_page(
+    page: @mutable [u8; 4096],
+    off: u64,
+    src: @[u8]
+)
+    requires src.length <= 4096u64 && off <= 4096u64 - src.length
+    reaches none
+{
+    loop_cp(page, off, src, 0u64, src.length)
+    machine loop_cp(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(page, off, src, i, n),
+            _ -> done()
+        }
+    }
+    machine step(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i < n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        page[off + i] = src[i];
+        loop_cp(page, off, src, i + 1u64, n)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine make_meta(
+    name: @[u8],
+    media_type: @[u8]
+) -> [u8; 64]
+    requires name.length <= 32u64 && media_type.length <= 32u64
+    reaches none
+{
+    mutable m: |metadata|::Metadata;
+    copy_into_32(@mutable m.name, name);
+    copy_into_32(@mutable m.media_type, media_type);
+    |metadata|::encode(@m)
+}
+
+machine seal_page(
+    gate: @|kernel|::Gate,
+    page: @[u8; 4096],
+    len: u64
+) -> u64
+    requires len >= 1u64 && len <= 4096u64
+    reaches none
+    blocks?
+{
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition h > 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_it(gate, h, page, len),
+        _ -> (0u64)
+    }
+    machine write_it(
+        gate: @|kernel|::Gate,
+        h: u64,
+        page: @[u8; 4096],
+        len: u64
+    ) -> u64
+        requires len >= 1u64 && len <= 4096u64
+        reaches none
+        blocks?
+    {
+        let s: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, page, len);
+        transition s == 0u64 {
+            true -> blocks? freeze_it(gate, h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine freeze_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let s: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition s == 0u64 {
+            true -> (h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine drop_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        0u64
+    }
+}
+
+machine call_inline(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    op: u64,
+    obj: u64,
+    exp: u64,
+    arg: u64,
+    len: u64,
+    s0: u64,
+    s1: u64
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
+    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
+    transition rep {
+        |call|::CallReply::Received { frame, notification } -> check_frame(frame),
+        |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
+        _ -> (ExchangeResult::Failed { code: 900u64 })
+    }
+    machine check_frame(
+        frame: |conn|::Frame
+    ) -> ExchangeResult
+        reaches none
+    {
+        transition frame.bytes == 64u64 {
+            true -> (ExchangeResult::Ok { words: frame.payload }),
+            _ -> (ExchangeResult::Failed { code: 901u64 })
+        }
+    }
+}
+
+machine call_with_obj(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    op: u64,
+    obj: u64,
+    exp: u64,
+    arg: u64,
+    len: u64,
+    s0: u64,
+    s1: u64,
+    handle: u64
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
+    let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable c.peer, c.clock, @req, handle);
+    let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+    transition rep {
+        |call|::CallReply::Received { frame, notification } -> check_frame(frame),
+        |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
+        _ -> (ExchangeResult::Failed { code: 902u64 })
+    }
+    machine check_frame(
+        frame: |conn|::Frame
+    ) -> ExchangeResult
+        reaches none
+    {
+        transition frame.bytes == 64u64 {
+            true -> (ExchangeResult::Ok { words: frame.payload }),
+            _ -> (ExchangeResult::Failed { code: 903u64 })
+        }
+    }
+}
+
+machine create_named(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    parent: u64,
+    name: @[u8],
+    body: @[u8]
+) -> ExchangeResult
+    requires name.length <= 32u64 && body.length <= 4000u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable page: [u8; 4096];
+    let mt: [u8; 4] = "text";
+    let m: [u8; 64] = make_meta(name, @mt[..]);
+    copy_into_page(@mutable page, 0u64, @m[..]);
+    copy_into_page(@mutable page, 64u64, body);
+    let total: u64 = 64u64 + body.length;
+    let h: u64 = blocks? seal_page(gate, @page, total);
+    transition h == 0u64 {
+        true -> (ExchangeResult::Failed { code: 910u64 }),
+        _ -> blocks? call_with_obj(gate, c, |wire|::CREATE_NAMED, 0u64, 0u64, parent, total, 0u64, 0u64, h)
+    }
+}
+
+machine publish_body(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    obj: u64,
+    exp: u64,
+    body: @[u8]
+) -> ExchangeResult
+    requires body.length >= 1u64 && body.length <= 4096u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable page: [u8; 4096];
+    copy_into_page(@mutable page, 0u64, body);
+    let h: u64 = blocks? seal_page(gate, @page, body.length);
+    transition h == 0u64 {
+        true -> (ExchangeResult::Failed { code: 911u64 }),
+        _ -> blocks? call_with_obj(gate, c, |wire|::PUBLISH, obj, exp, 0u64, body.length, 0u64, 0u64, h)
+    }
+}
+
+machine set_meta_name(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    obj: u64,
+    exp: u64,
+    name: @[u8]
+) -> ExchangeResult
+    requires name.length <= 32u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable page: [u8; 4096];
+    let mt: [u8; 4] = "text";
+    let m: [u8; 64] = make_meta(name, @mt[..]);
+    copy_into_page(@mutable page, 0u64, @m[..]);
+    let h: u64 = blocks? seal_page(gate, @page, 64u64);
+    transition h == 0u64 {
+        true -> (ExchangeResult::Failed { code: 912u64 }),
+        _ -> blocks? call_with_obj(gate, c, |wire|::SET_METADATA, obj, exp, 0u64, 64u64, 0u64, 0u64, h)
+    }
+}
+
+machine poll_watch(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    wid: u64,
+    head: u64,
+    flags: u64,
+    max_rec: u64,
+    s0: u64,
+    s1: u64
+) -> PollResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [|wire|::WATCH_POLL, wid, head, flags, max_rec, s0, s1, 0u64];
+    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
+    transition rep {
+        |call|::CallReply::Received { frame, notification } -> on_err_frame(frame),
+        |call|::CallReply::Object { frame, object } -> blocks? on_obj_frame(gate, frame, object),
+        |call|::CallReply::Failed { code } -> err_poll(code),
+        _ -> err_poll(920u64)
+    }
+    machine err_poll(
+        st: u64
+    ) -> PollResult
+        reaches none
+    {
+        mutable out: PollResult;
+        out.ok = false;
+        out.status = st;
+        out
+    }
+    machine on_err_frame(
+        frame: |conn|::Frame
+    ) -> PollResult
+        reaches none
+    {
+        transition frame.bytes == 64u64 {
+            true -> err_poll(frame.payload[0u64]),
+            _ -> err_poll(921u64)
+        }
+    }
+    machine on_obj_frame(
+        gate: @|kernel|::Gate,
+        frame: |conn|::Frame,
+        handle: u64
+    ) -> PollResult
+        reaches none
+        blocks?
+    {
+        mutable page: [u8; 4096];
+        let rd: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 0u64, @mutable page, 4096u64);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        transition rd == 0u64 && frame.bytes == 64u64 && frame.payload[0u64] == 0u64 {
+            true -> decode_page(@frame.payload, @page),
+            _ -> err_poll(922u64)
+        }
+    }
+    machine decode_page(
+        words: @[u64; 8],
+        page: @[u8; 4096]
+    ) -> PollResult
+        reaches none
+    {
+        let dh: |watch_wire|::WatchHeaderDecode = |watch_wire|::decode_watch_header(@page[0..64]);
+        transition dh {
+            |watch_wire|::WatchHeaderDecode::Invalid -> err_poll(923u64),
+            |watch_wire|::WatchHeaderDecode::Valid { header } -> check_hdr(words, page, header)
+        }
+    }
+    machine check_hdr(
+        words: @[u64; 8],
+        page: @[u8; 4096],
+        hdr: |watch_wire|::WatchBatchHeader
+    ) -> PollResult
+        reaches none
+    {
+        let match_w: bool = words[1u64] == hdr.watch_id && words[2u64] == hdr.status_flags && words[3u64] == hdr.producer_seq && words[4u64] == hdr.consumer_head
+            && words[5u64] == hdr.acked_seq && words[6u64] == hdr.record_count && words[7u64] == hdr.overflow_at_seq && hdr.record_count <= 8u64;
+        transition match_w {
+            true -> fill_evs(page, hdr),
+            _ -> err_poll(924u64)
+        }
+    }
+    machine fill_evs(
+        page: @[u8; 4096],
+        hdr: |watch_wire|::WatchBatchHeader
+    ) -> PollResult
+        requires hdr.record_count <= 8u64
+        reaches none
+    {
+        mutable out: PollResult;
+        out.ok = true;
+        out.status = 0u64;
+        out.hdr = hdr;
+        out.ev_count = hdr.record_count;
+        let dec_ok: bool = dec_loop(page, @mutable out.evs, 0u64, hdr.record_count);
+        transition dec_ok {
+            true -> (out),
+            _ -> err_poll(925u64)
+        }
+    }
+    machine dec_loop(
+        page: @[u8; 4096],
+        evs: @mutable [|watch_wire|::WatchEvent; 8],
+        i: u64,
+        n: u64
+    ) -> bool
+        requires i <= n && n <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> dec_one(page, evs, i, n),
+            _ -> (true)
+        }
+    }
+    machine dec_one(
+        page: @[u8; 4096],
+        evs: @mutable [|watch_wire|::WatchEvent; 8],
+        i: u64,
+        n: u64
+    ) -> bool
+        requires i < n && n <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        let off: u64 = 64u64 + i * 64u64;
+        let de: |watch_wire|::WatchEventDecode = |watch_wire|::decode_watch_event(@page[off..off + 64u64]);
+        transition de {
+            |watch_wire|::WatchEventDecode::Invalid -> (false),
+            |watch_wire|::WatchEventDecode::Valid { event } -> store_ev(page, evs, i, n, event)
+        }
+    }
+    machine store_ev(
+        page: @[u8; 4096],
+        evs: @mutable [|watch_wire|::WatchEvent; 8],
+        i: u64,
+        n: u64,
+        ev: |watch_wire|::WatchEvent
+    ) -> bool
+        requires i < n && n <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        evs[i] = ev;
+        dec_loop(page, evs, i + 1u64, n)
+    }
+}
+
+machine verify_entries_nonempty(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    parent: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [|wire|::ENTRIES, parent, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
+    transition rep {
+        |call|::CallReply::Object { frame, object } -> blocks? rel_check(gate, frame, object),
+        _ -> (false)
+    }
+    machine rel_check(
+        gate: @|kernel|::Gate,
+        frame: |conn|::Frame,
+        handle: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let ok: bool = frame.bytes == 64u64 && frame.payload[0u64] == 0u64 && frame.payload[1u64] >= 1u64;
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        ok
+    }
+}
+
+machine run_two_object_batch(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    req_id: u64,
+    obj0: u64,
+    rev0: u64,
+    obj1: u64,
+    rev1: u64
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable desc: |batch_wire|::BatchDescriptor;
+    desc.request_id = req_id;
+    desc.precond_count = 2u64;
+    desc.mutation_count = 2u64;
+    desc.payload_base = 144u64;
+    desc.total_bytes = 160u64;
+    desc.preconds[0u64] = |batch_wire|::BatchPrecond { object: obj0, expected_revision: rev0 };
+    desc.preconds[1u64] = |batch_wire|::BatchPrecond { object: obj1, expected_revision: rev1 };
+    desc.mutations[0u64] = |batch_wire|::BatchMutation {
+        kind: |batch_wire|::BATCH_OP_REPLACE,
+        target: obj0,
+        payload_offset: 144u64,
+        payload_len: 8u64
+    };
+    desc.mutations[1u64] = |batch_wire|::BatchMutation {
+        kind: |batch_wire|::BATCH_OP_REPLACE,
+        target: obj1,
+        payload_offset: 152u64,
+        payload_len: 8u64
+    };
+    mutable page: [u8; 4096];
+    let enc_len: u64 = |batch_wire|::encode_descriptor(@desc, @mutable page[0..144]);
+    let b0: [u8; 8] = "batch-p0";
+    let b1: [u8; 8] = "batch-p1";
+    copy_into_page(@mutable page, 144u64, @b0[..]);
+    copy_into_page(@mutable page, 152u64, @b1[..]);
+    let h: u64 = blocks? seal_page(gate, @page, 160u64);
+    transition enc_len == 144u64 && h != 0u64 {
+        true -> blocks? call_with_obj(gate, c, |wire|::BATCH, 0u64, req_id, 0u64, 160u64, 0u64, 0u64, h),
+        _ -> (ExchangeResult::Failed { code: 915u64 })
+    }
+}
+
+machine signal_supervisor(
+    gate: @|kernel|::Gate,
+    c: @Client,
+    cmd: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let msg: [u64; 8] = [cmd, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let st: u64 = |ipc_main|::send(gate, c.ctrl_send, @msg, 8u64);
+    transition st == 8u64 {
+        true -> blocks? maybe_wait_go(gate, c, cmd),
+        _ -> (false)
+    }
+    machine maybe_wait_go(
+        gate: @|kernel|::Gate,
+        c: @Client,
+        cmd: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cmd == 3u64 {
+            true -> (true),
+            _ -> blocks? wait_go(gate, c, cmd)
+        }
+    }
+    machine wait_go(
+        gate: @|kernel|::Gate,
+        c: @Client,
+        cmd: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable ack: [u64; 8];
+        let rx: |ipc_main|::Received = blocks? |ipc_main|::receive(gate, c.ctrl_recv, @mutable ack);
+        transition rx {
+            |ipc_main|::Received::Message { bytes } -> (bytes == 8u64 && ack[0u64] == cmd),
+            _ -> (false)
+        }
+    }
+}
+
+machine is_ok(
+    r: ExchangeResult
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } -> (words[0u64] == 0u64),
+        ExchangeResult::Failed { code } -> (false)
+    }
+}
+
+machine is_err(
+    r: ExchangeResult,
+    want: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } -> (words[0u64] == want),
+        ExchangeResult::Failed { code } -> (false)
+    }
+}
+
+machine word_at(
+    r: ExchangeResult,
+    idx: u64
+) -> u64
+    requires idx < 8u64
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } -> (words[idx]),
+        ExchangeResult::Failed { code } -> (0u64)
+    }
+}
+
+// ============================================================================
+// Boot 1: live watches, hierarchy REPARENT, overflow + RESYNC, scope checks,
+//         atomic BATCH grouping, durable sub + audit policy + pre-commit stall
+// ============================================================================
+machine run_boot1(
+    gate: @|kernel|::Gate,
+    c: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Step 10: Seed tree: dirA=1, dirB=2, outside=3, sub=4(in 1), leaf=5(in 4), orig=6(in 1), copy=7(in 3), sub2=8(in 1)
+    let n1: [u8; 4] = "dirA";
+    let n2: [u8; 4] = "dirB";
+    let n3: [u8; 7] = "outside";
+    let n4: [u8; 3] = "sub";
+    let n5: [u8; 4] = "leaf";
+    let n6: [u8; 4] = "orig";
+    let n8: [u8; 4] = "sub2";
+    let b_init: [u8; 4] = "init";
+    let r1: ExchangeResult = blocks? create_named(gate, c, 0u64, @n1[..], @b_init[..]);
+    let r2: ExchangeResult = blocks? create_named(gate, c, 0u64, @n2[..], @b_init[..]);
+    let r3: ExchangeResult = blocks? create_named(gate, c, 0u64, @n3[..], @b_init[..]);
+    let r4: ExchangeResult = blocks? create_named(gate, c, 1u64, @n4[..], @b_init[..]);
+    let r5: ExchangeResult = blocks? create_named(gate, c, 4u64, @n5[..], @b_init[..]);
+    let r6: ExchangeResult = blocks? create_named(gate, c, 1u64, @n6[..], @b_init[..]);
+    let r7: ExchangeResult = blocks? call_inline(gate, c, |wire|::COPY, 6u64, 1u64, 3u64, 0u64, 0u64, 0u64);
+    let r8: ExchangeResult = blocks? create_named(gate, c, 1u64, @n8[..], @b_init[..]);
+    let seeded: bool = is_ok(r1) && word_at(r1, 1u64) == 1u64 && is_ok(r2) && word_at(r2, 1u64) == 2u64 && is_ok(r3) && word_at(r3, 1u64) == 3u64
+        && is_ok(r4) && word_at(r4, 1u64) == 4u64 && is_ok(r5) && word_at(r5, 1u64) == 5u64 && is_ok(r6) && word_at(r6, 1u64) == 6u64 && is_ok(r7)
+        && word_at(r7, 1u64) == 7u64 && is_ok(r8) && word_at(r8, 1u64) == 8u64;
+    transition seeded {
+        true -> blocks? step_open_live(gate, c),
+        _ -> (10u64)
+    }
+
+    machine step_open_live(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 11: Open 4 live watches & verify initial ENTRIES pairing on dirA(1).
+        let o_rec: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 1u64, 0u64, |watch_wire|::WATCH_FLAG_RECURSIVE, 8u64, 0u64, 0u64);
+        let o_dir: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 1u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+        let o_sub: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 4u64, 0u64, |watch_wire|::WATCH_FLAG_RECURSIVE, 8u64, 0u64, 0u64);
+        let o_sml: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 1u64, 0u64, |watch_wire|::WATCH_FLAG_RECURSIVE, 2u64, 0u64, 0u64);
+        let ent_ok: bool = blocks? verify_entries_nonempty(gate, c, 1u64);
+        let w_rec: u64 = word_at(o_rec, 1u64);
+        let w_dir: u64 = word_at(o_dir, 1u64);
+        let w_sub: u64 = word_at(o_sub, 1u64);
+        let w_sml: u64 = word_at(o_sml, 1u64);
+        let ok: bool = is_ok(o_rec) && w_rec == 1u64 && word_at(o_rec, 2u64) == 0u64 && is_ok(o_dir) && w_dir == 2u64 && is_ok(o_sub) && w_sub == 3u64
+            && is_ok(o_sml) && w_sml == 4u64 && ent_ok;
+        transition ok {
+            true -> blocks? step_content_meta_cow(gate, c),
+            _ -> (11u64)
+        }
+    }
+
+    machine step_content_meta_cow(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 12: Content edit, metadata edit, independent CoW edit, failed write.
+        let b2: [u8; 7] = "leaf-v2";
+        let p_leaf: ExchangeResult = blocks? publish_body(gate, c, 5u64, 1u64, @b2[..]);
+        let nm2: [u8; 5] = "leaf2";
+        let m_leaf: ExchangeResult = blocks? set_meta_name(gate, c, 5u64, 2u64, @nm2[..]);
+        let bc: [u8; 7] = "copy-v2";
+        let p_copy: ExchangeResult = blocks? publish_body(gate, c, 7u64, 1u64, @bc[..]);
+        let p_fail: ExchangeResult = blocks? publish_body(gate, c, 5u64, 99u64, @bc[..]);
+        let ops_ok: bool = is_ok(p_leaf) && word_at(p_leaf, 2u64) == 2u64 && is_ok(m_leaf) && word_at(m_leaf, 2u64) == 3u64 && is_ok(p_copy) && word_at(
+            p_copy,
+            2u64
+        ) == 2u64 && is_err(p_fail, |abi_user|::WOULD_BLOCK);
+        // Check w_rec(1): expects 2 events (EV_CONTENT rev=2, EV_METADATA rev=3); copy & failed write invisible.
+        let pr_rec: PollResult = blocks? poll_watch(gate, c, 1u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+        // Check w_dir(2) direct-only on dirA: expects 0 events (leaf parent is sub=4).
+        let pr_dir: PollResult = blocks? poll_watch(gate, c, 2u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+        // Check w_sub(3) on sub: expects 2 events (EV_CONTENT rev=2, EV_METADATA rev=3).
+        let pr_sub: PollResult = blocks? poll_watch(gate, c, 3u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+        let ok: bool = ops_ok && pr_rec.ok && pr_rec.ev_count == 2u64 && |watch_wire|::event_kind(pr_rec.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT
+            && pr_rec.evs[0u64].subject == 5u64 && pr_rec.evs[0u64].revision == 2u64 && pr_rec.evs[0u64].old_parent == 4u64 && pr_rec.evs[0u64].new_parent == 4u64
+            && |watch_wire|::event_kind(pr_rec.evs[1u64].kind_flags) == |watch_wire|::EV_METADATA && pr_rec.evs[1u64].subject == 5u64 && pr_rec.evs[1u64].revision == 3u64
+            && pr_dir.ok && pr_dir.ev_count == 0u64 && pr_sub.ok && pr_sub.ev_count == 2u64 && |watch_wire|::event_kind(pr_sub.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT
+            && |watch_wire|::event_kind(pr_sub.evs[1u64].kind_flags) == |watch_wire|::EV_METADATA;
+        transition ok {
+            true -> blocks? step_reparent(gate, c),
+            _ -> (12u64)
+        }
+    }
+
+    machine step_reparent(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 13: Scope root reparent refusal + REPARENT depart/stay-rooted/arrive/internal-move.
+        let rep_sc_ref: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 1u64, 1u64, 3u64, 0u64, 1u64, 0u64);
+        // Move sub(4) from dirA(1) to outside(3):
+        let rep_out: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 4u64, 1u64, 3u64, 0u64, 0u64, 0u64);
+        let pr_rec1: PollResult = blocks? poll_watch(gate, c, 1u64, 2u64, 0u64, 8u64, 0u64, 0u64);
+        let pr_dir1: PollResult = blocks? poll_watch(gate, c, 2u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+        let pr_sub1: PollResult = blocks? poll_watch(gate, c, 3u64, 2u64, 0u64, 8u64, 0u64, 0u64);
+        // Edit leaf(5) while sub(4) is under outside(3): w_sub sees it, w_rec does NOT!
+        let bm: [u8; 10] = "leaf-moved";
+        let p_mv: ExchangeResult = blocks? publish_body(gate, c, 5u64, 3u64, @bm[..]);
+        let pr_rec2: PollResult = blocks? poll_watch(gate, c, 1u64, 3u64, 0u64, 8u64, 0u64, 0u64);
+        let pr_sub2: PollResult = blocks? poll_watch(gate, c, 3u64, 2u64, 0u64, 8u64, 0u64, 0u64);
+        transition {
+            !is_err(rep_sc_ref, |abi_user|::DENIED) -> (40u64),
+            !(is_ok(rep_out) && word_at(rep_out, 2u64) == 2u64 && word_at(rep_out, 4u64) == 3u64) -> (41u64),
+            !(pr_rec1.ok && pr_rec1.ev_count == 1u64) -> (42u64),
+            !(|watch_wire|::event_kind(pr_rec1.evs[0u64].kind_flags) == |watch_wire|::EV_DEPARTED && pr_rec1.evs[0u64].subject == 4u64 && pr_rec1.evs[0u64].old_parent == 1u64 && pr_rec1.evs[0u64].new_parent == 0u64) ->
+                (43u64),
+            !(pr_dir1.ok && pr_dir1.ev_count == 1u64 && |watch_wire|::event_kind(pr_dir1.evs[0u64].kind_flags) == |watch_wire|::EV_DEPARTED) -> (44u64),
+            !(pr_sub1.ok && pr_sub1.ev_count == 0u64) -> (45u64),
+            !(is_ok(p_mv) && word_at(p_mv, 2u64) == 4u64) -> (46u64),
+            !(pr_rec2.ok && pr_rec2.ev_count == 0u64) -> (47u64),
+            !(pr_sub2.ok && pr_sub2.ev_count == 1u64 && |watch_wire|::event_kind(pr_sub2.evs[0u64].kind_flags) == |watch_wire|::EV_CONTENT && pr_sub2.evs[0u64].subject == 5u64 && pr_sub2.evs[0u64].revision == 4u64) ->
+                (48u64),
+            _ -> blocks? step_reparent_return(gate, c)
+        }
+    }
+
+    machine step_reparent_return(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 14: Move sub(4) back from outside(3) to dirA(1) -> EV_ARRIVED with scrubbed old_parent=0.
+        // Then move leaf(5) from sub(4) to sub2(8) inside dirA(1) -> EV_MOVED on w_rec, EV_DEPARTED on w_sub.
+        let rep_in: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 4u64, 2u64, 1u64, 0u64, 0u64, 0u64);
+        let pr_rec3: PollResult = blocks? poll_watch(gate, c, 1u64, 3u64, 0u64, 8u64, 0u64, 0u64);
+        let pr_dir3: PollResult = blocks? poll_watch(gate, c, 2u64, 1u64, 0u64, 8u64, 0u64, 0u64);
+        let pr_sub3: PollResult = blocks? poll_watch(gate, c, 3u64, 3u64, 0u64, 8u64, 0u64, 0u64);
+
+        let rep_mv: ExchangeResult = blocks? call_inline(gate, c, |wire|::REPARENT, 5u64, 4u64, 8u64, 0u64, 0u64, 0u64);
+        let pr_rec4: PollResult = blocks? poll_watch(gate, c, 1u64, 4u64, 0u64, 8u64, 0u64, 0u64);
+        let pr_sub4: PollResult = blocks? poll_watch(gate, c, 3u64, 3u64, 0u64, 8u64, 0u64, 0u64);
+
+        let ok: bool = is_ok(rep_in) && word_at(rep_in, 2u64) == 3u64 && word_at(rep_in, 4u64) == 1u64 && pr_rec3.ok && pr_rec3.ev_count == 1u64
+            && |watch_wire|::event_kind(pr_rec3.evs[0u64].kind_flags) == |watch_wire|::EV_ARRIVED && pr_rec3.evs[0u64].subject == 4u64 && pr_rec3.evs[0u64].old_parent == 0u64
+            && pr_rec3.evs[0u64].new_parent == 1u64 && pr_dir3.ok && pr_dir3.ev_count == 1u64 && |watch_wire|::event_kind(pr_dir3.evs[0u64].kind_flags) == |watch_wire|::EV_ARRIVED
+            && pr_sub3.ok && pr_sub3.ev_count == 0u64 && is_ok(rep_mv) && word_at(rep_mv, 2u64) == 5u64 && word_at(rep_mv, 4u64) == 8u64 && pr_rec4.ok
+            && pr_rec4.ev_count == 1u64 && |watch_wire|::event_kind(pr_rec4.evs[0u64].kind_flags) == |watch_wire|::EV_MOVED && pr_rec4.evs[0u64].subject == 5u64
+            && pr_rec4.evs[0u64].old_parent == 4u64 && pr_rec4.evs[0u64].new_parent == 8u64 && pr_sub4.ok && pr_sub4.ev_count == 1u64 && |watch_wire|::event_kind(pr_sub4.evs[0u64].kind_flags) == |watch_wire|::EV_DEPARTED
+            && pr_sub4.evs[0u64].subject == 5u64 && pr_sub4.evs[0u64].old_parent == 4u64 && pr_sub4.evs[0u64].new_parent == 0u64;
+        transition ok {
+            true -> blocks? step_overflow_and_hostile(gate, c),
+            _ -> (14u64)
+        }
+    }
+
+    machine step_overflow_and_hostile(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 15: w_sml(4, ring_cap=2) received 5 events without blocking writers!
+        // Hostile overshoot (99), drain 2 unread events, hostile rollback, persistent overflow, explicit RESYNC.
+        let bad_hi: PollResult = blocks? poll_watch(gate, c, 4u64, 99u64, 0u64, 8u64, 0u64, 0u64);
+        let p0: PollResult = blocks? poll_watch(gate, c, 4u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+        let p1: PollResult = blocks? poll_watch(gate, c, 4u64, 1u64, 0u64, 8u64, 0u64, 0u64);
+        let bad_rb: PollResult = blocks? poll_watch(gate, c, 4u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+        let p2: PollResult = blocks? poll_watch(gate, c, 4u64, 2u64, 0u64, 8u64, 0u64, 0u64);
+        let resync: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 1u64, 4u64, |watch_wire|::WATCH_FLAG_RESYNC, 0u64, 0u64, 0u64);
+        let p_after: PollResult = blocks? poll_watch(gate, c, 4u64, 2u64, 0u64, 8u64, 0u64, 0u64);
+        let ok: bool = !bad_hi.ok && bad_hi.status == |abi_user|::INVALID_ARGUMENT && p0.ok && p0.ev_count == 2u64 && (p0.hdr.status_flags & |watch_wire|::WATCH_ST_OVERFLOW) != 0u64
+            && p0.hdr.overflow_at_seq == 3u64 && p0.hdr.producer_seq == 2u64 && p0.evs[0u64].event_id == 1u64 && p0.evs[1u64].event_id == 2u64
+            && p1.ok && p1.ev_count == 1u64 && p1.evs[0u64].event_id == 2u64 && !bad_rb.ok && bad_rb.status == |abi_user|::INVALID_ARGUMENT && p2.ok
+            && p2.ev_count == 0u64 && (p2.hdr.status_flags & |watch_wire|::WATCH_ST_OVERFLOW) != 0u64 && p2.hdr.overflow_at_seq == 3u64 && is_ok(resync)
+            && word_at(resync, 1u64) == 4u64 && word_at(resync, 2u64) == 2u64 && p_after.ok && p_after.ev_count == 0u64 && (p_after.hdr.status_flags & |watch_wire|::WATCH_ST_OVERFLOW) == 0u64;
+        transition ok {
+            true -> blocks? step_scope_and_batch(gate, c),
+            _ -> (15u64)
+        }
+    }
+
+    machine step_scope_and_batch(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 16: Scoped authority enforcement + close helper watches + atomic BATCH commit_group.
+        let sc_root: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_OPEN, 0u64, 0u64, 0u64, 8u64, 1u64, 0u64);
+        let sc_poll: PollResult = blocks? poll_watch(gate, c, 1u64, 5u64, 0u64, 8u64, 1u64, 0u64);
+        let sc_cls: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 1u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 1u64, 0u64);
+        let sc_pol: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_POLICY, 0u64, |watch_wire|::WATCH_POLICY_SET, 7u64, 4u64, 1u64, 0u64);
+        let cl2: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 2u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
+        let cl3: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 3u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
+        let cl4: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 4u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE, 0u64, 0u64, 0u64);
+        // Atomic 2-object BATCH on leaf(5, rev=5) and sub2(8, rev=1):
+        let br: ExchangeResult = blocks? run_two_object_batch(gate, c, 701u64, 5u64, 5u64, 8u64, 1u64);
+        let pr_b: PollResult = blocks? poll_watch(gate, c, 1u64, 5u64, 0u64, 8u64, 0u64, 0u64);
+        let ok: bool = is_err(sc_root, |abi_user|::DENIED) && !sc_poll.ok && sc_poll.status == |abi_user|::DENIED && is_err(sc_cls, |abi_user|::DENIED)
+            && is_err(sc_pol, |abi_user|::DENIED) && is_ok(cl2) && is_ok(cl3) && is_ok(cl4) && is_ok(br) && pr_b.ok && pr_b.ev_count == 2u64 && pr_b.evs[0u64].subject == 5u64
+            && pr_b.evs[0u64].revision == 6u64 && pr_b.evs[1u64].subject == 8u64 && pr_b.evs[1u64].revision == 2u64 && pr_b.evs[0u64].commit_group == pr_b.evs[1u64].commit_group
+            && pr_b.evs[0u64].event_id +% 1u64 == pr_b.evs[1u64].event_id;
+        transition ok {
+            true -> blocks? step_durable_and_stall1(gate, c),
+            _ -> (16u64)
+        }
+    }
+
+    machine step_durable_and_stall1(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 17: Open durable sub_id=42 on dirA(1, RECURSIVE, max_retained=32)
+        //          Configure mandatory audit policy (ENABLED|REQUIRED|FAIL_CLOSED=7, target=0, max=4, min_keep=2)
+        //          Then arm FaultGate phase 1 on PUBLISH(orig=6, rev=1) -> stalls BEFORE commit!
+        let dur_len: u64 = 32u64 << 32u64;
+        let od: ExchangeResult = blocks? call_inline(
+            gate,
+            c,
+            |wire|::WATCH_OPEN,
+            1u64,
+            42u64,
+            |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_RECURSIVE,
+            dur_len,
+            0u64,
+            0u64
+        );
+        let pol_flags: u64 = |watch_wire|::AUDIT_POLICY_ENABLED | |watch_wire|::AUDIT_POLICY_REQUIRED | |watch_wire|::AUDIT_POLICY_FAIL_CLOSED;
+        let pol_len: u64 = 4u64 | (2u64 << 32u64);
+        let sp: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_POLICY, 0u64, |watch_wire|::WATCH_POLICY_SET, pol_flags, pol_len, 0u64, 0u64);
+        let ok: bool = is_ok(od) && word_at(od, 1u64) == 42u64 && word_at(od, 2u64) == 0u64 && word_at(od, 5u64) == 32u64 && is_ok(sp) && word_at(sp, 1u64) == 1u64
+            && word_at(sp, 2u64) == pol_flags && word_at(sp, 4u64) == 4u64 && word_at(sp, 5u64) == 2u64;
+        transition ok {
+            true -> blocks? trigger_stall1(gate, c),
+            _ -> (17u64)
+        }
+    }
+
+    machine trigger_stall1(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let armed: bool = blocks? signal_supervisor(gate, c, 1u64);
+        transition armed {
+            true -> blocks? stall_pub1(gate, c),
+            _ -> (18u64)
+        }
+    }
+
+    machine stall_pub1(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ab: [u8; 13] = "boot1-aborted";
+        let ignored: ExchangeResult = blocks? publish_body(gate, c, 6u64, 1u64, @ab[..]);
+        19u64
+    }
+}
+
+// ============================================================================
+// Boot 2: cold recovery after crash-before-commit, collector-start-race proof,
+//         pagination & duplicate delivery, fail-closed audit capacity exhaustion,
+//         ACK retention beyond ack + nonrecursive upkeep, policy edit, stall 2
+// ============================================================================
+machine run_boot2(
+    gate: @|kernel|::Gate,
+    c: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Step 20: Verify live watch 1 from Boot 1 is gone (MISSING), durable sub 42 & audit policy
+    //          survived with next_seq == 0 (aborted PUBLISH produced ZERO events!).
+    let dead_live: PollResult = blocks? poll_watch(gate, c, 1u64, 0u64, 0u64, 8u64, 0u64, 0u64);
+    let rec_dur: ExchangeResult = blocks? call_inline(
+        gate,
+        c,
+        |wire|::WATCH_OPEN,
+        1u64,
+        42u64,
+        |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_RECURSIVE,
+        0u64,
+        0u64,
+        0u64
+    );
+    let q_pol: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_POLICY, 0u64, |watch_wire|::WATCH_POLICY_QUERY, 0u64, 0u64, 0u64, 0u64);
+    let ok: bool = !dead_live.ok && dead_live.status == |wire|::MISSING && is_ok(rec_dur) && word_at(rec_dur, 1u64) == 42u64 && word_at(rec_dur, 2u64) == 0u64
+        && is_ok(q_pol) && word_at(q_pol, 1u64) == 1u64 && word_at(q_pol, 2u64) == 7u64 && word_at(q_pol, 4u64) == 4u64 && word_at(q_pol, 5u64) == 2u64
+        && word_at(q_pol, 6u64) == 0u64;
+    transition ok {
+        true -> blocks? step_no_collector_race(gate, c),
+        _ -> (20u64)
+    }
+
+    machine step_no_collector_race(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 21: Write 3 revisions BEFORE attaching any audit collector -> prove zero collector-start race!
+        let w1: [u8; 5] = "b2-w1";
+        let w2: [u8; 5] = "b2-w2";
+        let w3: [u8; 5] = "b2-w3";
+        let p1: ExchangeResult = blocks? publish_body(gate, c, 5u64, 6u64, @w1[..]);
+        let p2: ExchangeResult = blocks? publish_body(gate, c, 5u64, 7u64, @w2[..]);
+        let p3: ExchangeResult = blocks? publish_body(gate, c, 5u64, 8u64, @w3[..]);
+        // Now attach audit collector: all 3 events already captured!
+        let oa: ExchangeResult = blocks? call_inline(
+            gate,
+            c,
+            |wire|::WATCH_OPEN,
+            0u64,
+            0u64,
+            |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_AUDIT,
+            0u64,
+            0u64,
+            0u64
+        );
+        let ok: bool = is_ok(p1) && word_at(p1, 2u64) == 7u64 && is_ok(p2) && word_at(p2, 2u64) == 8u64 && is_ok(p3) && word_at(p3, 2u64) == 9u64
+            && is_ok(oa) && word_at(oa, 1u64) == |watch_wire|::AUDIT_SUB_ID && word_at(oa, 2u64) == 3u64 && word_at(oa, 3u64) == 0u64 && word_at(oa, 4u64) == 1u64;
+        transition ok {
+            true -> blocks? step_pagination_and_dup(gate, c),
+            _ -> (21u64)
+        }
+    }
+
+    machine step_pagination_and_dup(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 22: Separate RAM vs disk pagination (max_rec=1 sets WATCH_ST_MORE)
+        //          + duplicate delivery (re-poll at head=0) + ACK reclaim on sub_id=42.
+        let pg1: PollResult = blocks? poll_watch(gate, c, 42u64, 0u64, |watch_wire|::WATCH_FLAG_DURABLE, 1u64, 0u64, 0u64);
+        let dup: PollResult = blocks? poll_watch(gate, c, 42u64, 0u64, |watch_wire|::WATCH_FLAG_DURABLE, 2u64, 0u64, 0u64);
+        let tail: PollResult = blocks? poll_watch(gate, c, 42u64, 2u64, |watch_wire|::WATCH_FLAG_DURABLE, 4u64, 0u64, 0u64);
+        let ack42: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 42u64, 3u64, |watch_wire|::WATCH_ACK_OP_ACK, 0u64, 0u64, 0u64);
+        let ok: bool = pg1.ok && pg1.ev_count == 1u64 && (pg1.hdr.status_flags & |watch_wire|::WATCH_ST_MORE) != 0u64 && pg1.hdr.producer_seq == 3u64
+            && pg1.evs[0u64].event_id == 1u64 && pg1.evs[0u64].subject == 5u64 && pg1.evs[0u64].revision == 7u64 && dup.ok && dup.ev_count == 2u64
+            && dup.evs[0u64].event_id == 1u64 && dup.evs[1u64].event_id == 2u64 && tail.ok && tail.ev_count == 1u64 && (tail.hdr.status_flags & |watch_wire|::WATCH_ST_MORE) == 0u64
+            && tail.evs[0u64].event_id == 3u64 && tail.evs[0u64].revision == 9u64 && is_ok(ack42) && word_at(ack42, 2u64) == 3u64 && word_at(ack42, 3u64) == 0u64
+            && word_at(ack42, 5u64) == 3u64;
+        transition ok {
+            true -> blocks? step_audit_fail_closed_and_ack(gate, c),
+            _ -> (22u64)
+        }
+    }
+
+    machine step_audit_fail_closed_and_ack(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 23: Fill audit max_retained=4 (write 4 -> rev 10), then write 5 REFUSED NO_MEMORY (fail-closed!),
+        //          ACK(AUDIT_SUB_ID, 4) reclaims 1..2 while retaining 3..4 (min_keep=2) & nonrecursive (next_seq stays 4),
+        //          inspect retained 3..4 via WATCH_FLAG_AUDIT, then retry write 5 -> SUCCEEDS (rev 11)!
+        let w4: [u8; 5] = "b2-w4";
+        let w5: [u8; 5] = "b2-w5";
+        let p4: ExchangeResult = blocks? publish_body(gate, c, 5u64, 9u64, @w4[..]);
+        let p5_ref: ExchangeResult = blocks? publish_body(gate, c, 5u64, 10u64, @w5[..]);
+        let h5_still: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let ack_a: ExchangeResult = blocks? call_inline(
+            gate,
+            c,
+            |wire|::WATCH_ACK,
+            |watch_wire|::AUDIT_SUB_ID,
+            4u64,
+            |watch_wire|::WATCH_ACK_OP_ACK,
+            0u64,
+            0u64,
+            0u64
+        );
+        let ret_poll: PollResult = blocks? poll_watch(
+            gate,
+            c,
+            |watch_wire|::AUDIT_SUB_ID,
+            0u64,
+            |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_AUDIT,
+            8u64,
+            0u64,
+            0u64
+        );
+        let p5_ok: ExchangeResult = blocks? publish_body(gate, c, 5u64, 10u64, @w5[..]);
+        let ok: bool = is_ok(p4) && word_at(p4, 2u64) == 10u64 && is_err(p5_ref, |abi_user|::NO_MEMORY) && is_ok(h5_still) && word_at(h5_still, 2u64) == 10u64
+            && is_ok(ack_a) && word_at(ack_a, 2u64) == 4u64 && word_at(ack_a, 3u64) == 3u64 && word_at(ack_a, 4u64) == 4u64 && word_at(ack_a, 5u64) == 2u64
+            && ret_poll.ok && ret_poll.ev_count == 2u64 && ret_poll.evs[0u64].event_id == 3u64 && ret_poll.evs[1u64].event_id == 4u64 && is_ok(p5_ok)
+            && word_at(p5_ok, 2u64) == 11u64;
+        transition ok {
+            true -> blocks? step_policy_edit_and_stall2(gate, c),
+            _ -> (23u64)
+        }
+    }
+
+    machine step_policy_edit_and_stall2(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Step 24: Policy edit (max_retained=16, min_keep=2) emits EV_POLICY_CHANGED (event_id=6),
+        //          CLOSE_DURABLE on AUDIT_SUB_ID refused DENIED, then stall phase 2 after commit on PUBLISH(6).
+        let pol_flags: u64 = |watch_wire|::AUDIT_POLICY_ENABLED | |watch_wire|::AUDIT_POLICY_REQUIRED | |watch_wire|::AUDIT_POLICY_FAIL_CLOSED;
+        let pol_len: u64 = 16u64 | (2u64 << 32u64);
+        let sp2: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_POLICY, 0u64, |watch_wire|::WATCH_POLICY_SET, pol_flags, pol_len, 0u64, 0u64);
+        let ev_pol: PollResult = blocks? poll_watch(gate, c, |watch_wire|::AUDIT_SUB_ID, 5u64, |watch_wire|::WATCH_FLAG_DURABLE, 4u64, 0u64, 0u64);
+        let cls_aud: ExchangeResult = blocks? call_inline(
+            gate,
+            c,
+            |wire|::WATCH_ACK,
+            |watch_wire|::AUDIT_SUB_ID,
+            0u64,
+            |watch_wire|::WATCH_ACK_OP_CLOSE_DURABLE,
+            0u64,
+            0u64,
+            0u64
+        );
+        let ok: bool = is_ok(sp2) && word_at(sp2, 1u64) == 2u64 && word_at(sp2, 4u64) == 16u64 && word_at(sp2, 6u64) == 6u64 && ev_pol.ok && ev_pol.ev_count == 1u64
+            && ev_pol.evs[0u64].event_id == 6u64 && |watch_wire|::event_kind(ev_pol.evs[0u64].kind_flags) == |watch_wire|::EV_POLICY_CHANGED && ev_pol.evs[0u64].revision == 2u64
+            && ev_pol.evs[0u64].aux == pol_flags && is_err(cls_aud, |abi_user|::DENIED);
+        transition ok {
+            true -> blocks? trigger_stall2(gate, c),
+            _ -> (24u64)
+        }
+    }
+
+    machine trigger_stall2(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let armed: bool = blocks? signal_supervisor(gate, c, 2u64);
+        transition armed {
+            true -> blocks? stall_pub2(gate, c),
+            _ -> (25u64)
+        }
+    }
+
+    machine stall_pub2(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cm: [u8; 15] = "boot2-committed";
+        let ignored: ExchangeResult = blocks? publish_body(gate, c, 6u64, 1u64, @cm[..]);
+        26u64
+    }
+}
+
+// ============================================================================
+// Boot 3: cold recovery after crash-after-commit, stable event_id across reboot,
+//         durable sub cleanup, clean exit
+// ============================================================================
+machine run_boot3(
+    gate: @|kernel|::Gate,
+    c: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Step 30: Verify committed PUBLISH(orig=6, rev=2) survived in BOTH sub 42 (event_id=6)
+    //          and AUDIT_SUB_ID (event_id=7) with stable IDs, then ACK & CLOSE_DURABLE sub 42.
+    let rec42: ExchangeResult = blocks? call_inline(
+        gate,
+        c,
+        |wire|::WATCH_OPEN,
+        1u64,
+        42u64,
+        |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_RECURSIVE,
+        0u64,
+        0u64,
+        0u64
+    );
+    let p42: PollResult = blocks? poll_watch(gate, c, 42u64, 3u64, |watch_wire|::WATCH_FLAG_DURABLE, 8u64, 0u64, 0u64);
+    let paud: PollResult = blocks? poll_watch(gate, c, |watch_wire|::AUDIT_SUB_ID, 6u64, |watch_wire|::WATCH_FLAG_DURABLE, 8u64, 0u64, 0u64);
+    let ack42: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 42u64, 6u64, |watch_wire|::WATCH_ACK_OP_ACK, 0u64, 0u64, 0u64);
+    let cls42: ExchangeResult = blocks? call_inline(gate, c, |wire|::WATCH_ACK, 42u64, 0u64, |watch_wire|::WATCH_ACK_OP_CLOSE_DURABLE, 0u64, 0u64, 0u64);
+    let gone42: PollResult = blocks? poll_watch(gate, c, 42u64, 0u64, |watch_wire|::WATCH_FLAG_DURABLE, 4u64, 0u64, 0u64);
+    let ok: bool = is_ok(rec42) && word_at(rec42, 2u64) == 6u64 && p42.ok && p42.ev_count == 3u64 && p42.evs[2u64].event_id == 6u64 && p42.evs[2u64].subject == 6u64
+        && p42.evs[2u64].revision == 2u64 && |watch_wire|::event_kind(p42.evs[2u64].kind_flags) == |watch_wire|::EV_CONTENT && paud.ok && paud.ev_count == 1u64
+        && paud.evs[0u64].event_id == 7u64 && paud.evs[0u64].subject == 6u64 && paud.evs[0u64].revision == 2u64 && is_ok(ack42) && is_ok(cls42)
+        && !gone42.ok && gone42.status == |wire|::MISSING;
+    transition ok {
+        true -> blocks? finish_boot3(gate, c),
+        _ -> (30u64)
+    }
+
+    machine finish_boot3(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored_peer: u64 = blocks? |conn|::close(gate, @mutable c.peer);
+        let sig: bool = blocks? signal_supervisor(gate, c, 3u64);
+        let i0: u64 = |kernel|::Kernel::close(gate, c.ctrl_recv);
+        let i1: u64 = |kernel|::Kernel::close(gate, c.ctrl_send);
+        transition sig {
+            true -> (0u64),
+            _ -> (31u64)
+        }
+    }
+}
+
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    let cr: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let cs: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let lnk: u64 = |link|::at(gate, 0u64);
+    transition clock < |kernel|::ERROR_BASE && cr < |kernel|::ERROR_BASE && cs < |kernel|::ERROR_BASE && lnk < |kernel|::ERROR_BASE {
+        true -> blocks? connect_storage(gate, clock, cr, cs, lnk),
+        _ -> (1u64)
+    }
+
+    machine connect_storage(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cr: u64,
+        cs: u64,
+        lnk: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ch: |ipc_main|::Opened = |link|::connect(gate, lnk);
+        transition ch {
+            |ipc_main|::Opened::Failed { code } -> (2u64),
+            |ipc_main|::Opened::Ready { channel } -> blocks? handshake_storage(gate, clock, cr, cs, channel.sender, channel.receiver)
+        }
+    }
+
+    machine handshake_storage(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cr: u64,
+        cs: u64,
+        sender: u64,
+        receiver: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Failed { code } -> (3u64),
+            |time|::Tick::Read { value } -> blocks? do_connect(gate, clock, cr, cs, sender, receiver, |time|::after(value, 300u64))
+        }
+    }
+
+    machine do_connect(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        cr: u64,
+        cs: u64,
+        sender: u64,
+        receiver: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable c: Client;
+        c.clock = clock;
+        c.ctrl_recv = cr;
+        c.ctrl_send = cs;
+        let st: u64 = blocks? |conn|::connect(gate, @mutable c.peer, sender, receiver, deadline);
+        transition st == 0u64 {
+            true -> blocks? detect_boot(gate, @mutable c),
+            _ -> (4u64)
+        }
+    }
+
+    machine detect_boot(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let h1: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        transition is_err(h1, |wire|::MISSING) {
+            true -> blocks? run_boot1(gate, c),
+            _ -> blocks? check_boot2_or_3(gate, c)
+        }
+    }
+
+    machine check_boot2_or_3(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let h6: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 6u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        transition {
+            is_ok(h6) && word_at(h6, 2u64) == 1u64 -> blocks? run_boot2(gate, c),
+            is_ok(h6) && word_at(h6, 2u64) == 2u64 -> blocks? run_boot3(gate, c),
+            _ -> (5u64)
+        }
+    }
+}
