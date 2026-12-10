@@ -2268,120 +2268,164 @@ machine read_contents(
         transition validated_manifest {
             |records|::ManifestKind::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
             |records|::ManifestKind::Inline { payload_offset, payload_len } ->
-                check_range_inline(head.len, manifest_buffer, payload_offset, payload_len, read_offset, destination_bytes),
+                check_inline_read_range(head.len, manifest_buffer, payload_offset, payload_len, read_offset, destination_bytes),
             |records|::ManifestKind::Chunks { digests_offset, chunk_count } ->
-                check_range_chunks(engine, backing, root, head.len, manifest_buffer, digests_offset, chunk_count, read_offset, destination_bytes)
+                check_chunked_read_range(engine, backing, root, head.len, manifest_buffer, digests_offset, chunk_count, read_offset, destination_bytes)
         }
     }
-    machine check_range_inline(
-        head_len: u64,
-        m_buf: @[u8; 16689],
-        payload_offset: u64,
-        payload_len: u64,
-        offset: u64,
-        out: @mutable [u8]
+    machine check_inline_read_range(
+        object_length: u64,
+        manifest_buffer: @[u8; 16689],
+        inline_payload_offset: u64,
+        inline_payload_length: u64,
+        read_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let olen: u64 = out.length;
-        transition offset > head_len || olen > head_len - offset {
+        let read_length: u64 = destination_bytes.length;
+        transition read_offset > object_length || read_length > object_length - read_offset {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
-            _ -> copy_inline(m_buf, payload_offset, payload_len, offset, olen, out)
+            _ -> validate_and_copy_inline_payload(manifest_buffer, inline_payload_offset, inline_payload_length, read_offset, read_length, destination_bytes)
         }
     }
-    machine copy_inline(
-        m_buf: @[u8; 16689],
-        payload_offset: u64,
-        payload_len: u64,
-        offset: u64,
-        olen: u64,
-        out: @mutable [u8]
+    machine validate_and_copy_inline_payload(
+        manifest_buffer: @[u8; 16689],
+        inline_payload_offset: u64,
+        inline_payload_length: u64,
+        read_offset: u64,
+        read_length: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires olen == out.length
+        requires read_length == destination_bytes.length
         reaches none
     {
-        transition payload_offset == 17u64 && payload_len <= |records|::INLINE_BYTES && offset <= payload_len && olen <= payload_len - offset {
-            true -> do_copy_inline(m_buf, 17u64 + offset, olen, out),
+        transition inline_payload_offset == 17u64 && inline_payload_length <= |records|::INLINE_BYTES && read_offset <= inline_payload_length
+                && read_length <= inline_payload_length - read_offset {
+            true -> copy_inline_payload_range(manifest_buffer, 17u64 + read_offset, read_length, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine do_copy_inline(
-        m_buf: @[u8; 16689],
-        src_off: u64,
-        olen: u64,
-        out: @mutable [u8]
+    machine copy_inline_payload_range(
+        manifest_buffer: @[u8; 16689],
+        manifest_read_offset: u64,
+        read_length: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires olen == out.length && olen <= 128u64 && src_off <= 145u64 && src_off <= 16689u64 - olen
+        requires read_length == destination_bytes.length
+            && read_length <= 128u64
+            && manifest_read_offset <= 145u64
+            && manifest_read_offset <= 16689u64 - read_length
         reaches none
     {
-        |ops|::copy_bytes(out, 0u64, @m_buf[..], src_off, olen);
+        |ops|::copy_bytes(destination_bytes, 0u64, @manifest_buffer[..], manifest_read_offset, read_length);
         |ops|::UnitOutcome::Ok
     }
-    machine check_range_chunks(
+    machine check_chunked_read_range(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        head_len: u64,
-        m_buf: @[u8; 16689],
+        object_length: u64,
+        manifest_buffer: @[u8; 16689],
         digests_offset: u64,
         chunk_count: u64,
-        offset: u64,
-        out: @mutable [u8]
+        read_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let olen: u64 = out.length;
+        let read_length: u64 = destination_bytes.length;
         transition {
-            offset > head_len || olen > head_len - offset -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
-            olen == 0u64 -> (|ops|::UnitOutcome::Ok),
-            head_len > |records|::MAX_BYTES || digests_offset != 17u64 || chunk_count == 0u64 || chunk_count > 521u64 ->
+            read_offset > object_length || read_length > object_length - read_offset -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
+            read_length == 0u64 -> (|ops|::UnitOutcome::Ok),
+            object_length > |records|::MAX_BYTES || digests_offset != 17u64 || chunk_count == 0u64 || chunk_count > 521u64 ->
                 (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
-            _ -> start_chunks(engine, backing, root, head_len, m_buf, chunk_count, offset, offset + olen, out)
+            _ ->
+                resolve_chunk_read_range(
+                    engine,
+                    backing,
+                    root,
+                    object_length,
+                    manifest_buffer,
+                    chunk_count,
+                    read_offset,
+                    read_offset + read_length,
+                    destination_bytes
+                )
         }
     }
-    machine start_chunks(
+    machine resolve_chunk_read_range(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        head_len: u64,
-        m_buf: @[u8; 16689],
+        object_length: u64,
+        manifest_buffer: @[u8; 16689],
         chunk_count: u64,
-        offset: u64,
-        end: u64,
-        out: @mutable [u8]
+        read_offset: u64,
+        read_end_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires head_len <= |records|::MAX_BYTES
+        requires object_length <= |records|::MAX_BYTES
             && chunk_count >= 1u64
             && chunk_count <= 521u64
-            && offset < end
-            && end <= head_len
-            && end - offset == out.length
+            && read_offset < read_end_offset
+            && read_end_offset <= object_length
+            && read_end_offset - read_offset == destination_bytes.length
         reaches none
     {
-        let first_idx: u64 = offset / |records|::CHUNK_BYTES;
-        let end_idx: u64 = ((end - 1u64) / |records|::CHUNK_BYTES) + 1u64;
-        transition first_idx <= end_idx && end_idx <= chunk_count {
-            true -> run_chunks(engine, backing, root, head_len, m_buf, first_idx, end_idx, offset, end, out),
+        let first_chunk_index: u64 = read_offset / |records|::CHUNK_BYTES;
+        let chunk_end_index_exclusive: u64 = ((read_end_offset - 1u64) / |records|::CHUNK_BYTES) + 1u64;
+        transition first_chunk_index <= chunk_end_index_exclusive && chunk_end_index_exclusive <= chunk_count {
+            true ->
+                read_chunk_range(
+                    engine,
+                    backing,
+                    root,
+                    object_length,
+                    manifest_buffer,
+                    first_chunk_index,
+                    chunk_end_index_exclusive,
+                    read_offset,
+                    read_end_offset,
+                    destination_bytes
+                ),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine run_chunks(
+    machine read_chunk_range(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        head_len: u64,
-        m_buf: @[u8; 16689],
-        first_idx: u64,
-        end_idx: u64,
-        offset: u64,
-        end: u64,
-        out: @mutable [u8]
+        object_length: u64,
+        manifest_buffer: @[u8; 16689],
+        first_chunk_index: u64,
+        chunk_end_index_exclusive: u64,
+        read_offset: u64,
+        read_end_offset: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires head_len <= |records|::MAX_BYTES && first_idx <= end_idx && end_idx <= 521u64 && offset < end && end <= head_len && end - offset == out.length
+        requires object_length <= |records|::MAX_BYTES
+            && first_chunk_index <= chunk_end_index_exclusive
+            && chunk_end_index_exclusive <= 521u64
+            && read_offset < read_end_offset
+            && read_end_offset <= object_length
+            && read_end_offset - read_offset == destination_bytes.length
         reaches none
     {
-        mutable chunk_buf: [u8; 4032];
-        chunk_loop(engine, backing, root, head_len, m_buf, first_idx, end_idx, offset, end, @mutable chunk_buf, out)
+        mutable chunk_buffer: [u8; 4032];
+        chunk_loop(
+            engine,
+            backing,
+            root,
+            object_length,
+            manifest_buffer,
+            first_chunk_index,
+            chunk_end_index_exclusive,
+            read_offset,
+            read_end_offset,
+            @mutable chunk_buffer,
+            destination_bytes
+        )
     }
     machine fetch_and_copy_one(
         engine: @|eng|::Engine,
