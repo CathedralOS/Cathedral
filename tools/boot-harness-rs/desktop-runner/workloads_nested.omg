@@ -1,0 +1,1290 @@
+// Nested desktop workloads for `cathedral_desktop_runner`:
+//   - `split` / `split-deep` (replaces `split_test.py`)
+//   - `nested-desktop` (replaces `nested_desktop_test.py`)
+//   - `latency` (replaces `desktop_latency.py`)
+//   - `soak` (replaces `desktop_soak.py`, invoking pure-Omega `desktop-soak`)
+
+use ppm.omg as ppm;
+use qmp.omg as qmp;
+use session.omg as ses;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/network_authority.omg as net_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/console.omg as console;
+use {system}/console_process.omg as cp;
+use {system}/network.omg as net;
+use {system}/time.omg as time;
+use {system}/time_host.omg as time_host;
+
+// --- Shared nested-viewport helpers (1024x768, 8px inset, 80px taskbar) ---
+
+machine vp_x(depth: u64) -> u64 requires depth <= 4 reaches none ensures result <= 32 { depth * 8 }
+machine vp_w(depth: u64) -> u64 requires depth <= 4 reaches none ensures result >= 960 && result <= 1024 { 1024 - depth * 16 }
+machine vp_h(depth: u64) -> u64 requires depth <= 4 reaches none ensures result >= 352 && result <= 768 { 768 - depth * 104 }
+
+machine nested_launch(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, st: @mutable |ses|::DesktopState, depth: u64, idx: u64) -> bool
+requires depth <= 4 && idx <= 5
+blocks? terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let x: u64 = vp_x(depth);
+    let h: u64 = vp_h(depth);
+    blocks? |ses|::click(flow, qb, st, x + 40 + 56 * idx, x + h - 48)
+}
+
+machine nested_task_close(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, st: @mutable |ses|::DesktopState, depth: u64) -> bool
+requires depth <= 4
+blocks? terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let x: u64 = vp_x(depth);
+    let h: u64 = vp_h(depth);
+    let cx: u64 = match depth == 0 { true -> x + 432, false -> x + 320 };
+    blocks? |ses|::click(flow, qb, st, cx, x + h - 48)
+}
+
+machine nested_app_close(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, st: @mutable |ses|::DesktopState, depth: u64) -> bool
+requires depth <= 4
+blocks? terminates?
+reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let x: u64 = vp_x(depth);
+    blocks? |ses|::click(flow, qb, st, 1024 - depth * 8 - 22, x + 18)
+}
+
+machine nested_note(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], allowed_panic: @[u8], depth: u64, val: @[u8], dirty: bool, trailing_space: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires depth <= 4
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let x: u64 = vp_x(depth);
+    let sr: u8 = match dirty { true -> 155, false -> 39 };
+    let sg: u8 = match dirty { true -> 112, false -> 102 };
+    let sb: u8 = match dirty { true -> 40, false -> 74 };
+    mutable tb: |qmp|::SmallBuf;
+    tb.len = 0;
+    let ok_t: bool = |qmp|::buf_append(@mutable tb, val)
+        && match trailing_space { true -> |qmp|::buf_push(@mutable tb, 32), false -> true };
+    let txt: @[u8] = @tb.bytes[0..|qmp|::clamp_u64(tb.len, 1024)];
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    ok_t
+        && |ppm|::q_add_px(@mutable q, x + 13, x + 18, sr, sg, sb)
+        && |ppm|::q_add_text(@mutable q, x + 18, x + 28, txt)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "nested note", sbuf)
+}
+
+machine nested_color(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], allowed_panic: @[u8], depth: u64, saved: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires depth <= 4
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let x: u64 = vp_x(depth);
+    let r: u8 = match saved { true -> 209, false -> 49 };
+    let g: u8 = match saved { true -> 139, false -> 92 };
+    let b: u8 = match saved { true -> 53, false -> 168 };
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    |ppm|::q_add_px(@mutable q, x + 13, x + 18, r, g, b)
+        && |ppm|::q_add_px(@mutable q, x + 40, x + 50, 229, 231, 235)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "nested Colors", sbuf)
+}
+
+machine nested_bg(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], allowed_panic: @[u8], depth: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires depth <= 4
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let x: u64 = vp_x(depth);
+    let h: u64 = vp_h(depth);
+    let cx: u64 = x + 249 + match depth == 0 { true -> 56, false -> 0 };
+    mutable q: |ppm|::QueryList;
+    |ppm|::q_init(@mutable q);
+    |ppm|::q_add_px(@mutable q, x + 13, x + 18, 16, 24, 39)
+        && |ppm|::q_add_px(@mutable q, cx, x + h - 60, 16, 24, 39)
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "nested closed and collected", sbuf)
+}
+
+machine nested_enter(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], allowed_panic: @[u8], depth: u64, create: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires depth >= 1 && depth <= 4
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let parent: u64 = depth - 1;
+    let lidx: u64 = match depth == 1 { true -> 3, false -> 2 };
+    let x: u64 = vp_x(depth);
+    let w: u64 = vp_w(depth);
+    let h: u64 = vp_h(depth);
+    let top: u64 = x + (h - 96) / 2;
+    let left_new: u64 = x + (w - 128) / 2;
+    let left_u1: u64 = x + (w - 280) / 2;
+    let ok0: bool = blocks? nested_launch(flow, qb, st, parent, lidx);
+    let ok1: bool = ok0 && match create {
+        true -> {
+            mutable qn: |ppm|::QueryList;
+            |ppm|::q_init(@mutable qn);
+            |ppm|::q_add_text(@mutable qn, left_new + 16, top + 76, "NEW USER")
+                && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qn, |ses|::SER_NONE, "", 0, 0, "NEW USER", sbuf)
+                && blocks? |ses|::click(flow, qb, st, left_new + 64, top + 48)
+        },
+        false -> true
+    };
+    mutable qu: |ppm|::QueryList;
+    |ppm|::q_init(@mutable qu);
+    mutable qtb: |ppm|::QueryList;
+    |ppm|::q_init(@mutable qtb);
+    let ok2: bool = ok1
+        && |ppm|::q_add_text(@mutable qu, left_u1 + 28, top + 76, "USER 1")
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qu, |ses|::SER_NONE, "", 0, 0, "USER 1", sbuf)
+        && blocks? |ses|::click(flow, qb, st, left_u1 + 64, top + 48)
+        && |ppm|::q_add_px(@mutable qtb, x + 148, x + h - 48, 199, 162, 237)
+        && |ppm|::q_add_text(@mutable qtb, x + w - 150, x + h - 32, "SETTINGS")
+        && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qtb, |ses|::SER_NONE, "", 0, 0, "nested taskbar", sbuf);
+    // Under pointer_stress, keep sending pointer motion for 3s while live.
+    ok2 && match st.pointer_stress {
+        true -> blocks? dwell_stress(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qtb, |time|::instant_now(), sbuf),
+        false -> true
+    }
+
+    machine dwell_stress(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], qtb: @|ppm|::QueryList, since: |time|::Instant,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition |ses|::duration_ms(|time|::elapsed_since(since)) >= 3000 {
+            true -> true,
+            false -> match blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, qtb, |ses|::SER_NONE, "", 0, 0, "pointer-stress dwell", sbuf) {
+                true -> { blocks? |time_host|::TimeHost::sleep(150); blocks? dwell_stress(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, qtb, since, sbuf) },
+                false -> false
+            }
+        }
+    }
+}
+
+// --- 1. `split` / `split-deep` (replaces `split_test.py`) ---
+
+public machine run_split(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], allowed_panic: @[u8], resumed: bool, deep: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    let ok_r: bool = blocks? split_round(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, resumed, 0, sbuf)
+        && blocks? split_round(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, resumed, 1, sbuf)
+        && blocks? split_round(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, resumed, 2, sbuf);
+    let ok_s: bool = match ok_r {
+        true -> {
+            let n: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+            let log: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+            |qmp|::count_substr(log, "Cathedral Split: two Notes admitted with separate persistent realms") == 3
+                && |qmp|::count_substr(log, "Cathedral Split: shared parent storage ready") == 3
+                && |qmp|::count_substr(log, "Cathedral Split: shared interaction broker ready") == 3
+                && |qmp|::count_substr(log, "Cathedral Split: shared child control ready") == 6
+                && !|qmp|::contains(log, "Cathedral Notes: temporary")
+        },
+        false -> false
+    };
+    transition ok_s {
+        true -> {
+            |console|::Console::write_line("PASS: independent Split layout, focus, isolated persistence, dirty-close, resize and three reclaimed subtrees");
+            match deep {
+                false -> true,
+                true -> blocks? run_deep(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, resumed, sbuf)
+            }
+        },
+        false -> |ses|::fail_msg("split workload failed")
+    }
+
+    machine split_col(m: u64) -> u64 requires m <= 24 reaches none ensures result >= 480 && result <= 506 {
+        506 - m
+    }
+
+    machine split_slot_x(m: u64, slot: u64) -> u64 requires m <= 24 && slot <= 1 reaches none ensures result <= 520 {
+        match slot == 0 { true -> m, false -> 518 }
+    }
+
+    machine split_note(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], m: u64, top: u64, slot: u64, val: @[u8], dirty: bool,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires m <= 24 && top <= 64 && slot <= 1
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let sx: u64 = split_slot_x(m, slot);
+        let sy: u64 = top + 32;
+        let r: u8 = match dirty { true -> 155, false -> 39 };
+        let g: u8 = match dirty { true -> 112, false -> 102 };
+        let b: u8 = match dirty { true -> 40, false -> 74 };
+        mutable q: |ppm|::QueryList;
+        |ppm|::q_init(@mutable q);
+        |ppm|::q_add_px(@mutable q, sx + 5, sy + 10, r, g, b)
+            && |ppm|::q_add_text(@mutable q, sx + 10, sy + 20, val)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "Split child note", sbuf)
+    }
+
+    machine split_blank(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], m: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires m <= 24
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        mutable q: |ppm|::QueryList;
+        |ppm|::q_init(@mutable q);
+        |ppm|::q_add_px(@mutable q, m + 5, m + 10, 16, 24, 39)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, "Split subtree retired", sbuf)
+    }
+
+    machine split_text_q(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], tx: u64, ty: u64, txt: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        mutable q: |ppm|::QueryList;
+        |ppm|::q_init(@mutable q);
+        |ppm|::q_add_text(@mutable q, tx, ty, txt)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, txt, sbuf)
+    }
+
+    machine split_px_q(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], px: u64, py: u64, r: u8, g: u8, b: u8, desc: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        mutable q: |ppm|::QueryList;
+        |ppm|::q_init(@mutable q);
+        |ppm|::q_add_px(@mutable q, px, py, r, g, b)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @q, |ses|::SER_NONE, "", 0, 0, desc, sbuf)
+    }
+
+    machine split_close_child(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], slot: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires slot <= 1
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let sx: u64 = split_slot_x(24, slot);
+        let cw: u64 = split_col(24);
+        let sy: u64 = 56;
+        blocks? |ses|::click(flow, qb, st, sx + cw - 14, sy + 10)
+            && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sx + 10, sy + 20, "UNSAVED NOTE", sbuf)
+            && blocks? |ses|::click(flow, qb, st, sx + 40, sy + 44)
+            && blocks? split_px_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sx + 5, sy + 10, 16, 24, 39, "child retired", sbuf)
+    }
+
+    machine split_round(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], resumed: bool, rnd: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let e0: @[u8] = match resumed || rnd > 0 { true -> "ax", false -> "" };
+        let e1: @[u8] = match resumed || rnd > 0 { true -> "by", false -> "" };
+        let ok0: bool = blocks? |ses|::click(flow, qb, st, 152, 720)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 0, e0, false, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, e1, false, sbuf);
+        match ok0 && rnd == 0 && !resumed {
+            false -> ok0 && blocks? |ses|::click(flow, qb, st, 1002, 18) && blocks? split_blank(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, sbuf),
+            true -> blocks? split_round0_body(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf)
+        }
+    }
+
+    machine split_round0_body(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let x0: u64 = split_slot_x(8, 0);
+        let x1: u64 = split_slot_x(8, 1);
+        let ok1: bool = blocks? |ses|::click(flow, qb, st, x0 + 5, 160) && blocks? |ses|::key(flow, qb, "a")
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 0, "a", true, sbuf)
+            && blocks? |ses|::click(flow, qb, st, x1 + 5, 160) && blocks? |ses|::key(flow, qb, "b")
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, "b", true, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 0, "a", true, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, "b", true, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 40, 720)
+            && blocks? split_px_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 13, 18, 39, 102, 74, "Notes beside Split", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 13, 128) && blocks? |ses|::key(flow, qb, "q")
+            && blocks? |ses|::click(flow, qb, st, 96, 720)
+            && blocks? split_px_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 13, 18, 49, 92, 168, "Colors beside Split", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 1002, 18)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 0, "a", true, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, "b", true, sbuf);
+        mutable qq: |ppm|::QueryList;
+        |ppm|::q_init(@mutable qq);
+        let ok2: bool = ok1
+            && blocks? |ses|::click(flow, qb, st, 464, 720)
+            && |ppm|::q_add_text(@mutable qq, 18, 28, "q")
+            && |ppm|::q_add_px(@mutable qq, 464, 706, 49, 80, 108)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qq, |ses|::SER_NONE, "", 0, 0, "outer Notes draft survived", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 1002, 18)
+            && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 18, 28, "UNSAVED NOTE", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 48, 68)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 0, "a", true, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, "b", true, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 1002, 18)
+            && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 768, 14, "UNSAVED NOTES", sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 0, "a", true, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, "b", true, sbuf);
+        let rx0: u64 = split_slot_x(24, 0);
+        let rx1: u64 = split_slot_x(24, 1);
+        mutable r_png: |qmp|::SmallBuf;
+        let ok3: bool = ok2
+            && blocks? |ses|::click(flow, qb, st, 232, 720) && blocks? |ses|::key(flow, qb, "f2")
+            && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 260, 690, "BAR HEIGHT", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 552, 740) && blocks? |ses|::click(flow, qb, st, 648, 740)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 24, 24, 0, "a", true, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 24, 24, 1, "b", true, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 728, 724)
+            && blocks? |ses|::click(flow, qb, st, rx0 + 5, 176) && blocks? |ses|::key(flow, qb, "x")
+            && blocks? |ses|::click(flow, qb, st, rx1 + 5, 176) && blocks? |ses|::key(flow, qb, "y")
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 24, 24, 0, "ax", true, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 24, 24, 1, "by", true, sbuf)
+            && |ses|::join_path(out_dir, "split-resized.png", @mutable r_png)
+            && blocks? |ppm|::copy_file_stream(png_s, @r_png.bytes[0..|qmp|::clamp_u64(r_png.len, 1024)]);
+        ok3
+            && blocks? split_close_child(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf)
+            && blocks? split_close_child(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 986, 34)
+            && blocks? split_blank(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 24, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 248, 704) && blocks? |ses|::key(flow, qb, "f2")
+            && blocks? |ses|::click(flow, qb, st, 472, 724) && blocks? |ses|::click(flow, qb, st, 648, 724)
+            && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 260, 690, "BAR HEIGHT", sbuf)
+            && blocks? |ses|::click(flow, qb, st, 728, 740)
+            && blocks? split_px_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 32, 712, 214, 229, 239, "launcher restored", sbuf)
+    }
+
+    machine run_deep(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], resumed: bool,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let ok: bool = blocks? deep_round(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, resumed, 0, sbuf)
+            && blocks? deep_round(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, resumed, 1, sbuf);
+        match ok {
+            true -> {
+                let n: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                let log: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+                match |qmp|::count_substr(log, "Cathedral Split: shared child control ready") == 16 {
+                    true -> {
+                        |console|::Console::write_line("PASS: same matrix at another level, confined durable edits, recursive close and funded refusal");
+                        true
+                    },
+                    false -> |ses|::fail_msg("deep split expected 16 shared child controls")
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine deep_round(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], resumed: bool, rnd: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let d0: @[u8] = match resumed || rnd > 0 { true -> "axa", false -> "ax" };
+        let d1: @[u8] = match resumed || rnd > 0 { true -> "byb", false -> "by" };
+        let ok1: bool = blocks? |ses|::click(flow, qb, st, 152, 720)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 0, "ax", false, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 8, 1, "by", false, sbuf)
+            && blocks? |ses|::click(flow, qb, st, 890, 18)
+            && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 768, 14, "NESTED", sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 0, d0, false, sbuf)
+            && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 1, d1, false, sbuf);
+        let ok2: bool = ok1 && match !resumed && rnd == 0 {
+            false -> true,
+            true -> {
+                let x0: u64 = split_slot_x(8, 0);
+                let x1: u64 = split_slot_x(8, 1);
+                mutable dp: |qmp|::SmallBuf;
+                blocks? |ses|::click(flow, qb, st, x0 + 5, 192) && blocks? |ses|::key(flow, qb, "a")
+                    && blocks? |ses|::click(flow, qb, st, x1 + 5, 192) && blocks? |ses|::key(flow, qb, "b")
+                    && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 0, "axa", true, sbuf)
+                    && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 1, "byb", true, sbuf)
+                    && blocks? |ses|::click(flow, qb, st, 1002, 18)
+                    && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 768, 14, "UNSAVED NOTES", sbuf)
+                    && blocks? |ses|::click(flow, qb, st, 890, 50)
+                    && blocks? split_text_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 768, 46, "NO ROOM", sbuf)
+                    && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 0, "axa", true, sbuf)
+                    && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 1, "byb", true, sbuf)
+                    && blocks? |ses|::click(flow, qb, st, x0 + 5, 192) && blocks? |ses|::key(flow, qb, "f1")
+                    && blocks? |ses|::click(flow, qb, st, x1 + 5, 192) && blocks? |ses|::key(flow, qb, "f1")
+                    && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 0, "axa", false, sbuf)
+                    && blocks? split_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, 40, 1, "byb", false, sbuf)
+                    && |ses|::join_path(out_dir, "split-deeper.png", @mutable dp)
+                    && blocks? |ppm|::copy_file_stream(png_s, @dp.bytes[0..|qmp|::clamp_u64(dp.len, 1024)])
+            }
+        };
+        ok2 && blocks? |ses|::click(flow, qb, st, 1002, 18)
+            && blocks? split_blank(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 8, sbuf)
+    }
+}
+
+// --- 2. `nested-desktop` (replaces `nested_desktop_test.py`) ---
+
+public machine run_nested_desktop(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], allowed_panic: @[u8], reboot: bool, nested_depth: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires nested_depth >= 1 && nested_depth <= 4
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    st.deadline_ms = 120000;
+    let ok_e: bool = blocks? enter_range(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, nested_depth, !reboot, sbuf);
+    mutable png_name: |qmp|::SmallBuf;
+    mutable png_dst: |qmp|::SmallBuf;
+    png_name.len = 0;
+    let ok_name: bool = |qmp|::buf_append_u64(@mutable png_name, nested_depth)
+        && |qmp|::buf_append(@mutable png_name, "-nested-desktops.png")
+        && |ses|::join_path(out_dir, @png_name.bytes[0..|qmp|::clamp_u64(png_name.len, 1024)], @mutable png_dst);
+    let ok_snap: bool = ok_e && ok_name
+        && blocks? |ppm|::copy_file_stream(png_s, @png_dst.bytes[0..|qmp|::clamp_u64(png_dst.len, 1024)]);
+    let ok_log1: bool = match ok_snap {
+        true -> {
+            let n: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+            let log: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n, |qmp|::SERIAL_CAP)];
+            let need: u64 = 2 * nested_depth + 1;
+            |qmp|::count_substr(log, "Cathedral matrix: brokered startup and input wake ready") >= need
+                && |qmp|::count_substr(log, "Cathedral matrix: shared owner control ready") >= need
+                && !|qmp|::contains(log, "matrix-control-open-refused")
+        },
+        false -> false
+    };
+    let init_txt: @[u8] = match reboot { true -> "deep", false -> "" };
+    let ok_n1: bool = ok_log1
+        && blocks? nested_launch(flow, qb, st, nested_depth, 0)
+        && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, init_txt, false, false, sbuf)
+        && match !reboot {
+            false -> true,
+            true -> {
+                mutable quw: |ppm|::QueryList;
+                |ppm|::q_init(@mutable quw);
+                blocks? |ses|::click(flow, qb, st, vp_x(nested_depth) + 13, 144)
+                    && blocks? |ses|::type_ascii(flow, qb, "deep")
+                    && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, "deep", true, false, sbuf)
+                    && blocks? nested_task_close(flow, qb, st, 0)
+                    && |ppm|::q_add_text(@mutable quw, 832, 712, "UNSAVED WORK")
+                    && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @quw, |ses|::SER_NONE, "", 0, 0, "UNSAVED WORK", sbuf)
+                    && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, "deep", true, false, sbuf)
+                    && blocks? |ses|::click(flow, qb, st, vp_x(nested_depth) + 13, 144)
+                    && blocks? |ses|::key(flow, qb, "f1")
+                    && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, "deep", false, false, sbuf)
+            }
+        }
+        && blocks? nested_app_close(flow, qb, st, nested_depth)
+        && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, sbuf);
+    let ok_col: bool = ok_n1
+        && blocks? nested_launch(flow, qb, st, nested_depth, 1)
+        && blocks? nested_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, reboot, sbuf)
+        && match !reboot {
+            false -> true,
+            true -> blocks? |ses|::click(flow, qb, st, vp_x(nested_depth) + 13, vp_x(nested_depth) + 70)
+                && blocks? |ses|::key(flow, qb, "ret")
+                && blocks? nested_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, true, sbuf)
+        }
+        && blocks? nested_app_close(flow, qb, st, nested_depth)
+        && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, sbuf);
+    let ok_rec: bool = ok_col
+        && blocks? reclaim_cycle(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, sbuf)
+        && blocks? reclaim_cycle(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, nested_depth, sbuf);
+    let ok_end: bool = match ok_rec {
+        true -> {
+            let n2: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+            let log2: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n2, |qmp|::SERIAL_CAP)];
+            !|qmp|::contains(log2, "matrix-control-open-refused")
+                && blocks? nested_task_close(flow, qb, st, 0)
+                && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf)
+                && blocks? nested_launch(flow, qb, st, 0, 0)
+                && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "", false, false, sbuf)
+                && blocks? nested_app_close(flow, qb, st, 0)
+                && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf)
+                && blocks? nested_launch(flow, qb, st, 0, 1)
+                && blocks? nested_color(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, false, sbuf)
+                && blocks? nested_app_close(flow, qb, st, 0)
+                && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf)
+        },
+        false -> false
+    };
+    match ok_end {
+        true -> {
+            |console|::Console::write_line("PASS: recursive desktops, protected close, saved Notes/Omega Colors, repeated subtree reclamation and isolation");
+            true
+        },
+        false -> |ses|::fail_msg("nested-desktop workload failed")
+    }
+
+    machine enter_range(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], d: u64, max_d: u64, create: bool,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires d >= 1 && d <= 5 && max_d <= 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition d <= max_d {
+            true -> match blocks? nested_enter(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, create, sbuf) {
+                true -> blocks? enter_range(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d + 1, max_d, create, sbuf),
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine reclaim_cycle(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], max_d: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires max_d >= 1 && max_d <= 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        blocks? nested_task_close(flow, qb, st, 0)
+            && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf)
+            && blocks? enter_range(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, max_d, false, sbuf)
+            && blocks? nested_launch(flow, qb, st, max_d, 0)
+            && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, "deep", false, false, sbuf)
+            && blocks? nested_app_close(flow, qb, st, max_d)
+            && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, sbuf)
+    }
+}
+
+// --- 3. `latency` (replaces `desktop_latency.py`) ---
+
+public machine run_latency(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], timing_tool: @[u8], lat_s: @[u8], allowed_panic: @[u8],
+    reboot: bool, nested_depth: u64,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires nested_depth >= 1 && nested_depth <= 4
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    st.deadline_ms = 120000;
+    blocks? walk_depth(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, reboot, 0, nested_depth, sbuf)
+
+    machine step_name(depth: u64, suffix: @[u8], dst: @mutable |qmp|::SmallBuf) -> bool
+    reaches none {
+        dst.len = 0;
+        |qmp|::buf_append(dst, "depth-") && |qmp|::buf_append_u64(dst, depth) && |qmp|::buf_append(dst, suffix)
+    }
+
+    machine walk_depth(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], timing_tool: @[u8], lat_s: @[u8], allowed_panic: @[u8],
+        reboot: bool, d: u64, max_d: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires d <= 5 && max_d <= 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition d <= max_d {
+            true -> match blocks? do_depth(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, reboot, d, sbuf) {
+                true -> blocks? walk_depth(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, reboot, d + 1, max_d, sbuf),
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine do_depth(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], timing_tool: @[u8], lat_s: @[u8], allowed_panic: @[u8],
+        reboot: bool, d: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires d <= 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let ok_in: bool = match d > 0 {
+            false -> true,
+            true -> blocks? enter_timed(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, reboot, d, sbuf)
+        };
+        let x: u64 = vp_x(d);
+        let h: u64 = vp_h(d);
+        let init_v: @[u8] = match reboot { true -> "xyz", false -> "" };
+        mutable sn: |qmp|::SmallBuf;
+        let off_ln: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t_ln: |time|::Instant = |time|::instant_now();
+        let ok_ln: bool = ok_in
+            && blocks? |ses|::click(flow, qb, st, x + 40, x + h - 48)
+            && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, init_v, false, true, sbuf);
+        _ = step_name(d, "-launch-notes", @mutable sn);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off_ln, t_ln, ok_ln, sbuf);
+        let ok_pt: bool = ok_ln
+            && blocks? |ses|::click(flow, qb, st, x + 13, x + 120)
+            && blocks? timed_ptr(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, d, 240, "-pointer-240", sbuf)
+            && blocks? timed_ptr(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, d, 280, "-pointer-280", sbuf);
+        let ok_bs: bool = ok_pt && match reboot {
+            false -> true,
+            true -> blocks? |ses|::key_fast(flow, qb, "backspace")
+                && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, "xy", true, true, sbuf)
+                && blocks? |ses|::key_fast(flow, qb, "backspace")
+                && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, "x", true, true, sbuf)
+                && blocks? |ses|::key_fast(flow, qb, "backspace")
+                && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, "", true, true, sbuf)
+        };
+        let k1: @[u8] = match reboot { true -> "u", false -> "x" };
+        let k2: @[u8] = match reboot { true -> "v", false -> "y" };
+        let k3: @[u8] = match reboot { true -> "w", false -> "z" };
+        let s1: @[u8] = match reboot { true -> "u", false -> "x" };
+        let s2: @[u8] = match reboot { true -> "uv", false -> "xy" };
+        let s3: @[u8] = match reboot { true -> "uvw", false -> "xyz" };
+        let n1: @[u8] = match reboot { true -> "-type-u", false -> "-type-x" };
+        let n2: @[u8] = match reboot { true -> "-type-v", false -> "-type-y" };
+        let n3: @[u8] = match reboot { true -> "-type-w", false -> "-type-z" };
+        let ok_ty: bool = ok_bs
+            && blocks? timed_type(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, d, k1, s1, n1, sbuf)
+            && blocks? timed_type(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, d, k2, s2, n2, sbuf)
+            && blocks? timed_type(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, d, k3, s3, n3, sbuf);
+        let off_sv: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t_sv: |time|::Instant = |time|::instant_now();
+        let ok_sv: bool = ok_ty
+            && blocks? |ses|::key_fast(flow, qb, "f1")
+            && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, s3, false, true, sbuf);
+        _ = step_name(d, "-save", @mutable sn);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off_sv, t_sv, ok_sv, sbuf);
+        mutable pn: |qmp|::SmallBuf;
+        mutable pd: |qmp|::SmallBuf;
+        pn.len = 0;
+        let ok_cp: bool = ok_sv
+            && |qmp|::buf_append(@mutable pn, match reboot { true -> "boot-2-depth-", false -> "boot-1-depth-" })
+            && |qmp|::buf_append_u64(@mutable pn, d)
+            && |qmp|::buf_append(@mutable pn, ".png")
+            && |ses|::join_path(out_dir, @pn.bytes[0..|qmp|::clamp_u64(pn.len, 1024)], @mutable pd)
+            && blocks? |ppm|::copy_file_stream(png_s, @pd.bytes[0..|qmp|::clamp_u64(pd.len, 1024)]);
+        let off_cl: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t_cl: |time|::Instant = |time|::instant_now();
+        let ok_cl: bool = ok_cp
+            && blocks? nested_app_close(flow, qb, st, d)
+            && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, sbuf);
+        _ = step_name(d, "-close-notes", @mutable sn);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off_cl, t_cl, ok_cl, sbuf);
+        ok_cl
+    }
+
+    machine enter_timed(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], timing_tool: @[u8], lat_s: @[u8], allowed_panic: @[u8],
+        reboot: bool, d: u64,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires d >= 1 && d <= 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let parent: u64 = d - 1;
+        let x: u64 = vp_x(d);
+        let w: u64 = vp_w(d);
+        let h: u64 = vp_h(d);
+        let top: u64 = x + (h - 96) / 2;
+        let left0: u64 = x + (w - match reboot { true -> 280, false -> 128 }) / 2;
+        let left_u1: u64 = x + (w - 280) / 2;
+        mutable sn: |qmp|::SmallBuf;
+        let off_lp: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t_lp: |time|::Instant = |time|::instant_now();
+        mutable qlp: |ppm|::QueryList;
+        |ppm|::q_init(@mutable qlp);
+        let lbl: @[u8] = match reboot { true -> "USER 1", false -> "NEW USER" };
+        let lx: u64 = left0 + match reboot { true -> 28, false -> 16 };
+        let ok_lp: bool = blocks? nested_launch(flow, qb, st, parent, match d == 1 { true -> 3, false -> 2 })
+            && |ppm|::q_add_text(@mutable qlp, lx, top + 76, lbl)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qlp, |ses|::SER_NONE, "", 0, 0, "nested picker", sbuf);
+        _ = step_name(d, "-launch-picker", @mutable sn);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off_lp, t_lp, ok_lp, sbuf);
+        let ok_cu: bool = ok_lp && match !reboot {
+            false -> true,
+            true -> {
+                let off_cu: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+                let t_cu: |time|::Instant = |time|::instant_now();
+                mutable qcu: |ppm|::QueryList;
+                |ppm|::q_init(@mutable qcu);
+                let r: bool = blocks? |ses|::click(flow, qb, st, left0 + 64, top + 48)
+                    && |ppm|::q_add_text(@mutable qcu, left_u1 + 28, top + 76, "USER 1")
+                    && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qcu, |ses|::SER_NONE, "", 0, 0, "nested user", sbuf);
+                _ = step_name(d, "-create-user", @mutable sn);
+                blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off_cu, t_cu, r, sbuf);
+                r
+            }
+        };
+        let off_eu: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t_eu: |time|::Instant = |time|::instant_now();
+        mutable qtb: |ppm|::QueryList;
+        |ppm|::q_init(@mutable qtb);
+        let ok_eu: bool = ok_cu
+            && blocks? |ses|::click(flow, qb, st, left_u1 + 64, top + 48)
+            && |ppm|::q_add_px(@mutable qtb, x + 148, x + h - 48, 199, 162, 237)
+            && |ppm|::q_add_text(@mutable qtb, x + w - 150, x + h - 32, "SETTINGS")
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qtb, |ses|::SER_NONE, "", 0, 0, "nested taskbar", sbuf);
+        _ = step_name(d, "-enter-user", @mutable sn);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off_eu, t_eu, ok_eu, sbuf);
+        ok_eu
+    }
+
+    machine timed_ptr(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], timing_tool: @[u8], lat_s: @[u8], allowed_panic: @[u8],
+        d: u64, off_x: u64, sfx: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires d <= 4 && off_x <= 300
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let x: u64 = vp_x(d);
+        mutable sn: |qmp|::SmallBuf;
+        let off: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t0: |time|::Instant = |time|::instant_now();
+        mutable qp: |ppm|::QueryList;
+        |ppm|::q_init(@mutable qp);
+        let ok: bool = blocks? |ses|::point(flow, qb, st, x + off_x, x + 160)
+            && |ppm|::q_add_px(@mutable qp, x + off_x, x + 160, 255, 255, 255)
+            && blocks? |ses|::scan_q(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, @qp, |ses|::SER_NONE, "", 0, 0, "root pointer tip", sbuf);
+        _ = step_name(d, sfx, @mutable sn);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off, t0, ok, sbuf);
+        ok
+    }
+
+    machine timed_type(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], timing_tool: @[u8], lat_s: @[u8], allowed_panic: @[u8],
+        d: u64, kc: @[u8], val: @[u8], sfx: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires d <= 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        mutable sn: |qmp|::SmallBuf;
+        let off: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t0: |time|::Instant = |time|::instant_now();
+        let ok: bool = blocks? |ses|::key_fast(flow, qb, kc)
+            && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, val, true, true, sbuf);
+        _ = step_name(d, sfx, @mutable sn);
+        blocks? |ses|::record_step(st, serial_s, out_dir, timing_tool, lat_s, @sn.bytes[0..|qmp|::clamp_u64(sn.len, 1024)], off, t0, ok, sbuf);
+        ok
+    }
+}
+
+// --- 4. `soak` (replaces `desktop_soak.py::exercise`, invoking pure-Omega `desktop-soak`) ---
+
+data SoakBase {
+    has_base: bool;
+    accounts: |qmp|::SmallBuf;
+    prov_low: |qmp|::SmallBuf;
+    shell_low: |qmp|::SmallBuf;
+    records: [u8; 65536];
+    rec_len: u64;
+    rec_count: u64;
+}
+
+public machine run_soak(
+    flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+    st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+    out_dir: @[u8], soak_tool: @[u8], allowed_panic: @[u8],
+    reboot: bool, cycles: u64, nested_depth: u64, coll_pressure: bool,
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+requires nested_depth >= 1 && nested_depth <= 4 && cycles >= 1 && cycles <= 100
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch
+      + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+    st.deadline_ms = 120000;
+    mutable sb_path: |qmp|::SmallBuf;
+    let ok_p: bool = |ses|::join_path(out_dir, match reboot { true -> "soak-boot-2.json", false -> "soak-boot-1.json" }, @mutable sb_path);
+    mutable saved: |qmp|::SmallBuf;
+    saved.len = 0;
+    let done_before: u64 = match reboot {
+        false -> 0,
+        true -> blocks? load_resume(out_dir, soak_tool, @mutable saved)
+    };
+    let run_cycles: u64 = match reboot { true -> 2, false -> cycles };
+    mutable base: SoakBase;
+    base.has_base = false;
+    base.accounts.len = 0;
+    base.prov_low.len = 0;
+    base.shell_low.len = 0;
+    base.rec_len = 0;
+    base.rec_count = 0;
+    let ok_c: bool = ok_p && done_before <= 1000000
+        && blocks? run_cycles_loop(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, soak_tool, @sb_path.bytes[0..|qmp|::clamp_u64(sb_path.len, 1024)], allowed_panic, reboot, nested_depth, coll_pressure, done_before, 1, run_cycles, @mutable saved, @mutable base, sbuf);
+    let ok_iso: bool = ok_c
+        && blocks? nested_launch(flow, qb, st, 0, 0)
+        && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, "", false, false, sbuf)
+        && blocks? nested_app_close(flow, qb, st, 0)
+        && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf);
+    match ok_iso {
+        true -> {
+            |console|::Console::write_line("PASS: soak cycles through nested desktops complete");
+            true
+        },
+        false -> |ses|::fail_msg("soak workload failed")
+    }
+
+    machine run_tool_stdout(tool: @[u8], a1: @[u8], a2: @[u8], a3: @[u8], has_a3: bool, out_dir: @[u8], out_buf: @mutable [u8; 32768]) -> u64
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        mutable ab: |qmp|::SmallBuf;
+        ab.len = 0;
+        let ok1: bool = |qmp|::buf_append(@mutable ab, a1);
+        let e1: u64 = |qmp|::clamp_u64(ab.len, 1024);
+        let ok2: bool = ok1 && |qmp|::buf_append(@mutable ab, a2);
+        let e2: u64 = |qmp|::clamp_u64(ab.len, 1024);
+        let ok3: bool = ok2 && |qmp|::buf_append(@mutable ab, a3);
+        let e3: u64 = |qmp|::clamp_u64(ab.len, 1024);
+        transition ok3 && e1 <= e2 && e2 <= e3 {
+            false -> |qmp|::NOT_FOUND,
+            true -> {
+                let s1: @[u8] = @ab.bytes[0..e1];
+                let s2: @[u8] = @ab.bytes[e1..e2];
+                let s3: @[u8] = @ab.bytes[e2..e3];
+                let arr2: [@[u8]; 2] = [s1, s2];
+                let arr3: [@[u8]; 3] = [s1, s2, s3];
+                let empty_env: [@[u8]; 1] = [""];
+                let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+                    stdin: |cp|::StreamMode::Null,
+                    stdout: |cp|::StreamMode::Pipe,
+                    stderr: |cp|::StreamMode::Null,
+                };
+                let sp: |cp|::SpawnOutcome = match has_a3 {
+                    true -> blocks? |cp|::ConsoleProcessService::spawn(tool, @arr3[0..3], out_dir, @empty_env[0..0], stdio),
+                    false -> blocks? |cp|::ConsoleProcessService::spawn(tool, @arr2[0..2], out_dir, @empty_env[0..0], stdio)
+                };
+                match sp {
+                    |cp|::SpawnOutcome::Ok { child } -> {
+                        _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+                        _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+                        let n: u64 = blocks? read_pipe(@child.stdout, out_buf, 0);
+                        _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+                        let w: |cp|::WaitOutcome = blocks? |cp|::ConsoleProcessService::wait(child.process);
+                        match w {
+                            |cp|::WaitOutcome::Ok { status } -> match status {
+                                |cp|::ExitStatus::Exited { code } -> match code == 0 { true -> n, false -> |qmp|::NOT_FOUND },
+                                _ -> |qmp|::NOT_FOUND
+                            },
+                            _ -> |qmp|::NOT_FOUND
+                        }
+                    },
+                    _ -> |qmp|::NOT_FOUND
+                }
+            }
+        }
+    }
+
+    machine read_pipe(pipe: @|cp|::PipeReader, buf: @mutable [u8; 32768], off: u64) -> u64
+    requires off <= 32768
+    blocks? terminates? {
+        transition off < 32768 {
+            true -> match blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable buf[off..32768], 32768 - off) {
+                |cp|::PipeTransferOutcome::Ok { count } -> match count > 0 && count <= 32768 - off {
+                    true -> blocks? read_pipe(pipe, buf, off + count),
+                    false -> off
+                },
+                |cp|::PipeTransferOutcome::Error { .. } -> off
+            },
+            false -> off
+        }
+    }
+
+    machine extract_between(hay: @[u8], left: @[u8], right: @[u8], dst: @mutable |qmp|::SmallBuf) -> bool
+    reaches none {
+        dst.len = 0;
+        let i0: u64 = |qmp|::find_bytes(hay, 0, left);
+        transition i0 != |qmp|::NOT_FOUND && left.length <= hay.length && i0 <= hay.length - left.length {
+            true -> {
+                let s: u64 = i0 + left.length;
+                let i1: u64 = |qmp|::find_bytes(hay, s, right);
+                transition i1 != |qmp|::NOT_FOUND && i1 >= s && i1 <= hay.length {
+                    true -> |qmp|::buf_append(dst, @hay[s..i1]),
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+
+    machine load_resume(out_dir: @[u8], soak_tool: @[u8], saved: @mutable |qmp|::SmallBuf) -> u64
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        mutable b1: |qmp|::SmallBuf;
+        transition |ses|::join_path(out_dir, "soak-boot-1.json", @mutable b1) {
+            true -> {
+                mutable ob: [u8; 32768];
+                let n: u64 = blocks? run_tool_stdout(soak_tool, "resume", @b1.bytes[0..|qmp|::clamp_u64(b1.len, 1024)], "", false, out_dir, @mutable ob);
+                transition n != |qmp|::NOT_FOUND {
+                    true -> {
+                        let txt: @[u8] = @ob[0..|qmp|::clamp_u64(n, 32768)];
+                        mutable cb: |qmp|::SmallBuf;
+                        let ok_c: bool = extract_between(txt, "\"cycles_before\":", ",", @mutable cb);
+                        let ok_t: bool = extract_between(txt, "\"last_token\":\"", "\"", saved);
+                        match ok_c && ok_t {
+                            true -> |qmp|::parse_u64(@cb.bytes[0..|qmp|::clamp_u64(cb.len, 1024)]),
+                            false -> |qmp|::NOT_FOUND
+                        }
+                    },
+                    false -> |qmp|::NOT_FOUND
+                }
+            },
+            false -> |qmp|::NOT_FOUND
+        }
+    }
+
+    machine rec_append(base: @mutable SoakBase, src: @[u8]) -> bool
+    reaches none {
+        transition base.rec_len <= 65536 && src.length <= 65536 - base.rec_len {
+            true -> {
+                copy_r(src, @mutable base.records, base.rec_len, 0, src.length);
+                base.rec_len = base.rec_len + src.length;
+                true
+            },
+            false -> false
+        }
+        machine copy_r(src: @[u8], dst: @mutable [u8; 65536], di: u64, si: u64, rem: u64)
+        terminates by rem {
+            transition rem > 0 && si < src.length && di < 65536 {
+                true -> { dst[di] = src[si]; copy_r(src, dst, di + 1, si + 1, rem - 1) },
+                false -> {}
+            }
+        }
+    }
+
+    machine send_backspaces(flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, n: u64) -> bool
+    blocks? terminates?
+    reaches |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition n > 0 {
+            true -> match blocks? |ses|::key(flow, qb, "backspace") {
+                true -> blocks? send_backspaces(flow, qb, n - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine enter_all(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], d: u64, max_d: u64, create: bool,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires d >= 1 && d <= 5 && max_d <= 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition d <= max_d {
+            true -> match blocks? nested_enter(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d, create, sbuf) {
+                true -> blocks? enter_all(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, d + 1, max_d, create, sbuf),
+                false -> false
+            },
+            false -> true
+        }
+    }
+
+    machine run_cycles_loop(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], soak_tool: @[u8], sb_path: @[u8], allowed_panic: @[u8],
+        reboot: bool, max_d: u64, coll_pressure: bool, done_before: u64,
+        cycle: u64, total: u64, saved: @mutable |qmp|::SmallBuf, base: @mutable SoakBase,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires max_d >= 1 && max_d <= 4 && done_before <= 1000000 && total <= 100 && cycle >= 1 && cycle <= total + 1
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        transition cycle <= total {
+            false -> true,
+            true -> match blocks? one_cycle(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, soak_tool, sb_path, allowed_panic, reboot, max_d, coll_pressure, done_before, cycle, saved, base, sbuf) {
+                true -> blocks? run_cycles_loop(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, soak_tool, sb_path, allowed_panic, reboot, max_d, coll_pressure, done_before, cycle + 1, total, saved, base, sbuf),
+                false -> false
+            }
+        }
+    }
+
+    machine one_cycle(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], soak_tool: @[u8], sb_path: @[u8], allowed_panic: @[u8],
+        reboot: bool, max_d: u64, coll_pressure: bool, done_before: u64,
+        cycle: u64, saved: @mutable |qmp|::SmallBuf, base: @mutable SoakBase,
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    requires max_d >= 1 && max_d <= 4 && done_before <= 1000000 && cycle >= 1 && cycle <= 100
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let off: u64 = blocks? |ses|::read_serial_file(serial_s, sbuf, false);
+        let t0: |time|::Instant = |time|::instant_now();
+        mutable tok: |qmp|::SmallBuf;
+        tok.len = 0;
+        let ok_tok: bool = |qmp|::buf_push(@mutable tok, 99) && |qmp|::buf_append_u64(@mutable tok, done_before + cycle);
+        let tok_s: @[u8] = @tok.bytes[0..|qmp|::clamp_u64(tok.len, 1024)];
+        let prev_s: @[u8] = @saved.bytes[0..|qmp|::clamp_u64(saved.len, 1024)];
+        let ok_ui: bool = ok_tok
+            && blocks? enter_all(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 1, max_d, cycle == 1 && !reboot, sbuf)
+            && blocks? nested_launch(flow, qb, st, max_d, 0)
+            && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, prev_s, false, false, sbuf)
+            && blocks? |ses|::click(flow, qb, st, vp_x(max_d) + 13, 144)
+            && blocks? send_backspaces(flow, qb, |qmp|::clamp_u64(saved.len, 32))
+            && blocks? |ses|::type_ascii(flow, qb, tok_s)
+            && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, tok_s, true, false, sbuf)
+            && blocks? |ses|::key(flow, qb, "f1")
+            && blocks? nested_note(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, tok_s, false, false, sbuf)
+            && blocks? nested_app_close(flow, qb, st, max_d)
+            && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, max_d, sbuf)
+            && blocks? nested_task_close(flow, qb, st, 0)
+            && blocks? nested_bg(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, 0, sbuf);
+        saved.len = 0;
+        _ = |qmp|::buf_append(saved, tok_s);
+        transition ok_ui {
+            false -> false,
+            true -> {
+                let elapsed_tenths: u64 = |ses|::duration_tenths_ms(|time|::elapsed_since(t0));
+                mutable off_s: |qmp|::SmallBuf;
+                off_s.len = 0;
+                _ = |qmp|::buf_append_u64(@mutable off_s, off);
+                mutable ob: [u8; 32768];
+                let n: u64 = blocks? run_tool_stdout(soak_tool, "analyze", serial_s, @off_s.bytes[0..|qmp|::clamp_u64(off_s.len, 1024)], true, out_dir, @mutable ob);
+                transition n != |qmp|::NOT_FOUND {
+                    false -> |ses|::fail_msg("soak: desktop-soak analyze failed"),
+                    true -> blocks? check_and_write_cycle(@ob[0..|qmp|::clamp_u64(n, 32768)], cycle, tok_s, elapsed_tenths, max_d, reboot, coll_pressure, sb_path, base)
+                }
+            }
+        }
+    }
+
+    machine check_and_write_cycle(
+        js: @[u8], cycle: u64, tok_s: @[u8], elapsed_tenths: u64, max_d: u64,
+        reboot: bool, coll_pressure: bool, sb_path: @[u8], base: @mutable SoakBase
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable acc_b: |qmp|::SmallBuf;
+        mutable pl_b: |qmp|::SmallBuf;
+        mutable sl_b: |qmp|::SmallBuf;
+        mutable win_b: |qmp|::SmallBuf;
+        mutable cp_b: |qmp|::SmallBuf;
+        let ok_ex: bool = extract_between(js, "\"accounts\":[", "],\"shell\":[", @mutable acc_b)
+            && extract_between(js, "\"provider_pages_low\":", ",\"heap_alloc_ok\":", @mutable pl_b)
+            && extract_between(js, "\"shell_low\":", ",\"account\":", @mutable sl_b)
+            && extract_between(js, "\"windows\":", ",\"provider_requests\":", @mutable win_b)
+            && extract_between(js, "\"collection_passes\":", ",\"failures\":", @mutable cp_b);
+        let acc_s: @[u8] = @acc_b.bytes[0..|qmp|::clamp_u64(acc_b.len, 1024)];
+        let pl_s: @[u8] = @pl_b.bytes[0..|qmp|::clamp_u64(pl_b.len, 1024)];
+        let sl_s: @[u8] = @sl_b.bytes[0..|qmp|::clamp_u64(sl_b.len, 1024)];
+        let no_fail: bool = |qmp|::contains(js, "\"failures\":{}");
+        let has_shell: bool = !|qmp|::contains(js, "\"shell\":[]");
+        let heap_ok: bool = |qmp|::contains(js, "\"heap_alloc_ok\":true") && |qmp|::contains(js, "\"heap_headroom_ok\":true");
+        let win_n: u64 = |qmp|::parse_u64(@win_b.bytes[0..|qmp|::clamp_u64(win_b.len, 1024)]);
+        let cp_n: u64 = |qmp|::parse_u64(@cp_b.bytes[0..|qmp|::clamp_u64(cp_b.len, 1024)]);
+        let press_ok: bool = !coll_pressure || (cp_n != |qmp|::NOT_FOUND && cp_n > 0 && win_n != |qmp|::NOT_FOUND && win_n > 4);
+        // Append cycle record and persist `soak-boot-{1,2}.json` even before drift assertions.
+        mutable hdr: |qmp|::SmallBuf;
+        hdr.len = 0;
+        let ok_h: bool = match base.rec_count > 0 { true -> |qmp|::buf_push(@mutable hdr, 44), false -> true }
+            && |qmp|::buf_append(@mutable hdr, "{\"cycle\":")
+            && |qmp|::buf_append_u64(@mutable hdr, cycle)
+            && |qmp|::buf_append(@mutable hdr, ",\"token\":\"")
+            && |qmp|::buf_append(@mutable hdr, tok_s)
+            && |qmp|::buf_append(@mutable hdr, "\",\"seconds\":")
+            && |qmp|::buf_append_u64(@mutable hdr, elapsed_tenths / 10000)
+            && |qmp|::buf_push(@mutable hdr, 46)
+            && |qmp|::buf_append_u64(@mutable hdr, (elapsed_tenths / 1000) % 10)
+            && |qmp|::buf_push(@mutable hdr, 44);
+        let tail_pos: u64 = |qmp|::find_bytes(js, 0, "\"accounts\":[");
+        let ok_rec: bool = ok_h && tail_pos != |qmp|::NOT_FOUND && tail_pos < js.length
+            && rec_append(base, @hdr.bytes[0..|qmp|::clamp_u64(hdr.len, 1024)])
+            && rec_append(base, @js[tail_pos..js.length]);
+        base.rec_count = match base.rec_count < 1000 { true -> base.rec_count + 1, false -> 1000 };
+        // Write full JSON file.
+        mutable doc: [u8; 66560];
+        let mut_ok: bool = ok_rec && blocks? write_soak_doc(sb_path, max_d, reboot, base, @mutable doc);
+        let drift_ok: bool = match base.has_base {
+            false -> {
+                base.has_base = true;
+                base.accounts.len = 0; _ = |qmp|::buf_append(@mutable base.accounts, acc_s);
+                base.prov_low.len = 0; _ = |qmp|::buf_append(@mutable base.prov_low, pl_s);
+                base.shell_low.len = 0; _ = |qmp|::buf_append(@mutable base.shell_low, sl_s);
+                true
+            },
+            true -> |qmp|::bytes_eq(acc_s, @base.accounts.bytes[0..|qmp|::clamp_u64(base.accounts.len, 1024)])
+                && |qmp|::bytes_eq(pl_s, @base.prov_low.bytes[0..|qmp|::clamp_u64(base.prov_low.len, 1024)])
+                && |qmp|::bytes_eq(sl_s, @base.shell_low.bytes[0..|qmp|::clamp_u64(base.shell_low.len, 1024)])
+        };
+        match mut_ok && ok_ex && no_fail && acc_s.length > 0 && has_shell && heap_ok && press_ok && drift_ok {
+            true -> true,
+            false -> |ses|::fail_msg("soak cycle invariant or accounting drift failure")
+        }
+    }
+
+    machine write_soak_doc(sb_path: @[u8], max_d: u64, reboot: bool, base: @SoakBase, doc: @mutable [u8; 66560]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable pre: |qmp|::SmallBuf;
+        pre.len = 0;
+        let ok: bool = |qmp|::buf_append(@mutable pre, "{\"nested_depth\":")
+            && |qmp|::buf_append_u64(@mutable pre, max_d)
+            && |qmp|::buf_append(@mutable pre, ",\"reboot\":")
+            && |qmp|::buf_append(@mutable pre, match reboot { true -> "true", false -> "false" })
+            && |qmp|::buf_append(@mutable pre, ",\"cycles\":[");
+        let pn: u64 = |qmp|::clamp_u64(pre.len, 1024);
+        let rn: u64 = |qmp|::clamp_u64(base.rec_len, 65536);
+        let end: u64 = pn + rn;
+        transition ok && end <= 66557 {
+            true -> {
+                copy_d(@pre.bytes[0..pn], doc, 0, 0, pn);
+                copy_d(@base.records[0..rn], doc, pn, 0, rn);
+                copy_d("]}\n", doc, end, 0, 3);
+                blocks? |ses|::write_file_bytes(sb_path, @doc[0..(end + 3)])
+            },
+            false -> false
+        }
+        machine copy_d(src: @[u8], dst: @mutable [u8; 66560], di: u64, si: u64, rem: u64)
+        terminates by rem {
+            transition rem > 0 && si < src.length && di < 66560 {
+                true -> { dst[di] = src[si]; copy_d(src, dst, di + 1, si + 1, rem - 1) },
+                false -> {}
+            }
+        }
+    }
+}

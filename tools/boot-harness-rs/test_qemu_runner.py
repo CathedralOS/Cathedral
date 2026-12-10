@@ -13,7 +13,6 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import capture  # noqa: E402
 import omega_tool  # noqa: E402
 import protocol_test  # noqa: E402
 
@@ -108,29 +107,40 @@ class QemuRunnerTests(unittest.TestCase):
         )
         self.assertIn("self-test ok", res.stdout)
 
-    def test_save_png_round_trip_multi_block_and_negative_twins(self) -> None:
+    def test_encode_png_round_trip_multi_block_and_negative_twins(self) -> None:
+        tool = omega_tool.ensure_native_tool("qemu-runner")
         with tempfile.TemporaryDirectory() as td:
             out = pathlib.Path(td)
             # 180x140x3 = 75,600 bytes (> 65,535 stored DEFLATE block ceiling -> multi-block IDAT).
             width, height = 180, 140
             pixels = bytes(((i * 37 + (i // 3) * 13) & 0xFF) for i in range(width * height * 3))
-            capture.save_png(out, width, height, pixels, "multi.png")
+            raw_multi = out / "multi.rgb"
+            raw_multi.write_bytes(pixels)
+            subprocess.run([str(tool), "--save-png", str(width), str(height), str(raw_multi), str(out / "multi.png")],
+                           stdin=subprocess.DEVNULL, check=True, capture_output=True, text=True)
             dec_w, dec_h, dec_pixels = _decode_png_rgb((out / "multi.png").read_bytes())
             self.assertEqual((dec_w, dec_h), (width, height))
             self.assertEqual(dec_pixels, pixels)
 
             # Small 3x2 image.
             small = bytes(range(18))
-            capture.save_png(out, 3, 2, small, "small.png")
+            raw_small = out / "small.rgb"
+            raw_small.write_bytes(small)
+            subprocess.run([str(tool), "--save-png", "3", "2", str(raw_small), str(out / "small.png")],
+                           stdin=subprocess.DEVNULL, check=True, capture_output=True, text=True)
             sw, sh, sp = _decode_png_rgb((out / "small.png").read_bytes())
             self.assertEqual((sw, sh), (3, 2))
             self.assertEqual(sp, small)
 
             # Negative twins: truncated input and zero dimensions must fail closed.
-            with self.assertRaises(RuntimeError):
-                capture.save_png(out, 3, 2, small[:-1], "bad_len.png")
-            with self.assertRaises(RuntimeError):
-                capture.save_png(out, 0, 2, b"", "bad_dim.png")
+            bad_len = out / "bad.rgb"
+            bad_len.write_bytes(small[:-1])
+            self.assertNotEqual(
+                subprocess.run([str(tool), "--save-png", "3", "2", str(bad_len), str(out / "bad_len.png")],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode, 0)
+            self.assertNotEqual(
+                subprocess.run([str(tool), "--save-png", "0", "2", str(raw_small), str(out / "bad_dim.png")],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode, 0)
 
     def test_protocol_pass_and_timeout(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -147,59 +157,6 @@ class QemuRunnerTests(unittest.TestCase):
             slow = [sys.executable, "-c", "import time; time.sleep(10)"]
             with self.assertRaisesRegex(RuntimeError, "Protocol guest timed out"):
                 protocol_test.run(slow, out, 0.25, 0, "NEVER")
-
-    def test_capture_qmp_round_trip_and_lost_quit_exit(self) -> None:
-        for mode in ("ok", "lost-quit"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
-                out = pathlib.Path(td)
-                script = out / "fake_qemu.py"
-                script.write_text(FAKE_QMP_GUEST, encoding="utf-8")
-                seen = {}
-
-                def verify(stream, directory, serial_text):
-                    seen["serial"] = serial_text
-                    seen["reply"] = capture.command(stream, "screendump", {"filename": "x.ppm"})
-                    with self.assertRaisesRegex(RuntimeError, "QMP bad-cmd"):
-                        capture.command(stream, "bad-cmd")
-
-                capture.run(
-                    [sys.executable, str(script), mode],
-                    out,
-                    10,
-                    0,
-                    "Cathedral matrix desktop: ready",
-                    verify,
-                )
-                self.assertEqual(seen["reply"], {"captured": True})
-                self.assertIn("Cathedral matrix desktop: ready", seen["serial"])
-                timing = json.loads((out / "boot-timing.json").read_text(encoding="utf-8"))
-                self.assertEqual(timing["ready_marker"], "Cathedral matrix desktop: ready")
-
-    def test_capture_detects_fault_and_nonzero_exit(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            out = pathlib.Path(td)
-            script = out / "fake_qemu.py"
-            script.write_text(FAKE_QMP_GUEST, encoding="utf-8")
-
-            with self.assertRaisesRegex(RuntimeError, "Capture boot failed"):
-                capture.run(
-                    [sys.executable, str(script), "fault"],
-                    out,
-                    5,
-                    0,
-                    "Cathedral matrix desktop: ready",
-                    lambda s, d, t: None,
-                )
-
-            with self.assertRaisesRegex(RuntimeError, "QEMU exited"):
-                capture.run(
-                    [sys.executable, str(script), "bad-exit"],
-                    out,
-                    5,
-                    0,
-                    "Cathedral matrix desktop: ready",
-                    lambda s, d, t: None,
-                )
 
     def test_stage_ovmf_esp_and_program_size_checks(self) -> None:
         tool = omega_tool.ensure_native_tool("qemu-runner")
@@ -700,10 +657,18 @@ class QemuRunnerTests(unittest.TestCase):
             ppm = root / "q.ppm"
             png = root / "q.png"
             ppm.write_bytes(b"P6\n1024 768\n255\n" + bytes(buf))
+            tool = omega_tool.ensure_native_tool("qemu-runner")
+            font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+            def check_ppm(ops: list[str], out_png: pathlib.Path | None = None) -> bool:
+                r = subprocess.run(
+                    [str(tool), "--check-ppm", str(ppm), str(font_hex), str(out_png) if out_png else "-", *ops],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                )
+                return r.returncode == 0
 
             # Positive multi-op check + PNG streaming
-            ok = capture.check_ppm(
-                ppm,
+            ok = check_ppm(
                 [
                     "px:0,0,101827",
                     "nepx:10,20,101827",
@@ -718,34 +683,43 @@ class QemuRunnerTests(unittest.TestCase):
             self.assertEqual(png.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
 
             # Negative twins: wrong text, wrong cursor flag, wrong rect color, wrong row text
-            self.assertFalse(capture.check_ppm(ppm, ["text:300,50,ffffff,USER 2"]))
-            self.assertFalse(capture.check_ppm(ppm, ["note:18,28,0,deep"]))
-            self.assertFalse(capture.check_ppm(ppm, ["rect:10,20,8,6,abcdee"]))
-            self.assertFalse(capture.check_ppm(ppm, ["row:400,100,DROP"]))
+            self.assertFalse(check_ppm(["text:300,50,ffffff,USER 2"]))
+            self.assertFalse(check_ppm(["note:18,28,0,deep"]))
+            self.assertFalse(check_ppm(["rect:10,20,8,6,abcdee"]))
+            self.assertFalse(check_ppm(["row:400,100,DROP"]))
 
             # Streaming --diff-ppm equal & cursor motion checks
             ppm2 = root / "q2.ppm"
             ppm2.write_bytes(ppm.read_bytes())
-            self.assertTrue(capture.diff_ppm_equal(ppm, ppm2))
+            self.assertEqual(
+                subprocess.run([str(tool), "--diff-ppm", str(ppm), str(ppm2), "equal"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode, 0)
 
             moved = bytearray(buf)
-            # Change cursor pixels at target (602,403) and origin (90,710)
             for cx, cy in ((602, 403), (603, 404), (90, 710)):
                 off = (cy * w + cx) * 3
                 moved[off:off + 3] = bytes.fromhex("ffffff")
             ppm2.write_bytes(b"P6\n1024 768\n255\n" + bytes(moved))
-            self.assertFalse(capture.diff_ppm_equal(ppm, ppm2))
-            ok_c, near, far = capture.diff_ppm_cursor(ppm, ppm2, (600, 400, 12, 16), (88, 704, 12, 16))
-            self.assertTrue(ok_c)
-            self.assertEqual((near, far), (2, 0))
+            self.assertNotEqual(
+                subprocess.run([str(tool), "--diff-ppm", str(ppm), str(ppm2), "equal"],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True).returncode, 0)
+            r_c = subprocess.run(
+                [str(tool), "--diff-ppm", str(ppm), str(ppm2), "600,400,12,16", "88,704,12,16"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertEqual(r_c.returncode, 0)
+            self.assertEqual(r_c.stdout.strip(), "2 0")
 
             # Stray far pixel must fail closed
             off_far = (10 * w + 900) * 3
             moved[off_far:off_far + 3] = bytes.fromhex("ff0000")
             ppm2.write_bytes(b"P6\n1024 768\n255\n" + bytes(moved))
-            ok_bad, near2, far2 = capture.diff_ppm_cursor(ppm, ppm2, (600, 400, 12, 16), (88, 704, 12, 16))
-            self.assertFalse(ok_bad)
-            self.assertEqual((near2, far2), (2, 1))
+            r_bad = subprocess.run(
+                [str(tool), "--diff-ppm", str(ppm), str(ppm2), "600,400,12,16", "88,704,12,16"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertEqual(r_bad.stdout.strip(), "2 1")
 
             # Streaming failed-children scanner with ABI-split prefix
             log_path = root / "serial.log"
@@ -758,58 +732,18 @@ class QemuRunnerTests(unittest.TestCase):
                 "Cathedral Rust lab: Cathedral chooser: broker handshake failed\n",
                 encoding="utf-8",
             )
+            r_fc = subprocess.run(
+                [str(tool), "--check-failed-children", str(log_path)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            )
             self.assertEqual(
-                capture.check_failed_children(log_path),
+                [line for line in r_fc.stdout.splitlines() if line],
                 [
                     "Cathedral matrix: child 4 0000000000000001 ffffffffffffff92",
                     "Matrix control: 000000000000000a 7 2 0000000000000005",
                     "Cathedral chooser: broker handshake failed",
                 ],
             )
-
-    def test_check_text_and_wrapped_text_helpers(self) -> None:
-        """capture.check_text and capture.check_wrapped_text verify single/multi-row glyphs and _LAST_PPM fallback."""
-        import capture
-
-        repo = pathlib.Path(__file__).resolve().parents[2]
-        font = (repo / "source/platform/libraries/bitmap-font/font.hex").read_text(encoding="utf-8").splitlines()
-        w, h = 1024, 768
-        buf = bytearray(bytes.fromhex("101827") * (w * h))
-
-        def put(x: int, y: int, hex_rgb: str) -> None:
-            rgb = bytes.fromhex(hex_rgb)
-            off = (y * w + x) * 3
-            buf[off:off + 3] = rgb
-
-        # 18-character string wraps across 2 rows at 15 columns (row 0: 15 chars, row 1: 3 chars)
-        wrapped = "0123456789abcdeXYZ"
-        for i, ch in enumerate(wrapped):
-            for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
-                for c in range(5):
-                    if bits & (1 << (4 - c)):
-                        for dy in range(2):
-                            for dx in range(2):
-                                put(20 + (i % 15) * 12 + c * 2 + dx, 40 + (i // 15) * 16 + r * 2 + dy, "ffffff")
-
-        with tempfile.TemporaryDirectory() as td:
-            root = pathlib.Path(td)
-            ppm = root / "display.ppm"
-            ppm.write_bytes(b"P6\n1024 768\n255\n" + bytes(buf))
-
-            # Explicit output directory
-            self.assertTrue(capture.check_text(root, 20, 40, ""))
-            self.assertTrue(capture.check_text(root, 20, 40, "0123456789abcde"))
-            self.assertTrue(capture.check_text(root, 20, 56, "XYZ"))
-            self.assertFalse(capture.check_text(root, 20, 56, "XYW"))
-
-            # Multi-row wrapped text (including trailing space clear check)
-            self.assertTrue(capture.check_wrapped_text(root, 20, 40, wrapped + " "))
-            self.assertFalse(capture.check_wrapped_text(root, 20, 40, "0123456789abcdeXYW "))
-
-            # _LAST_PPM fallback when output is None
-            capture.record_ppm(ppm)
-            self.assertTrue(capture.check_text(None, 20, 40, "0123456789abcde"))
-            self.assertTrue(capture.check_wrapped_text(None, 20, 40, wrapped))
 
     def test_run_compositor_and_matrix_desktop_suites_end_to_end(self) -> None:
         """Pure-Omega --run-compositor-test and --run-matrix-desktop-test drive QMP, input, scanout, and serial end-to-end."""
@@ -2936,6 +2870,232 @@ class QemuRunnerTests(unittest.TestCase):
             self.assertTrue((o_ui / "cold-dark.png").is_file())
             self.assertTrue((o_ui / "cold-ui.png").is_file())
             run_case("ui_bad", "omega-ui", "1,1,0,8,80,0,0,0", "", ["--bad"], False)
+
+    def test_desktop_runner_nested_workloads_end_to_end(self) -> None:
+        """Pure-Omega desktop-runner drives split, nested-desktop, and soak (with desktop-soak) with positive/negative twins."""
+        import textwrap
+        import omega_tool
+
+        tool = omega_tool.ensure_native_tool("desktop-runner")
+        soak_tool = omega_tool.ensure_native_tool("desktop-soak")
+        repo = pathlib.Path(__file__).resolve().parents[2]
+        font_hex = repo / "source/platform/libraries/bitmap-font/font.hex"
+
+        mock_nested = textwrap.dedent("""\
+            import json, pathlib, socket, sys
+            args = sys.argv[1:]
+            port = int(args[args.index("-qmp") + 1].split(":")[2].split(",")[0])
+            font = pathlib.Path(args[args.index("--font-hex") + 1]).read_text(encoding="utf-8").splitlines()
+            mode = args[args.index("--mode") + 1]
+            bad = "--bad" in args
+            fresh = "--fresh" in args
+            sp = pathlib.Path("serial.log")
+            sp.write_text(
+                "Cathedral kernel: starting supplied initial program\\n"
+                "Cathedral: object storage ready\\n"
+                "Cathedral input: shared source connection ready\\n"
+                "Cathedral matrix: shared display connection ready\\n"
+                "Cathedral matrix: shared storage connection ready\\n"
+                "Cathedral input: absolute pointer ready\\n"
+                "Cathedral desktop: ready; choose a user\\n",
+                encoding="utf-8",
+            )
+            stage = "picker_new" if fresh else "picker"
+            cx, cy = 0, 0
+            split_open = False
+            nested_state = "none"  # none | picker_new | picker_u1 | desktop | notes | colors
+            note_txt = ""
+            note_dirty = False
+            outer_app = "none"
+            soak_cycle = 0
+            def draw_text(buf, lx, ly, txt):
+                rgb = bytes.fromhex("ffffff")
+                for i, ch in enumerate(txt):
+                    for r, bits in enumerate(bytes.fromhex(font[ord(ch) - 32])):
+                        for c in range(5):
+                            if bits & (1 << (4 - c)):
+                                for dy in range(2):
+                                    for dx in range(2):
+                                        o = ((ly + r * 2 + dy) * 1024 + (lx + i * 12 + c * 2 + dx)) * 3
+                                        buf[o:o + 3] = rgb
+            def render(p):
+                buf = bytearray(bytes.fromhex("101827") * (1024 * 768))
+                def put(x, y, h):
+                    o = (y * 1024 + x) * 3; buf[o:o + 3] = bytes.fromhex(h)
+                if stage == "picker_new":
+                    draw_text(buf, 448 + (128 - 8 * 12) // 2, 336 + 76, "NEW USER")
+                elif stage == "picker":
+                    draw_text(buf, 372 + (128 - 6 * 12) // 2, 336 + 76, "USER 1")
+                    draw_text(buf, 524 + (128 - 8 * 12) // 2, 336 + 76, "NEW USER")
+                else:
+                    put(32, 712, "d6e5ef")
+                    if mode == "split":
+                        if split_open:
+                            put(8 + 5, 40 + 10, "27664a"); draw_text(buf, 8 + 10, 40 + 20, "ax")
+                            put(518 + 5, 40 + 10, "27664a"); draw_text(buf, 518 + 10, 40 + 20, "by")
+                    elif mode in ("nested-desktop", "soak"):
+                        # depth 1 viewport: x=8, w=1008, h=664, top=8+(664-96)//2=292
+                        if outer_app == "notes":
+                            put(13, 18, "27664a")
+                        elif outer_app == "colors":
+                            put(13, 18, "315ca8"); put(40, 50, "e5e7eb")
+                        elif nested_state == "picker_new":
+                            left_new = 8 + (1008 - 128) // 2
+                            draw_text(buf, left_new + 16, 292 + 76, "NEW USER")
+                        elif nested_state == "picker_u1":
+                            left_u1 = 8 + (1008 - 280) // 2
+                            draw_text(buf, left_u1 + 28, 292 + 76, "USER 1")
+                        elif nested_state in ("desktop", "notes", "colors"):
+                            put(8 + 148, 8 + 664 - 48, "c7a2ed")
+                            draw_text(buf, 8 + 1008 - 150, 8 + 664 - 32, "SETTINGS")
+                            if nested_state == "notes":
+                                put(8 + 13, 8 + 18, "9b7028" if note_dirty else "27664a")
+                                draw_text(buf, 8 + 18, 8 + 28, note_txt)
+                            elif nested_state == "colors":
+                                put(8 + 13, 8 + 18, "d18b35"); put(8 + 40, 8 + 50, "e5e7eb")
+                pathlib.Path(p).write_bytes(b"P6\\n1024 768\\n255\\n" + bytes(buf))
+            with socket.create_connection(("127.0.0.1", port), timeout=5) as s:
+                f = s.makefile("rwb", buffering=0)
+                f.write(b'{"QMP": {"version": {"qemu": {"major": 8}}}}\\n')
+                for raw in f:
+                    m = json.loads(raw.decode()); c = m.get("execute")
+                    if c == "query-mice":
+                        f.write(b'{"return": [{"current": true, "absolute": true}]}\\n')
+                        continue
+                    elif c == "screendump":
+                        render(m["arguments"]["filename"])
+                    elif c == "input-send-event":
+                        for e in m["arguments"]["events"]:
+                            t, d = e["type"], e["data"]
+                            if t == "abs":
+                                if d["axis"] == "x": cx = round(d["value"] * 1023 / 32767)
+                                else: cy = round(d["value"] * 767 / 32767)
+                            elif t == "btn" and d["down"]:
+                                if stage == "picker_new":
+                                    stage = "picker"
+                                elif stage == "picker":
+                                    stage = "workspace"
+                                    with sp.open("a") as sf:
+                                        sf.write(
+                                            "Cathedral desktop: picker stopped; loading user launcher\\n"
+                                            "Cathedral desktop: user matrix furnished\\n"
+                                            "Cathedral matrix: shared parent interaction ready\\n"
+                                            "Cathedral matrix: shared parent storage ready\\n"
+                                            "Cathedral matrix: brokered startup and input wake ready\\n"
+                                            "Cathedral desktop: shared storage control established\\n"
+                                            "Cathedral desktop: shared root control ready\\n"
+                                            "Cathedral desktop: shared bootstrap display ready\\n"
+                                            "Cathedral desktop: shared input control ready\\n"
+                                            "Cathedral input: shared source authority checked\\n"
+                                            "Cathedral input: startup control retired\\n"
+                                            "Cathedral background: shared interaction ready; storage denied\\n"
+                                            + "Cathedral matrix: shared child control ready\\n" * 4
+                                            + "Cathedral matrix: shared owner control ready\\n" * 3
+                                            + "Cathedral matrix: brokered startup and input wake ready\\n" * 2
+                                        )
+                                elif mode == "split":
+                                    if cy > 680 and 130 <= cx <= 180:
+                                        split_open = True
+                                        with sp.open("a") as sf:
+                                            sf.write(
+                                                "Cathedral Split: two Notes admitted with separate persistent realms\\n"
+                                                "Cathedral Split: shared parent storage ready\\n"
+                                                "Cathedral Split: shared interaction broker ready\\n"
+                                                + ("Cathedral Split: shared child control ready\\n" * (1 if bad else 2))
+                                            )
+                                    elif cx > 980 and cy < 40:
+                                        split_open = False
+                                elif mode == "nested-desktop":
+                                    if cy > 680 and 190 <= cx <= 230:
+                                        nested_state = "picker_u1"
+                                    elif nested_state == "picker_u1" and 300 <= cy <= 400:
+                                        nested_state = "desktop"
+                                    elif nested_state == "desktop" and 600 <= cy <= 640 and cx < 70:
+                                        nested_state = "notes"; note_txt = "deep"; note_dirty = False
+                                    elif nested_state == "desktop" and 600 <= cy <= 640 and 70 <= cx <= 130:
+                                        nested_state = "colors"
+                                    elif nested_state in ("notes", "colors") and cx > 970 and cy < 40:
+                                        nested_state = "desktop"
+                                    elif cy > 680 and 410 <= cx <= 460:
+                                        nested_state = "none"; outer_app = "none"
+                                    elif cy > 680 and cx < 70:
+                                        outer_app = "notes"
+                                    elif cy > 680 and 70 <= cx <= 120:
+                                        outer_app = "colors"
+                                    elif outer_app in ("notes", "colors") and cx > 980 and cy < 40:
+                                        outer_app = "none"
+                                elif mode == "soak":
+                                    if cy > 680 and 190 <= cx <= 230:
+                                        soak_cycle += 1
+                                        nested_state = "picker_new" if soak_cycle == 1 else "picker_u1"
+                                    elif nested_state == "picker_new" and 300 <= cy <= 400:
+                                        nested_state = "picker_u1"
+                                    elif nested_state == "picker_u1" and 300 <= cy <= 400:
+                                        nested_state = "desktop"
+                                    elif nested_state == "desktop" and 600 <= cy <= 640 and cx < 70:
+                                        nested_state = "notes"; note_dirty = False
+                                    elif nested_state == "notes" and cx > 970 and cy < 40:
+                                        nested_state = "desktop"
+                                    elif cy > 680 and 410 <= cx <= 460:
+                                        nested_state = "none"
+                                        drift = 99 if (bad and soak_cycle >= 2) else 40
+                                        with sp.open("a") as sf:
+                                            sf.write(
+                                                "Cathedral objects heap: committed live=50000 peak=60000 largest=4096 failures=0 capacity=200000 pages=200 frames=400\\n"
+                                                f"STORAGE_TRACE matrix-reclaimed 1 {drift} 64 420 26\\n"
+                                                "STORAGE_TRACE shell-account 12 40 300 26\\n"
+                                            )
+                                    elif cy > 680 and cx < 70 and nested_state == "none":
+                                        outer_app = "notes"
+                                    elif outer_app == "notes" and cx > 980 and cy < 40:
+                                        outer_app = "none"
+                            elif t == "key" and d["down"] and mode == "soak" and nested_state == "notes":
+                                k = d["key"]["data"]
+                                if k == "backspace":
+                                    note_txt = note_txt[:-1]; note_dirty = True
+                                elif k == "f1":
+                                    note_dirty = False
+                                elif len(k) == 1:
+                                    note_txt += k; note_dirty = True
+                    f.write(b'{"return": {}}\\n')
+                    if c == "quit": break
+        """)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            sc = root / "mock_nested.py"
+            sc.write_text(mock_nested, encoding="utf-8")
+
+            def run_case(name: str, workload: str, helper: str, flags: str, arg1: str, extra: list[str], expect_ok: bool) -> pathlib.Path:
+                out = root / name
+                out.mkdir()
+                res = subprocess.run(
+                    [str(tool), "--run", str(out), "15000", str(font_hex), helper, workload, f"{flags}|{arg1}|", "--",
+                     sys.executable, str(sc), "--font-hex", str(font_hex), "--mode", workload, *extra],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                )
+                if expect_ok:
+                    self.assertEqual(res.returncode, 0, f"{name} failed:\n{res.stdout}\n{res.stderr}")
+                else:
+                    self.assertNotEqual(res.returncode, 0, f"{name} unexpectedly passed")
+                return out
+
+            # 1. split (resumed=1): positive + missing child-control count negative
+            run_case("split_ok", "split", "-", "1,1,0,8,80,0,0,0", "", [], True)
+            run_case("split_bad", "split", "-", "1,1,0,8,80,0,0,0", "", ["--bad"], False)
+
+            # 2. nested-desktop (reboot=1, depth=1): positive + invalid depth negative
+            o_nd = run_case("nd_ok", "nested-desktop", "-", "1,1,0,8,80,0,0,1", "1", [], True)
+            self.assertTrue((o_nd / "1-nested-desktops.png").is_file())
+            run_case("nd_bad_depth", "nested-desktop", "-", "1,1,0,8,80,0,0,1", "5", [], False)
+
+            # 3. soak (2 cycles, depth=1): positive with real desktop-soak + resume + accounting drift negative
+            o_sk1 = run_case("soak_b1", "soak", str(soak_tool), "0,1,0,8,80,0,0,1", "2,1,0", ["--fresh"], True)
+            res_r = subprocess.run([str(soak_tool), "resume", str(o_sk1 / "soak-boot-1.json")],
+                                   stdin=subprocess.DEVNULL, check=True, capture_output=True, text=True)
+            info = json.loads(res_r.stdout)
+            self.assertEqual((info["cycles_before"], info["last_token"]), (2, "c2"))
+            run_case("soak_drift", "soak", str(soak_tool), "0,1,0,8,80,0,0,1", "2,1,0", ["--fresh", "--bad"], False)
 
 
 if __name__ == "__main__":

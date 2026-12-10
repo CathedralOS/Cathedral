@@ -6,20 +6,17 @@ record integrity and idempotence; this checks the old user's actual boot/UI.
 """
 import argparse
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
-import capture
 import database_image
-import desktop_test
 import disk_image
 import run as harness
 
 
 def run(source, fill_users=False, nested=False, trace_storage=False):
-    root = desktop_test.ROOT
+    root = harness.REPO
     here = Path(__file__).resolve().parent
     subprocess.run([sys.executable, str(here / 'run.py'), '--release', '--build-only'] + (['--trace-storage'] if trace_storage else []), cwd=root, check=True)
     output = harness.BUILD / 'labels-upgrade' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
@@ -41,9 +38,7 @@ def run(source, fill_users=False, nested=False, trace_storage=False):
     command += disk_image.arguments(path)
     harness.run_desktop_runner(output, 180, 'default', command, reboot=True, fill_users=fill_users)
     if nested:
-        capture.run(command, output, 180, subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
-                    ready_marker='Cathedral desktop: ready; choose a user',
-                    verify=lambda stream, output, serial: desktop_test.desktop(stream, output, serial, True, nested=True))
+        harness.run_desktop_runner(output, 180, 'split', command, reboot=True)
     print(f'PASS: existing user, tile UI, app-owned close and both original saved notes; artifacts: {output}')
 
 
