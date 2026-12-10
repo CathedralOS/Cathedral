@@ -12,6 +12,7 @@ use ppm.omg as ppm;
 use qmp.omg as qmp;
 use session.omg as ses;
 use workloads_core.omg as wc;
+use workloads_nested.omg as wn;
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/network_authority.omg as net_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
@@ -581,7 +582,19 @@ reaches |proc_auth|::StandardOutput
                                         true -> blocks? |wc|::run_storage_capacity(@flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir, allowed_panic, sbuf),
                                         false -> match |qmp|::bytes_eq(workload, "omega-ui") {
                                             true -> blocks? |wc|::run_omega_ui(@flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir, allowed_panic, flags.reboot, sbuf),
-                                            false -> |ses|::fail_msg("desktop-runner: unknown workload")
+                                            false -> match |qmp|::bytes_eq(workload, "split") {
+                                                true -> blocks? |wn|::run_split(@flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir, allowed_panic, flags.reboot, |qmp|::bytes_eq(arg1, "deep"), sbuf),
+                                                false -> match |qmp|::bytes_eq(workload, "nested-desktop") {
+                                                    true -> blocks? dispatch_nested(@flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir, allowed_panic, flags.reboot, arg1, sbuf),
+                                                    false -> match |qmp|::bytes_eq(workload, "latency") {
+                                                        true -> blocks? dispatch_latency(@flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, flags.reboot, arg1, sbuf),
+                                                        false -> match |qmp|::bytes_eq(workload, "soak") {
+                                                            true -> blocks? dispatch_soak(@flow, qb, font, @mutable st, serial_s, ppm_s, png_s, out_dir, timing_tool, allowed_panic, flags.reboot, arg1, sbuf),
+                                                            false -> |ses|::fail_msg("desktop-runner: unknown workload")
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -610,6 +623,77 @@ reaches |proc_auth|::StandardOutput
                     1
                 }
             }
+        }
+    }
+
+    machine dispatch_nested(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], allowed_panic: @[u8], reboot: bool, arg1: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let d: u64 = |qmp|::parse_u64(arg1);
+        transition d >= 1 && d <= 4 {
+            true -> blocks? |wn|::run_nested_desktop(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, allowed_panic, reboot, d, sbuf),
+            false -> |ses|::fail_msg("desktop-runner: nested-desktop depth must be 1..4")
+        }
+    }
+
+    machine dispatch_latency(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], timing_tool: @[u8], lat_s: @[u8], allowed_panic: @[u8], reboot: bool, arg1: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        let d: u64 = |qmp|::parse_u64(arg1);
+        transition d >= 1 && d <= 4 {
+            true -> blocks? |wn|::run_latency(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, timing_tool, lat_s, allowed_panic, reboot, d, sbuf),
+            false -> |ses|::fail_msg("desktop-runner: latency depth must be 1..4")
+        }
+    }
+
+    machine dispatch_soak(
+        flow: @|net|::ConnectedFlow, qb: @mutable |ses|::QmpConnBuf, font: @|ppm|::FontTable,
+        st: @mutable |ses|::DesktopState, serial_s: @[u8], ppm_s: @[u8], png_s: @[u8],
+        out_dir: @[u8], soak_tool: @[u8], allowed_panic: @[u8], reboot: bool, arg1: @[u8],
+        sbuf: @mutable |qmp|::SerialBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch
+          + |net_auth|::NetworkSend + |net_auth|::NetworkReceive + |time_host|::TimeHost {
+        // arg1 = "<cycles>,<depth>,<coll_pressure>"
+        let c0: u64 = |qmp|::find_byte(arg1, 0, 44);
+        transition c0 != |qmp|::NOT_FOUND && c0 + 1 < arg1.length {
+            true -> {
+                let c1: u64 = |qmp|::find_byte(arg1, c0 + 1, 44);
+                transition c1 != |qmp|::NOT_FOUND && c1 + 1 < arg1.length {
+                    true -> {
+                        let cyc: u64 = |qmp|::parse_u64(@arg1[0..c0]);
+                        let dep: u64 = |qmp|::parse_u64(@arg1[(c0 + 1)..c1]);
+                        let pres: bool = |qmp|::bytes_eq(@arg1[(c1 + 1)..arg1.length], "1");
+                        transition cyc >= 1 && cyc <= 100 && dep >= 1 && dep <= 4 {
+                            true -> blocks? |wn|::run_soak(flow, qb, font, st, serial_s, ppm_s, png_s, out_dir, soak_tool, allowed_panic, reboot, cyc, dep, pres, sbuf),
+                            false -> |ses|::fail_msg("desktop-runner: soak expects cycles(1..100),depth(1..4),pressure(0|1)")
+                        }
+                    },
+                    false -> |ses|::fail_msg("desktop-runner: soak expects cycles,depth,pressure")
+                }
+            },
+            false -> |ses|::fail_msg("desktop-runner: soak expects cycles,depth,pressure")
         }
     }
 

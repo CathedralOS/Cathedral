@@ -272,9 +272,15 @@ def run_desktop_runner(
     arg1="",
     allowed_panic="",
     with_timing=False,
+    helper_tool=None,
 ):
     tool = _ensure_native_omega_tool("desktop-runner")
-    timing_tool = str(_ensure_native_omega_tool("desktop-timing").resolve()) if with_timing else "-"
+    if helper_tool is not None:
+        timing_tool = str(_ensure_native_omega_tool(helper_tool).resolve())
+    elif with_timing:
+        timing_tool = str(_ensure_native_omega_tool("desktop-timing").resolve())
+    else:
+        timing_tool = "-"
     font_hex = (REPO / "source/platform/libraries/bitmap-font/font.hex").resolve()
     check_frames = 1 if os.environ.get("CATHEDRAL_CHECK_FRAMES") == "1" else 0
     margin, bar = user_layout
@@ -308,6 +314,25 @@ def run_desktop_runner(
         detail = (result.stderr or result.stdout).strip() or f"desktop-runner {workload} failed"
         raise RuntimeError(detail)
     return result.stdout
+
+
+def report_desktop_soak(out_dir):
+    files = sorted(Path(out_dir).resolve().glob("soak-boot-*.json"))
+    if not files:
+        return
+    tool = _ensure_native_omega_tool("desktop-soak")
+    result = subprocess.run(
+        [str(tool), "report", *(str(f) for f in files)],
+        cwd=REPO,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(detail or f"{out_dir}: desktop-soak report failed")
+    if result.stdout:
+        print(result.stdout, end="", flush=True)
 
 
 def report_program(trimmed):
