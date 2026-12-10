@@ -270,22 +270,22 @@ public machine read_quota(
 ) -> U64Outcome
     reaches none
 {
-    let qk: [u8; 2] = |records|::quota_key(root);
-    mutable buf: [u8; 8];
-    let r: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @qk[..], @mutable buf[..]);
-    transition r {
+    let quota_key: [u8; 2] = |records|::quota_key(root);
+    mutable quota_bytes: [u8; 8];
+    let quota_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @quota_key[..], @mutable quota_bytes[..]);
+    transition quota_result {
         |eng|::GetOutcome::NotFound -> (U64Outcome::Ok { value: 0u64 }),
-        |eng|::GetOutcome::Found { len } -> parse_quota(@buf, len),
+        |eng|::GetOutcome::Found { len } -> decode_quota(@quota_bytes, len),
         |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) })
     }
-    machine parse_quota(
-        buf: @[u8; 8],
-        len: u64
+    machine decode_quota(
+        quota_bytes: @[u8; 8],
+        record_length: u64
     ) -> U64Outcome
         reaches none
     {
-        transition len == 8u64 {
-            true -> (U64Outcome::Ok { value: get_u64_le_slice(@buf[..], 0u64) }),
+        transition record_length == 8u64 {
+            true -> (U64Outcome::Ok { value: get_u64_le_slice(@quota_bytes[..], 0u64) }),
             _ -> (U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -299,11 +299,11 @@ public machine write_quota(
 ) -> UnitOutcome
     reaches none
 {
-    let qk: [u8; 2] = |records|::quota_key(root);
-    mutable buf: [u8; 8];
-    put_u64_le_slice(@mutable buf[..], 0u64, value);
-    let r: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @qk[..], @buf[..]);
-    transition r {
+    let quota_key: [u8; 2] = |records|::quota_key(root);
+    mutable quota_bytes: [u8; 8];
+    put_u64_le_slice(@mutable quota_bytes[..], 0u64, value);
+    let quota_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @quota_key[..], @quota_bytes[..]);
+    transition quota_result {
         |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
@@ -601,58 +601,58 @@ public machine allocate_id(
 ) -> U64Outcome
     reaches none
 {
-    let nk: [u8; 2] = |records|::next_id_key(root);
-    mutable buf: [u8; 8];
-    let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @nk[..], @mutable buf[..]);
-    transition g {
+    let next_id_key: [u8; 2] = |records|::next_id_key(root);
+    mutable stored_id_bytes: [u8; 8];
+    let lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @next_id_key[..], @mutable stored_id_bytes[..]);
+    transition lookup_result {
         |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::NotFound -> bump(engine, backing, @nk[..], 1u64, charged),
-        |eng|::GetOutcome::Found { len } -> parse_id(engine, backing, @nk[..], @buf, len, charged)
+        |eng|::GetOutcome::NotFound -> advance_next_id(engine, backing, @next_id_key[..], 1u64, charged),
+        |eng|::GetOutcome::Found { len } -> decode_next_id(engine, backing, @next_id_key[..], @stored_id_bytes, len, charged)
     }
-    machine parse_id(
+    machine decode_next_id(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        nk: @[u8],
-        buf: @[u8; 8],
-        len: u64,
+        next_id_key: @[u8],
+        stored_id_bytes: @[u8; 8],
+        record_length: u64,
         charged: @mutable Charged
     ) -> U64Outcome
         reaches none
     {
-        transition len == 8u64 {
-            true -> bump(engine, backing, nk, get_u64_le_slice(@buf[..], 0u64), charged),
+        transition record_length == 8u64 {
+            true -> advance_next_id(engine, backing, next_id_key, get_u64_le_slice(@stored_id_bytes[..], 0u64), charged),
             _ -> (U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine bump(
+    machine advance_next_id(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        nk: @[u8],
-        id: u64,
+        next_id_key: @[u8],
+        allocated_id: u64,
         charged: @mutable Charged
     ) -> U64Outcome
         reaches none
     {
-        transition id == 0xffffffffffffffffu64 {
+        transition allocated_id == 0xffffffffffffffffu64 {
             true -> (U64Outcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> write_next(engine, backing, nk, id, id + 1u64, charged)
+            _ -> store_following_id(engine, backing, next_id_key, allocated_id, allocated_id + 1u64, charged)
         }
     }
-    machine write_next(
+    machine store_following_id(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        nk: @[u8],
-        id: u64,
-        next: u64,
+        next_id_key: @[u8],
+        allocated_id: u64,
+        following_id: u64,
         charged: @mutable Charged
     ) -> U64Outcome
         reaches none
     {
-        mutable next_buf: [u8; 8];
-        put_u64_le_slice(@mutable next_buf[..], 0u64, next);
-        let r: UnitOutcome = ensure_record(engine, backing, nk, @next_buf[..], charged);
-        transition r {
-            UnitOutcome::Ok -> (U64Outcome::Ok { value: id }),
+        mutable following_id_bytes: [u8; 8];
+        put_u64_le_slice(@mutable following_id_bytes[..], 0u64, following_id);
+        let write_result: UnitOutcome = ensure_record(engine, backing, next_id_key, @following_id_bytes[..], charged);
+        transition write_result {
+            UnitOutcome::Ok -> (U64Outcome::Ok { value: allocated_id }),
             UnitOutcome::Err { error } -> (U64Outcome::Err { error: error })
         }
     }
@@ -678,23 +678,23 @@ public machine head_of(
     ) -> |records|::HeadOutcome
         reaches none
     {
-        let hk: [u8; 10] = |records|::head_key(root, id);
-        mutable buf: [u8; 56];
-        let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @hk[..], @mutable buf[..]);
-        transition g {
+        let head_key: [u8; 10] = |records|::head_key(root, id);
+        mutable head_bytes: [u8; 56];
+        let lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @head_key[..], @mutable head_bytes[..]);
+        transition lookup_result {
             |eng|::GetOutcome::NotFound -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Missing }),
-            |eng|::GetOutcome::Found { len } -> decode_found(@buf, len),
+            |eng|::GetOutcome::Found { len } -> decode_head_record(@head_bytes, len),
             |eng|::GetOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: map_engine_err(error) })
         }
     }
-    machine decode_found(
-        buf: @[u8; 56],
-        len: u64
+    machine decode_head_record(
+        head_bytes: @[u8; 56],
+        record_length: u64
     ) -> |records|::HeadOutcome
         reaches none
     {
-        transition len <= 56u64 {
-            true -> (|records|::decode_head(@buf[0..len])),
+        transition record_length <= 56u64 {
+            true -> (|records|::decode_head(@head_bytes[0..record_length])),
             _ -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
