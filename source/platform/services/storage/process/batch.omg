@@ -1,0 +1,3518 @@
+// Explicit atomic storage batches (BATCH and BATCH_STATUS) matching
+// wiki/spec/storage/atomic_batches.md.
+//
+// Executes N explicit revision prerequisites and M storage mutations inside
+// one CoW B+tree transaction alongside a funded, ring-retained durable
+// outcome record (BATCH_OUTCOME_RETENTION = 32 per root) for lost-reply and
+// crash reconciliation.
+use {omega}/language/core/math/nat.omg;
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {wire}/metadata.omg;
+use {wire}/batch.omg as batch_wire;
+use {blake3}/blake3.omg;
+use {layout}/layout.omg;
+use {db}/error.omg as db_err;
+use {db}/records.omg as db_rec;
+use {runtime}/kernel.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as db_ops;
+use store.omg as db_store;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data BatchReply [copy] {
+    case Packet;
+    case Fatal(error: |db_err|::StoreError);
+}
+
+data DigestOutcome [copy] {
+    case Ok(digest: [u8; 32]);
+    case Err(error: |db_err|::StoreError);
+}
+
+data OutcomeLookup [copy] {
+    case Found(record: |db_rec|::BatchOutcomeRecord);
+    case NotFound;
+    case Err(error: |db_err|::StoreError);
+}
+
+data ScopeCheck [copy] {
+    case Allowed;
+    case Refused(status: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+data ManifestPrep [copy] {
+    case Ok(mlen: u64, chunk_count: u64, digest: [u8; 32]);
+    case Err(error: |db_err|::StoreError);
+}
+
+machine put_u64_le64(
+    out: @mutable [u8; 64],
+    off: u64,
+    v: u64
+)
+    requires off <= 56u64
+    reaches none
+{
+    out[off] = (v & 0xffu64) as u8;
+    out[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    out[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    out[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+    out[off + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+    out[off + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+    out[off + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+    out[off + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+}
+
+machine write_words(
+    out: @mutable [u8; 64],
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64,
+    w7: u64
+)
+    reaches none
+{
+    put_u64_le64(out, 0u64, w0);
+    put_u64_le64(out, 8u64, w1);
+    put_u64_le64(out, 16u64, w2);
+    put_u64_le64(out, 24u64, w3);
+    put_u64_le64(out, 32u64, w4);
+    put_u64_le64(out, 40u64, w5);
+    put_u64_le64(out, 48u64, w6);
+    put_u64_le64(out, 56u64, w7);
+}
+
+machine set_err(
+    out: @mutable [u8; 64],
+    status: u64
+) -> BatchReply
+    reaches none
+{
+    write_words(out, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    BatchReply::Packet
+}
+
+machine reply_from_error(
+    out: @mutable [u8; 64],
+    error: |db_err|::StoreError
+) -> BatchReply
+    reaches none
+{
+    transition error {
+        |db_err|::StoreError::Invalid -> set_err(out, |abi_user|::INVALID_ARGUMENT),
+        |db_err|::StoreError::TooLarge -> set_err(out, |wire|::TOO_LARGE),
+        |db_err|::StoreError::Conflict -> set_err(out, |abi_user|::WOULD_BLOCK),
+        |db_err|::StoreError::Capacity -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::ReopenCapacity -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Missing -> set_err(out, |wire|::MISSING),
+        |db_err|::StoreError::NotEmpty -> set_err(out, |abi_user|::BUSY),
+        |db_err|::StoreError::Workspace -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Corrupt -> (BatchReply::Fatal { error: |db_err|::StoreError::Corrupt }),
+        |db_err|::StoreError::Engine -> (BatchReply::Fatal { error: |db_err|::StoreError::Engine })
+    }
+}
+
+machine reply_batch_committed(
+    out: @mutable [u8; 64],
+    request_id: u64,
+    rec: @|db_rec|::BatchOutcomeRecord
+) -> BatchReply
+    reaches none
+{
+    transition rec.mutation_count >= 1u64 && rec.mutation_count <= 8u64 {
+        true -> write_ok(out, request_id, rec),
+        _ -> (BatchReply::Fatal { error: |db_err|::StoreError::Corrupt })
+    }
+    machine write_ok(
+        out: @mutable [u8; 64],
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord
+    ) -> BatchReply
+        requires rec.mutation_count >= 1u64 && rec.mutation_count <= 8u64
+        reaches none
+    {
+        let last_idx: u64 = rec.mutation_count - 1u64;
+        write_words(
+            out,
+            0u64,
+            request_id,
+            rec.mutation_count,
+            rec.results[0u64].object,
+            rec.results[0u64].revision,
+            rec.results[last_idx].object,
+            rec.results[last_idx].revision,
+            rec.seq
+        );
+        BatchReply::Packet
+    }
+}
+
+machine min_u64(
+    a: u64,
+    b: u64
+) -> u64
+    ensures result <= a && result <= b
+    reaches none
+{
+    transition a <= b {
+        true -> (a),
+        _ -> (b)
+    }
+}
+
+machine copy_digest32(
+    src: @[u8; 32]
+) -> [u8; 32]
+    reaches none
+{
+    mutable out: [u8; 32];
+    loop_cp(@mutable out, src, 0u64);
+    out
+    machine loop_cp(
+        out: @mutable [u8; 32],
+        src: @[u8; 32],
+        i: u64
+    )
+        requires i <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition i < 32u64 {
+            true -> step(out, src, i),
+            _ -> done()
+        }
+    }
+    machine step(
+        out: @mutable [u8; 32],
+        src: @[u8; 32],
+        i: u64
+    )
+        requires i < 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        out[i] = src[i];
+        loop_cp(out, src, i + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine read_obj_chunk(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    offset: u64,
+    count: u64,
+    buf: @mutable [u8; 4096]
+) -> |db_ops|::UnitOutcome
+    requires count <= 4096u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition count == 0u64 {
+        true -> (|db_ops|::UnitOutcome::Ok),
+        _ -> blocks? do_read(gate, obj_handle, offset, count, buf)
+    }
+    machine do_read(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        offset: u64,
+        count: u64,
+        buf: @mutable [u8; 4096]
+    ) -> |db_ops|::UnitOutcome
+        requires count >= 1u64 && count <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let st: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj_handle, offset, buf, count);
+        transition {
+            st == 0u64 -> (|db_ops|::UnitOutcome::Ok),
+            st == |abi_user|::NO_MEMORY -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Capacity }),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
+        }
+    }
+}
+
+// Stream BLAKE3 over domain || sealed_object[0..total_bytes] using a 4 KiB stack buffer.
+machine hash_request_object(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    total_bytes: u64,
+    rbuf: @mutable [u8; 4096]
+) -> DigestOutcome
+    requires total_bytes <= |wire|::MAX_BYTES
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable hasher: |blake3|::Hasher = |blake3|::init();
+    |blake3|::update_slice(@mutable hasher, @|batch_wire|::BATCH_DOMAIN[..]);
+    blocks? loop_hash(gate, obj_handle, total_bytes, 0u64, @mutable hasher, rbuf)
+
+    machine loop_hash(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        total_bytes: u64,
+        off: u64,
+        hasher: @mutable |blake3|::Hasher,
+        rbuf: @mutable [u8; 4096]
+    ) -> DigestOutcome
+        requires total_bytes <= |wire|::MAX_BYTES && off <= total_bytes
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition off < total_bytes {
+            true -> blocks? step_hash(gate, obj_handle, total_bytes, off, hasher, rbuf),
+            _ -> finish_hash(hasher)
+        }
+    }
+
+    machine step_hash(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        total_bytes: u64,
+        off: u64,
+        hasher: @mutable |blake3|::Hasher,
+        rbuf: @mutable [u8; 4096]
+    ) -> DigestOutcome
+        requires total_bytes <= |wire|::MAX_BYTES && off < total_bytes
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clen: u64 = min_u64(total_bytes - off, 4096u64);
+        transition clen >= 1u64 {
+            true -> blocks? read_and_feed(gate, obj_handle, total_bytes, off, clen, hasher, rbuf),
+            _ -> (DigestOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine read_and_feed(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        total_bytes: u64,
+        off: u64,
+        clen: u64,
+        hasher: @mutable |blake3|::Hasher,
+        rbuf: @mutable [u8; 4096]
+    ) -> DigestOutcome
+        requires total_bytes <= |wire|::MAX_BYTES && off < total_bytes && clen >= 1u64 && clen <= 4096u64 && clen <= total_bytes - off
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, off, clen, rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> (DigestOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? feed_chunk(gate, obj_handle, total_bytes, off, clen, hasher, rbuf)
+        }
+    }
+
+    machine feed_chunk(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        total_bytes: u64,
+        off: u64,
+        clen: u64,
+        hasher: @mutable |blake3|::Hasher,
+        rbuf: @mutable [u8; 4096]
+    ) -> DigestOutcome
+        requires total_bytes <= |wire|::MAX_BYTES && off < total_bytes && clen >= 1u64 && clen <= 4096u64 && clen <= total_bytes - off
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition hasher.block_len <= 64u64 && hasher.blocks_compressed < 16u64 && hasher.stack_len < 33u64 && hasher.chunk_counter < 0xffffffffu64 {
+            true -> blocks? do_feed(gate, obj_handle, total_bytes, off, clen, hasher, rbuf),
+            _ -> (DigestOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine do_feed(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        total_bytes: u64,
+        off: u64,
+        clen: u64,
+        hasher: @mutable |blake3|::Hasher,
+        rbuf: @mutable [u8; 4096]
+    ) -> DigestOutcome
+        requires total_bytes <= |wire|::MAX_BYTES
+            && off < total_bytes
+            && clen >= 1u64
+            && clen <= 4096u64
+            && clen <= total_bytes - off
+            && hasher.block_len <= 64u64
+            && hasher.blocks_compressed < 16u64
+            && hasher.stack_len < 33u64
+            && hasher.chunk_counter < 0xffffffffu64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |blake3|::update_slice(hasher, @rbuf[0..clen]);
+        blocks? loop_hash(gate, obj_handle, total_bytes, off + clen, hasher, rbuf)
+    }
+
+    machine finish_hash(
+        hasher: @|blake3|::Hasher
+    ) -> DigestOutcome
+        reaches none
+    {
+        transition hasher.block_len <= 64u64 && hasher.stack_len <= 33u64 {
+            true -> (DigestOutcome::Ok { digest: |blake3|::finalize(hasher) }),
+            _ -> (DigestOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+}
+
+machine read_batch_seq(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let sk: [u8; 2] = |db_rec|::batch_seq_key(root);
+    mutable buf: [u8; 8];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @sk[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 0u64 }),
+        |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> parse_seq(@buf, len)
+    }
+    machine parse_seq(
+        buf: @[u8; 8],
+        len: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+    {
+        transition len == 8u64 {
+            true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@buf[..], 0u64) }),
+            _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+}
+
+machine lookup_batch_outcome(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    scope0: u64,
+    scope1: u64,
+    request_id: u64
+) -> OutcomeLookup
+    reaches none
+    blocks?
+    terminates?
+{
+    let ok: [u8; 26] = |db_rec|::batch_outcome_key(root, scope0, scope1, request_id);
+    mutable buf: [u8; 192];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ok[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (OutcomeLookup::NotFound),
+        |eng|::GetOutcome::Err { error } -> (OutcomeLookup::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> decode_found(@buf, len)
+    }
+    machine decode_found(
+        buf: @[u8; 192],
+        len: u64
+    ) -> OutcomeLookup
+        reaches none
+    {
+        transition len <= 192u64 {
+            true -> wrap_dec(|db_rec|::decode_batch_outcome(@buf[0..len])),
+            _ -> (OutcomeLookup::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+    machine wrap_dec(
+        d: |db_rec|::BatchOutcomeDecode
+    ) -> OutcomeLookup
+        reaches none
+    {
+        transition d {
+            |db_rec|::BatchOutcomeDecode::Valid { record } -> (OutcomeLookup::Found { record: record }),
+            |db_rec|::BatchOutcomeDecode::Err { error } -> (OutcomeLookup::Err { error: error })
+        }
+    }
+}
+
+// Enforce scopes across EVERY prerequisite (observation) and EVERY mutation (write).
+// Checking a hidden or foreign object returns DENIED with zero existence oracle.
+// Observing the scope root in a prerequisite is allowed; mutating the scope root is DENIED.
+machine check_batch_scopes(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    scopes: @[u64; 2],
+    desc: @|batch_wire|::BatchDescriptor
+) -> ScopeCheck
+    requires desc.precond_count <= |batch_wire|::MAX_BATCH_PRECONDS && desc.mutation_count >= 1u64 && desc.mutation_count <= |batch_wire|::MAX_BATCH_MUTATIONS
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? loop_scope(engine, gate, clock, vol, root, scopes, desc, 0u64)
+
+    machine loop_scope(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        desc: @|batch_wire|::BatchDescriptor,
+        si: u64
+    ) -> ScopeCheck
+        requires si <= 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition si < 2u64 {
+            true -> blocks? check_one_scope(engine, gate, clock, vol, root, scopes, desc, si),
+            _ -> (ScopeCheck::Allowed)
+        }
+    }
+
+    machine check_one_scope(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        desc: @|batch_wire|::BatchDescriptor,
+        si: u64
+    ) -> ScopeCheck
+        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let scope: u64 = scopes[si];
+        transition scope == 0u64 {
+            true -> blocks? loop_scope(engine, gate, clock, vol, root, scopes, desc, si + 1u64),
+            _ -> blocks? check_preconds(engine, gate, clock, vol, root, scopes, desc, si, scope, 0u64)
+        }
+    }
+
+    machine check_within_scope(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj: u64,
+        scope: u64
+    ) -> ScopeCheck
+        reaches none
+        blocks?
+        terminates?
+    {
+        let w: |db_ops|::BoolOutcome = blocks? |db_store|::store_within(engine, gate, clock, vol, root, obj, scope);
+        transition w {
+            |db_ops|::BoolOutcome::Ok { value } -> check_bool(value),
+            |db_ops|::BoolOutcome::Err { error } -> map_within_err(error)
+        }
+        machine check_bool(
+            inside: bool
+        ) -> ScopeCheck
+            reaches none
+        {
+            transition inside {
+                true -> (ScopeCheck::Allowed),
+                _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
+            }
+        }
+        machine map_within_err(
+            error: |db_err|::StoreError
+        ) -> ScopeCheck
+            reaches none
+        {
+            transition error {
+                |db_err|::StoreError::Missing -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+                |db_err|::StoreError::Invalid -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+                |db_err|::StoreError::Corrupt -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Corrupt }),
+                |db_err|::StoreError::Engine -> (ScopeCheck::Fatal { error: |db_err|::StoreError::Engine }),
+                _ -> (ScopeCheck::Refused { status: |abi_user|::DENIED })
+            }
+        }
+    }
+
+    machine check_preconds(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        desc: @|batch_wire|::BatchDescriptor,
+        si: u64,
+        scope: u64,
+        pi: u64
+    ) -> ScopeCheck
+        requires si < 2u64 && desc.precond_count <= 16u64 && pi <= desc.precond_count && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition pi < desc.precond_count {
+            true -> blocks? check_one_precond(engine, gate, clock, vol, root, scopes, desc, si, scope, pi),
+            _ -> blocks? check_muts(engine, gate, clock, vol, root, scopes, desc, si, scope, 0u64)
+        }
+    }
+
+    machine check_one_precond(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        desc: @|batch_wire|::BatchDescriptor,
+        si: u64,
+        scope: u64,
+        pi: u64
+    ) -> ScopeCheck
+        requires si < 2u64 && desc.precond_count <= 16u64 && pi < desc.precond_count && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sc: ScopeCheck = blocks? check_within_scope(engine, gate, clock, vol, root, desc.preconds[pi].object, scope);
+        transition sc {
+            ScopeCheck::Allowed -> blocks? check_preconds(engine, gate, clock, vol, root, scopes, desc, si, scope, pi + 1u64),
+            ScopeCheck::Refused { status } -> (ScopeCheck::Refused { status: status }),
+            ScopeCheck::Fatal { error } -> (ScopeCheck::Fatal { error: error })
+        }
+    }
+
+    machine check_muts(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        desc: @|batch_wire|::BatchDescriptor,
+        si: u64,
+        scope: u64,
+        mi: u64
+    ) -> ScopeCheck
+        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi <= desc.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition mi < desc.mutation_count {
+            true -> blocks? check_one_mut(engine, gate, clock, vol, root, scopes, desc, si, scope, mi),
+            _ -> blocks? loop_scope(engine, gate, clock, vol, root, scopes, desc, si + 1u64)
+        }
+    }
+
+    machine check_one_mut(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        desc: @|batch_wire|::BatchDescriptor,
+        si: u64,
+        scope: u64,
+        mi: u64
+    ) -> ScopeCheck
+        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi < desc.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m: |batch_wire|::BatchMutation = desc.mutations[mi];
+        let mutates_root: bool = (m.kind == |batch_wire|::BATCH_OP_REPLACE || m.kind == |batch_wire|::BATCH_OP_SET_METADATA) && m.target == scope;
+        transition mutates_root {
+            true -> (ScopeCheck::Refused { status: |abi_user|::DENIED }),
+            _ -> blocks? check_mut_within(engine, gate, clock, vol, root, scopes, desc, si, scope, mi, m.target)
+        }
+    }
+
+    machine check_mut_within(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        scopes: @[u64; 2],
+        desc: @|batch_wire|::BatchDescriptor,
+        si: u64,
+        scope: u64,
+        mi: u64,
+        target: u64
+    ) -> ScopeCheck
+        requires si < 2u64 && desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi < desc.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sc: ScopeCheck = blocks? check_within_scope(engine, gate, clock, vol, root, target, scope);
+        transition sc {
+            ScopeCheck::Allowed -> blocks? check_muts(engine, gate, clock, vol, root, scopes, desc, si, scope, mi + 1u64),
+            ScopeCheck::Refused { status } -> (ScopeCheck::Refused { status: status }),
+            ScopeCheck::Fatal { error } -> (ScopeCheck::Fatal { error: error })
+        }
+    }
+}
+
+// --- Manifest & content-chunk helpers for arbitrary payload offsets inside a sealed batch object ---
+
+machine write_manifest_header(
+    out: @mutable [u8; 16689],
+    mode: u8,
+    blen: u64,
+    chunk_bytes: u32,
+    count: u32
+)
+    reaches none
+{
+    out[0] = mode;
+    |db_ops|::put_u64_le_slice(@mutable out[..], 1u64, blen);
+    out[9] = (chunk_bytes & 0xffu32) as u8;
+    out[10] = ((chunk_bytes >> 8u32) & 0xffu32) as u8;
+    out[11] = ((chunk_bytes >> 16u32) & 0xffu32) as u8;
+    out[12] = ((chunk_bytes >> 24u32) & 0xffu32) as u8;
+    out[13] = (count & 0xffu32) as u8;
+    out[14] = ((count >> 8u32) & 0xffu32) as u8;
+    out[15] = ((count >> 16u32) & 0xffu32) as u8;
+    out[16] = ((count >> 24u32) & 0xffu32) as u8;
+}
+
+machine copy_digest_into(
+    dst: @mutable [u8; 16689],
+    dst_off: u64,
+    src: @[u8; 32]
+)
+    requires dst_off <= 16657u64
+    reaches none
+{
+    loop_c(dst, dst_off, src, 0u64)
+    machine loop_c(
+        dst: @mutable [u8; 16689],
+        dst_off: u64,
+        src: @[u8; 32],
+        idx: u64
+    )
+        requires dst_off <= 16657u64 && idx <= 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition idx < 32u64 {
+            true -> step(dst, dst_off, src, idx),
+            _ -> done()
+        }
+    }
+    machine step(
+        dst: @mutable [u8; 16689],
+        dst_off: u64,
+        src: @[u8; 32],
+        idx: u64
+    )
+        requires dst_off <= 16657u64 && idx < 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        dst[dst_off + idx] = src[idx];
+        loop_c(dst, dst_off, src, idx + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine read_digest_from(
+    src: @[u8; 16689],
+    src_off: u64
+) -> [u8; 32]
+    requires src_off <= 16657u64
+    reaches none
+{
+    mutable out: [u8; 32];
+    loop_r(@mutable out, src, src_off, 0u64);
+    out
+    machine loop_r(
+        out: @mutable [u8; 32],
+        src: @[u8; 16689],
+        src_off: u64,
+        idx: u64
+    )
+        requires src_off <= 16657u64 && idx <= 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition idx < 32u64 {
+            true -> step(out, src, src_off, idx),
+            _ -> done()
+        }
+    }
+    machine step(
+        out: @mutable [u8; 32],
+        src: @[u8; 16689],
+        src_off: u64,
+        idx: u64
+    )
+        requires src_off <= 16657u64 && idx < 32u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        out[idx] = src[src_off + idx];
+        loop_r(out, src, src_off, idx + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine prepare_payload_manifest(
+    gate: @|kernel|::Gate,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    manifest_buf: @mutable [u8; 16689],
+    rbuf: @mutable [u8; 4096]
+) -> ManifestPrep
+    requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset
+    reaches none
+    blocks?
+    terminates?
+{
+    transition blen <= |db_rec|::INLINE_BYTES {
+        true -> blocks? prep_inline(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf),
+        _ -> blocks? prep_chunks(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf)
+    }
+
+    machine prep_inline(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096]
+    ) -> ManifestPrep
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |db_rec|::INLINE_BYTES && blen <= |wire|::MAX_BYTES - payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, payload_offset, blen, rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> (ManifestPrep::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> finish_inline(blen, manifest_buf, rbuf)
+        }
+    }
+
+    machine finish_inline(
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @[u8; 4096]
+    ) -> ManifestPrep
+        requires blen <= |db_rec|::INLINE_BYTES
+        reaches none
+    {
+        let mlen: u64 = |layout|::encode_inline(4032u32, @rbuf[0..blen], @mutable manifest_buf[..]);
+        transition mlen <= |db_rec|::MAX_MANIFEST_BYTES {
+            true -> (ManifestPrep::Ok { mlen: mlen, chunk_count: 0u64, digest: |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], @manifest_buf[0..mlen]), }),
+            _ -> (ManifestPrep::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine prep_chunks(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096]
+    ) -> ManifestPrep
+        requires payload_offset <= |wire|::MAX_BYTES && blen > |db_rec|::INLINE_BYTES && blen <= |wire|::MAX_BYTES - payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cc: u64 = |layout|::chunk_count(blen, 4032u32);
+        transition cc >= 1u64 && cc <= 521u64 {
+            true -> blocks? hash_chunks(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf, cc),
+            _ -> (ManifestPrep::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine hash_chunks(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        cc: u64
+    ) -> ManifestPrep
+        requires payload_offset <= |wire|::MAX_BYTES
+            && blen > |db_rec|::INLINE_BYTES
+            && blen <= |wire|::MAX_BYTES - payload_offset
+            && cc >= 1u64
+            && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        write_manifest_header(manifest_buf, |layout|::MODE_CHUNKS, blen, 4032u32, cc as u32);
+        let hr: |db_ops|::UnitOutcome = blocks? hash_loop(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf, 0u64, cc);
+        transition hr {
+            |db_ops|::UnitOutcome::Err { error } -> (ManifestPrep::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> finish_chunks(manifest_buf, cc)
+        }
+    }
+
+    machine finish_chunks(
+        manifest_buf: @[u8; 16689],
+        cc: u64
+    ) -> ManifestPrep
+        requires cc >= 1u64 && cc <= 521u64
+        reaches none
+    {
+        let mlen: u64 = 17u64 + cc * 32u64;
+        ManifestPrep::Ok {
+            mlen: mlen,
+            chunk_count: cc,
+            digest: |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], @manifest_buf[0..mlen])
+        }
+    }
+
+    machine hash_loop(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        idx: u64,
+        cc: u64
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx <= cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition idx < cc {
+            true -> blocks? hash_one(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf, idx, cc),
+            _ -> (|db_ops|::UnitOutcome::Ok)
+        }
+    }
+
+    machine hash_one(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        idx: u64,
+        cc: u64
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx < cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let base: u64 = idx * |db_rec|::CHUNK_BYTES;
+        transition base < blen {
+            true -> blocks? read_and_hash(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf, idx, cc, base),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine read_and_hash(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        idx: u64,
+        cc: u64,
+        base: u64
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx < cc && cc <= 521u64 && base < blen
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clen: u64 = min_u64(blen - base, |db_rec|::CHUNK_BYTES);
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, payload_offset + base, clen, rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? store_digest(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf, idx, cc, clen)
+        }
+    }
+
+    machine store_digest(
+        gate: @|kernel|::Gate,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        idx: u64,
+        cc: u64,
+        clen: u64
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx < cc && cc <= 521u64 && clen <= |db_rec|::CHUNK_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @rbuf[0..clen]);
+        copy_digest_into(manifest_buf, 17u64 + idx * 32u64, @d);
+        blocks? hash_loop(gate, obj_handle, payload_offset, blen, manifest_buf, rbuf, idx + 1u64, cc)
+    }
+}
+
+machine write_payload_chunks_and_manifest(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_handle: u64,
+    payload_offset: u64,
+    blen: u64,
+    manifest_buf: @[u8; 16689],
+    mlen: u64,
+    cc: u64,
+    manifest_digest: @[u8; 32],
+    charged: @mutable |db_ops|::Charged,
+    rbuf: @mutable [u8; 4096],
+    chunk_scratch: @mutable [u8; 4032],
+    manifest_scratch: @mutable [u8; 16689]
+) -> |db_ops|::UnitOutcome
+    requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && mlen <= |db_rec|::MAX_MANIFEST_BYTES && cc <= 521u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let rc: |db_ops|::UnitOutcome = blocks? write_chunks_loop(
+        engine,
+        gate,
+        clock,
+        vol,
+        root,
+        obj_handle,
+        payload_offset,
+        blen,
+        manifest_buf,
+        0u64,
+        cc,
+        charged,
+        rbuf,
+        chunk_scratch
+    );
+    transition rc {
+        |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+        |db_ops|::UnitOutcome::Ok -> blocks? write_manifest(engine, gate, clock, vol, root, manifest_buf, mlen, manifest_digest, charged, manifest_scratch)
+    }
+
+    machine write_manifest(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        manifest_buf: @[u8; 16689],
+        mlen: u64,
+        manifest_digest: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        manifest_scratch: @mutable [u8; 16689]
+    ) -> |db_ops|::UnitOutcome
+        requires mlen <= |db_rec|::MAX_MANIFEST_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mk: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_MANIFEST, manifest_digest);
+        blocks? |db_ops|::retain_record(engine, gate, clock, vol, @mk[..], @manifest_buf[0..mlen], charged, @mutable manifest_scratch[..])
+    }
+
+    machine write_chunks_loop(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @[u8; 16689],
+        idx: u64,
+        cc: u64,
+        charged: @mutable |db_ops|::Charged,
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032]
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx <= cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition idx < cc {
+            true ->
+                blocks? write_one_chunk(engine, gate, clock, vol, root, obj_handle, payload_offset, blen, manifest_buf, idx, cc, charged, rbuf, chunk_scratch),
+            _ -> (|db_ops|::UnitOutcome::Ok)
+        }
+    }
+
+    machine write_one_chunk(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @[u8; 16689],
+        idx: u64,
+        cc: u64,
+        charged: @mutable |db_ops|::Charged,
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032]
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx < cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let base: u64 = idx * |db_rec|::CHUNK_BYTES;
+        transition base < blen {
+            true ->
+                blocks? do_chunk(engine, gate, clock, vol, root, obj_handle, payload_offset, blen, manifest_buf, idx, cc, base, charged, rbuf, chunk_scratch),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine do_chunk(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @[u8; 16689],
+        idx: u64,
+        cc: u64,
+        base: u64,
+        charged: @mutable |db_ops|::Charged,
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032]
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx < cc && cc <= 521u64 && base < blen
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clen: u64 = min_u64(blen - base, |db_rec|::CHUNK_BYTES);
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, payload_offset + base, clen, rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? retain_chunk(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    payload_offset,
+                    blen,
+                    manifest_buf,
+                    idx,
+                    cc,
+                    clen,
+                    charged,
+                    rbuf,
+                    chunk_scratch
+                )
+        }
+    }
+
+    machine retain_chunk(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @[u8; 16689],
+        idx: u64,
+        cc: u64,
+        clen: u64,
+        charged: @mutable |db_ops|::Charged,
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032]
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx < cc && cc <= 521u64 && clen <= |db_rec|::CHUNK_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let d: [u8; 32] = read_digest_from(manifest_buf, 17u64 + idx * 32u64);
+        let ck: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK, @d);
+        let r1: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_record(engine, gate, clock, vol, @ck[..], @rbuf[0..clen], charged, @mutable chunk_scratch[..]);
+        transition r1 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? retain_idx(engine, gate, clock, vol, root, obj_handle, payload_offset, blen, manifest_buf, idx, cc, @d, charged, rbuf, chunk_scratch)
+        }
+    }
+
+    machine retain_idx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        payload_offset: u64,
+        blen: u64,
+        manifest_buf: @[u8; 16689],
+        idx: u64,
+        cc: u64,
+        d: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032]
+    ) -> |db_ops|::UnitOutcome
+        requires payload_offset <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - payload_offset && idx < cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let kk: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK_INDEX, d);
+        let empty: [u8; 0] = [];
+        let r2: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_small(engine, gate, clock, vol, @kk[..], @empty[..], charged);
+        transition r2 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? write_chunks_loop(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    payload_offset,
+                    blen,
+                    manifest_buf,
+                    idx + 1u64,
+                    cc,
+                    charged,
+                    rbuf,
+                    chunk_scratch
+                )
+        }
+    }
+}
+
+// --- Single-transaction batch executor ---
+
+machine apply_one_mutation(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    obj_handle: u64,
+    m: @|batch_wire|::BatchMutation,
+    charged: @mutable |db_ops|::Charged,
+    manifest_buf: @mutable [u8; 16689],
+    manifest_scratch: @mutable [u8; 16689],
+    rbuf: @mutable [u8; 4096],
+    chunk_scratch: @mutable [u8; 4032],
+    res_out: @mutable |db_rec|::BatchResultEntry
+) -> |db_ops|::UnitOutcome
+    requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        m.kind == |batch_wire|::BATCH_OP_REPLACE ->
+            blocks? do_replace(engine, gate, clock, vol, root, obj_handle, m, charged, manifest_buf, manifest_scratch, rbuf, chunk_scratch, res_out),
+        m.kind == |batch_wire|::BATCH_OP_SET_METADATA -> blocks? do_set_meta(engine, gate, clock, vol, root, obj_handle, m, charged, rbuf, res_out),
+        m.kind == |batch_wire|::BATCH_OP_CREATE ->
+            blocks? do_create(engine, gate, clock, vol, root, obj_handle, m, false, charged, manifest_buf, manifest_scratch, rbuf, chunk_scratch, res_out),
+        m.kind == |batch_wire|::BATCH_OP_CREATE_NAMED ->
+            blocks? do_create(engine, gate, clock, vol, root, obj_handle, m, true, charged, manifest_buf, manifest_scratch, rbuf, chunk_scratch, res_out),
+        _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
+    }
+
+    machine write_event_and_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_id: u64,
+        head: @|db_rec|::Head,
+        charged: @mutable |db_ops|::Charged,
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hbytes: [u8; 56] = |db_rec|::encode_head(head);
+        let ek: [u8; 18] = |db_rec|::event_key(root, obj_id, head.revision);
+        let r1: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_small(engine, gate, clock, vol, @ek[..], @hbytes[..], charged);
+        transition r1 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? put_head(engine, gate, clock, vol, root, obj_id, head.revision, @hbytes, charged, res_out)
+        }
+    }
+
+    machine put_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_id: u64,
+        rev: u64,
+        hbytes: @[u8; 56],
+        charged: @mutable |db_ops|::Charged,
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hk: [u8; 10] = |db_rec|::head_key(root, obj_id);
+        let r2: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @hk[..], @hbytes[..], charged);
+        transition r2 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> record_res(res_out, obj_id, rev)
+        }
+    }
+
+    machine record_res(
+        res_out: @mutable |db_rec|::BatchResultEntry,
+        id: u64,
+        rev: u64
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
+        res_out.object = id;
+        res_out.revision = rev;
+        |db_ops|::UnitOutcome::Ok
+    }
+
+    machine do_replace(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, m.target);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_rec|::HeadOutcome::Valid { head } ->
+                blocks? check_rev_replace(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m,
+                    @head,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine check_rev_replace(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        old_head: @|db_rec|::Head,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition old_head.revision == MAX_U64 {
+            true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Capacity }),
+            _ ->
+                blocks? prep_replace(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m,
+                    old_head.revision + 1u64,
+                    old_head.parent,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine prep_replace(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        new_rev: u64,
+        parent: u64,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mp: ManifestPrep = blocks? prepare_payload_manifest(gate, obj_handle, m.payload_offset, m.payload_len, manifest_buf, rbuf);
+        transition mp {
+            ManifestPrep::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            ManifestPrep::Ok { mlen, chunk_count, digest } ->
+                blocks? commit_replace_data(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m,
+                    new_rev,
+                    parent,
+                    mlen,
+                    chunk_count,
+                    @digest,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine commit_replace_data(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        new_rev: u64,
+        parent: u64,
+        mlen: u64,
+        cc: u64,
+        digest: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @[u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition mlen <= |db_rec|::MAX_MANIFEST_BYTES && cc <= 521u64 {
+            true ->
+                blocks? write_replace_all(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m,
+                    new_rev,
+                    parent,
+                    mlen,
+                    cc,
+                    digest,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                ),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine write_replace_all(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        new_rev: u64,
+        parent: u64,
+        mlen: u64,
+        cc: u64,
+        digest: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @[u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES
+            && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+            && mlen <= |db_rec|::MAX_MANIFEST_BYTES
+            && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wc: |db_ops|::UnitOutcome = blocks? write_payload_chunks_and_manifest(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            obj_handle,
+            m.payload_offset,
+            m.payload_len,
+            manifest_buf,
+            mlen,
+            cc,
+            digest,
+            charged,
+            rbuf,
+            chunk_scratch,
+            manifest_scratch
+        );
+        transition wc {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? write_event_and_head(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    m.target,
+                    |db_rec|::Head {
+                        revision: new_rev,
+                        manifest: copy_digest32(digest),
+                        len: m.payload_len,
+                        parent: parent
+                    },
+                    charged,
+                    res_out
+                )
+        }
+    }
+
+    machine do_set_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        rbuf: @mutable [u8; 4096],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition m.payload_len == |metadata|::BYTES {
+            true -> blocks? read_meta_bytes(engine, gate, clock, vol, root, obj_handle, m, charged, rbuf, res_out),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
+        }
+    }
+
+    machine read_meta_bytes(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        rbuf: @mutable [u8; 4096],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len == 64u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, m.payload_offset, 64u64, rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? decode_meta_and_apply(engine, gate, clock, vol, root, m.target, rbuf, charged, res_out)
+        }
+    }
+
+    machine decode_meta_and_apply(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target: u64,
+        rbuf: @[u8; 4096],
+        charged: @mutable |db_ops|::Charged,
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let dec: |metadata|::MetadataOutcome = |metadata|::decode(@rbuf[0..64]);
+        transition dec {
+            |metadata|::MetadataOutcome::Invalid -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            |metadata|::MetadataOutcome::Valid { value } -> blocks? fetch_meta_head(engine, gate, clock, vol, root, target, @value, charged, res_out)
+        }
+    }
+
+    machine fetch_meta_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target: u64,
+        meta: @|metadata|::Metadata,
+        charged: @mutable |db_ops|::Charged,
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, target);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_rec|::HeadOutcome::Valid { head } -> blocks? apply_meta_tx(engine, gate, clock, vol, root, target, @head, meta, charged, res_out)
+        }
+    }
+
+    machine apply_meta_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target: u64,
+        old_head: @|db_rec|::Head,
+        meta: @|metadata|::Metadata,
+        charged: @mutable |db_ops|::Charged,
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition old_head.revision == MAX_U64 {
+            true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Capacity }),
+            _ -> blocks? write_meta_and_rev(engine, gate, clock, vol, root, target, old_head, meta, charged, res_out)
+        }
+    }
+
+    machine write_meta_and_rev(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        target: u64,
+        old_head: @|db_rec|::Head,
+        meta: @|metadata|::Metadata,
+        charged: @mutable |db_ops|::Charged,
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires old_head.revision < MAX_U64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rm: |db_ops|::UnitOutcome = blocks? |db_ops|::write_entry_meta(engine, gate, clock, vol, root, target, old_head.parent, meta, charged);
+        transition rm {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? write_event_and_head(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    target,
+                    |db_rec|::Head {
+                        revision: old_head.revision + 1u64,
+                        manifest: old_head.manifest,
+                        len: old_head.len,
+                        parent: old_head.parent
+                    },
+                    charged,
+                    res_out
+                )
+        }
+    }
+
+    machine do_create(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        named: bool,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cp: |db_ops|::UnitOutcome = blocks? |db_ops|::check_parent(engine, gate, clock, vol, root, m.target);
+        transition cp {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? resolve_create_meta(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m,
+                    named,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine resolve_create_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        named: bool,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition named {
+            true ->
+                blocks? load_named_meta(engine, gate, clock, vol, root, obj_handle, m, charged, manifest_buf, manifest_scratch, rbuf, chunk_scratch, res_out),
+            _ ->
+                blocks? alloc_and_write_created(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m.target,
+                    m.payload_offset,
+                    m.payload_len,
+                    false,
+                    empty_meta(),
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine empty_meta(
+    ) -> |metadata|::Metadata
+        reaches none
+    {
+        mutable z: |metadata|::Metadata;
+        z
+    }
+
+    machine load_named_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition m.payload_len >= 64u64 {
+            true ->
+                blocks? read_named_header(engine, gate, clock, vol, root, obj_handle, m, charged, manifest_buf, manifest_scratch, rbuf, chunk_scratch, res_out),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
+        }
+    }
+
+    machine read_named_header(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len >= 64u64 && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, m.payload_offset, 64u64, rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? decode_named_header(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine decode_named_header(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len >= 64u64 && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let dec: |metadata|::MetadataOutcome = |metadata|::decode(@rbuf[0..64]);
+        transition dec {
+            |metadata|::MetadataOutcome::Invalid -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            |metadata|::MetadataOutcome::Valid { value } ->
+                blocks? check_named_body(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m,
+                    value,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine check_named_body(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        meta: |metadata|::Metadata,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len >= 64u64 && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let boff: u64 = m.payload_offset + 64u64;
+        let blen: u64 = m.payload_len - 64u64;
+        transition boff <= |wire|::MAX_BYTES && blen <= |wire|::MAX_BYTES - boff {
+            true ->
+                blocks? alloc_and_write_created(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    m.target,
+                    boff,
+                    blen,
+                    true,
+                    meta,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                ),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
+        }
+    }
+
+    machine alloc_and_write_created(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        parent: u64,
+        body_off: u64,
+        body_len: u64,
+        has_meta: bool,
+        meta: |metadata|::Metadata,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires body_off <= |wire|::MAX_BYTES && body_len <= |wire|::MAX_BYTES - body_off
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mp: ManifestPrep = blocks? prepare_payload_manifest(gate, obj_handle, body_off, body_len, manifest_buf, rbuf);
+        transition mp {
+            ManifestPrep::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            ManifestPrep::Ok { mlen, chunk_count, digest } ->
+                blocks? alloc_created_id(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    parent,
+                    body_off,
+                    body_len,
+                    has_meta,
+                    @meta,
+                    mlen,
+                    chunk_count,
+                    @digest,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine alloc_created_id(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        parent: u64,
+        body_off: u64,
+        body_len: u64,
+        has_meta: bool,
+        meta: @|metadata|::Metadata,
+        mlen: u64,
+        cc: u64,
+        digest: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @[u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires body_off <= |wire|::MAX_BYTES && body_len <= |wire|::MAX_BYTES - body_off
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition mlen <= |db_rec|::MAX_MANIFEST_BYTES && cc <= 521u64 {
+            true ->
+                blocks? do_alloc_id(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    obj_handle,
+                    parent,
+                    body_off,
+                    body_len,
+                    has_meta,
+                    meta,
+                    mlen,
+                    cc,
+                    digest,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                ),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine do_alloc_id(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        parent: u64,
+        body_off: u64,
+        body_len: u64,
+        has_meta: bool,
+        meta: @|metadata|::Metadata,
+        mlen: u64,
+        cc: u64,
+        digest: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @[u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires body_off <= |wire|::MAX_BYTES && body_len <= |wire|::MAX_BYTES - body_off && mlen <= |db_rec|::MAX_MANIFEST_BYTES && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let a: |db_ops|::U64Outcome = blocks? |db_ops|::allocate_id(engine, gate, clock, vol, root, charged);
+        transition a {
+            |db_ops|::U64Outcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::U64Outcome::Ok { value } ->
+                blocks? write_created_data(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    value,
+                    obj_handle,
+                    parent,
+                    body_off,
+                    body_len,
+                    has_meta,
+                    meta,
+                    mlen,
+                    cc,
+                    digest,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    res_out
+                )
+        }
+    }
+
+    machine write_created_data(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        new_id: u64,
+        obj_handle: u64,
+        parent: u64,
+        body_off: u64,
+        body_len: u64,
+        has_meta: bool,
+        meta: @|metadata|::Metadata,
+        mlen: u64,
+        cc: u64,
+        digest: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @[u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires body_off <= |wire|::MAX_BYTES && body_len <= |wire|::MAX_BYTES - body_off && mlen <= |db_rec|::MAX_MANIFEST_BYTES && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wc: |db_ops|::UnitOutcome = blocks? write_payload_chunks_and_manifest(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            obj_handle,
+            body_off,
+            body_len,
+            manifest_buf,
+            mlen,
+            cc,
+            digest,
+            charged,
+            rbuf,
+            chunk_scratch,
+            manifest_scratch
+        );
+        transition wc {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? write_created_head(engine, gate, clock, vol, root, new_id, parent, body_len, has_meta, meta, digest, charged, res_out)
+        }
+    }
+
+    machine write_created_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        new_id: u64,
+        parent: u64,
+        body_len: u64,
+        has_meta: bool,
+        meta: @|metadata|::Metadata,
+        digest: @[u8; 32],
+        charged: @mutable |db_ops|::Charged,
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let head: |db_rec|::Head = |db_rec|::Head {
+            revision: 1u64,
+            manifest: copy_digest32(digest),
+            len: body_len,
+            parent: parent
+        };
+        let r1: |db_ops|::UnitOutcome = blocks? write_event_and_head(engine, gate, clock, vol, root, new_id, @head, charged, res_out);
+        transition r1 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_created_edge(engine, gate, clock, vol, root, new_id, parent, has_meta, meta, charged)
+        }
+    }
+
+    machine write_created_edge(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        new_id: u64,
+        parent: u64,
+        has_meta: bool,
+        meta: @|metadata|::Metadata,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tk: [u8; 18] = |db_rec|::edge_key(root, parent, new_id);
+        let empty: [u8; 0] = [];
+        let r2: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @tk[..], @empty[..], charged);
+        transition r2 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? maybe_write_created_meta(engine, gate, clock, vol, root, new_id, parent, has_meta, meta, charged)
+        }
+    }
+
+    machine maybe_write_created_meta(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        new_id: u64,
+        parent: u64,
+        has_meta: bool,
+        meta: @|metadata|::Metadata,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition has_meta {
+            true -> blocks? |db_ops|::write_entry_meta(engine, gate, clock, vol, root, new_id, parent, meta, charged),
+            _ -> (|db_ops|::UnitOutcome::Ok)
+        }
+    }
+}
+
+// Write the durable outcome record + bounded 32-slot retention ring + sequence number
+// inside the exact same CoW transaction as the M mutations.
+machine write_durable_outcome(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    request_id: u64,
+    rec: @mutable |db_rec|::BatchOutcomeRecord,
+    charged: @mutable |db_ops|::Charged
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let sr: |db_ops|::U64Outcome = blocks? read_batch_seq(engine, gate, clock, vol, root);
+    transition sr {
+        |db_ops|::U64Outcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+        |db_ops|::U64Outcome::Ok { value } -> blocks? bump_seq(engine, gate, clock, vol, root, request_id, rec, value, charged)
+    }
+
+    machine bump_seq(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @mutable |db_rec|::BatchOutcomeRecord,
+        cur_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur_seq == MAX_U64 {
+            true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Capacity }),
+            _ -> blocks? evict_ring_slot(engine, gate, clock, vol, root, request_id, rec, cur_seq + 1u64, charged)
+        }
+    }
+
+    machine evict_ring_slot(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @mutable |db_rec|::BatchOutcomeRecord,
+        next_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires next_seq >= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        rec.seq = next_seq;
+        let slot: u8 = ((next_seq - 1u64) % |db_rec|::BATCH_OUTCOME_RETENTION) as u8;
+        let rk: [u8; 3] = |db_rec|::batch_ring_key(root, slot);
+        mutable rbuf: [u8; 24];
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @rk[..], @mutable rbuf[..]);
+        transition g {
+            |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::NotFound -> blocks? write_ring_and_outcome(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, charged),
+            |eng|::GetOutcome::Found { len } -> blocks? remove_evicted(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, @rbuf, len, charged)
+        }
+    }
+
+    machine remove_evicted(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        rbuf: @[u8; 24],
+        len: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition len <= 24u64 {
+            true ->
+                blocks? decode_and_evict(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, |db_rec|::decode_batch_ring(@rbuf[0..len]), charged),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine decode_and_evict(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        dec: |db_rec|::BatchRingDecode,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition dec {
+            |db_rec|::BatchRingDecode::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_rec|::BatchRingDecode::Valid { entry } -> blocks? do_evict(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, @entry, charged)
+        }
+    }
+
+    machine do_evict(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        old_entry: @|db_rec|::BatchRingEntry,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let old_ok: [u8; 26] = |db_rec|::batch_outcome_key(root, old_entry.scope0, old_entry.scope1, old_entry.request_id);
+        let rem: |db_ops|::UnitOutcome = blocks? |db_ops|::remove_if_present(engine, gate, clock, vol, @old_ok[..], charged);
+        transition rem {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_ring_and_outcome(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, charged)
+        }
+    }
+
+    machine write_ring_and_outcome(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        next_seq: u64,
+        slot: u8,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rk: [u8; 3] = |db_rec|::batch_ring_key(root, slot);
+        let rbytes: [u8; 24] = |db_rec|::encode_batch_ring(@|db_rec|::BatchRingEntry { scope0: rec.scope0, scope1: rec.scope1, request_id: request_id, });
+        let r1: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @rk[..], @rbytes[..], charged);
+        transition r1 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_seq_rec(engine, gate, clock, vol, root, request_id, rec, next_seq, charged)
+        }
+    }
+
+    machine write_seq_rec(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        next_seq: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sk: [u8; 2] = |db_rec|::batch_seq_key(root);
+        mutable sbuf: [u8; 8];
+        |db_ops|::put_u64_le_slice(@mutable sbuf[..], 0u64, next_seq);
+        let r2: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @sk[..], @sbuf[..], charged);
+        transition r2 {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_outcome_rec(engine, gate, clock, vol, root, request_id, rec, charged)
+        }
+    }
+
+    machine write_outcome_rec(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: [u8; 26] = |db_rec|::batch_outcome_key(root, rec.scope0, rec.scope1, request_id);
+        let obytes: [u8; 192] = |db_rec|::encode_batch_outcome(rec);
+        blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @ok[..], @obytes[..], charged)
+    }
+}
+
+public machine handle_batch(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> BatchReply
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        r.len > |wire|::MAX_BYTES -> set_err(out_pkt, |wire|::TOO_LARGE),
+        r.object != 0u64 || r.expected == 0u64 || r.argument != 0u64 || r.len < |batch_wire|::BATCH_HEADER_BYTES || obj_handle == 0u64 ->
+            set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        _ -> blocks? check_pages(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+    }
+
+    machine check_pages(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.len >= |batch_wire|::BATCH_HEADER_BYTES && r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj_handle);
+        transition pages == 0u64 || pages > 512u64 || pages * 4096u64 < r.len {
+            true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? read_descriptor(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+        }
+    }
+
+    machine read_descriptor(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.len >= |batch_wire|::BATCH_HEADER_BYTES && r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable rbuf: [u8; 4096];
+        let hdr_len: u64 = min_u64(r.len, |batch_wire|::BATCH_MAX_DESCRIPTOR_BYTES);
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, 0u64, hdr_len, @mutable rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? decode_desc(engine, gate, clock, vol, root, r, obj_handle, @mutable rbuf, hdr_len, out_pkt)
+        }
+    }
+
+    machine decode_desc(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        rbuf: @mutable [u8; 4096],
+        hdr_len: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.len >= |batch_wire|::BATCH_HEADER_BYTES && r.len <= |wire|::MAX_BYTES && hdr_len <= 560u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let dec: |batch_wire|::DescriptorOutcome = |batch_wire|::decode_descriptor(@rbuf[0..hdr_len], r.expected, r.len);
+        transition dec {
+            |batch_wire|::DescriptorOutcome::Invalid -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            |batch_wire|::DescriptorOutcome::TooLarge -> set_err(out_pkt, |wire|::TOO_LARGE),
+            |batch_wire|::DescriptorOutcome::Valid { descriptor } ->
+                blocks? compute_digest(engine, gate, clock, vol, root, r, obj_handle, @descriptor, rbuf, out_pkt)
+        }
+    }
+
+    machine compute_digest(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let d: DigestOutcome = blocks? hash_request_object(gate, obj_handle, r.len, rbuf);
+        transition d {
+            DigestOutcome::Err { error } -> reply_from_error(out_pkt, error),
+            DigestOutcome::Ok { digest } -> blocks? check_existing_outcome(engine, gate, clock, vol, root, r, obj_handle, desc, @digest, rbuf, out_pkt)
+        }
+    }
+
+    machine check_existing_outcome(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ex: OutcomeLookup = blocks? lookup_batch_outcome(engine, gate, clock, vol, root, r.scopes[0u64], r.scopes[1u64], r.expected);
+        transition ex {
+            OutcomeLookup::Err { error } -> reply_from_error(out_pkt, error),
+            OutcomeLookup::Found { record } -> check_replay(out_pkt, r.expected, @record, digest),
+            OutcomeLookup::NotFound -> blocks? check_bounds_and_scopes(engine, gate, clock, vol, root, r, obj_handle, desc, digest, rbuf, out_pkt)
+        }
+    }
+
+    machine check_replay(
+        out_pkt: @mutable [u8; 64],
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        digest: @[u8; 32]
+    ) -> BatchReply
+        reaches none
+    {
+        transition |db_rec|::digest_equal(@rec.digest, digest) {
+            true -> reply_batch_committed(out_pkt, request_id, rec),
+            _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine check_bounds_and_scopes(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition desc.precond_count <= |batch_wire|::MAX_BATCH_PRECONDS && desc.mutation_count >= 1u64 && desc.mutation_count <= |batch_wire|::MAX_BATCH_MUTATIONS {
+            true -> blocks? enforce_scopes(engine, gate, clock, vol, root, r, obj_handle, desc, digest, rbuf, out_pkt),
+            _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine enforce_scopes(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sc: ScopeCheck = blocks? check_batch_scopes(engine, gate, clock, vol, root, @r.scopes, desc);
+        transition sc {
+            ScopeCheck::Refused { status } -> set_err(out_pkt, status),
+            ScopeCheck::Fatal { error } -> (BatchReply::Fatal { error: error }),
+            ScopeCheck::Allowed -> blocks? begin_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, rbuf, out_pkt)
+        }
+    }
+
+    machine begin_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.precond_count <= 16u64 && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? verify_preconds_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, 0u64, rbuf, out_pkt)
+        }
+    }
+
+    machine abort_reply(
+        engine: @mutable |eng|::Engine,
+        vol: @mutable |volume|::DiskVolume,
+        out_pkt: @mutable [u8; 64],
+        error: |db_err|::StoreError
+    ) -> BatchReply
+        reaches none
+    {
+        _ = |eng|::engine_abort(engine, vol);
+        reply_from_error(out_pkt, error)
+    }
+
+    machine abort_status(
+        engine: @mutable |eng|::Engine,
+        vol: @mutable |volume|::DiskVolume,
+        out_pkt: @mutable [u8; 64],
+        status: u64
+    ) -> BatchReply
+        reaches none
+    {
+        _ = |eng|::engine_abort(engine, vol);
+        set_err(out_pkt, status)
+    }
+
+    machine verify_preconds_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        pi: u64,
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.precond_count <= 16u64 && pi <= desc.precond_count && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition pi < desc.precond_count {
+            true -> blocks? check_one_precond_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, pi, rbuf, out_pkt),
+            _ -> blocks? load_quota_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, rbuf, out_pkt)
+        }
+    }
+
+    machine check_one_precond_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        pi: u64,
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.precond_count <= 16u64 && pi < desc.precond_count && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p: |batch_wire|::BatchPrecond = desc.preconds[pi];
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, p.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> on_precond_err(engine, vol, r, out_pkt, error),
+            |db_rec|::HeadOutcome::Valid { head } ->
+                blocks? check_precond_rev(engine, gate, clock, vol, root, r, obj_handle, desc, digest, pi, head.revision, p.expected_revision, rbuf, out_pkt)
+        }
+    }
+
+    machine on_precond_err(
+        engine: @mutable |eng|::Engine,
+        vol: @mutable |volume|::DiskVolume,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64],
+        error: |db_err|::StoreError
+    ) -> BatchReply
+        reaches none
+    {
+        let scoped: bool = r.scopes[0u64] != 0u64 || r.scopes[1u64] != 0u64;
+        transition error {
+            |db_err|::StoreError::Missing -> on_missing_precond(engine, vol, scoped, out_pkt),
+            _ -> abort_reply(engine, vol, out_pkt, error)
+        }
+        machine on_missing_precond(
+            engine: @mutable |eng|::Engine,
+            vol: @mutable |volume|::DiskVolume,
+            scoped: bool,
+            out_pkt: @mutable [u8; 64]
+        ) -> BatchReply
+            reaches none
+        {
+            transition scoped {
+                true -> abort_status(engine, vol, out_pkt, |abi_user|::DENIED),
+                _ -> abort_reply(engine, vol, out_pkt, |db_err|::StoreError::Conflict)
+            }
+        }
+    }
+
+    machine check_precond_rev(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        pi: u64,
+        actual_rev: u64,
+        expected_rev: u64,
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.precond_count <= 16u64 && pi < desc.precond_count && desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition actual_rev == expected_rev {
+            true -> blocks? verify_preconds_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, pi + 1u64, rbuf, out_pkt),
+            _ -> abort_reply(engine, vol, out_pkt, |db_err|::StoreError::Conflict)
+        }
+    }
+
+    machine load_quota_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? run_mutations_tx(engine, gate, clock, vol, root, r, obj_handle, desc, digest, value, rbuf, out_pkt)
+        }
+    }
+
+    machine run_mutations_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        digest: @[u8; 32],
+        initial_quota: u64,
+        rbuf: @mutable [u8; 4096],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: initial_quota };
+        mutable manifest_buf: [u8; 16689];
+        mutable manifest_scratch: [u8; 16689];
+        mutable chunk_scratch: [u8; 4032];
+        mutable rec: |db_rec|::BatchOutcomeRecord;
+        rec.mutation_count = desc.mutation_count;
+        rec.digest = copy_digest32(digest);
+        rec.scope0 = r.scopes[0u64];
+        rec.scope1 = r.scopes[1u64];
+        blocks? mut_loop(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            r,
+            obj_handle,
+            desc,
+            0u64,
+            @mutable charged,
+            @mutable manifest_buf,
+            @mutable manifest_scratch,
+            rbuf,
+            @mutable chunk_scratch,
+            @mutable rec,
+            out_pkt
+        )
+    }
+
+    machine mut_loop(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        mi: u64,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        rec: @mutable |db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi <= desc.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition mi < desc.mutation_count {
+            true ->
+                blocks? step_mut(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    r,
+                    obj_handle,
+                    desc,
+                    mi,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    rec,
+                    out_pkt
+                ),
+            _ -> blocks? finalize_outcome_tx(engine, gate, clock, vol, root, r.expected, charged, rec, out_pkt)
+        }
+    }
+
+    machine step_mut(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        mi: u64,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        rec: @mutable |db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi < desc.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m: |batch_wire|::BatchMutation = desc.mutations[mi];
+        transition m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset {
+            true ->
+                blocks? exec_mut(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    r,
+                    obj_handle,
+                    desc,
+                    mi,
+                    @m,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    rec,
+                    out_pkt
+                ),
+            _ -> abort_reply(engine, vol, out_pkt, |db_err|::StoreError::Invalid)
+        }
+    }
+
+    machine exec_mut(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        mi: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        rec: @mutable |db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.mutation_count >= 1u64
+            && desc.mutation_count <= 8u64
+            && mi < desc.mutation_count
+            && m.payload_offset <= |wire|::MAX_BYTES
+            && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable entry: |db_rec|::BatchResultEntry;
+        let ar: |db_ops|::UnitOutcome = blocks? apply_one_mutation(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            obj_handle,
+            m,
+            charged,
+            manifest_buf,
+            manifest_scratch,
+            rbuf,
+            chunk_scratch,
+            @mutable entry
+        );
+        transition ar {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? store_entry_next(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    r,
+                    obj_handle,
+                    desc,
+                    mi,
+                    entry,
+                    charged,
+                    manifest_buf,
+                    manifest_scratch,
+                    rbuf,
+                    chunk_scratch,
+                    rec,
+                    out_pkt
+                )
+        }
+    }
+
+    machine store_entry_next(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        desc: @|batch_wire|::BatchDescriptor,
+        mi: u64,
+        entry: |db_rec|::BatchResultEntry,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        rec: @mutable |db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires desc.mutation_count >= 1u64 && desc.mutation_count <= 8u64 && mi < desc.mutation_count
+        reaches none
+        blocks?
+        terminates?
+    {
+        rec.results[mi] = entry;
+        blocks? mut_loop(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            r,
+            obj_handle,
+            desc,
+            mi + 1u64,
+            charged,
+            manifest_buf,
+            manifest_scratch,
+            rbuf,
+            chunk_scratch,
+            rec,
+            out_pkt
+        )
+    }
+
+    machine finalize_outcome_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        charged: @mutable |db_ops|::Charged,
+        rec: @mutable |db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wo: |db_ops|::UnitOutcome = blocks? write_durable_outcome(engine, gate, clock, vol, root, request_id, rec, charged);
+        transition wo {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? charge_quota_key(engine, gate, clock, vol, root, request_id, charged, rec, out_pkt)
+        }
+    }
+
+    machine charge_quota_key(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        charged: @mutable |db_ops|::Charged,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qk: [u8; 2] = |db_rec|::quota_key(root);
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_get_len(engine, gate, clock, vol, @qk[..]);
+        transition g {
+            |eng|::GetOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::GetOutcome::Found { len } -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, request_id, charged.bytes, rec, out_pkt),
+            |eng|::GetOutcome::NotFound -> blocks? add_q_bytes(engine, gate, clock, vol, root, request_id, charged.bytes, rec, out_pkt)
+        }
+    }
+
+    machine add_q_bytes(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        q: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let next_q: |db_rec|::QuotaOutcome = |db_rec|::charge_quota(q, 10u64);
+        transition next_q {
+            |db_rec|::QuotaOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_rec|::QuotaOutcome::Updated { charged } -> blocks? write_quota_and_commit(engine, gate, clock, vol, root, request_id, charged, rec, out_pkt)
+        }
+    }
+
+    machine write_quota_and_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        request_id: u64,
+        final_q: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition wq {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? do_commit(engine, gate, clock, vol, request_id, rec, out_pkt)
+        }
+    }
+
+    machine do_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        request_id: u64,
+        rec: @|db_rec|::BatchOutcomeRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        transition c {
+            |eng|::TxOutcome::Ok -> reply_batch_committed(out_pkt, request_id, rec),
+            |eng|::TxOutcome::Err { error } -> (BatchReply::Fatal { error: |db_err|::StoreError::Engine })
+        }
+    }
+}
+
+// Authorized reconciliation query for a submitted batch request identity.
+// Never reports an unknown outcome as definitely uncommitted; always states
+// the current retention window when not found.
+public machine handle_batch_status(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> BatchReply
+    reaches none
+    blocks?
+    terminates?
+{
+    let valid_digest_mode: bool = (r.len == 0u64 && obj_handle == 0u64) || (r.len == 32u64 && obj_handle != 0u64);
+    transition r.object != 0u64 || r.expected == 0u64 || r.argument >= |batch_wire|::MAX_BATCH_MUTATIONS || !valid_digest_mode {
+        true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        _ -> blocks? maybe_read_digest(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
+    }
+
+    machine maybe_read_digest(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.argument < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable expected_digest: [u8; 32];
+        transition r.len == 32u64 {
+            true -> blocks? load_digest(engine, gate, clock, vol, root, r, obj_handle, @mutable expected_digest, out_pkt),
+            _ -> blocks? query_outcome(engine, gate, clock, vol, root, r, false, @expected_digest, out_pkt)
+        }
+    }
+
+    machine load_digest(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        expected_digest: @mutable [u8; 32],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.argument < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj_handle);
+        transition pages != 1u64 {
+            true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? read_d32(engine, gate, clock, vol, root, r, obj_handle, expected_digest, out_pkt)
+        }
+    }
+
+    machine read_d32(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        expected_digest: @mutable [u8; 32],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.argument < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable rbuf: [u8; 4096];
+        let rr: |db_ops|::UnitOutcome = blocks? read_obj_chunk(gate, obj_handle, 0u64, 32u64, @mutable rbuf);
+        transition rr {
+            |db_ops|::UnitOutcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? copy_and_query(engine, gate, clock, vol, root, r, @rbuf, expected_digest, out_pkt)
+        }
+    }
+
+    machine copy_and_query(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        rbuf: @[u8; 4096],
+        expected_digest: @mutable [u8; 32],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.argument < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |db_ops|::copy_bytes(@mutable expected_digest[..], 0u64, @rbuf[..], 0u64, 32u64);
+        blocks? query_outcome(engine, gate, clock, vol, root, r, true, expected_digest, out_pkt)
+    }
+
+    machine query_outcome(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        check_digest: bool,
+        expected_digest: @[u8; 32],
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        requires r.argument < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: OutcomeLookup = blocks? lookup_batch_outcome(engine, gate, clock, vol, root, r.scopes[0u64], r.scopes[1u64], r.expected);
+        transition lk {
+            OutcomeLookup::Err { error } -> reply_from_error(out_pkt, error),
+            OutcomeLookup::NotFound -> blocks? reply_unknown(engine, gate, clock, vol, root, out_pkt),
+            OutcomeLookup::Found { record } -> reply_found(out_pkt, r.argument, check_digest, expected_digest, @record)
+        }
+    }
+
+    machine reply_unknown(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        out_pkt: @mutable [u8; 64]
+    ) -> BatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sr: |db_ops|::U64Outcome = blocks? read_batch_seq(engine, gate, clock, vol, root);
+        transition sr {
+            |db_ops|::U64Outcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> emit_unknown(out_pkt, value)
+        }
+    }
+
+    machine emit_unknown(
+        out_pkt: @mutable [u8; 64],
+        cur_seq: u64
+    ) -> BatchReply
+        reaches none
+    {
+        let min_ret: u64 = compute_min_retained(cur_seq);
+        write_words(out_pkt, 0u64, |batch_wire|::BATCH_STATE_UNKNOWN, cur_seq, min_ret, |db_rec|::BATCH_OUTCOME_RETENTION, 0u64, 0u64, 0u64);
+        BatchReply::Packet
+    }
+
+    machine compute_min_retained(
+        cur_seq: u64
+    ) -> u64
+        reaches none
+    {
+        transition {
+            cur_seq == 0u64 -> (0u64),
+            cur_seq > |db_rec|::BATCH_OUTCOME_RETENTION -> (cur_seq - |db_rec|::BATCH_OUTCOME_RETENTION + 1u64),
+            _ -> (1u64)
+        }
+    }
+
+    machine reply_found(
+        out_pkt: @mutable [u8; 64],
+        entry_idx: u64,
+        check_digest: bool,
+        expected_digest: @[u8; 32],
+        rec: @|db_rec|::BatchOutcomeRecord
+    ) -> BatchReply
+        requires entry_idx < 8u64
+        reaches none
+    {
+        transition check_digest && !|db_rec|::digest_equal(@rec.digest, expected_digest) {
+            true -> emit_mismatch(out_pkt, rec),
+            _ -> emit_committed(out_pkt, entry_idx, rec)
+        }
+    }
+
+    machine emit_mismatch(
+        out_pkt: @mutable [u8; 64],
+        rec: @|db_rec|::BatchOutcomeRecord
+    ) -> BatchReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, |batch_wire|::BATCH_STATE_MISMATCH, rec.mutation_count, 0u64, 0u64, 0u64, 0u64, rec.seq);
+        BatchReply::Packet
+    }
+
+    machine emit_committed(
+        out_pkt: @mutable [u8; 64],
+        entry_idx: u64,
+        rec: @|db_rec|::BatchOutcomeRecord
+    ) -> BatchReply
+        requires entry_idx < 8u64
+        reaches none
+    {
+        transition rec.mutation_count >= 1u64 && rec.mutation_count <= 8u64 && entry_idx < rec.mutation_count {
+            true -> write_entry(out_pkt, entry_idx, rec),
+            _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
+        }
+    }
+
+    machine write_entry(
+        out_pkt: @mutable [u8; 64],
+        entry_idx: u64,
+        rec: @|db_rec|::BatchOutcomeRecord
+    ) -> BatchReply
+        requires entry_idx < 8u64 && rec.mutation_count >= 1u64 && rec.mutation_count <= 8u64
+        reaches none
+    {
+        let last_idx: u64 = rec.mutation_count - 1u64;
+        write_words(
+            out_pkt,
+            0u64,
+            |batch_wire|::BATCH_STATE_COMMITTED,
+            rec.mutation_count,
+            rec.results[entry_idx].object,
+            rec.results[entry_idx].revision,
+            rec.results[last_idx].object,
+            rec.results[last_idx].revision,
+            rec.seq
+        );
+        BatchReply::Packet
+    }
+}

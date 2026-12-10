@@ -17,6 +17,7 @@ use {disk_eng}/engine.omg as eng;
 use store_ops.omg as db_ops;
 use store.omg as db_store;
 use collection.omg as db_coll;
+use batch.omg as db_batch;
 use log.omg;
 
 public data TraceFlags [copy] {
@@ -50,28 +51,46 @@ data ScopeOutcome [copy] {
     case Fatal(error: |db_err|::StoreError);
 }
 
-machine wrapping_sub(a: u64, b: u64) -> u64 reaches none {
+machine wrapping_sub(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+{
     transition a >= b {
         true -> (a - b),
         _ -> wrap(a, b)
     }
-    machine wrap(a: u64, b: u64) -> u64
-    requires a < b
-    reaches none {
+    machine wrap(
+        a: u64,
+        b: u64
+    ) -> u64
+        requires a < b
+        reaches none
+    {
         let bm1: u64 = b - 1u64;
         let dm1: u64 = bm1 - a;
         MAX_U64 - dm1
     }
 }
 
-public machine deadline_reached(now: u64, deadline: u64) -> bool reaches none {
+public machine deadline_reached(
+    now: u64,
+    deadline: u64
+) -> bool
+    reaches none
+{
     transition deadline == 0u64 {
         true -> (false),
         _ -> (wrapping_sub(now, deadline) < HALF_U64)
     }
 }
 
-public machine status_code(error: |db_err|::StoreError) -> StatusOutcome reaches none {
+public machine status_code(
+    error: |db_err|::StoreError
+) -> StatusOutcome
+    reaches none
+{
     transition error {
         |db_err|::StoreError::Invalid -> (StatusOutcome::Code { status: |abi_user|::INVALID_ARGUMENT }),
         |db_err|::StoreError::TooLarge -> (StatusOutcome::Code { status: |wire|::TOO_LARGE }),
@@ -86,9 +105,14 @@ public machine status_code(error: |db_err|::StoreError) -> StatusOutcome reaches
     }
 }
 
-machine put_u64_le64(out: @mutable [u8; 64], off: u64, v: u64)
-requires off <= 56u64
-reaches none {
+machine put_u64_le64(
+    out: @mutable [u8; 64],
+    off: u64,
+    v: u64
+)
+    requires off <= 56u64
+    reaches none
+{
     out[off] = (v & 0xffu64) as u8;
     out[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
     out[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
@@ -101,9 +125,17 @@ reaches none {
 
 machine write_words(
     out: @mutable [u8; 64],
-    w0: u64, w1: u64, w2: u64, w3: u64,
-    w4: u64, w5: u64, w6: u64, w7: u64
-) reaches none {
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64,
+    w7: u64
+)
+    reaches none
+{
     put_u64_le64(out, 0u64, w0);
     put_u64_le64(out, 8u64, w1);
     put_u64_le64(out, 16u64, w2);
@@ -114,12 +146,22 @@ machine write_words(
     put_u64_le64(out, 56u64, w7);
 }
 
-machine set_err(out: @mutable [u8; 64], status: u64) -> DispatchReply reaches none {
+machine set_err(
+    out: @mutable [u8; 64],
+    status: u64
+) -> DispatchReply
+    reaches none
+{
     write_words(out, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     DispatchReply::Packet
 }
 
-machine reply_from_error(out: @mutable [u8; 64], err: |db_err|::StoreError) -> DispatchReply reaches none {
+machine reply_from_error(
+    out: @mutable [u8; 64],
+    err: |db_err|::StoreError
+) -> DispatchReply
+    reaches none
+{
     let s: StatusOutcome = status_code(err);
     transition s {
         StatusOutcome::Code { status } -> set_err(out, status),
@@ -127,28 +169,44 @@ machine reply_from_error(out: @mutable [u8; 64], err: |db_err|::StoreError) -> D
     }
 }
 
-public machine handle_control(request_bytes: @[u8], has_attachment: bool) -> ControlReply reaches none {
+public machine handle_control(
+    request_bytes: @[u8],
+    has_attachment: bool
+) -> ControlReply
+    reaches none
+{
     transition has_attachment {
         true -> (ControlReply::Error { packet: |wire|::error(|abi_user|::INVALID_ARGUMENT) }),
         _ -> check_health(request_bytes)
     }
-    machine check_health(bytes: @[u8]) -> ControlReply reaches none {
+    machine check_health(
+        bytes: @[u8]
+    ) -> ControlReply
+        reaches none
+    {
         transition |db_ops|::slices_equal(bytes, @|wire|::HEALTH[..]) {
             true -> (ControlReply::Ready),
             _ -> check_close(bytes)
         }
     }
-    machine check_close(bytes: @[u8]) -> ControlReply reaches none {
+    machine check_close(
+        bytes: @[u8]
+    ) -> ControlReply
+        reaches none
+    {
         let dec: |wire|::RequestResult = |wire|::request_decode(bytes);
         transition dec {
             |wire|::RequestResult::Invalid -> (ControlReply::Error { packet: |wire|::error(|abi_user|::INVALID_ARGUMENT) }),
             |wire|::RequestResult::Valid { request } -> verify_close(request)
         }
     }
-    machine verify_close(r: @|wire|::Request) -> ControlReply reaches none {
-        transition r.op == |wire|::CLOSE
-            && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64
-            && r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64 && r.deadline == 0u64 {
+    machine verify_close(
+        r: @|wire|::Request
+    ) -> ControlReply
+        reaches none
+    {
+        transition r.op == |wire|::CLOSE && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 && r.scopes[0u64] == 0u64
+                && r.scopes[1u64] == 0u64 && r.deadline == 0u64 {
             true -> (ControlReply::Close),
             _ -> (ControlReply::Error { packet: |wire|::error(|abi_user|::INVALID_ARGUMENT) })
         }
@@ -157,23 +215,34 @@ public machine handle_control(request_bytes: @[u8], has_attachment: bool) -> Con
 
 machine check_scope(
     engine: @|eng|::Engine,
-    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
     root: u8,
     r: @|wire|::Request
-) -> ScopeOutcome reaches none blocks? terminates? {
+) -> ScopeOutcome
+    reaches none
+    blocks?
+    terminates?
+{
     let subjects: |wire|::Subjects = |wire|::request_subjects(r);
     blocks? check_slot(engine, gate, clock, vol, root, r, subjects, 0u64)
 
     machine check_slot(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         subjects: |wire|::Subjects,
         si: u64
     ) -> ScopeOutcome
-    requires si <= 2u64
-    reaches none blocks? terminates? {
+        requires si <= 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition si < 2u64 {
             true -> blocks? inspect_slot(engine, gate, clock, vol, root, r, subjects, si),
             _ -> (ScopeOutcome::Allowed)
@@ -181,14 +250,19 @@ machine check_scope(
     }
     machine inspect_slot(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         subjects: |wire|::Subjects,
         si: u64
     ) -> ScopeOutcome
-    requires si < 2u64
-    reaches none blocks? terminates? {
+        requires si < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let scope: u64 = r.scopes[si];
         transition scope == 0u64 {
             true -> blocks? check_slot(engine, gate, clock, vol, root, r, subjects, si + 1u64),
@@ -197,17 +271,21 @@ machine check_scope(
     }
     machine check_root_mutation(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         subjects: |wire|::Subjects,
         si: u64,
         scope: u64
     ) -> ScopeOutcome
-    requires si < 2u64
-    reaches none blocks? terminates? {
-        let mutates_root: bool = (r.op == |wire|::PUBLISH || r.op == |wire|::DELETE || r.op == |wire|::SET_METADATA)
-            && r.object == scope;
+        requires si < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mutates_root: bool = (r.op == |wire|::PUBLISH || r.op == |wire|::DELETE || r.op == |wire|::SET_METADATA) && r.object == scope;
         transition mutates_root {
             true -> (ScopeOutcome::Refused { status: |abi_user|::DENIED }),
             _ -> blocks? check_subjects(engine, gate, clock, vol, root, r, subjects, si, scope)
@@ -215,15 +293,20 @@ machine check_scope(
     }
     machine check_subjects(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         subjects: |wire|::Subjects,
         si: u64,
         scope: u64
     ) -> ScopeOutcome
-    requires si < 2u64
-    reaches none blocks? terminates? {
+        requires si < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let sub_res: ScopeOutcome = blocks? verify_all_subjects(engine, gate, clock, vol, root, subjects, scope);
         transition sub_res {
             ScopeOutcome::Allowed -> blocks? check_slot(engine, gate, clock, vol, root, r, subjects, si + 1u64),
@@ -233,11 +316,17 @@ machine check_scope(
     }
     machine verify_all_subjects(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         subjects: |wire|::Subjects,
         scope: u64
-    ) -> ScopeOutcome reaches none blocks? terminates? {
+    ) -> ScopeOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         transition subjects.count <= 2u64 {
             true -> blocks? sub_loop(engine, gate, clock, vol, root, subjects, scope, 0u64, subjects.count),
             _ -> (ScopeOutcome::Refused { status: |abi_user|::INVALID_ARGUMENT })
@@ -245,15 +334,20 @@ machine check_scope(
     }
     machine sub_loop(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         subjects: |wire|::Subjects,
         scope: u64,
         idx: u64,
         count: u64
     ) -> ScopeOutcome
-    requires idx <= count && count <= 2u64
-    reaches none blocks? terminates? {
+        requires idx <= count && count <= 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition idx < count {
             true -> blocks? check_one_sub(engine, gate, clock, vol, root, subjects, scope, idx, count),
             _ -> (ScopeOutcome::Allowed)
@@ -261,15 +355,20 @@ machine check_scope(
     }
     machine check_one_sub(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         subjects: |wire|::Subjects,
         scope: u64,
         idx: u64,
         count: u64
     ) -> ScopeOutcome
-    requires idx < count && count <= 2u64
-    reaches none blocks? terminates? {
+        requires idx < count && count <= 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let w: |db_ops|::BoolOutcome = blocks? |db_store|::store_within(engine, gate, clock, vol, root, subjects.ids[idx], scope);
         transition w {
             |db_ops|::BoolOutcome::Ok { value } -> blocks? after_within(engine, gate, clock, vol, root, subjects, scope, idx, count, value),
@@ -278,7 +377,9 @@ machine check_scope(
     }
     machine after_within(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         subjects: |wire|::Subjects,
         scope: u64,
@@ -286,20 +387,31 @@ machine check_scope(
         count: u64,
         inside: bool
     ) -> ScopeOutcome
-    requires idx < count && count <= 2u64
-    reaches none blocks? terminates? {
+        requires idx < count && count <= 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition inside {
             true -> blocks? sub_loop(engine, gate, clock, vol, root, subjects, scope, idx + 1u64, count),
             _ -> (ScopeOutcome::Refused { status: |abi_user|::DENIED })
         }
     }
-    machine map_within_err(error: |db_err|::StoreError) -> ScopeOutcome reaches none {
+    machine map_within_err(
+        error: |db_err|::StoreError
+    ) -> ScopeOutcome
+        reaches none
+    {
         transition error {
             |db_err|::StoreError::Missing -> (ScopeOutcome::Refused { status: |abi_user|::DENIED }),
             _ -> from_status(status_code(error))
         }
     }
-    machine from_status(s: StatusOutcome) -> ScopeOutcome reaches none {
+    machine from_status(
+        s: StatusOutcome
+    ) -> ScopeOutcome
+        reaches none
+    {
         transition s {
             StatusOutcome::Code { status } -> (ScopeOutcome::Refused { status: status }),
             StatusOutcome::Fatal { error } -> (ScopeOutcome::Fatal { error: error })
@@ -309,23 +421,42 @@ machine check_scope(
 
 machine collect_before_write(
     engine: @mutable |eng|::Engine,
-    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
     root: u8,
     flags: TraceFlags
-) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
     let p: |db_coll|::PressureOutcome = blocks? |db_coll|::store_collect_under_pressure_cfg(engine, gate, clock, vol, root, flags.collection_pressure);
     transition p {
         |db_coll|::PressureOutcome::Skipped -> (|db_ops|::UnitOutcome::Ok),
         |db_coll|::PressureOutcome::Collected { collection } -> on_collected(gate, root, flags.trace_storage, collection),
         |db_coll|::PressureOutcome::Err { error } -> filter_workspace(gate, root, error)
     }
-    machine on_collected(gate: @|kernel|::Gate, root: u8, trace: bool, collection: |db_coll|::Collection) -> |db_ops|::UnitOutcome reaches none {
+    machine on_collected(
+        gate: @|kernel|::Gate,
+        root: u8,
+        trace: bool,
+        collection: |db_coll|::Collection
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         transition trace {
             true -> emit_pass(gate, root, collection),
             _ -> (|db_ops|::UnitOutcome::Ok)
         }
     }
-    machine emit_pass(gate: @|kernel|::Gate, root: u8, collection: |db_coll|::Collection) -> |db_ops|::UnitOutcome reaches none {
+    machine emit_pass(
+        gate: @|kernel|::Gate,
+        root: u8,
+        collection: |db_coll|::Collection
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         let lbl: [u8; 12] = "collect-pass";
         mutable vals: [u64; 8];
         vals[0u64] = root as u64;
@@ -337,16 +468,34 @@ machine collect_before_write(
         |log|::storage_sample(gate, @lbl[..], @vals, 6u64);
         |db_ops|::UnitOutcome::Ok
     }
-    machine bool_u64_c(b: bool) -> u64 reaches none {
-        transition b { true -> (1u64), _ -> (0u64) }
+    machine bool_u64_c(
+        b: bool
+    ) -> u64
+        reaches none
+    {
+        transition b {
+            true -> (1u64),
+            _ -> (0u64)
+        }
     }
-    machine filter_workspace(gate: @|kernel|::Gate, root: u8, error: |db_err|::StoreError) -> |db_ops|::UnitOutcome reaches none {
+    machine filter_workspace(
+        gate: @|kernel|::Gate,
+        root: u8,
+        error: |db_err|::StoreError
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         transition error {
             |db_err|::StoreError::Workspace -> emit_exhausted(gate, root),
             _ -> (|db_ops|::UnitOutcome::Err { error: error })
         }
     }
-    machine emit_exhausted(gate: @|kernel|::Gate, root: u8) -> |db_ops|::UnitOutcome reaches none {
+    machine emit_exhausted(
+        gate: @|kernel|::Gate,
+        root: u8
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         let lbl: [u8; 27] = "collect-workspace-exhausted";
         mutable vals: [u64; 8];
         vals[0u64] = root as u64;
@@ -355,24 +504,48 @@ machine collect_before_write(
     }
 }
 
-machine write_describe(out: @mutable [u8; 64], id: u64, rev: u64, len: u64, extra: u64) -> |db_ops|::UnitOutcome reaches none {
+machine write_describe(
+    out: @mutable [u8; 64],
+    id: u64,
+    rev: u64,
+    len: u64,
+    extra: u64
+) -> |db_ops|::UnitOutcome
+    reaches none
+{
     write_words(out, 0u64, id, rev, len, extra, 0u64, 0u64, 0u64);
     |db_ops|::UnitOutcome::Ok
 }
 
-machine put_ids(out_pkt: @mutable [u8; 64], value: u64, ids: @[u64; 6]) -> |db_ops|::UnitOutcome reaches none {
+machine put_ids(
+    out_pkt: @mutable [u8; 64],
+    value: u64,
+    ids: @[u64; 6]
+) -> |db_ops|::UnitOutcome
+    reaches none
+{
     write_words(out_pkt, 0u64, value, ids[0u64], ids[1u64], ids[2u64], ids[3u64], ids[4u64], ids[5u64]);
     |db_ops|::UnitOutcome::Ok
 }
 
-machine wrap_obj(out_pkt: @mutable [u8; 64], or: |db_ops|::ObjectOutcome) -> |db_ops|::UnitOutcome reaches none {
+machine wrap_obj(
+    out_pkt: @mutable [u8; 64],
+    or: |db_ops|::ObjectOutcome
+) -> |db_ops|::UnitOutcome
+    reaches none
+{
     transition or {
         |db_ops|::ObjectOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
         |db_ops|::ObjectOutcome::Ok { object } -> write_describe(out_pkt, object.id, object.revision, object.len, 0u64)
     }
 }
 
-machine copy_tail32(pkt: @mutable [u8; 64], src: @[u8; 32]) reaches none {
+machine copy_tail32(
+    pkt: @mutable [u8; 64],
+    src: @[u8; 32]
+)
+    reaches none
+{
     |db_ops|::copy_bytes(@mutable pkt[..], 32u64, @src[..], 0u64, 32u64);
 }
 
@@ -380,11 +553,17 @@ machine copy_tail32(pkt: @mutable [u8; 64], src: @[u8; 32]) reaches none {
 // chunks into it, freeze, and hand back the sealed object handle.
 machine handle_bulk(
     engine: @|eng|::Engine,
-    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
     root: u8,
     r: @|wire|::Request,
     out_pkt: @mutable [u8; 64]
-) -> DispatchReply reaches none blocks? terminates? {
+) -> DispatchReply
+    reaches none
+    blocks?
+    terminates?
+{
     transition {
         r.len > |wire|::MAX_BYTES -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         r.op == |wire|::BULK_PIN && (r.expected == 0u64 || r.len == 0u64 || r.argument >= |wire|::PIN_SLOTS) -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
@@ -393,11 +572,17 @@ machine handle_bulk(
     }
     machine resolve_bulk_len(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let hr: |db_rec|::HeadOutcome = blocks? |db_store|::store_head(engine, gate, clock, vol, root, r.object);
         transition hr {
             |db_rec|::HeadOutcome::Err { error } -> reply_from_error(out_pkt, error),
@@ -406,12 +591,18 @@ machine handle_bulk(
     }
     machine check_rev_offset(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         head: @|db_rec|::Head,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
             r.expected != 0u64 && head.revision != r.expected -> set_err(out_pkt, |abi_user|::WOULD_BLOCK),
             r.argument > head.len -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
@@ -420,12 +611,18 @@ machine handle_bulk(
     }
     machine alloc_and_read(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         eff_len: u64,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         transition eff_len == 0u64 || eff_len > |wire|::MAX_BYTES {
             true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
             _ -> blocks? do_alloc(engine, gate, clock, vol, root, r, eff_len, out_pkt)
@@ -433,14 +630,19 @@ machine handle_bulk(
     }
     machine do_alloc(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         eff_len: u64,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
-    requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         let alloc: |mem_staging|::Allocation = blocks? |mem_staging|::allocate(gate, eff_len);
         transition alloc {
             |mem_staging|::Allocation::Failed { code } -> set_err(out_pkt, code),
@@ -449,15 +651,20 @@ machine handle_bulk(
     }
     machine fill_buffer(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         eff_len: u64,
         buf_in: |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
-    requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable buf: |mem_staging|::Buffer = buf_in;
         let hr: |db_rec|::HeadOutcome = blocks? run_read(engine, gate, clock, vol, root, r, eff_len, buf.handle);
         transition hr {
@@ -467,14 +674,19 @@ machine handle_bulk(
     }
     machine run_read(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         eff_len: u64,
         staging_handle: u64
     ) -> |db_rec|::HeadOutcome
-    requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         transition r.op == |wire|::BULK_PIN {
             true -> blocks? read_pin(engine, gate, clock, vol, root, r, eff_len, staging_handle),
             _ -> blocks? |db_store|::store_read_to_staging(engine, gate, clock, vol, root, r.object, r.expected, r.argument, staging_handle, eff_len)
@@ -482,16 +694,34 @@ machine handle_bulk(
     }
     machine read_pin(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         eff_len: u64,
         staging_handle: u64
     ) -> |db_rec|::HeadOutcome
-    requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         transition r.argument < |wire|::PIN_SLOTS {
-            true -> blocks? |db_store|::store_read_pinned_to_staging(engine, gate, clock, vol, root, r.argument as u8, r.object, r.expected, 0u64, staging_handle, eff_len),
+            true ->
+                blocks? |db_store|::store_read_pinned_to_staging(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    r.argument as u8,
+                    r.object,
+                    r.expected,
+                    0u64,
+                    staging_handle,
+                    eff_len
+                ),
             _ -> (|db_rec|::HeadOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
@@ -500,7 +730,11 @@ machine handle_bulk(
         buf: @mutable |mem_staging|::Buffer,
         error: |db_err|::StoreError,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |mem_staging|::release(gate, buf);
         reply_from_error(out_pkt, error)
     }
@@ -511,14 +745,27 @@ machine handle_bulk(
         eff_len: u64,
         buf: @mutable |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let sealed: |mem_obj|::Creation = blocks? |mem_staging|::seal(gate, buf);
         transition sealed {
             |mem_obj|::Creation::Failed { code } -> set_err(out_pkt, code),
             |mem_obj|::Creation::Ready { object } -> ok_obj(out_pkt, obj_id, head.revision, head.len, eff_len, object.handle)
         }
     }
-    machine ok_obj(out_pkt: @mutable [u8; 64], id: u64, rev: u64, len: u64, eff_len: u64, handle: u64) -> DispatchReply reaches none {
+    machine ok_obj(
+        out_pkt: @mutable [u8; 64],
+        id: u64,
+        rev: u64,
+        len: u64,
+        eff_len: u64,
+        handle: u64
+    ) -> DispatchReply
+        reaches none
+    {
         write_words(out_pkt, 0u64, id, rev, len, eff_len, 0u64, 0u64, 0u64);
         DispatchReply::ObjectReply { object: handle }
     }
@@ -527,22 +774,34 @@ machine handle_bulk(
 // Handle ENTRIES listing reply packing up to 51 Entry rows (80 bytes each) into one sealed page.
 machine handle_entries(
     engine: @|eng|::Engine,
-    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
     root: u8,
     r: @|wire|::Request,
     out_pkt: @mutable [u8; 64]
-) -> DispatchReply reaches none blocks? terminates? {
+) -> DispatchReply
+    reaches none
+    blocks?
+    terminates?
+{
     transition r.expected != 0u64 || r.len != 0u64 {
         true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
         _ -> blocks? query_entries(engine, gate, clock, vol, root, r, out_pkt)
     }
     machine query_entries(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable rows: [|entry|::Entry; 51];
         let listed: |db_ops|::U64Outcome = blocks? |db_store|::store_entries(engine, gate, clock, vol, root, r.object, r.argument, @mutable rows[..]);
         transition listed {
@@ -556,14 +815,23 @@ machine handle_entries(
         rows: @[|entry|::Entry; 51],
         count: u64,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
             count == 0u64 -> empty_entries(out_pkt, after),
             count > 51u64 -> (DispatchReply::Fatal { error: |db_err|::StoreError::Corrupt }),
             _ -> blocks? encode_page(gate, rows, count, out_pkt)
         }
     }
-    machine empty_entries(out_pkt: @mutable [u8; 64], after: u64) -> DispatchReply reaches none {
+    machine empty_entries(
+        out_pkt: @mutable [u8; 64],
+        after: u64
+    ) -> DispatchReply
+        reaches none
+    {
         write_words(out_pkt, 0u64, 0u64, after, 0u64, 0u64, 0u64, 0u64, 0u64);
         DispatchReply::Packet
     }
@@ -573,8 +841,11 @@ machine handle_entries(
         count: u64,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
-    requires count >= 1u64 && count <= 51u64
-    reaches none blocks? terminates? {
+        requires count >= 1u64 && count <= 51u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable page: [u8; 4096];
         loop_write(rows, 0u64, count, @mutable page);
         let alloc: |mem_staging|::Allocation = blocks? |mem_staging|::allocate(gate, 4096u64);
@@ -590,7 +861,11 @@ machine handle_entries(
         page: @[u8; 4096],
         buf_in: |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable buf: |mem_staging|::Buffer = buf_in;
         let wst: u64 = blocks? |mem_staging|::write_bytes(gate, @buf, 0u64, page, 4096u64);
         transition wst == 0u64 {
@@ -598,7 +873,16 @@ machine handle_entries(
             _ -> blocks? fail_rel(gate, @mutable buf, wst, out_pkt)
         }
     }
-    machine fail_rel(gate: @|kernel|::Gate, buf: @mutable |mem_staging|::Buffer, code: u64, out_pkt: @mutable [u8; 64]) -> DispatchReply reaches none blocks? terminates? {
+    machine fail_rel(
+        gate: @|kernel|::Gate,
+        buf: @mutable |mem_staging|::Buffer,
+        code: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |mem_staging|::release(gate, buf);
         set_err(out_pkt, code)
     }
@@ -608,55 +892,96 @@ machine handle_entries(
         count: u64,
         buf: @mutable |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let sealed: |mem_obj|::Creation = blocks? |mem_staging|::seal(gate, buf);
         transition sealed {
             |mem_obj|::Creation::Failed { code } -> set_err(out_pkt, code),
             |mem_obj|::Creation::Ready { object } -> ok_entries(out_pkt, count, last_id, object.handle)
         }
     }
-    machine ok_entries(out_pkt: @mutable [u8; 64], count: u64, last_id: u64, handle: u64) -> DispatchReply reaches none {
+    machine ok_entries(
+        out_pkt: @mutable [u8; 64],
+        count: u64,
+        last_id: u64,
+        handle: u64
+    ) -> DispatchReply
+        reaches none
+    {
         write_words(out_pkt, 0u64, count, last_id, 0u64, 0u64, 0u64, 0u64, 0u64);
         DispatchReply::ObjectReply { object: handle }
     }
-    machine loop_write(rows: @[|entry|::Entry; 51], idx: u64, count: u64, out: @mutable [u8; 4096])
-    requires idx <= count && count <= 51u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        transition idx < count { true -> write_one(rows, idx, count, out), _ -> done() }
+    machine loop_write(
+        rows: @[|entry|::Entry; 51],
+        idx: u64,
+        count: u64,
+        out: @mutable [u8; 4096]
+    )
+        requires idx <= count && count <= 51u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition idx < count {
+            true -> write_one(rows, idx, count, out),
+            _ -> done()
+        }
     }
-    machine write_one(rows: @[|entry|::Entry; 51], idx: u64, count: u64, out: @mutable [u8; 4096])
-    requires idx < count && count <= 51u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine write_one(
+        rows: @[|entry|::Entry; 51],
+        idx: u64,
+        count: u64,
+        out: @mutable [u8; 4096]
+    )
+        requires idx < count && count <= 51u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         let enc: [u8; 80] = |entry|::encode_entry(@rows[idx]);
         |db_ops|::copy_bytes(@mutable out[..], idx * 80u64, @enc[..], 0u64, 80u64);
         loop_write(rows, idx + 1u64, count, out)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // Handle METADATA, SET_METADATA, LOOKUP, FILTER, and attachment-bearing COPY / COPY_TREE.
 machine dispatch_hierarchy(
     engine: @mutable |eng|::Engine,
-    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
     root: u8,
     r: @|wire|::Request,
     obj_handle: u64,
     out_pkt: @mutable [u8; 64]
-) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
     transition r.op == |wire|::METADATA {
         true -> blocks? do_metadata(engine, gate, clock, vol, root, r, obj_handle != 0u64, out_pkt),
         _ -> blocks? check_page_attachment(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
     }
     machine do_metadata(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         has_attachment: bool,
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         transition has_attachment || r.expected != 0u64 || r.len != 0u64 || r.argument > 1u64 {
             true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             _ -> blocks? fetch_meta(engine, gate, clock, vol, root, r, out_pkt)
@@ -664,37 +989,61 @@ machine dispatch_hierarchy(
     }
     machine fetch_meta(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let mr: |db_store|::MetadataHeadOutcome = blocks? |db_store|::store_metadata(engine, gate, clock, vol, root, r.object);
         transition mr {
             |db_store|::MetadataHeadOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_store|::MetadataHeadOutcome::Ok { head, metadata } -> encode_meta_reply(out_pkt, head.revision, r.argument, @metadata)
         }
     }
-    machine encode_meta_reply(out_pkt: @mutable [u8; 64], rev: u64, arg: u64, meta: @|metadata|::Metadata) -> |db_ops|::UnitOutcome reaches none {
+    machine encode_meta_reply(
+        out_pkt: @mutable [u8; 64],
+        rev: u64,
+        arg: u64,
+        meta: @|metadata|::Metadata
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         write_words(out_pkt, 0u64, rev, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         transition arg == 0u64 {
             true -> put_field(out_pkt, @meta.name),
             _ -> put_field(out_pkt, @meta.media_type)
         }
     }
-    machine put_field(out_pkt: @mutable [u8; 64], field: @[u8; 32]) -> |db_ops|::UnitOutcome reaches none {
+    machine put_field(
+        out_pkt: @mutable [u8; 64],
+        field: @[u8; 32]
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         copy_tail32(out_pkt, field);
         |db_ops|::UnitOutcome::Ok
     }
 
     machine check_page_attachment(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         transition obj_handle == 0u64 || r.len > |metadata|::PATH_BYTES {
             true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             _ -> blocks? verify_one_page(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
@@ -702,14 +1051,19 @@ machine dispatch_hierarchy(
     }
     machine verify_one_page(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |metadata|::PATH_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |metadata|::PATH_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj_handle);
         transition pages != 1u64 {
             true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
@@ -718,14 +1072,19 @@ machine dispatch_hierarchy(
     }
     machine read_attach(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |metadata|::PATH_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |metadata|::PATH_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable buf: [u8; 4096];
         transition r.len == 0u64 {
             true -> blocks? route_attached(engine, gate, clock, vol, root, r, @buf[0..0], out_pkt),
@@ -734,15 +1093,20 @@ machine dispatch_hierarchy(
     }
     machine load_bytes(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         buf: @mutable [u8; 4096],
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len >= 1u64 && r.len <= |metadata|::PATH_BYTES
-    reaches none blocks? terminates? {
+        requires r.len >= 1u64 && r.len <= |metadata|::PATH_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         let st: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj_handle, 0u64, buf, r.len);
         transition {
             st == 0u64 -> blocks? route_attached(engine, gate, clock, vol, root, r, @buf[0..r.len], out_pkt),
@@ -752,14 +1116,21 @@ machine dispatch_hierarchy(
     }
     machine route_attached(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         bytes: @[u8],
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
-            r.op == |wire|::SET_METADATA && r.argument == 0u64 && r.len == |metadata|::BYTES -> blocks? do_set_meta(engine, gate, clock, vol, root, r, bytes, out_pkt),
+            r.op == |wire|::SET_METADATA && r.argument == 0u64 && r.len == |metadata|::BYTES ->
+                blocks? do_set_meta(engine, gate, clock, vol, root, r, bytes, out_pkt),
             r.op == |wire|::LOOKUP && r.expected == 0u64 && r.argument == 0u64 -> blocks? do_lookup(engine, gate, clock, vol, root, r, bytes, out_pkt),
             r.op == |wire|::FILTER && r.expected == 0u64 -> blocks? do_filter(engine, gate, clock, vol, root, r, bytes, out_pkt),
             r.op == |wire|::COPY -> blocks? do_copy_named(engine, gate, clock, vol, root, r, bytes, out_pkt),
@@ -769,29 +1140,39 @@ machine dispatch_hierarchy(
     }
     machine do_set_meta(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         bytes: @[u8],
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let dec: |metadata|::MetadataOutcome = |metadata|::decode(bytes);
         transition dec {
             |metadata|::MetadataOutcome::Invalid -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
-            |metadata|::MetadataOutcome::Valid { value } -> wrap_obj(
-                out_pkt,
-                blocks? |db_store|::store_set_metadata(engine, gate, clock, vol, root, r.object, r.expected, @value)
-            )
+            |metadata|::MetadataOutcome::Valid { value } ->
+                wrap_obj(out_pkt, blocks? |db_store|::store_set_metadata(engine, gate, clock, vol, root, r.object, r.expected, @value))
         }
     }
     machine do_lookup(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         bytes: @[u8],
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let lr: |db_ops|::U64Outcome = blocks? |db_store|::store_lookup(engine, gate, clock, vol, root, r.object, bytes);
         transition lr {
             |db_ops|::U64Outcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
@@ -800,12 +1181,18 @@ machine dispatch_hierarchy(
     }
     machine do_filter(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         bytes: @[u8],
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable ids: [u64; 6];
         let fr: |db_ops|::U64Outcome = blocks? |db_store|::store_filter(engine, gate, clock, vol, root, r.object, bytes, r.argument, @mutable ids[..]);
         transition fr {
@@ -815,73 +1202,115 @@ machine dispatch_hierarchy(
     }
     machine do_copy_named(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         bytes: @[u8],
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         wrap_obj(out_pkt, blocks? |db_store|::store_copy_named(engine, gate, clock, vol, root, r.object, r.expected, r.argument, bytes))
     }
     machine do_copy_tree_named(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         bytes: @[u8],
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         wrap_obj(out_pkt, blocks? |db_store|::store_copy_tree_named(engine, gate, clock, vol, root, r.object, r.expected, r.argument, bytes))
     }
 }
 
 machine dispatch_core(
     engine: @mutable |eng|::Engine,
-    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
     root: u8,
     r: @|wire|::Request,
     obj_handle: u64,
     out_pkt: @mutable [u8; 64],
     flags: TraceFlags
-) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
     let has_attachment: bool = obj_handle != 0u64;
-    let is_hier: bool = r.op == |wire|::METADATA || r.op == |wire|::SET_METADATA
-        || r.op == |wire|::LOOKUP || r.op == |wire|::FILTER
-        || ((r.op == |wire|::COPY || r.op == |wire|::COPY_TREE) && has_attachment);
+    let is_hier: bool = r.op == |wire|::METADATA || r.op == |wire|::SET_METADATA || r.op == |wire|::LOOKUP || r.op == |wire|::FILTER || ((r.op == |wire|::COPY
+        || r.op == |wire|::COPY_TREE) && has_attachment);
     transition is_hier {
         true -> blocks? run_hier(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
         _ -> blocks? route_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
     }
 
-    machine maybe_hier_metric(gate: @|kernel|::Gate, trace: bool, phase: @[u8])
-    requires phase.length <= 32u64
-    reaches none {
+    machine maybe_hier_metric(
+        gate: @|kernel|::Gate,
+        trace: bool,
+        phase: @[u8]
+    )
+        requires phase.length <= 32u64
+        reaches none
+    {
         transition trace {
             true -> |log|::report_metrics(gate, phase),
             _ -> done()
         }
-        machine done() reaches none {}
+        machine done()
+            reaches none
+        {
+        }
     }
 
-    machine maybe_pub_trace(gate: @|kernel|::Gate, clock: u64, trace: bool, lbl: @[u8], root: u8, op: u64)
-    requires lbl.length <= 48u64
-    reaches none {
+    machine maybe_pub_trace(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        trace: bool,
+        lbl: @[u8],
+        root: u8,
+        op: u64
+    )
+        requires lbl.length <= 48u64
+        reaches none
+    {
         transition trace {
             true -> |log|::storage_trace(gate, clock, lbl, root as u64, op),
             _ -> done()
         }
-        machine done() reaches none {}
+        machine done()
+            reaches none
+        {
+        }
     }
 
     machine run_hier(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let mutates: bool = r.op == |wire|::SET_METADATA || r.op == |wire|::COPY || r.op == |wire|::COPY_TREE;
         transition mutates {
             true -> blocks? collect_then_hier(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
@@ -890,13 +1319,19 @@ machine dispatch_core(
     }
     machine collect_then_hier(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let bcol: [u8; 27] = "hierarchy-before-collection";
         maybe_hier_metric(gate, flags.trace_storage, @bcol[..]);
         let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
@@ -907,13 +1342,19 @@ machine dispatch_core(
     }
     machine exec_hier_mut(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         trace: bool
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let bw: [u8; 22] = "hierarchy-before-write";
         let aw: [u8; 21] = "hierarchy-after-write";
         maybe_hier_metric(gate, trace, @bw[..]);
@@ -924,34 +1365,50 @@ machine dispatch_core(
 
     machine route_core(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let plain: bool = obj_handle == 0u64;
         transition {
-            r.op == |wire|::HEAD && plain && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 -> blocks? do_head(engine, gate, clock, vol, root, r, out_pkt),
+            r.op == |wire|::HEAD && plain && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 ->
+                blocks? do_head(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::READ && plain && r.len <= |wire|::READ_BYTES -> blocks? do_read(engine, gate, clock, vol, root, r, out_pkt),
-            (r.op == |wire|::PUBLISH || r.op == |wire|::CREATE_NAMED) && (r.object == 0u64 || r.argument == 0u64) -> blocks? do_publish(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
+            (r.op == |wire|::PUBLISH || r.op == |wire|::CREATE_NAMED) && (r.object == 0u64 || r.argument == 0u64) ->
+                blocks? do_publish(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
             r.op == |wire|::COPY && plain && r.len == 0u64 -> blocks? do_copy(engine, gate, clock, vol, root, r, out_pkt, flags),
             r.op == |wire|::COPY_TREE && plain && r.len == 0u64 -> blocks? do_copy_tree(engine, gate, clock, vol, root, r, out_pkt, flags),
             r.op == |wire|::DELETE && plain && r.argument == 0u64 && r.len == 0u64 -> blocks? do_delete(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::LIST && plain && r.expected == 0u64 && r.len == 0u64 -> blocks? do_list(engine, gate, clock, vol, root, r, out_pkt),
-            (r.op == |wire|::PIN || r.op == |wire|::RELEASE) && plain && r.len == 0u64 && r.argument < |wire|::PIN_SLOTS -> blocks? do_pin_release(engine, gate, clock, vol, root, r, out_pkt),
-            r.op == |wire|::COLLECT && plain && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 -> blocks? do_collect(engine, gate, clock, vol, root, out_pkt),
+            (r.op == |wire|::PIN || r.op == |wire|::RELEASE) && plain && r.len == 0u64 && r.argument < |wire|::PIN_SLOTS ->
+                blocks? do_pin_release(engine, gate, clock, vol, root, r, out_pkt),
+            r.op == |wire|::COLLECT && plain && r.object == 0u64 && r.expected == 0u64 && r.argument == 0u64 && r.len == 0u64 ->
+                blocks? do_collect(engine, gate, clock, vol, root, out_pkt),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
     machine do_head(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let hr: |db_rec|::HeadOutcome = blocks? |db_store|::store_head(engine, gate, clock, vol, root, r.object);
         transition hr {
             |db_rec|::HeadOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
@@ -960,13 +1417,18 @@ machine dispatch_core(
     }
     machine do_read(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |wire|::READ_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |wire|::READ_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable buf: [u8; 32];
         let hr: |db_rec|::HeadOutcome = blocks? |db_store|::store_read(engine, gate, clock, vol, root, r.object, r.expected, r.argument, @mutable buf[0..r.len]);
         transition hr {
@@ -974,24 +1436,36 @@ machine dispatch_core(
             |db_rec|::HeadOutcome::Valid { head } -> finish_read_pkt(out_pkt, r.object, @head, @buf)
         }
     }
-    machine finish_read_pkt(out_pkt: @mutable [u8; 64], obj_id: u64, head: @|db_rec|::Head, buf: @[u8; 32]) -> |db_ops|::UnitOutcome reaches none {
+    machine finish_read_pkt(
+        out_pkt: @mutable [u8; 64],
+        obj_id: u64,
+        head: @|db_rec|::Head,
+        buf: @[u8; 32]
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         write_words(out_pkt, 0u64, obj_id, head.revision, head.len, 0u64, 0u64, 0u64, 0u64);
         copy_tail32(out_pkt, buf);
         |db_ops|::UnitOutcome::Ok
     }
     machine do_publish(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
-            r.op == |wire|::CREATE_NAMED && (r.object != 0u64 || r.expected != 0u64 || r.len < |metadata|::BYTES) -> (
-                |db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }
-            ),
+            r.op == |wire|::CREATE_NAMED && (r.object != 0u64 || r.expected != 0u64 || r.len < |metadata|::BYTES) ->
+                (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             r.len > |wire|::MAX_BYTES -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::TooLarge }),
             obj_handle != 0u64 -> blocks? check_attached_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
             r.len == 0u64 -> blocks? collect_and_pub(engine, gate, clock, vol, root, r, 0u64, out_pkt, flags),
@@ -1000,15 +1474,20 @@ machine dispatch_core(
     }
     machine check_attached_pub(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj_handle);
         transition pages == 0u64 || pages > 512u64 || pages * 4096u64 < r.len {
             true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
@@ -1017,15 +1496,20 @@ machine dispatch_core(
     }
     machine collect_and_pub(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         let cb: [u8; 13] = "collect-begin";
         maybe_pub_trace(gate, clock, flags.trace_storage, @cb[..], root, r.op);
         let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
@@ -1036,29 +1520,39 @@ machine dispatch_core(
     }
     machine publish_after_collect(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         trace: bool
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         let pb: [u8; 13] = "publish-begin";
         maybe_pub_trace(gate, clock, trace, @pb[..], root, r.op);
         blocks? execute_pub(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
     }
     machine execute_pub(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         transition r.op == |wire|::CREATE_NAMED {
             true -> blocks? exec_create_named(engine, gate, clock, vol, root, r, obj_handle, out_pkt),
             _ -> wrap_obj(out_pkt, blocks? |db_store|::store_publish(engine, gate, clock, vol, root, r.object, r.expected, obj_handle, 0u64, r.len, r.argument))
@@ -1066,14 +1560,19 @@ machine dispatch_core(
     }
     machine exec_create_named(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         transition r.len < 64u64 || obj_handle == 0u64 {
             true -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             _ -> blocks? read_meta_header(engine, gate, clock, vol, root, r, obj_handle, out_pkt)
@@ -1081,14 +1580,19 @@ machine dispatch_core(
     }
     machine read_meta_header(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len >= 64u64 && r.len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires r.len >= 64u64 && r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable mbuf: [u8; 4096];
         let st: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj_handle, 0u64, @mutable mbuf, 64u64);
         transition {
@@ -1099,32 +1603,41 @@ machine dispatch_core(
     }
     machine decode_and_create(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         mbuf: @[u8; 4096],
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.len >= 64u64 && r.len <= |wire|::MAX_BYTES
-    reaches none blocks? terminates? {
+        requires r.len >= 64u64 && r.len <= |wire|::MAX_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
         let dec: |metadata|::MetadataOutcome = |metadata|::decode(@mbuf[0..64]);
         transition dec {
             |metadata|::MetadataOutcome::Invalid -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
-            |metadata|::MetadataOutcome::Valid { value } -> wrap_obj(
-                out_pkt,
-                blocks? |db_store|::store_create_named(engine, gate, clock, vol, root, r.argument, @value, obj_handle, 64u64, r.len - 64u64)
-            )
+            |metadata|::MetadataOutcome::Valid { value } ->
+                wrap_obj(out_pkt, blocks? |db_store|::store_create_named(engine, gate, clock, vol, root, r.argument, @value, obj_handle, 64u64, r.len - 64u64))
         }
     }
     machine do_copy(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
         transition c {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
@@ -1133,25 +1646,38 @@ machine dispatch_core(
     }
     machine do_copy_tree(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
         transition c {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
-            |db_ops|::UnitOutcome::Ok -> wrap_obj(out_pkt, blocks? |db_store|::store_copy_tree(engine, gate, clock, vol, root, r.object, r.expected, r.argument))
+            |db_ops|::UnitOutcome::Ok ->
+                wrap_obj(out_pkt, blocks? |db_store|::store_copy_tree(engine, gate, clock, vol, root, r.object, r.expected, r.argument))
         }
     }
     machine do_delete(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let dr: |db_ops|::UnitOutcome = blocks? |db_store|::store_delete(engine, gate, clock, vol, root, r.object, r.expected);
         transition dr {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
@@ -1160,11 +1686,17 @@ machine dispatch_core(
     }
     machine do_list(
         engine: @|eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable ids: [u64; 6];
         let lr: |db_ops|::U64Outcome = blocks? |db_store|::store_list(engine, gate, clock, vol, root, r.object, r.argument, @mutable ids[..]);
         transition lr {
@@ -1174,13 +1706,18 @@ machine dispatch_core(
     }
     machine do_pin_release(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
     ) -> |db_ops|::UnitOutcome
-    requires r.argument < |wire|::PIN_SLOTS
-    reaches none blocks? terminates? {
+        requires r.argument < |wire|::PIN_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
         let res: |db_ops|::UnitOutcome = blocks? run_pr(engine, gate, clock, vol, root, r);
         transition res {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
@@ -1188,12 +1725,17 @@ machine dispatch_core(
         }
         machine run_pr(
             engine: @mutable |eng|::Engine,
-            gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+            gate: @|kernel|::Gate,
+            clock: u64,
+            vol: @mutable |volume|::DiskVolume,
             root: u8,
             r: @|wire|::Request
         ) -> |db_ops|::UnitOutcome
-        requires r.argument < |wire|::PIN_SLOTS
-        reaches none blocks? terminates? {
+            requires r.argument < |wire|::PIN_SLOTS
+            reaches none
+            blocks?
+            terminates?
+        {
             transition r.op == |wire|::PIN {
                 true -> blocks? |db_coll|::store_pin(engine, gate, clock, vol, root, r.object, r.expected, r.argument as u8),
                 _ -> blocks? |db_coll|::store_release(engine, gate, clock, vol, root, r.object, r.expected, r.argument as u8)
@@ -1202,24 +1744,48 @@ machine dispatch_core(
     }
     machine do_collect(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome reaches none blocks? terminates? {
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let cr: |db_coll|::CollectionOutcome = blocks? |db_coll|::store_collect(engine, gate, clock, vol, root);
         transition cr {
             |db_coll|::CollectionOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_coll|::CollectionOutcome::Ok { collection } -> put_coll(out_pkt, collection.removed, collection.charged, bool_u64(collection.more))
         }
     }
-    machine put_coll(out_pkt: @mutable [u8; 64], rem: u64, chg: u64, more: u64) -> |db_ops|::UnitOutcome reaches none {
+    machine put_coll(
+        out_pkt: @mutable [u8; 64],
+        rem: u64,
+        chg: u64,
+        more: u64
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         write_words(out_pkt, 0u64, rem, chg, more, 0u64, 0u64, 0u64, 0u64);
         |db_ops|::UnitOutcome::Ok
     }
-    machine bool_u64(b: bool) -> u64 reaches none {
-        transition b { true -> (1u64), _ -> (0u64) }
+    machine bool_u64(
+        b: bool
+    ) -> u64
+        reaches none
+    {
+        transition b {
+            true -> (1u64),
+            _ -> (0u64)
+        }
     }
-    machine zero_pkt(out_pkt: @mutable [u8; 64]) -> |db_ops|::UnitOutcome reaches none {
+    machine zero_pkt(
+        out_pkt: @mutable [u8; 64]
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+    {
         write_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         |db_ops|::UnitOutcome::Ok
     }
@@ -1227,27 +1793,39 @@ machine dispatch_core(
 
 public machine handle_request(
     engine: @mutable |eng|::Engine,
-    gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
     root: u8,
     now: u64,
     r: @|wire|::Request,
     obj_handle: u64,
     out_pkt: @mutable [u8; 64],
     flags: TraceFlags
-) -> DispatchReply reaches none blocks? terminates? {
+) -> DispatchReply
+    reaches none
+    blocks?
+    terminates?
+{
     transition deadline_reached(now, r.deadline) {
         true -> set_err(out_pkt, |abi_user|::TIMED_OUT),
         _ -> blocks? authorize(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
     }
     machine authorize(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let sc: ScopeOutcome = blocks? check_scope(engine, gate, clock, vol, root, r);
         transition sc {
             ScopeOutcome::Refused { status } -> set_err(out_pkt, status),
@@ -1257,32 +1835,82 @@ public machine handle_request(
     }
     machine route(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
             (r.op == |wire|::BULK || r.op == |wire|::BULK_PIN) && obj_handle == 0u64 -> blocks? handle_bulk(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::ENTRIES && obj_handle == 0u64 -> blocks? handle_entries(engine, gate, clock, vol, root, r, out_pkt),
+            r.op == |wire|::BATCH -> blocks? run_batch(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
+            r.op == |wire|::BATCH_STATUS -> wrap_batch(blocks? |db_batch|::handle_batch_status(engine, gate, clock, vol, root, r, obj_handle, out_pkt)),
             _ -> blocks? run_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
+        }
+    }
+    machine run_batch(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |db_ops|::UnitOutcome = blocks? collect_before_write(engine, gate, clock, vol, root, flags);
+        transition c {
+            |db_ops|::UnitOutcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> wrap_batch(blocks? |db_batch|::handle_batch(engine, gate, clock, vol, root, r, obj_handle, out_pkt))
+        }
+    }
+    machine wrap_batch(
+        br: |db_batch|::BatchReply
+    ) -> DispatchReply
+        reaches none
+    {
+        transition br {
+            |db_batch|::BatchReply::Packet -> (DispatchReply::Packet),
+            |db_batch|::BatchReply::Fatal { error } -> (DispatchReply::Fatal { error: error })
         }
     }
     machine run_core(
         engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate, clock: u64, vol: @mutable |volume|::DiskVolume,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
         root: u8,
         r: @|wire|::Request,
         obj_handle: u64,
         out_pkt: @mutable [u8; 64],
         flags: TraceFlags
-    ) -> DispatchReply reaches none blocks? terminates? {
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let d: |db_ops|::UnitOutcome = blocks? dispatch_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags);
         finish_dispatch(out_pkt, d)
     }
-    machine finish_dispatch(out_pkt: @mutable [u8; 64], d: |db_ops|::UnitOutcome) -> DispatchReply reaches none {
+    machine finish_dispatch(
+        out_pkt: @mutable [u8; 64],
+        d: |db_ops|::UnitOutcome
+    ) -> DispatchReply
+        reaches none
+    {
         transition d {
             |db_ops|::UnitOutcome::Ok -> (DispatchReply::Packet),
             |db_ops|::UnitOutcome::Err { error } -> reply_from_error(out_pkt, error)

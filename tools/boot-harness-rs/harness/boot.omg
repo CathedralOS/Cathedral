@@ -70,23 +70,26 @@ reaches none {
                 true -> "tools/boot-harness-rs/profiles/objects.json",
                 false -> match |u|::bytes_eq(mode, "objects-retention-test") {
                     true -> "tools/boot-harness-rs/profiles/objects-retention.json",
-                    false -> match |u|::bytes_eq(mode, "ipc-test") {
-                        true -> "tools/boot-harness-rs/profiles/channels.json",
-                        false -> match |u|::bytes_eq(mode, "admission-test") {
-                            true -> "tools/boot-harness-rs/profiles/admission.json",
-                            false -> match |u|::bytes_eq(mode, "matrix-test") {
-                                true -> "tools/boot-harness-rs/profiles/matrix.json",
-                                false -> match |u|::bytes_eq(mode, "matrix-storage-test") {
-                                    true -> "tools/boot-harness-rs/profiles/matrix-storage.json",
-                                    false -> match |u|::bytes_eq(mode, "compositor-test") {
-                                        true -> "tools/boot-harness-rs/profiles/compositor.json",
-                                        false -> match |u|::bytes_eq(mode, "pointer-test") {
-                                            true -> "tools/boot-harness-rs/profiles/pointer.json",
-                                            false -> match |u|::bytes_eq(mode, "session-test") {
-                                                true -> "tools/boot-harness-rs/profiles/session.json",
-                                                false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
-                                                    true -> "tools/boot-harness-rs/profiles/matrix-desktop.json",
-                                                    false -> "source/distribution/profile.json"
+                    false -> match |u|::bytes_eq(mode, "batch-test") {
+                        true -> "tools/boot-harness-rs/profiles/batch.json",
+                        false -> match |u|::bytes_eq(mode, "ipc-test") {
+                            true -> "tools/boot-harness-rs/profiles/channels.json",
+                            false -> match |u|::bytes_eq(mode, "admission-test") {
+                                true -> "tools/boot-harness-rs/profiles/admission.json",
+                                false -> match |u|::bytes_eq(mode, "matrix-test") {
+                                    true -> "tools/boot-harness-rs/profiles/matrix.json",
+                                    false -> match |u|::bytes_eq(mode, "matrix-storage-test") {
+                                        true -> "tools/boot-harness-rs/profiles/matrix-storage.json",
+                                        false -> match |u|::bytes_eq(mode, "compositor-test") {
+                                            true -> "tools/boot-harness-rs/profiles/compositor.json",
+                                            false -> match |u|::bytes_eq(mode, "pointer-test") {
+                                                true -> "tools/boot-harness-rs/profiles/pointer.json",
+                                                false -> match |u|::bytes_eq(mode, "session-test") {
+                                                    true -> "tools/boot-harness-rs/profiles/session.json",
+                                                    false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
+                                                        true -> "tools/boot-harness-rs/profiles/matrix-desktop.json",
+                                                        false -> "source/distribution/profile.json"
+                                                    }
                                                 }
                                             }
                                         }
@@ -109,6 +112,7 @@ reaches none {
         || |u|::bytes_eq(mode, "database-test")
         || |u|::bytes_eq(mode, "objects-test")
         || |u|::bytes_eq(mode, "objects-retention-test")
+        || |u|::bytes_eq(mode, "batch-test")
         || |u|::bytes_eq(mode, "compositor-test")
         || |u|::bytes_eq(mode, "pointer-test")
         || |u|::bytes_eq(mode, "session-test")
@@ -582,7 +586,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 },
                 false -> match protocol_marker(mode).length > 0 {
                     true -> blocks? run_protocol_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                    false -> match |u|::bytes_eq(mode, "database-test") || |u|::bytes_eq(mode, "objects-test") || |u|::bytes_eq(mode, "objects-retention-test") {
+                    false -> match |u|::bytes_eq(mode, "database-test") || |u|::bytes_eq(mode, "objects-test") || |u|::bytes_eq(mode, "objects-retention-test") || |u|::bytes_eq(mode, "batch-test") {
                         true -> blocks? run_lab_storage_suite(
                             repo, compiler, target, qr_bin, mode, out_dir, timeout_ms,
                             memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
@@ -619,7 +623,10 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 true -> blocks? run_db_boots(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg),
                 false -> match |u|::bytes_eq(mode, "objects-test") {
                     true -> blocks? run_obj_boots(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg),
-                    false -> blocks? run_ret_boots(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg)
+                    false -> match |u|::bytes_eq(mode, "batch-test") {
+                        true -> blocks? run_batch_boots(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg),
+                        false -> blocks? run_ret_boots(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg)
+                    }
                 }
             },
             false -> |u|::fail("boot: failed building volume-cli for storage lab suite")
@@ -759,6 +766,74 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         true -> blocks? run_one_lab_boot(
                             repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa, dp, disk_arg,
                             "Cathedral objects: recovered content and private roots passed", "objects-retention", "verify-retention", "33554432", "3", "25", "host-reopen-3.raw"
+                        ),
+                        false -> r2
+                    }
+                },
+                false -> r1
+            }
+        }
+
+        machine run_batch_boot<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            disk_p: @'b [u8], disk_arg: @'b [u8], abrupt: @'b [u8], marker: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let pre: [@'b [u8]; 5] = ["--protocol", out_dir, timeout_ms, abrupt, marker];
+            let rc: i32 = blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, true, disk_arg, true, repo);
+            transition rc == 0 {
+                true -> {
+                    mutable exp_p: |u|::PathBuf;
+                    let ok_p: bool = |u|::p_join(out_dir, "expected.raw", @mutable exp_p);
+                    transition ok_p {
+                        true -> blocks? verify_batch_guards(repo, vcli, |u|::pslice(@exp_p), disk_p),
+                        false -> |u|::fail("boot: failed resolving expected.raw for batch-test")
+                    }
+                },
+                false -> rc
+            }
+        }
+
+        machine verify_batch_guards<'c>(
+            repo: @[u8], vcli: @[u8], exp_p: @'c [u8], disk_p: @'c [u8]
+        ) -> i32
+        blocks? terminates?
+        reaches |launch_auth|::ProgramLaunch {
+            let env: [@'c [u8]; 0] = [];
+            let av: [@'c [u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+            blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..])
+        }
+
+        machine run_batch_boots<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            staged: @|bnd|::StageResult, disk_arg: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let dp: @[u8] = |u|::pslice(@staged.disk_path);
+            let r1: i32 = blocks? run_batch_boot(
+                repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa, dp, disk_arg,
+                "1", "Cathedral batch: stalled before commit"
+            );
+            transition r1 == 0 {
+                true -> {
+                    let r2: i32 = blocks? run_batch_boot(
+                        repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa, dp, disk_arg,
+                        "1", "Cathedral batch: stalled after commit"
+                    );
+                    transition r2 == 0 {
+                        true -> blocks? run_batch_boot(
+                            repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa, dp, disk_arg,
+                            "0", "Cathedral batch: verified\nCathedral kernel: initial program stopped: Returned(0)"
                         ),
                         false -> r2
                     }
@@ -1049,6 +1124,7 @@ reaches none {
         && is_valid_boot_mode("database-test")
         && is_valid_boot_mode("objects-test")
         && is_valid_boot_mode("objects-retention-test")
+        && is_valid_boot_mode("batch-test")
         && is_valid_boot_mode("ipc-test")
         && is_valid_boot_mode("admission-test")
         && is_valid_boot_mode("matrix-test")
@@ -1069,5 +1145,6 @@ reaches none {
         && |u|::bytes_eq(desktop_spec_for_mode("desktop-nested", true), "1,1,0,8,80,0,0,1|3|")
         && |u|::bytes_eq(desktop_spec_for_mode("desktop-service-imports-incompatible", false), "0,1,0,8,80,0,0,0|incompatible|")
         && |u|::bytes_eq(profile_rel_for_mode("objects-test"), "tools/boot-harness-rs/profiles/objects.json")
+        && |u|::bytes_eq(profile_rel_for_mode("batch-test"), "tools/boot-harness-rs/profiles/batch.json")
         && |u|::bytes_eq(profile_rel_for_mode("ipc-test"), "tools/boot-harness-rs/profiles/channels.json")
 }

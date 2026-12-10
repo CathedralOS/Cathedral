@@ -7,5 +7,7 @@ Pure-Omega mirror of `source-rs/platform/contracts/storage.rs` and
 - `entry.omg`: 80-byte `Entry` row codec for `ENTRIES` pages.
 - `storage.omg`: opcodes, `Request`/`Reply` 64-byte packet codecs, scope
   stamping, subject derivation, and monotonic wrap-safe `deadline` calculation.
+- `batch.omg`: explicit atomic storage batch (`BATCH`/`BATCH_STATUS`) wire
+  constants, bounded descriptor codec, and structural validator.
 
 This package describes wire boundaries only and imports no implementations.
