@@ -4,27 +4,13 @@ Omega UI's implementation, native backend, fonts, examples, and tests live in `s
 
 ## Build
 
-The standalone Omega UI demo compiles directly via `tools/omega-user/build.py`. `tools/omega-ui/build.py` also builds the standalone native component probes (`tests/native_component/{layout,frame}`). The headless test uses the compiler's bundled `system` package for output and exit; the Windows gallery manifest pins its own Git dependency.
+The standalone Omega UI demo compiles directly via pure-Omega [omega-user/builder](../omega-user/builder/build.omg) (`build-user`), and its guest QMP verification runs via pure-Omega [desktop-runner](../boot-harness-rs/desktop-runner/build.omg) (`omega-ui` workload). Snapshot and outline verification live in pure-Omega [verify-bmp](verify-bmp/build.omg) and [check-outline-snapshots](check-outline-snapshots/build.omg).
 
-UI source uses nested machines, explicit machine arguments, and Build-owned native bindings, built with the desktop closure's qualified compiler (named in the [process runtime](../omega-user/README.md) guide; qualification in [the handoff](../../TASKS_RUST.md)). Compiler lookup order: `--compiler`, `OMEGA_BIN`, `build/omega-user/compiler/omega.exe` (`omega` off Windows), then PATH. (For current UI source development, lookup checks `--compiler`, `OMEGA_BIN`, `build/omega-ui/canonical-compiler/target/release/omega.exe` or `omega`, then PATH; a selected compiler's error is reported directly rather than falling back.) Never swap in an unqualified compiler. Python 3 is required; no font runtime or new Cargo dependency is needed. Set `OMEGA_UI_COMPONENT_DIR` to reuse already-prepared artifacts. Compilation runs through the [bounded compiler process](../omega-component/process.py) and never publishes a receipt on failure.
-
-The Rust F5 profile includes the UI demo. If package review asks for acceptance, inspect the proposal, resume, and rebuild, keeping the component directory and receipt together (ABI 2 Rust callers stay unchanged). Windows release compiler `b51ac370b6cec` (SHA-256 `9c1085895855ceb2cd75aac5080e16490a55b57f0738f1cc086c7a2927cfde6b`) is qualified on F5 desktop, cold reopen, UI-app launch, and owner close ([the handoff](../../TASKS_RUST.md#canonical-omega-ui-source)), not the separate Windows gallery. If an older `omega.lock` fails schema checks, move it aside and run a fresh review instead of hand-editing it.
-
-`build/omega-ui/component/receipt.json` hashes sources, compiler, and exports and registers them with Cargo so edits trigger rebuilds. Manual build: `python tools/omega-ui/build.py`. The image checker rejects imports, unresolved symbols, runtime relocations, TLS, and implicit mutable globals; components link statically into normal ELFs (not dynamic admission or an OS proof verdict). Generated locks and images stay in ignored build output while all UI source and fonts stay in Git.
+UI source uses nested machines, explicit machine arguments, and Build-owned native bindings. Components link statically into normal ELFs (the pure-Omega [elf](../omega-component/elf/build.omg) checker rejects imports, unresolved symbols, runtime relocations, TLS, and implicit mutable globals). Generated locks and images stay in ignored build output while all UI source and fonts stay in Git.
 
 ## Source and development tools
 
-Keep all Omega UI changes in `source/distribution/libraries/omega-ui` and `source/distribution/applications/omega-ui`—do not create a separate repo. Host scripts live in `tools/omega-ui` and artifacts in `build/omega-ui`.
-
-```text
-python tools/omega-ui/dev.py review --project headless_test
-python tools/omega-ui/dev.py test
-python tools/omega-ui/dev.py review --project gallery
-python tools/omega-ui/dev.py gallery
-python tools/omega-ui/dev.py snapshots
-```
-
-First gallery review fetches its pinned Git dependency (`--offline` restricts to cached sources); review and resume pending rows before running. Import the context with `use {omega_ui}/context.omg;` (`|context|::UiContext`), configure with `|context|::setup(@mutable context, width, height, dark)`, and pass arguments to nested machines. `gallery` and `snapshots` require Windows (output in `build/omega-ui/gallery`). Regenerate font atlases only when fonts change via `python tools/omega-ui/bake_native_font.py` (needs Pillow).
+Keep all Omega UI changes in `source/distribution/libraries/omega-ui` and `source/distribution/applications/omega-ui`—do not create a separate repo. Host tools live in `tools/omega-ui` (`verify-bmp/` and `check-outline-snapshots/`) and artifacts in `build/omega-ui`.
 
 ## App lifecycle
 

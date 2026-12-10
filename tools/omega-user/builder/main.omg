@@ -1,0 +1,833 @@
+// Pure-Omega component + standalone user-ELF builder (`cathedral_omega_user_builder`).
+// Replaces `tools/omega-component/build.py` and `tools/omega-user/build.py` by driving
+// the pure-Omega `packager`, `elf`, `manifest`, and `linker` tools directly.
+//
+// Usage:
+//   omega-user-builder --self-test
+//   omega-user-builder build-component <repo> <compiler> <target> <source-dir> <packager> <elf> [omega-lib-root]
+//   omega-user-builder build-user <repo> <compiler> <target> <source-dir> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [omega-lib-root]
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/arguments.omg as args;
+use {system}/console.omg as console;
+use {system}/console_process.omg as cp;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+const PATH_CAP: u64 = 4096;
+const OUT_CAP: u64 = 131072;
+
+data PathBuf {
+    bytes: [u8; 4096];
+    len: u64;
+}
+
+data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+}
+
+machine clamp_u64(v: u64, hi: u64) -> u64
+reaches none
+ensures result <= v && result <= hi {
+    match v <= hi { true -> v, false -> hi }
+}
+
+machine pslice<'a>(p: @'a PathBuf) -> @'a [u8]
+reaches none {
+    @p.bytes[0..clamp_u64(p.len, PATH_CAP)]
+}
+
+machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, 0),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64) -> bool
+    requires a.length == b.length && i <= a.length
+    terminates by a.length - i {
+        transition i < a.length {
+            true -> match a[i] == b[i] { true -> walk(a, b, i + 1), false -> false },
+            false -> true
+        }
+    }
+}
+
+machine starts_with(s: @[u8], pre: @[u8]) -> bool
+reaches none {
+    transition pre.length <= s.length {
+        true -> bytes_eq(@s[0..pre.length], pre),
+        false -> false
+    }
+}
+
+machine ends_with(s: @[u8], sfx: @[u8]) -> bool
+reaches none {
+    transition sfx.length <= s.length {
+        true -> bytes_eq(@s[(s.length - sfx.length)..s.length], sfx),
+        false -> false
+    }
+}
+
+machine find_byte(s: @[u8], start: u64, b: u8) -> u64
+requires start <= s.length
+ensures result >= start && result <= s.length
+reaches none {
+    walk(s, start, b)
+    machine walk(s: @[u8], i: u64, b: u8) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match s[i] == b { true -> i, false -> walk(s, i + 1, b) },
+            false -> s.length
+        }
+    }
+}
+
+machine p_append(p: @mutable PathBuf, s: @[u8]) -> bool
+reaches none {
+    walk(p, s, 0)
+    machine walk(p: @mutable PathBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match p.len < PATH_CAP {
+                true -> { p.bytes[p.len] = s[i]; p.len = p.len + 1; walk(p, s, i + 1) },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine o_append(o: @mutable OutBuf, s: @[u8]) -> bool
+reaches none {
+    walk(o, s, 0)
+    machine walk(o: @mutable OutBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> match o.len < OUT_CAP {
+                true -> { o.bytes[o.len] = s[i]; o.len = o.len + 1; walk(o, s, i + 1) },
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+machine p_join(dir: @[u8], rel: @[u8], out: @mutable PathBuf) -> bool
+reaches none {
+    out.len = 0;
+    let ok1: bool = p_append(out, dir);
+    let need_sep: bool = out.len > 0 && out.len <= PATH_CAP && out.bytes[out.len - 1] != 47 && out.bytes[out.len - 1] != 92;
+    let ok2: bool = match need_sep { true -> ok1 && p_append(out, "/"), false -> ok1 };
+    ok2 && p_append(out, rel)
+}
+
+machine trim_right(s: @[u8]) -> u64
+reaches none
+ensures result <= s.length {
+    walk(s, s.length)
+    machine walk(s: @[u8], n: u64) -> u64
+    requires n <= s.length
+    ensures result <= s.length
+    terminates by n {
+        transition n > 0 {
+            true -> {
+                let c: u8 = s[n - 1];
+                match c == 10 || c == 13 || c == 32 || c == 9 {
+                    true -> walk(s, n - 1),
+                    false -> n
+                }
+            },
+            false -> 0
+        }
+    }
+}
+
+// Compute `<source-dir>` relative to `<repo>/source/` (stripping leading `/` or `\`).
+machine rel_under_source(repo: @[u8], src_dir: @[u8], dst: @mutable PathBuf) -> bool
+reaches none {
+    dst.len = 0;
+    mutable pre: PathBuf;
+    let ok_p: bool = p_join(repo, "source", @mutable pre);
+    let ps: @[u8] = pslice(@pre);
+    transition ok_p && ps.length < src_dir.length && starts_with(src_dir, ps) {
+        true -> {
+            let sep: u8 = src_dir[ps.length];
+            transition (sep == 47 || sep == 92) && ps.length + 1 < src_dir.length {
+                true -> p_append(dst, @src_dir[(ps.length + 1)..src_dir.length]),
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+// Filter `packager deps` output lines (`FILE\t<path>\t<sha>`) into `inputs.tsv` (`<path>\t<sha>\n`).
+machine filter_deps_tsv(raw: @[u8], dst: @mutable OutBuf) -> bool
+reaches none {
+    dst.len = 0;
+    walk(raw, 0, raw.length, dst)
+    machine walk(raw: @[u8], pos: u64, fuel: u64, dst: @mutable OutBuf) -> bool
+    requires pos <= raw.length
+    terminates by fuel {
+        transition fuel > 0 && pos < raw.length {
+            true -> {
+                let nl: u64 = find_byte(raw, pos, 10);
+                let line_end: u64 = match nl > pos && raw[nl - 1] == 13 { true -> nl - 1, false -> nl };
+                let line: @[u8] = @raw[pos..line_end];
+                let ok: bool = match starts_with(line, "FILE\t") && line.length > 5 {
+                    true -> o_append(dst, @line[5..line.length]) && o_append(dst, "\n"),
+                    false -> true
+                };
+                let next: u64 = match nl < raw.length { true -> nl + 1, false -> raw.length };
+                transition ok && next > pos && next <= raw.length {
+                    true -> walk(raw, next, fuel - 1, dst),
+                    false -> ok
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+// Parse `$ORIGIN/<filename>` from `elf needed` output.
+machine parse_origin_so(raw: @[u8], dst: @mutable PathBuf) -> bool
+reaches none {
+    dst.len = 0;
+    let trimmed: @[u8] = @raw[0..trim_right(raw)];
+    transition starts_with(trimmed, "$ORIGIN/") && trimmed.length > 8 {
+        true -> {
+            let fname: @[u8] = @trimmed[8..trimmed.length];
+            let has_sep: bool = find_byte(fname, 0, 47) < fname.length
+                || find_byte(fname, 0, 92) < fname.length
+                || find_byte(fname, 0, 10) < fname.length;
+            match !has_sep {
+                true -> p_append(dst, fname),
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+// Parse last non-empty `<symbol>\t<entry>` line from `elf component` output.
+machine parse_symbol_entry(raw: @[u8], sym: @mutable PathBuf, ent: @mutable PathBuf) -> bool
+reaches none {
+    sym.len = 0;
+    ent.len = 0;
+    let n: u64 = trim_right(raw);
+    let line_start: u64 = find_last_nl(@raw[0..n], n);
+    transition line_start < n {
+        true -> {
+            let line: @[u8] = @raw[line_start..n];
+            let tab: u64 = find_byte(line, 0, 9);
+            transition tab > 0 && tab < line.length && tab + 1 < line.length {
+                true -> { p_append(sym, @line[0..tab]) && p_append(ent, @line[(tab + 1)..line.length]) },
+                false -> false
+            }
+        },
+        false -> false
+    }
+    machine find_last_nl(s: @[u8], i: u64) -> u64
+    requires i <= s.length
+    ensures result <= s.length
+    terminates by i {
+        transition i > 0 {
+            true -> match s[i - 1] == 10 { true -> i, false -> find_last_nl(s, i - 1) },
+            false -> 0
+        }
+    }
+}
+
+// --- Filesystem & process helpers ---
+
+machine read_arg(index: u64, out: @mutable PathBuf) -> u8
+reaches |proc_auth|::ProcessArguments {
+    out.len = 0;
+    match |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]) {
+        |args|::ArgumentRead::Ok { length } -> { out.len = clamp_u64(length, PATH_CAP); 1 },
+        |args|::ArgumentRead::End -> 0,
+        _ -> 2
+    }
+}
+
+machine fail(msg: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine ensure_dir(path: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? check_mk(path),
+        false -> false
+    }
+    machine check_mk(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path) {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_dir(@meta),
+            _ -> match blocks? |fs|::Filesystem::create_dir_all(path as + |paths|::Path) {
+                |fs|::UnitResult::Ok -> true,
+                _ -> false
+            }
+        }
+    }
+}
+
+machine is_regular_file(path: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? check_f(path),
+        false -> false
+    }
+    machine check_f(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        match blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path) {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+machine write_file(path: @[u8], data: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? do_w(path, data),
+        false -> false
+    }
+    machine do_w(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+machine find_single_so(dir: @[u8], dst: @mutable PathBuf) -> bool
+blocks? terminates?
+reaches |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    dst.len = 0;
+    transition dir.length > 0 && |byte_obs|::no_nul(dir) {
+        true -> blocks? scan_dir(dir, dst),
+        false -> false
+    }
+    machine scan_dir(dir: @[u8], dst: @mutable PathBuf) -> bool
+    requires |byte_obs|::no_nul(dir)
+    blocks? terminates?
+    reaches |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::open_dir(dir as + |paths|::Path) {
+            |fs|::OpenDirResult::Ok { directory } -> {
+                mutable rd: |fs|::ReadDir = directory;
+                let cnt: u64 = blocks? walk(@mutable rd, dst, 0);
+                _ = blocks? |fs|::Filesystem::close_dir(rd);
+                cnt == 1
+            },
+            _ -> false
+        }
+    }
+    machine walk(rd: @mutable |fs|::ReadDir, dst: @mutable PathBuf, found: u64) -> u64
+    requires found <= 2
+    blocks? terminates?
+    reaches |fs_auth|::DirectoryEnumeration + |fs_auth|::FilesystemMetadataQuery {
+        match blocks? |fs|::Filesystem::read_dir_next(rd) {
+            |fs|::DirEntryResult::Ok { entry } -> {
+                let n: u64 = clamp_u64(entry.name_len, 765);
+                let nm: @[u8] = @entry.name[0..n];
+                match entry.is_file && ends_with(nm, ".so") {
+                    true -> match found == 0 {
+                        true -> {
+                            dst.len = 0;
+                            _ = p_append(dst, nm);
+                            blocks? walk(rd, dst, 1)
+                        },
+                        false -> 2
+                    },
+                    false -> blocks? walk(rd, dst, found)
+                }
+            },
+            _ -> found
+        }
+    }
+}
+
+machine spawn_capture<'a>(exe: @[u8], argv: @[@'a [u8]], cwd: @[u8], env: @[@'a [u8]], out: @mutable OutBuf) -> i32
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    out.len = 0;
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Pipe,
+        stderr: |cp|::StreamMode::Null,
+    };
+    match blocks? |cp|::ConsoleProcessService::spawn(exe, argv, cwd, env, stdio) {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+            out.len = blocks? read_all(@child.stdout, @mutable out.bytes, 0);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+            match blocks? |cp|::ConsoleProcessService::wait(child.process) {
+                |cp|::WaitOutcome::Ok { status } -> match status {
+                    |cp|::ExitStatus::Exited { code } -> match code == 0 { true -> 0, false -> 1 },
+                    _ -> -1
+                },
+                _ -> -1
+            }
+        },
+        _ -> -1
+    }
+    machine read_all(pipe: @|cp|::PipeReader, buf: @mutable [u8; 131072], off: u64) -> u64
+    requires off <= OUT_CAP
+    blocks? terminates? {
+        transition off < OUT_CAP {
+            true -> match blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable buf[off..OUT_CAP], OUT_CAP - off) {
+                |cp|::PipeTransferOutcome::Ok { count } -> match count > 0 && count <= OUT_CAP - off {
+                    true -> blocks? read_all(pipe, buf, off + count),
+                    false -> off
+                },
+                _ -> off
+            },
+            false -> off
+        }
+    }
+}
+
+machine spawn_inherit<'a>(exe: @[u8], argv: @[@'a [u8]], cwd: @[u8], env: @[@'a [u8]]) -> i32
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Inherit,
+        stderr: |cp|::StreamMode::Inherit,
+    };
+    match blocks? |cp|::ConsoleProcessService::spawn(exe, argv, cwd, env, stdio) {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+            match blocks? |cp|::ConsoleProcessService::wait(child.process) {
+                |cp|::WaitOutcome::Ok { status } -> match status {
+                    |cp|::ExitStatus::Exited { code } -> match code == 0 { true -> 0, false -> 1 },
+                    _ -> -1
+                },
+                _ -> -1
+            }
+        },
+        _ -> -1
+    }
+}
+
+// --- Core component builder ---
+
+machine do_build_component(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    src_dir: @[u8],
+    packager: @[u8],
+    elf_tool: @[u8],
+    lib_root: @[u8],
+    out_comp_dir: @mutable PathBuf
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardError
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch {
+    let is_x64: bool = bytes_eq(target, "linux_x86_64");
+    let is_a64: bool = bytes_eq(target, "linux_arm64");
+    let machine_s: @[u8] = match is_x64 { true -> "62", false -> "183" };
+    mutable rel: PathBuf;
+    mutable src_root: PathBuf;
+    mutable base_comp: PathBuf;
+    mutable target_comp: PathBuf;
+    mutable tsv_p: PathBuf;
+    mutable native_d: PathBuf;
+    mutable build_omg: PathBuf;
+    mutable prog_p: PathBuf;
+    mutable app_bin: PathBuf;
+    mutable prof_p: PathBuf;
+    mutable env_b: PathBuf;
+    env_b.len = 0;
+    let ok_env: bool = match lib_root.length > 0 && !bytes_eq(lib_root, "-") {
+        true -> p_append(@mutable env_b, "OMEGA_LIBRARY_ROOT=") && p_append(@mutable env_b, lib_root),
+        false -> true
+    };
+    let ok_p: bool = (is_x64 || is_a64)
+        && ok_env
+        && rel_under_source(repo, src_dir, @mutable rel)
+        && p_join(repo, "source", @mutable src_root)
+        && p_join(repo, "build/omega-component", @mutable base_comp)
+        && match is_x64 {
+            true -> p_join(pslice(@base_comp), pslice(@rel), out_comp_dir),
+            false -> p_join(pslice(@base_comp), target, @mutable target_comp)
+                && p_join(pslice(@target_comp), pslice(@rel), out_comp_dir)
+        }
+        && p_join(pslice(out_comp_dir), "inputs.tsv", @mutable tsv_p)
+        && p_join(pslice(out_comp_dir), "native", @mutable native_d)
+        && p_join(src_dir, "build.omg", @mutable build_omg)
+        && p_join(pslice(@native_d), "omega-program", @mutable prog_p)
+        && p_join(pslice(out_comp_dir), "app.bin", @mutable app_bin)
+        && p_join(pslice(out_comp_dir), "compiler-profile.json", @mutable prof_p);
+    transition ok_p && blocks? ensure_dir(pslice(out_comp_dir)) {
+        false -> false,
+        true -> blocks? step_cache_or_build(
+            repo, compiler, target, machine_s, is_x64, src_dir, packager, elf_tool,
+            pslice(@src_root), pslice(out_comp_dir), pslice(@tsv_p), pslice(@native_d),
+            pslice(@build_omg), pslice(@prog_p), pslice(@app_bin), pslice(@prof_p),
+            pslice(@env_b)
+        )
+    }
+
+    machine step_cache_or_build<'a>(
+        repo: @'a [u8], compiler: @'a [u8], target: @'a [u8], machine_s: @'a [u8], is_x64: bool,
+        src_dir: @'a [u8], packager: @[u8], elf_tool: @[u8],
+        src_root: @'a [u8], out_dir: @'a [u8], tsv_p: @'a [u8], native_d: @'a [u8],
+        build_omg: @'a [u8], prog_p: @'a [u8], app_bin: @'a [u8], prof_p: @'a [u8],
+        env_entry: @'a [u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch {
+        let empty_env: [@'a [u8]; 1] = [""];
+        let env_arr: [@'a [u8]; 1] = [env_entry];
+        let comp_env: @[@'a [u8]] = match env_entry.length > 0 { true -> @env_arr[0..1], false -> @env_arr[0..0] };
+        let deps_args: [@'a [u8]; 4] = ["deps", src_root, src_dir, compiler];
+        mutable raw_deps: OutBuf;
+        mutable tsv_buf: OutBuf;
+        let rc_deps: i32 = blocks? spawn_capture(packager, @deps_args[..], repo, @empty_env[0..0], @mutable raw_deps);
+        let ok_tsv: bool = rc_deps == 0
+            && filter_deps_tsv(@raw_deps.bytes[0..clamp_u64(raw_deps.len, OUT_CAP)], @mutable tsv_buf)
+            && blocks? write_file(tsv_p, @tsv_buf.bytes[0..clamp_u64(tsv_buf.len, OUT_CAP)]);
+        transition ok_tsv {
+            false -> false,
+            true -> {
+                let cc_args: [@'a [u8]; 4] = ["check-cache", target, out_dir, tsv_p];
+                mutable cc_out: OutBuf;
+                match blocks? spawn_capture(packager, @cc_args[..], repo, @empty_env[0..0], @mutable cc_out) == 0 {
+                    true -> true,
+                    false -> blocks? do_compile(
+                        repo, compiler, target, machine_s, is_x64, src_dir, packager, elf_tool,
+                        out_dir, tsv_p, native_d, build_omg, prog_p, app_bin, prof_p, comp_env, @empty_env[0..0]
+                    )
+                }
+            }
+        }
+    }
+
+    machine do_compile<'a>(
+        repo: @'a [u8], compiler: @'a [u8], target: @'a [u8], machine_s: @'a [u8], is_x64: bool,
+        src_dir: @'a [u8], packager: @[u8], elf_tool: @[u8],
+        out_dir: @'a [u8], tsv_p: @'a [u8], native_d: @'a [u8], build_omg: @'a [u8],
+        prog_p: @'a [u8], app_bin: @'a [u8], prof_p: @'a [u8],
+        comp_env: @[@'a [u8]], empty_env: @[@'a [u8]]
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch {
+        let a_x64: [@'a [u8]; 8] = ["build", "--target", target, "--disable-optimization", "SelectedPackedVectorPromotion", "--build-dir", native_d, build_omg];
+        let a_a64: [@'a [u8]; 6] = ["build", "--target", target, "--build-dir", native_d, build_omg];
+        let rc_bld: i32 = match is_x64 {
+            true -> blocks? spawn_inherit(compiler, @a_x64[..], src_dir, comp_env),
+            false -> blocks? spawn_inherit(compiler, @a_a64[..], src_dir, comp_env)
+        };
+        transition rc_bld == 0 {
+            false -> false,
+            true -> {
+                mutable so_name: PathBuf;
+                let ok_so: bool = match blocks? is_regular_file(prog_p) {
+                    true -> {
+                        let nd_args: [@'a [u8]; 4] = ["needed", prog_p, "2", machine_s];
+                        mutable nd_out: OutBuf;
+                        blocks? spawn_capture(elf_tool, @nd_args[..], repo, empty_env, @mutable nd_out) == 0
+                            && parse_origin_so(@nd_out.bytes[0..clamp_u64(nd_out.len, OUT_CAP)], @mutable so_name)
+                    },
+                    false -> blocks? find_single_so(native_d, @mutable so_name)
+                };
+                mutable so_path: PathBuf;
+                let ok_sp: bool = ok_so && p_join(native_d, pslice(@so_name), @mutable so_path);
+                transition ok_sp {
+                    false -> false,
+                    true -> blocks? step_finish(repo, compiler, target, machine_s, packager, elf_tool, out_dir, tsv_p, app_bin, prof_p, pslice(@so_path), empty_env)
+                }
+            }
+        }
+    }
+
+    machine step_finish<'a>(
+        repo: @'a [u8], compiler: @[u8], target: @'a [u8], machine_s: @'a [u8],
+        packager: @[u8], elf_tool: @[u8],
+        out_dir: @'a [u8], tsv_p: @'a [u8], app_bin: @'a [u8], prof_p: @'a [u8],
+        so_path: @'a [u8], empty_env: @[@'a [u8]]
+    ) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch {
+        let comp_args: [@'a [u8]; 4] = ["component", so_path, app_bin, machine_s];
+        mutable comp_out: OutBuf;
+        mutable sym_b: PathBuf;
+        mutable ent_b: PathBuf;
+        let ok_c: bool = blocks? spawn_capture(elf_tool, @comp_args[..], repo, empty_env, @mutable comp_out) == 0
+            && parse_symbol_entry(@comp_out.bytes[0..clamp_u64(comp_out.len, OUT_CAP)], @mutable sym_b, @mutable ent_b);
+        let ver_args: [@'a [u8]; 1] = ["--version"];
+        mutable ver_out: OutBuf;
+        let ok_v: bool = ok_c && blocks? spawn_capture(compiler, @ver_args[..], repo, empty_env, @mutable ver_out) == 0;
+        mutable prof_j: PathBuf;
+        prof_j.len = 0;
+        let vlen: u64 = trim_right(@ver_out.bytes[0..clamp_u64(ver_out.len, OUT_CAP)]);
+        let ok_pj: bool = ok_v
+            && p_append(@mutable prof_j, "{\"version\":\"")
+            && p_append(@mutable prof_j, @ver_out.bytes[0..clamp_u64(vlen, 256)])
+            && p_append(@mutable prof_j, "\"}\n")
+            && blocks? write_file(prof_p, pslice(@prof_j));
+        transition ok_pj {
+            false -> false,
+            true -> blocks? call_packager_finish(repo, packager, target, out_dir, so_path, pslice(@sym_b), pslice(@ent_b), prof_p, tsv_p, empty_env)
+        }
+    }
+
+    machine call_packager_finish<'a>(
+        repo: @[u8], packager: @[u8], target: @'a [u8], out_dir: @'a [u8], so_path: @'a [u8],
+        sym: @'a [u8], ent: @'a [u8], prof_p: @'a [u8], tsv_p: @'a [u8], empty_env: @[@'a [u8]]
+    ) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let f_args: [@'a [u8]; 8] = ["finish", target, out_dir, so_path, sym, ent, prof_p, tsv_p];
+        blocks? spawn_inherit(packager, @f_args[..], repo, empty_env) == 0
+    }
+}
+
+// --- Core user-ELF builder ---
+
+machine do_build_user(
+    repo: @[u8], compiler: @[u8], target: @[u8], src_dir: @[u8],
+    clang: @[u8], ld_lld: @[u8], packager: @[u8], elf_tool: @[u8],
+    manifest_tool: @[u8], linker_tool: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch {
+    mutable comp_dir: PathBuf;
+    let ok_c: bool = blocks? do_build_component(repo, compiler, target, src_dir, packager, elf_tool, lib_root, @mutable comp_dir);
+    transition ok_c {
+        false -> fail("omega-user-builder: component build failed"),
+        true -> {
+            let is_x64: bool = bytes_eq(target, "linux_x86_64");
+            let abi_rel: @[u8] = match is_x64 {
+                true -> "source/platform/libraries/user-runtime/arch/x86_64",
+                false -> "source/platform/libraries/user-runtime/arch/aarch64"
+            };
+            mutable rel: PathBuf;
+            mutable abi_dir: PathBuf;
+            mutable base_u: PathBuf;
+            mutable t_u: PathBuf;
+            mutable out_dir: PathBuf;
+            mutable elf_out: PathBuf;
+            let ok_p: bool = rel_under_source(repo, src_dir, @mutable rel)
+                && p_join(repo, abi_rel, @mutable abi_dir)
+                && p_join(repo, "build/omega-user", @mutable base_u)
+                && match is_x64 {
+                    true -> p_join(pslice(@base_u), pslice(@rel), @mutable out_dir),
+                    false -> p_join(pslice(@base_u), target, @mutable t_u)
+                        && p_join(pslice(@t_u), pslice(@rel), @mutable out_dir)
+                }
+                && p_join(pslice(@out_dir), "program.elf", @mutable elf_out);
+            transition ok_p && blocks? ensure_dir(pslice(@out_dir)) {
+                false -> fail("omega-user-builder: failed to prepare user output directory"),
+                true -> match blocks? call_linker(
+                    repo, target, pslice(@abi_dir), pslice(@comp_dir), src_dir,
+                    pslice(@out_dir), clang, ld_lld, manifest_tool, elf_tool, linker_tool
+                ) {
+                    true -> { |console|::Console::write_line(pslice(@elf_out)); 0 },
+                    false -> fail("omega-user-builder: user ELF link failed")
+                }
+            }
+        }
+    }
+
+    machine call_linker<'a>(
+        repo: @[u8], target: @'a [u8], abi_dir: @'a [u8], comp_dir: @'a [u8], src_dir: @'a [u8],
+        out_dir: @'a [u8], clang: @'a [u8], ld_lld: @'a [u8], manifest_tool: @'a [u8],
+        elf_tool: @'a [u8], linker_tool: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let empty_env: [@'a [u8]; 1] = [""];
+        let l_args: [@'a [u8]; 10] = ["link", target, abi_dir, comp_dir, src_dir, out_dir, clang, ld_lld, manifest_tool, elf_tool];
+        blocks? spawn_inherit(linker_tool, @l_args[..], repo, @empty_env[0..0]) == 0
+    }
+}
+
+// --- Self-test ---
+
+machine self_test() -> bool
+reaches none {
+    mutable rel: PathBuf;
+    let ok1: bool = rel_under_source("/repo", "/repo/source/distribution/app", @mutable rel)
+        && bytes_eq(pslice(@rel), "distribution/app");
+    let ok2: bool = !rel_under_source("/repo", "/other/source/app", @mutable rel);
+    mutable tsv: OutBuf;
+    let ok3: bool = filter_deps_tsv("ROOT\t/a\nFILE\t/a/x.omg\tdeadbeef\nFILE\t/a/y.omg\tcafebabe\n", @mutable tsv)
+        && bytes_eq(@tsv.bytes[0..clamp_u64(tsv.len, OUT_CAP)], "/a/x.omg\tdeadbeef\n/a/y.omg\tcafebabe\n");
+    mutable so: PathBuf;
+    let ok4: bool = parse_origin_so("$ORIGIN/libapp.so\n", @mutable so)
+        && bytes_eq(pslice(@so), "libapp.so")
+        && !parse_origin_so("$ORIGIN/sub/libapp.so\n", @mutable so)
+        && !parse_origin_so("libapp.so\n", @mutable so);
+    mutable sym: PathBuf;
+    mutable ent: PathBuf;
+    let ok5: bool = parse_symbol_entry("noise\nomega_entry\t4096\n", @mutable sym, @mutable ent)
+        && bytes_eq(pslice(@sym), "omega_entry")
+        && bytes_eq(pslice(@ent), "4096");
+    ok1 && ok2 && ok3 && ok4 && ok5
+}
+
+// --- CLI Entry ---
+
+public machine main()
+blocks? terminates?
+reaches |proc_auth|::ProcessArguments
+      + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError
+      + |proc_exit|::ProcessExit
+      + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation
+      + |launch_auth|::ProgramLaunch {
+    let code: i32 = blocks? dispatch();
+    |proc_exit|::ProcessExit::exit_process(code);
+
+    machine usage() -> i32 reaches |proc_auth|::StandardError {
+        |stderr|::ErrorConsole::write_line("usage: omega-user-builder --self-test | build-component <repo> <compiler> <target> <src> <packager> <elf> [lib-root] | build-user <repo> <compiler> <target> <src> <clang> <ld-lld> <packager> <elf> <manifest> <linker> [lib-root]");
+        2
+    }
+
+    machine dispatch() -> i32
+    blocks? terminates?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch {
+        mutable a1: PathBuf;
+        transition read_arg(1, @mutable a1) == 1 {
+            false -> usage(),
+            true -> match bytes_eq(pslice(@a1), "--self-test") {
+                true -> match self_test() {
+                    true -> { |console|::Console::write_line("self-test ok"); 0 },
+                    false -> fail("self-test failed")
+                },
+                false -> match bytes_eq(pslice(@a1), "build-component") {
+                    true -> blocks? dispatch_comp(),
+                    false -> match bytes_eq(pslice(@a1), "build-user") {
+                        true -> blocks? dispatch_user(),
+                        false -> usage()
+                    }
+                }
+            }
+        }
+    }
+
+    machine dispatch_comp() -> i32
+    blocks? terminates?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch {
+        mutable a2: PathBuf; mutable a3: PathBuf; mutable a4: PathBuf;
+        mutable a5: PathBuf; mutable a6: PathBuf; mutable a7: PathBuf;
+        mutable a8: PathBuf; mutable a9: PathBuf;
+        let ok: bool = read_arg(2, @mutable a2) == 1 && read_arg(3, @mutable a3) == 1
+            && read_arg(4, @mutable a4) == 1 && read_arg(5, @mutable a5) == 1
+            && read_arg(6, @mutable a6) == 1 && read_arg(7, @mutable a7) == 1;
+        let st8: u8 = read_arg(8, @mutable a8);
+        let st9: u8 = read_arg(9, @mutable a9);
+        mutable out_dir: PathBuf;
+        transition ok && (st8 == 0 || (st8 == 1 && st9 == 0)) {
+            false -> usage(),
+            true -> match st8 == 1 {
+                true -> match blocks? do_build_component(pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), pslice(@a8), @mutable out_dir) {
+                    true -> { |console|::Console::write_line(pslice(@out_dir)); 0 },
+                    false -> fail("omega-user-builder: build-component failed")
+                },
+                false -> match blocks? do_build_component(pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), "-", @mutable out_dir) {
+                    true -> { |console|::Console::write_line(pslice(@out_dir)); 0 },
+                    false -> fail("omega-user-builder: build-component failed")
+                }
+            }
+        }
+    }
+
+    machine dispatch_user() -> i32
+    blocks? terminates?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::DirectoryEnumeration
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+          + |launch_auth|::ProgramLaunch {
+        mutable a2: PathBuf; mutable a3: PathBuf; mutable a4: PathBuf; mutable a5: PathBuf;
+        mutable a6: PathBuf; mutable a7: PathBuf; mutable a8: PathBuf; mutable a9: PathBuf;
+        mutable a10: PathBuf; mutable a11: PathBuf; mutable a12: PathBuf; mutable a13: PathBuf;
+        let ok: bool = read_arg(2, @mutable a2) == 1 && read_arg(3, @mutable a3) == 1
+            && read_arg(4, @mutable a4) == 1 && read_arg(5, @mutable a5) == 1
+            && read_arg(6, @mutable a6) == 1 && read_arg(7, @mutable a7) == 1
+            && read_arg(8, @mutable a8) == 1 && read_arg(9, @mutable a9) == 1
+            && read_arg(10, @mutable a10) == 1 && read_arg(11, @mutable a11) == 1;
+        let st12: u8 = read_arg(12, @mutable a12);
+        let st13: u8 = read_arg(13, @mutable a13);
+        transition ok && (st12 == 0 || (st12 == 1 && st13 == 0)) {
+            false -> usage(),
+            true -> match st12 == 1 {
+                true -> blocks? do_build_user(pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), pslice(@a8), pslice(@a9), pslice(@a10), pslice(@a11), pslice(@a12)),
+                false -> blocks? do_build_user(pslice(@a2), pslice(@a3), pslice(@a4), pslice(@a5), pslice(@a6), pslice(@a7), pslice(@a8), pslice(@a9), pslice(@a10), pslice(@a11), "-")
+            }
+        }
+    }
+}

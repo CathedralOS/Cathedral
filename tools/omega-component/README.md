@@ -1,21 +1,20 @@
 # Packaging native Omega applications
 
-[build.py](build.py) resolves the checked-in package closure, compiles its native
-consumer, and packages one pure export for the reference OS. [elf.py](elf.py)
-validates its restricted ELF container and preserves relative code/data spacing.
-The same validator is used by the [UI builder](../omega-ui/build.py).
+The pure-Omega host tools in this directory package and validate native Omega
+components without Python:
 
-Desktop components use the producer qualified for the desktop closure, the
-same one the standalone [process runtime](../omega-user/README.md) names.
-Selection is `--compiler`, then `OMEGA_BIN`, then
-`build/omega-user/compiler/omega.exe` on Windows (`omega` elsewhere), then PATH.
-The [UI library](../omega-ui/README.md#build) has its own `canonical-compiler`
-home.
+- [packager](packager/build.omg): resolves the checked-in package closure,
+  computes compiler/source/output hashes, and verifies/writes `receipt.json`.
+- [elf](elf/build.omg): validates restricted component and standalone user ELFs
+  and preserves relative code/data spacing.
+- [../omega-user/builder](../omega-user/builder/build.omg): orchestrates
+  component compilation (`build-component`) and standalone user ELF linking
+  (`build-user`).
 
-```powershell
-python -m unittest discover -s tools/omega-component -p "test_*.py"
-python tools/boot-harness-rs/desktop_test.py --trace-storage
-python tools/boot-harness-rs/desktop_test.py --nested-desktop --nested-depth 4 --trace-storage
+```sh
+omega build tools/omega-component/elf/build.omg
+omega build tools/omega-component/packager/build.omg
+omega build tools/omega-user/builder/build.omg
 ```
 
 Cargo invokes this through build scripts that still wrap an Omega component

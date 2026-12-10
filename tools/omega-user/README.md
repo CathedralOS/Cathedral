@@ -1,20 +1,11 @@
 # Building an Omega process
 
-[build.py](build.py) builds a compiled Omega `runtime::entry::Program`, assembles the platform's native entry and syscall wrappers, and links an ELF for the reference kernel. It does not translate Omega, generate app code, link Rust, or import a Linux runtime. Use the standalone-runtime compiler below with LLVM `clang` and `ld.lld` on PATH; the desktop compiler and other checkouts stay separate.
+[builder](builder/build.omg) builds a compiled Omega `runtime::entry::Program`, encodes `process.json` via [manifest](manifest/build.omg), assembles the platform's native entry and syscall wrappers, and links an ELF for the reference kernel via [linker](linker/build.omg). It does not translate Omega, generate app code, link Rust, or import a Linux runtime. Use a qualified `omega` compiler with LLVM `clang` and `ld.lld` on PATH.
 
-```powershell
-python tools/omega-user/build.py source/distribution/lab/user-entry/native --compiler path/to/new/omega.exe
-python tools/omega-user/run_test.py --compiler path/to/new/omega.exe
-python tools/omega-user/run_test.py --matrix --compiler path/to/new/omega.exe
-python tools/omega-user/connection_test.py --compiler path/to/new/omega.exe
-python tools/omega-user/connection_test.py --service --compiler path/to/new/omega.exe
-python tools/omega-user/connection_test.py --admission --compiler path/to/new/omega.exe
-python tools/omega-user/connection_test.py --pipeline --compiler path/to/new/omega.exe
-python tools/omega-user/background_test.py --compiler path/to/new/omega.exe
-python tools/omega-user/colors_test.py --compiler path/to/new/omega.exe
-python tools/omega-user/notes_test.py --compiler path/to/new/omega.exe
-python tools/omega-user/chooser_test.py --compiler path/to/new/omega.exe
-python -m unittest discover -s tools/omega-user -p "test_*.py"
+```sh
+omega --target linux_x86_64 tools/omega-user/builder/build.omg
+omega-user-builder --self-test
+omega-user-builder build-user <repo-root> <project-dir> <compiler> <packager> <elf> <manifest> <linker> <clang> <lld> [stack-pages]
 omega run --psi-work-budget 100000000 --run-directories-readonly .::/repo tools/omega-user/check-boundary/build.omg -- --root /repo
 ```
 
