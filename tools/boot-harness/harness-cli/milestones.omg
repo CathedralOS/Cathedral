@@ -204,27 +204,27 @@ machine find_owned_line(
     reaches none
     ensures !result.found || (result.start <= result.end && result.end <= data.length)
 {
-    walk(data, 0)
-    machine walk(
+    scan_line_starts(data, 0)
+    machine scan_line_starts(
         data: @[u8],
-        pos: u64
+        line_offset: u64
     ) -> Span
-        requires pos <= data.length
-        terminates by data.length - pos
+        requires line_offset <= data.length
+        terminates by data.length - line_offset
         ensures !result.found || (result.start <= result.end && result.end <= data.length)
     {
-        transition pos < data.length {
+        transition line_offset < data.length {
             true -> {
-                let at_sep: bool = pos == 0 || data [pos - 1] == 10 || data [pos - 1] == 13;
-                match at_sep && data.length - pos >= 6 && starts_with_at(data, pos, "Owned ") {
+                let at_line_start: bool = line_offset == 0 || data [line_offset - 1] == 10 || data [line_offset - 1] == 13;
+                match at_line_start && data.length - line_offset >= 6 && starts_with_at(data, line_offset, "Owned ") {
                     true -> {
-                        let m: Span = match_digits(data, pos, pos + 6, 0);
-                        match m.found {
-                            true -> m,
-                            false -> walk(data, pos + 1)
+                        let owned_line: Span = match_digits(data, line_offset, line_offset + 6, 0);
+                        match owned_line.found {
+                            true -> owned_line,
+                            false -> scan_line_starts(data, line_offset + 1)
                         }
                     },
-                    false -> walk(data, pos + 1)
+                    false -> scan_line_starts(data, line_offset + 1)
                 }
             },
             false -> Span { found: false, start: 0, end: 0 }
@@ -233,33 +233,33 @@ machine find_owned_line(
 
     machine match_digits(
         data: @[u8],
-        st: u64,
-        cur: u64,
-        digits: u64
+        line_start: u64,
+        byte_offset: u64,
+        digit_count: u64
     ) -> Span
-        requires st <= cur && cur <= data.length
+        requires line_start <= byte_offset && byte_offset <= data.length
         reaches none
-        ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length)
+        ensures !result.found || (result.start == line_start && result.start <= result.end && result.end <= data.length)
     {
-        walk_d(data, st, cur, digits)
-        machine walk_d(
+        scan_memory_size_digits(data, line_start, byte_offset, digit_count)
+        machine scan_memory_size_digits(
             data: @[u8],
-            st: u64,
-            cur: u64,
-            digits: u64
+            line_start: u64,
+            byte_offset: u64,
+            digit_count: u64
         ) -> Span
-            requires st <= cur && cur <= data.length
-            terminates by data.length - cur
-            ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length)
+            requires line_start <= byte_offset && byte_offset <= data.length
+            terminates by data.length - byte_offset
+            ensures !result.found || (result.start == line_start && result.start <= result.end && result.end <= data.length)
         {
-            transition cur < data.length {
+            transition byte_offset < data.length {
                 true -> {
-                    let b: u8 = data [cur];
-                    match b >= 48 && b <= 57 && digits < 1000000 {
-                        true -> walk_d(data, st, cur + 1, digits + 1),
+                    let byte: u8 = data [byte_offset];
+                    match byte >= 48 && byte <= 57 && digit_count < 1000000 {
+                        true -> scan_memory_size_digits(data, line_start, byte_offset + 1, digit_count + 1),
                         false ->
-                            match digits > 0 {
-                                true -> match_plus_and_mib(data, st, cur),
+                            match digit_count > 0 {
+                                true -> match_plus_and_mib(data, line_start, byte_offset),
                                 false -> Span { found: false, start: 0, end: 0 }
                             }
                     }
@@ -271,50 +271,50 @@ machine find_owned_line(
 
     machine match_plus_and_mib(
         data: @[u8],
-        st: u64,
-        cur: u64
+        line_start: u64,
+        byte_offset: u64
     ) -> Span
-        requires st <= cur && cur <= data.length
+        requires line_start <= byte_offset && byte_offset <= data.length
         reaches none
-        ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length)
+        ensures !result.found || (result.start == line_start && result.start <= result.end && result.end <= data.length)
     {
-        transition cur < data.length && data [cur] == 43 {
-            true -> match_mib(data, st, cur + 1),
-            false -> match_mib(data, st, cur)
+        transition byte_offset < data.length && data [byte_offset] == 43 {
+            true -> match_mib(data, line_start, byte_offset + 1),
+            false -> match_mib(data, line_start, byte_offset)
         }
     }
 
     machine match_mib(
         data: @[u8],
-        st: u64,
-        p: u64
+        line_start: u64,
+        unit_offset: u64
     ) -> Span
-        requires st <= p && p <= data.length
+        requires line_start <= unit_offset && unit_offset <= data.length
         reaches none
-        ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length)
+        ensures !result.found || (result.start == line_start && result.start <= result.end && result.end <= data.length)
     {
-        transition data.length - p >= 4 && starts_with_at(data, p, " MiB") {
-            true -> check_eol(data, st, p + 4),
+        transition data.length - unit_offset >= 4 && starts_with_at(data, unit_offset, " MiB") {
+            true -> check_line_ending(data, line_start, unit_offset + 4),
             false -> Span { found: false, start: 0, end: 0 }
         }
     }
 
-    machine check_eol(
+    machine check_line_ending(
         data: @[u8],
-        st: u64,
-        after: u64
+        line_start: u64,
+        line_ending_offset: u64
     ) -> Span
-        requires st <= after && after <= data.length
+        requires line_start <= line_ending_offset && line_ending_offset <= data.length
         reaches none
-        ensures !result.found || (result.start == st && result.start <= result.end && result.end <= data.length)
+        ensures !result.found || (result.start == line_start && result.start <= result.end && result.end <= data.length)
     {
-        transition after < data.length {
+        transition line_ending_offset < data.length {
             true ->
-                match data [after] == 10 {
-                    true -> Span { found: true, start: st, end: after + 1 },
+                match data [line_ending_offset] == 10 {
+                    true -> Span { found: true, start: line_start, end: line_ending_offset + 1 },
                     false ->
-                        match data [after] == 13 && after + 1 < data.length && data [after + 1] == 10 {
-                            true -> Span { found: true, start: st, end: after + 2 },
+                        match data [line_ending_offset] == 13 && line_ending_offset + 1 < data.length && data [line_ending_offset + 1] == 10 {
+                            true -> Span { found: true, start: line_start, end: line_ending_offset + 2 },
                             false -> Span { found: false, start: 0, end: 0 }
                         }
                 },
