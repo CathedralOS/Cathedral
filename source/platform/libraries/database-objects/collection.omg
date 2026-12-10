@@ -165,7 +165,7 @@ machine pad_identity_suffix(
     {
         transition byte_index < suffix_length {
             true -> copy_suffix_byte(padded_identity, suffix, byte_index, suffix_length),
-            _ -> done()
+            _ -> finish_padding_identity()
         }
     }
     machine copy_suffix_byte(
@@ -181,7 +181,7 @@ machine pad_identity_suffix(
         padded_identity[byte_index] = suffix[byte_index];
         copy_suffix_bytes(padded_identity, suffix, byte_index + 1u64, suffix_length)
     }
-    machine done()
+    machine finish_padding_identity()
         reaches none
     {
     }
@@ -192,9 +192,9 @@ machine mark_set_new(
 ) -> MarkSet
     reaches none
 {
-    let empty: [[u8; 32]; 528];
+    let empty_entries: [[u8; 32]; 528];
     MarkSet {
-        entries: empty,
+        entries: empty_entries,
         len: 0u64,
         limit: min_u64(limit, MAX_MARKS_CAP)
     }
@@ -205,9 +205,9 @@ machine expanded_set_new(
 ) -> ExpandedSet
     reaches none
 {
-    let empty: [[u8; 32]; 128];
+    let empty_entries: [[u8; 32]; 128];
     ExpandedSet {
-        entries: empty,
+        entries: empty_entries,
         len: 0u64,
         limit: min_u64(limit, MAX_EXPANDED_CAP)
     }
@@ -318,19 +318,19 @@ machine mark_contains(
     reaches none
 {
     transition suffix.length <= 32u64 && marks.len <= MAX_MARKS_CAP {
-        true -> check(marks, suffix),
+        true -> search_for_padded_mark(marks, suffix),
         _ -> (false)
     }
-    machine check(
+    machine search_for_padded_mark(
         marks: @MarkSet,
         suffix: @[u8]
     ) -> bool
         requires suffix.length <= 32u64 && marks.len <= MAX_MARKS_CAP
         reaches none
     {
-        let id: [u8; 32] = pad_identity_suffix(suffix);
-        let fp: FindPos = search_mark_entries(@marks.entries, marks.len, @id);
-        transition fp {
+        let padded_identity: [u8; 32] = pad_identity_suffix(suffix);
+        let search_result: FindPos = search_mark_entries(@marks.entries, marks.len, @padded_identity);
+        transition search_result {
             FindPos::Found -> (true),
             FindPos::InsertAt { pos } -> (false)
         }
@@ -359,10 +359,10 @@ machine mark_insert(
         let search_result: FindPos = search_mark_entries(@marks.entries, marks.len, @padded_identity);
         transition search_result {
             FindPos::Found -> (MarkInsert::Ok),
-            FindPos::InsertAt { pos } -> insert_at(marks, pos, padded_identity)
+            FindPos::InsertAt { pos as insertion_index } -> insert_mark_at(marks, insertion_index, padded_identity)
         }
     }
-    machine insert_at(
+    machine insert_mark_at(
         marks: @mutable MarkSet,
         insertion_index: u64,
         padded_identity: [u8; 32]
@@ -401,7 +401,7 @@ machine mark_insert(
     {
         transition shift_destination_index > insertion_index {
             true -> shift_entry_right(marks, insertion_index, shift_destination_index),
-            _ -> done()
+            _ -> finish_shifting_mark_entries()
         }
     }
     machine shift_entry_right(
@@ -416,7 +416,7 @@ machine mark_insert(
         marks.entries[shift_destination_index] = marks.entries[shift_destination_index - 1u64];
         shift_entries_right(marks, insertion_index, shift_destination_index - 1u64)
     }
-    machine done()
+    machine finish_shifting_mark_entries()
         reaches none
     {
     }
