@@ -3,7 +3,7 @@
 use {audio_contracts}/protocol.omg as wire;
 use audio_scope.omg;
 use {policy}/children/launch/resources/funding.omg;
-use {audio_contracts}/format.omg;
+use audio_policy.omg;
 use {runtime}/ipc/main.omg as ipc;
 use {runtime}/kernel.omg;
 use {runtime}/link.omg;
@@ -91,20 +91,7 @@ public machine owner(
         blocks?
         terminates?
     {
-        let operation: u64 = match words[0] == |wire|::MATRIX_AUDIO_POLICY {
-            true -> (|wire|::AUDIO_POLICY_SET),
-            _ -> (|wire|::AUDIO_POLICY_REVOKE)
-        };
-        let packet: [u64; 8] = [
-            operation,
-            slot + 1u64,
-            15u64,
-            words[2],
-            words[3],
-            0u64,
-            0u64,
-            0u64
-        ];
+        let packet: [u64; 8] = |audio_policy|::command(slot, @words);
         transition context.slots[slot].live {
             true -> blocks? send_owner(gate, context, slot, @packet),
             _ -> (error(|kernel|::DENIED))
@@ -124,13 +111,7 @@ public machine owner(
         context.audio_used[slot] = true;
         context.audio_revoked[slot] = context.audio_revoked[slot] || packet[0] == |wire|::AUDIO_POLICY_REVOKE;
         let answer: [u64; 8] = blocks? exchange(gate, context, packet, 0u64);
-        context.audio_policy[slot] = match packet[0] == |wire|::AUDIO_POLICY_SET && answer[0] == 0u64 {
-            true -> |shared_state|::AudioPolicy::Configured {
-                    gain_q16: |format|::clamp_gain(packet[3]),
-                    muted: packet[4] != 0u64
-                },
-            _ -> context.audio_policy[slot]
-        };
+        context.audio_policy[slot] = |audio_policy|::acknowledged(context.audio_policy[slot], packet, answer[0]);
         answer
     }
 }
@@ -144,20 +125,8 @@ public machine toggle_mute(
     blocks?
     terminates?
 {
-    let current: |shared_state|::AudioPolicy = context.audio_policy[slot];
-    let gain: u64 = match current {
-        |shared_state|::AudioPolicy::Configured { gain_q16, muted } -> gain_q16,
-        _ -> |format|::GAIN_UNITY
-    };
-    let bit: u64 = match current {
-        |shared_state|::AudioPolicy::Configured { gain_q16, muted } ->
-            match muted {
-                true -> 0u64,
-                _ -> 1u64
-            },
-        _ -> 1u64
-    };
-    _ = blocks? owner(gate, context, [|wire|::MATRIX_AUDIO_POLICY, slot, gain, bit, 0u64, 0u64, 0u64, 0u64]);
+    let words: [u64; 8] = |audio_policy|::toggle(slot, context.audio_policy[slot]);
+    _ = blocks? owner(gate, context, words);
 }
 public machine retire(
     gate: @|kernel|::Gate,

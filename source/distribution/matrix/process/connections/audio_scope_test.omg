@@ -1,4 +1,6 @@
 use audio_scope.omg;
+use audio_policy.omg;
+use {shared}/state.omg as shared_state;
 use {audio_contracts}/protocol.omg as wire;
 use {protocol}/services.omg;
 use {runtime}/kernel.omg;
@@ -43,6 +45,39 @@ public machine authenticated_stream_and_policy_scopes()
     require(|audio_scope|::stamp(rights, true, true, 0u64, false, @mutable policy) == |kernel|::DENIED);
     policy[0] = |wire|::AUDIO_SHUTDOWN;
     require(|audio_scope|::stamp(rights, true, true, 0u64, false, @mutable policy) == |kernel|::DENIED);
+}
+public machine physical_mute_preserves_acknowledged_policy()
+    satisfies AudioScopeTests::run
+    crashes? Trap
+{
+    let slot: u64 = 1u64;
+    let inherited: |shared_state|::AudioPolicy = |shared_state|::AudioPolicy::Inherited;
+    let owner: [u64; 8] = [
+        |wire|::MATRIX_AUDIO_POLICY,
+        slot,
+        24576u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let set: [u64; 8] = |audio_policy|::command(slot, @owner);
+    require(set[0] == |wire|::AUDIO_POLICY_SET && set[1] == 2u64 && set[2] == 15u64);
+    let active: |shared_state|::AudioPolicy = |audio_policy|::acknowledged(inherited, @set, 0u64);
+    let mute_request: [u64; 8] = |audio_policy|::toggle(slot, active);
+    let mute: [u64; 8] = |audio_policy|::command(slot, @mute_request);
+    require(mute[3] == 24576u64 && mute[4] == 1u64);
+    let refused: |shared_state|::AudioPolicy = |audio_policy|::acknowledged(active, @mute, |kernel|::DENIED);
+    let retry_request: [u64; 8] = |audio_policy|::toggle(slot, refused);
+    let retry: [u64; 8] = |audio_policy|::command(slot, @retry_request);
+    require(retry[3] == 24576u64 && retry[4] == 1u64);
+    let muted: |shared_state|::AudioPolicy = |audio_policy|::acknowledged(active, @mute, 0u64);
+    let unmute_request: [u64; 8] = |audio_policy|::toggle(slot, muted);
+    let unmute: [u64; 8] = |audio_policy|::command(slot, @unmute_request);
+    require(unmute[3] == 24576u64 && unmute[4] == 0u64);
+    let replacement: [u64; 8] = |audio_policy|::toggle(slot, inherited);
+    require(replacement[2] == 65536u64 && replacement[3] == 1u64);
 }
 machine require(
     ok: bool
