@@ -216,51 +216,51 @@ machine append_json_string(
 }
 
 public machine parse_pos_u64(
-    s: @[u8]
+    decimal_bytes: @[u8]
 ) -> u64
     reaches none
 {
-    transition s.length > 0 && s.length <= 18 {
-        true -> walk(s, 0, 0),
+    transition decimal_bytes.length > 0 && decimal_bytes.length <= 18 {
+        true -> parse_remaining_digits(decimal_bytes, 0, 0),
         false -> 0
     }
-    machine walk(
-        s: @[u8],
-        i: u64,
-        acc: u64
+    machine parse_remaining_digits(
+        decimal_bytes: @[u8],
+        digit_index: u64,
+        parsed_value: u64
     ) -> u64
-        requires i <= s.length && s.length <= 18 && acc <= 1000000000000000000
-        terminates by s.length - i
+        requires digit_index <= decimal_bytes.length && decimal_bytes.length <= 18 && parsed_value <= 1000000000000000000
+        terminates by decimal_bytes.length - digit_index
     {
-        transition i < s.length {
+        transition digit_index < decimal_bytes.length {
             true -> {
-                let b: u8 = s[i];
-                match b >= 48 && b <= 57 {
+                let digit_byte: u8 = decimal_bytes[digit_index];
+                match digit_byte >= 48 && digit_byte <= 57 {
                     true ->
-                        match acc <= 99999999999999999 {
-                            true -> walk(s, i + 1, acc * 10 + ((b - 48) as u64)),
+                        match parsed_value <= 99999999999999999 {
+                            true -> parse_remaining_digits(decimal_bytes, digit_index + 1, parsed_value * 10 + ((digit_byte - 48) as u64)),
                             false -> 0
                         },
                     false -> 0
                 }
             },
-            false -> acc
+            false -> parsed_value
         }
     }
 }
 
 machine duration_to_ms(
-    d: |time|::Duration
+    duration: |time|::Duration
 ) -> u64
     reaches none
 {
-    let sec_ms: u64 = match d.seconds <= 18446744073709551 {
-        true -> d.seconds * 1000,
+    let whole_seconds_ms: u64 = match duration.seconds <= 18446744073709551 {
+        true -> duration.seconds * 1000,
         false -> 18446744073709551000
     };
-    let sub_ms: u64 = (d.subsecond_nanoseconds / 1000000) as u64;
-    match sub_ms <= 18446744073709551615 - sec_ms {
-        true -> sec_ms + sub_ms,
+    let fractional_ms: u64 = (duration.subsecond_nanoseconds / 1000000) as u64;
+    match fractional_ms <= 18446744073709551615 - whole_seconds_ms {
+        true -> whole_seconds_ms + fractional_ms,
         false -> 18446744073709551615
     }
 }
@@ -457,40 +457,40 @@ machine read_serial(
     {
         let o: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
         transition o {
-            |fs|::OpenResult::Ok { file } -> blocks? loop_r(file, out),
+            |fs|::OpenResult::Ok { file } -> blocks? read_remaining_serial(file, out),
             _ -> false
         }
     }
-    machine loop_r(
+    machine read_remaining_serial(
         file: |fs|::File,
-        out: @mutable SerialBuf
+        serial_buffer: @mutable SerialBuf
     ) -> bool
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead
     {
-        let pos: u64 = clamp_u64(out.len, SERIAL_CAP);
-        transition pos < SERIAL_CAP {
-            true -> blocks? step(file, out, pos),
+        let write_offset: u64 = clamp_u64(serial_buffer.len, SERIAL_CAP);
+        transition write_offset < SERIAL_CAP {
+            true -> blocks? read_serial_chunk(file, serial_buffer, write_offset),
             false -> {
                 _ = blocks? |fs|::Filesystem::close(file);
                 true
             }
         }
     }
-    machine step(
+    machine read_serial_chunk(
         file: |fs|::File,
-        out: @mutable SerialBuf,
-        pos: u64
+        serial_buffer: @mutable SerialBuf,
+        write_offset: u64
     ) -> bool
-        requires pos < SERIAL_CAP
+        requires write_offset < SERIAL_CAP
         blocks?
         terminates?
         reaches |fs_auth|::FilesystemContentRead
     {
-        let rem: u64 = SERIAL_CAP - pos;
-        let r: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable out.bytes[pos..SERIAL_CAP], rem);
-        transition r {
+        let remaining_capacity: u64 = SERIAL_CAP - write_offset;
+        let read_result: |fs|::IoResult = blocks? |fs|::Filesystem::read(file, @mutable serial_buffer.bytes[write_offset..SERIAL_CAP], remaining_capacity);
+        transition read_result {
             |fs|::IoResult::Ok { count } ->
                 match count == 0 {
                     true -> {
@@ -498,9 +498,9 @@ machine read_serial(
                         true
                     },
                     false -> {
-                        let adv: u64 = clamp_u64(count, rem);
-                        out.len = pos + adv;
-                        blocks? loop_r(file, out)
+                        let bytes_read: u64 = clamp_u64(count, remaining_capacity);
+                        serial_buffer.len = write_offset + bytes_read;
+                        blocks? read_remaining_serial(file, serial_buffer)
                     }
                 },
             _ -> {
