@@ -65,9 +65,9 @@ data SweepOutcome [copy] {
     case Err(error: |error|::StoreError);
 }
 
-data FindPos [copy] {
+data SortedEntrySearchResult [copy] {
     case Found;
-    case InsertAt(pos: u64);
+    case InsertAt(insertion_index: u64);
 }
 
 data HeadScanStep [copy] {
@@ -217,7 +217,7 @@ machine search_mark_entries(
     entries: @[[u8; 32]; 528],
     entry_count: u64,
     target_identity: @[u8; 32]
-) -> FindPos
+) -> SortedEntrySearchResult
     requires entry_count <= MAX_MARKS_CAP
     reaches none
 {
@@ -228,7 +228,7 @@ machine search_mark_entries(
         search_start_index: u64,
         search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index <= search_end_index_exclusive
             && search_end_index_exclusive <= MAX_MARKS_CAP
             && search_entry_count == search_end_index_exclusive - search_start_index
@@ -237,7 +237,7 @@ machine search_mark_entries(
     {
         transition search_start_index < search_end_index_exclusive && search_entry_count >= 1u64 {
             true -> find_search_midpoint(entries, target_identity, search_start_index, search_end_index_exclusive, search_entry_count),
-            _ -> (FindPos::InsertAt { pos: search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: search_start_index })
         }
     }
     machine find_search_midpoint(
@@ -246,7 +246,7 @@ machine search_mark_entries(
         search_start_index: u64,
         search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index < search_end_index_exclusive
             && search_end_index_exclusive <= MAX_MARKS_CAP
             && search_entry_count >= 1u64
@@ -258,7 +258,7 @@ machine search_mark_entries(
         let midpoint_index: u64 = search_start_index + half_range_length;
         transition midpoint_index >= search_start_index && midpoint_index < search_end_index_exclusive && half_range_length < search_entry_count {
             true -> compare_midpoint(entries, target_identity, search_start_index, search_end_index_exclusive, search_entry_count, midpoint_index),
-            _ -> (FindPos::InsertAt { pos: search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: search_start_index })
         }
     }
     machine compare_midpoint(
@@ -268,7 +268,7 @@ machine search_mark_entries(
         search_end_index_exclusive: u64,
         search_entry_count: u64,
         midpoint_index: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index <= midpoint_index
             && midpoint_index < search_end_index_exclusive
             && search_end_index_exclusive <= MAX_MARKS_CAP
@@ -278,7 +278,7 @@ machine search_mark_entries(
     {
         let comparison: u64 = compare_padded_identities(@entries[midpoint_index], target_identity);
         transition {
-            comparison == 1u64 -> (FindPos::Found),
+            comparison == 1u64 -> (SortedEntrySearchResult::Found),
             comparison == 0u64 -> search_upper_half(entries, target_identity, midpoint_index + 1u64, search_end_index_exclusive, search_entry_count),
             _ -> search_lower_half(entries, target_identity, search_start_index, midpoint_index, search_entry_count)
         }
@@ -289,7 +289,7 @@ machine search_mark_entries(
         next_search_start_index: u64,
         search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires next_search_start_index <= search_end_index_exclusive && search_end_index_exclusive <= MAX_MARKS_CAP
         reaches none
         terminates by search_entry_count -> |nat|::Nat::Descending
@@ -297,7 +297,7 @@ machine search_mark_entries(
         let next_search_entry_count: u64 = search_end_index_exclusive - next_search_start_index;
         transition next_search_entry_count < search_entry_count {
             true -> search_identity_range(entries, target_identity, next_search_start_index, search_end_index_exclusive, next_search_entry_count),
-            _ -> (FindPos::InsertAt { pos: next_search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: next_search_start_index })
         }
     }
     machine search_lower_half(
@@ -306,7 +306,7 @@ machine search_mark_entries(
         search_start_index: u64,
         next_search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index <= next_search_end_index_exclusive && next_search_end_index_exclusive <= MAX_MARKS_CAP
         reaches none
         terminates by search_entry_count -> |nat|::Nat::Descending
@@ -314,7 +314,7 @@ machine search_mark_entries(
         let next_search_entry_count: u64 = next_search_end_index_exclusive - search_start_index;
         transition next_search_entry_count < search_entry_count {
             true -> search_identity_range(entries, target_identity, search_start_index, next_search_end_index_exclusive, next_search_entry_count),
-            _ -> (FindPos::InsertAt { pos: search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: search_start_index })
         }
     }
 }
@@ -337,10 +337,10 @@ machine mark_contains(
         reaches none
     {
         let padded_identity: [u8; 32] = pad_identity_suffix(suffix);
-        let search_result: FindPos = search_mark_entries(@marks.entries, marks.len, @padded_identity);
+        let search_result: SortedEntrySearchResult = search_mark_entries(@marks.entries, marks.len, @padded_identity);
         transition search_result {
-            FindPos::Found -> (true),
-            FindPos::InsertAt { pos } -> (false)
+            SortedEntrySearchResult::Found -> (true),
+            SortedEntrySearchResult::InsertAt { insertion_index } -> (false)
         }
     }
 }
@@ -364,10 +364,10 @@ machine mark_insert(
         reaches none
     {
         let padded_identity: [u8; 32] = pad_identity_suffix(suffix);
-        let search_result: FindPos = search_mark_entries(@marks.entries, marks.len, @padded_identity);
+        let search_result: SortedEntrySearchResult = search_mark_entries(@marks.entries, marks.len, @padded_identity);
         transition search_result {
-            FindPos::Found -> (MarkInsert::Ok),
-            FindPos::InsertAt { pos as insertion_index } -> insert_mark_at(marks, insertion_index, padded_identity)
+            SortedEntrySearchResult::Found -> (MarkInsert::Ok),
+            SortedEntrySearchResult::InsertAt { insertion_index } -> insert_mark_at(marks, insertion_index, padded_identity)
         }
     }
     machine insert_mark_at(
@@ -434,7 +434,7 @@ machine search_expanded_entries(
     entries: @[[u8; 32]; 128],
     entry_count: u64,
     target_digest: @[u8; 32]
-) -> FindPos
+) -> SortedEntrySearchResult
     requires entry_count <= MAX_EXPANDED_CAP
     reaches none
 {
@@ -445,7 +445,7 @@ machine search_expanded_entries(
         search_start_index: u64,
         search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index <= search_end_index_exclusive
             && search_end_index_exclusive <= MAX_EXPANDED_CAP
             && search_entry_count == search_end_index_exclusive - search_start_index
@@ -454,7 +454,7 @@ machine search_expanded_entries(
     {
         transition search_start_index < search_end_index_exclusive && search_entry_count >= 1u64 {
             true -> find_search_midpoint(entries, target_digest, search_start_index, search_end_index_exclusive, search_entry_count),
-            _ -> (FindPos::InsertAt { pos: search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: search_start_index })
         }
     }
     machine find_search_midpoint(
@@ -463,7 +463,7 @@ machine search_expanded_entries(
         search_start_index: u64,
         search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index < search_end_index_exclusive
             && search_end_index_exclusive <= MAX_EXPANDED_CAP
             && search_entry_count >= 1u64
@@ -475,7 +475,7 @@ machine search_expanded_entries(
         let midpoint_index: u64 = search_start_index + half_range_length;
         transition midpoint_index >= search_start_index && midpoint_index < search_end_index_exclusive && half_range_length < search_entry_count {
             true -> compare_midpoint(entries, target_digest, search_start_index, search_end_index_exclusive, search_entry_count, midpoint_index),
-            _ -> (FindPos::InsertAt { pos: search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: search_start_index })
         }
     }
     machine compare_midpoint(
@@ -485,7 +485,7 @@ machine search_expanded_entries(
         search_end_index_exclusive: u64,
         search_entry_count: u64,
         midpoint_index: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index <= midpoint_index
             && midpoint_index < search_end_index_exclusive
             && search_end_index_exclusive <= MAX_EXPANDED_CAP
@@ -495,7 +495,7 @@ machine search_expanded_entries(
     {
         let comparison: u64 = compare_padded_identities(@entries[midpoint_index], target_digest);
         transition {
-            comparison == 1u64 -> (FindPos::Found),
+            comparison == 1u64 -> (SortedEntrySearchResult::Found),
             comparison == 0u64 -> search_upper_half(entries, target_digest, midpoint_index + 1u64, search_end_index_exclusive, search_entry_count),
             _ -> search_lower_half(entries, target_digest, search_start_index, midpoint_index, search_entry_count)
         }
@@ -506,7 +506,7 @@ machine search_expanded_entries(
         next_search_start_index: u64,
         search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires next_search_start_index <= search_end_index_exclusive && search_end_index_exclusive <= MAX_EXPANDED_CAP
         reaches none
         terminates by search_entry_count -> |nat|::Nat::Descending
@@ -514,7 +514,7 @@ machine search_expanded_entries(
         let next_search_entry_count: u64 = search_end_index_exclusive - next_search_start_index;
         transition next_search_entry_count < search_entry_count {
             true -> search_identity_range(entries, target_digest, next_search_start_index, search_end_index_exclusive, next_search_entry_count),
-            _ -> (FindPos::InsertAt { pos: next_search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: next_search_start_index })
         }
     }
     machine search_lower_half(
@@ -523,7 +523,7 @@ machine search_expanded_entries(
         search_start_index: u64,
         next_search_end_index_exclusive: u64,
         search_entry_count: u64
-    ) -> FindPos
+    ) -> SortedEntrySearchResult
         requires search_start_index <= next_search_end_index_exclusive && next_search_end_index_exclusive <= MAX_EXPANDED_CAP
         reaches none
         terminates by search_entry_count -> |nat|::Nat::Descending
@@ -531,7 +531,7 @@ machine search_expanded_entries(
         let next_search_entry_count: u64 = next_search_end_index_exclusive - search_start_index;
         transition next_search_entry_count < search_entry_count {
             true -> search_identity_range(entries, target_digest, search_start_index, next_search_end_index_exclusive, next_search_entry_count),
-            _ -> (FindPos::InsertAt { pos: search_start_index })
+            _ -> (SortedEntrySearchResult::InsertAt { insertion_index: search_start_index })
         }
     }
 }
@@ -553,10 +553,10 @@ machine expanded_contains(
         requires expanded_set.len <= MAX_EXPANDED_CAP
         reaches none
     {
-        let search_result: FindPos = search_expanded_entries(@expanded_set.entries, expanded_set.len, digest);
+        let search_result: SortedEntrySearchResult = search_expanded_entries(@expanded_set.entries, expanded_set.len, digest);
         transition search_result {
-            FindPos::Found -> (true),
-            FindPos::InsertAt { pos } -> (false)
+            SortedEntrySearchResult::Found -> (true),
+            SortedEntrySearchResult::InsertAt { insertion_index } -> (false)
         }
     }
 }
@@ -578,10 +578,10 @@ machine expanded_try_insert(
         requires expanded_set.len <= MAX_EXPANDED_CAP && expanded_set.limit <= MAX_EXPANDED_CAP
         reaches none
     {
-        let search_result: FindPos = search_expanded_entries(@expanded_set.entries, expanded_set.len, digest);
+        let search_result: SortedEntrySearchResult = search_expanded_entries(@expanded_set.entries, expanded_set.len, digest);
         transition search_result {
-            FindPos::Found -> finish_expanded_set_step(),
-            FindPos::InsertAt { pos as insertion_index } -> insert_expanded_digest_at(expanded_set, insertion_index, digest)
+            SortedEntrySearchResult::Found -> finish_expanded_set_step(),
+            SortedEntrySearchResult::InsertAt { insertion_index } -> insert_expanded_digest_at(expanded_set, insertion_index, digest)
         }
     }
     machine insert_expanded_digest_at(
