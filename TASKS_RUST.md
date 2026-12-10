@@ -11,6 +11,28 @@ supplies a missing mechanism needed by that migration.
 
 Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host tooling.** Every shipping layer of Cathedral — the UEFI x86-64 93-syscall multi-task kernel (`source/kernel/`), all platform services/drivers/libraries (`source/platform/`), the complete desktop distribution (`source/distribution/`: shell, stock and independent matrices, installed apps, probes, and kernel labs), and all host tooling (`tools/boot-harness/harness-cli/`, `tools/boot-harness-rs/harness/`, `tools/omega-user/builder/`, and all 28 pure-Omega tools) — now builds and runs in pure Omega with zero Rust, zero Python, zero shell, and zero PowerShell scripts remaining anywhere in the repository. The entire `source-rs/` workspace, `tools/ports/`, `tools/source-layout/format-rust/`, and all legacy Python/shell host scripts have been deleted. Earlier migration entries below are historical milestones.
 
+### Stock desktop playback verification
+
+The installed Tone program declares playback import 32. The stock Matrix admits a
+shared read-only PCM ring for a granted child, forwards descendant requests under
+the child's actual slot, and revokes streams and stored policy when the child
+retires. The physical mute key preserves the owner’s acknowledged gain. The
+ordinary chooser pages through installed programs using its trailing arrow or
+keyboard navigation.
+
+The Matrix scope and owner-policy tests passed on both native and Psi. They cover
+two-hop opens, denied requests, retained gain after a refused mute update, and
+slot reuse. The mixer retirement test passed natively and in a checked Psi
+entry. The registered mixer comparison on the provisioned compiler still
+reported a native-artifact interval inspection error on its Psi branch. A
+separate checked Psi run against the real mixer observed gain 24,576 and mute
+flags 0, 1, 1, 0 across an update, mute, refusal and unmute. Source-layout
+validation reported 761 Omega package edges and zero Rust edges.
+
+The stock `desktop-audio` harness drives the graphical chooser and records
+separate AC97 WAV samples for play, mute, unmute, close and reopen. Run it
+against the ordinary desktop profile for the live acceptance receipt.
+
 Latest-main reconciliation: `origin/work/omega-segment-selectors` at `ed9f8924` has two commit
 IDs outside main's ancestry, but their content is already squash-merged as
 `d57af8b9` (PR #11). Direct tree comparison of `source/kernel/`,
