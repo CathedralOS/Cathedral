@@ -16,11 +16,15 @@ class ProgramBuildTests(unittest.TestCase):
     def test_omega_uses_the_standalone_producer_and_image(self):
         compiler = program_build.ROOT / 'build/test-standalone-compiler/omega.exe'
         with patch.dict(os.environ, {'OMEGA_USER_BIN': str(compiler)}), \
+                patch.object(program_build.shutil, 'which', side_effect=lambda name: f'/usr/bin/{name}'), \
+                patch.object(program_build.omega_tool, 'ensure_native_package', side_effect=lambda _d, name, compiler=None: program_build.ROOT / 'build/tools' / name / 'omega-program'), \
+                patch.object(program_build.omega_tool, 'library_root', return_value='/lib'), \
                 patch.object(program_build.subprocess, 'run') as run:
             image = program_build.build(self.program, True, [])
         command = run.call_args.args[0]
-        self.assertEqual(command[-2:], ['--compiler', str(compiler.resolve())])
-        self.assertEqual(Path(command[1]), program_build.ROOT / 'tools/omega-user/build.py')
+        self.assertEqual(command[1], 'build-user')
+        self.assertEqual(Path(command[3]), compiler.resolve())
+        self.assertEqual(Path(command[0]), program_build.ROOT / 'build/tools/omega-user-builder/omega-program')
         self.assertEqual(image, program_build.ROOT /
                          'build/omega-user/distribution/applications/background/native/program.elf')
 
@@ -54,9 +58,12 @@ class ProgramBuildTests(unittest.TestCase):
         self.assertNotIn('features', program)
         compiler = program_build.ROOT / 'build/test-standalone-compiler/omega.exe'
         with patch.dict(os.environ, {'OMEGA_USER_BIN': str(compiler)}), \
+                patch.object(program_build.shutil, 'which', side_effect=lambda name: f'/usr/bin/{name}'), \
+                patch.object(program_build.omega_tool, 'ensure_native_package', side_effect=lambda _d, name, compiler=None: program_build.ROOT / 'build/tools' / name / 'omega-program'), \
+                patch.object(program_build.omega_tool, 'library_root', return_value='/lib'), \
                 patch.object(program_build.subprocess, 'run') as run:
             image = program_build.build(program, True, program.get('features', []))
-        self.assertEqual(Path(run.call_args.args[0][1]), program_build.ROOT / 'tools/omega-user/build.py')
+        self.assertEqual(run.call_args.args[0][1], 'build-user')
         self.assertEqual(image, program_build.ROOT /
                          'build/omega-user/distribution/applications/notes/probes/control-delay/program.elf')
         with self.assertRaisesRegex(ValueError, 'Notes program'):

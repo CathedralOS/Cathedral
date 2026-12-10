@@ -6,8 +6,8 @@ resource checks remain with the boot harness.
 """
 import os
 from pathlib import Path
+import shutil
 import subprocess
-import sys
 
 import omega_tool
 
@@ -43,7 +43,24 @@ def build(program, release, features):
     if features:
         raise ValueError('Cargo features cannot configure an Omega executable; select its native package')
     explicit = os.environ.get('OMEGA_USER_BIN') or os.environ.get('OMEGA_BIN')
-    compiler = Path(explicit) if explicit else Path(omega_tool.find_compiler())
-    subprocess.run([sys.executable, str(ROOT / 'tools/omega-user/build.py'), str(source),
-                    '--compiler', str(compiler.resolve())], cwd=ROOT, check=True)
+    compiler = Path(explicit).resolve() if explicit else Path(omega_tool.find_compiler()).resolve()
+    clang, ld_lld = shutil.which('clang'), shutil.which('ld.lld')
+    if not clang or not ld_lld:
+        raise ValueError('LLVM clang and ld.lld are required to assemble the native entry adapter')
+    builder = omega_tool.ensure_native_package(ROOT / 'tools/omega-user/builder', 'omega-user-builder', compiler=compiler)
+    packager = omega_tool.ensure_native_package(ROOT / 'tools/omega-component/packager', 'omega-component-packager', compiler=compiler)
+    elf_tool = omega_tool.ensure_native_package(ROOT / 'tools/omega-component/elf', 'omega-component-elf', compiler=compiler)
+    manifest_tool = omega_tool.ensure_native_package(ROOT / 'tools/omega-user/manifest', 'omega-user-manifest', compiler=compiler)
+    linker_tool = omega_tool.ensure_native_package(ROOT / 'tools/omega-user/linker', 'omega-user-linker', compiler=compiler)
+    lib_root = omega_tool.library_root(compiler) or '-'
+    subprocess.run(
+        [
+            str(builder), 'build-user', str(ROOT.resolve()), str(compiler), 'linux_x86_64',
+            str(source.resolve()), clang, ld_lld, str(packager), str(elf_tool),
+            str(manifest_tool), str(linker_tool), lib_root,
+        ],
+        cwd=ROOT,
+        stdin=subprocess.DEVNULL,
+        check=True,
+    )
     return image(program, release)
