@@ -773,7 +773,7 @@ machine mark_revision(
         backing: @[u8],
         root: u8,
         head: |records|::Head,
-        win: |window|::Window,
+        collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
@@ -781,144 +781,144 @@ machine mark_revision(
     {
         transition expanded_contains(expanded, @head.manifest) {
             true -> (MarkResult::Fit),
-            _ -> fetch_m(engine, backing, root, head, win, marks, expanded)
+            _ -> fetch_manifest(engine, backing, root, head, collection_window, marks, expanded)
         }
     }
-    machine fetch_m(
+    machine fetch_manifest(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
         head: |records|::Head,
-        win: |window|::Window,
+        collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @head.manifest);
-        mutable m_buf: [u8; 16689];
-        let gm: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @mk[..], @mutable m_buf[..]);
-        transition gm {
+        let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @head.manifest);
+        mutable manifest_bytes: [u8; 16689];
+        let manifest_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @manifest_key[..], @mutable manifest_bytes[..]);
+        transition manifest_lookup_result {
             |eng|::GetOutcome::NotFound -> (MarkResult::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (MarkResult::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> check_m(head, @m_buf, len, win, marks, expanded)
+            |eng|::GetOutcome::Found { len } -> check_manifest_length(head, @manifest_bytes, len, collection_window, marks, expanded)
         }
     }
-    machine check_m(
+    machine check_manifest_length(
         head: |records|::Head,
-        m_buf: @[u8; 16689],
-        mlen: u64,
-        win: |window|::Window,
+        manifest_bytes: @[u8; 16689],
+        manifest_length: u64,
+        collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        transition mlen <= |records|::MAX_MANIFEST_BYTES {
-            true -> parse_m(head, m_buf, mlen, win, marks, expanded),
+        transition manifest_length <= |records|::MAX_MANIFEST_BYTES {
+            true -> validate_manifest_and_mark_chunks(head, manifest_bytes, manifest_length, collection_window, marks, expanded),
             _ -> (MarkResult::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine parse_m(
+    machine validate_manifest_and_mark_chunks(
         head: |records|::Head,
-        m_buf: @[u8; 16689],
-        mlen: u64,
-        win: |window|::Window,
+        manifest_bytes: @[u8; 16689],
+        manifest_length: u64,
+        collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
-        requires mlen <= |records|::MAX_MANIFEST_BYTES
+        requires manifest_length <= |records|::MAX_MANIFEST_BYTES
         reaches none
     {
-        let mk: |records|::ManifestKind = |records|::validate_manifest(@head, @m_buf[0..mlen]);
-        transition mk {
+        let manifest_kind: |records|::ManifestKind = |records|::validate_manifest(@head, @manifest_bytes[0..manifest_length]);
+        transition manifest_kind {
             |records|::ManifestKind::Err { error } -> (MarkResult::Err { error: error }),
-            |records|::ManifestKind::Inline { payload_offset, payload_len } -> finish_expand(@head.manifest, expanded),
+            |records|::ManifestKind::Inline { payload_offset, payload_len } -> remember_expanded_manifest(@head.manifest, expanded),
             |records|::ManifestKind::Chunks { digests_offset, chunk_count } ->
-                walk_chunks(@head.manifest, m_buf, digests_offset, chunk_count, win, marks, expanded)
+                walk_chunks(@head.manifest, manifest_bytes, digests_offset, chunk_count, collection_window, marks, expanded)
         }
     }
-    machine finish_expand(
-        d: @[u8; 32],
+    machine remember_expanded_manifest(
+        manifest_digest: @[u8; 32],
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        expanded_try_insert(expanded, d);
+        expanded_try_insert(expanded, manifest_digest);
         MarkResult::Fit
     }
     machine walk_chunks(
-        md: @[u8; 32],
-        m_buf: @[u8; 16689],
+        manifest_digest: @[u8; 32],
+        manifest_bytes: @[u8; 16689],
         digests_offset: u64,
         chunk_count: u64,
-        win: |window|::Window,
+        collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
         transition digests_offset == 17u64 && chunk_count <= 521u64 {
-            true -> loop_chunks(md, m_buf, 0u64, chunk_count, win, marks, expanded),
+            true -> mark_remaining_chunks(manifest_digest, manifest_bytes, 0u64, chunk_count, collection_window, marks, expanded),
             _ -> (MarkResult::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine loop_chunks(
-        md: @[u8; 32],
-        m_buf: @[u8; 16689],
-        idx: u64,
-        cc: u64,
-        win: |window|::Window,
+    machine mark_remaining_chunks(
+        manifest_digest: @[u8; 32],
+        manifest_bytes: @[u8; 16689],
+        chunk_index: u64,
+        chunk_count: u64,
+        collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
-        requires idx <= cc && cc <= 521u64
+        requires chunk_index <= chunk_count && chunk_count <= 521u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
-        transition idx < cc {
-            true -> step_chunk(md, m_buf, idx, cc, win, marks, expanded),
-            _ -> finish_expand(md, expanded)
+        transition chunk_index < chunk_count {
+            true -> check_chunk_window(manifest_digest, manifest_bytes, chunk_index, chunk_count, collection_window, marks, expanded),
+            _ -> remember_expanded_manifest(manifest_digest, expanded)
         }
     }
-    machine step_chunk(
-        md: @[u8; 32],
-        m_buf: @[u8; 16689],
-        idx: u64,
-        cc: u64,
-        win: |window|::Window,
+    machine check_chunk_window(
+        manifest_digest: @[u8; 32],
+        manifest_bytes: @[u8; 16689],
+        chunk_index: u64,
+        chunk_count: u64,
+        collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
-        requires idx < cc && cc <= 521u64
+        requires chunk_index < chunk_count && chunk_count <= 521u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
-        let base: u64 = 17u64 + idx * 32u64;
-        let slice: @[u8] = @m_buf[base..(base + 32u64)];
-        transition |window|::window_covers(@win, slice) {
-            true -> insert_chunk(md, m_buf, idx, cc, win, slice, marks, expanded),
-            _ -> loop_chunks(md, m_buf, idx + 1u64, cc, win, marks, expanded)
+        let digest_offset: u64 = 17u64 + chunk_index * 32u64;
+        let chunk_digest: @[u8] = @manifest_bytes[digest_offset..(digest_offset + 32u64)];
+        transition |window|::window_covers(@collection_window, chunk_digest) {
+            true -> insert_chunk(manifest_digest, manifest_bytes, chunk_index, chunk_count, collection_window, chunk_digest, marks, expanded),
+            _ -> mark_remaining_chunks(manifest_digest, manifest_bytes, chunk_index + 1u64, chunk_count, collection_window, marks, expanded)
         }
     }
     machine insert_chunk(
-        md: @[u8; 32],
-        m_buf: @[u8; 16689],
-        idx: u64,
-        cc: u64,
-        win: |window|::Window,
-        slice: @[u8],
+        manifest_digest: @[u8; 32],
+        manifest_bytes: @[u8; 16689],
+        chunk_index: u64,
+        chunk_count: u64,
+        collection_window: |window|::Window,
+        chunk_digest: @[u8],
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
-        requires idx < cc && cc <= 521u64 && slice.length == 32u64
+        requires chunk_index < chunk_count && chunk_count <= 521u64 && chunk_digest.length == 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
-        let r: MarkInsert = mark_insert(marks, slice);
-        transition r {
+        let insert_result: MarkInsert = mark_insert(marks, chunk_digest);
+        transition insert_result {
             MarkInsert::Overflow -> (MarkResult::Overflow),
-            MarkInsert::Ok -> loop_chunks(md, m_buf, idx + 1u64, cc, win, marks, expanded)
+            MarkInsert::Ok -> mark_remaining_chunks(manifest_digest, manifest_bytes, chunk_index + 1u64, chunk_count, collection_window, marks, expanded)
         }
     }
 }
