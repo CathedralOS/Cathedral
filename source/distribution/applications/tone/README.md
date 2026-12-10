@@ -3,8 +3,9 @@
 Open **Tone** from the stock chooser to play a quiet 375 Hz reference tone.
 Use the arrow on the last chooser tile to see more apps. The Right key also
 advances from the last tile. Select the music note to start playback.
-Click the square stop button or press Enter to close it. The parent Matrix
-controls the subtree's volume and mute. Open Tone again for a new stream.
+Press the keyboard’s audio mute key to mute the focused desktop subtree.
+Press it again to resume at the previous volume. Click the square stop
+button or press Enter to close Tone. Reopening it starts a new stream.
 
 The process acquires stock Matrix interaction through its installed broker,
 fills a five-page shared ring with stereo S16LE samples, and grants a read view

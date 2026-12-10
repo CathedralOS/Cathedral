@@ -13,6 +13,10 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 
 ### Stock desktop playback verification
 
+The stock audio profile leaves 24 dynamic task slots. Its two audio services
+occupy two of the former 26. The root uses a fifth startup endpoint to set up
+three private runtime channels on first use.
+
 The installed Tone program declares playback import 32. The stock Matrix admits a
 shared read-only PCM ring for a granted child, forwards descendant requests under
 the child's actual slot, and revokes streams and stored policy when the child
