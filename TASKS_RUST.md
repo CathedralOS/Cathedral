@@ -334,6 +334,17 @@ The original failures remain recorded; the isolated pre-Split-fix run is in
 
 ### Desktop installation capacity
 
+**Saved-user named additions (2026-12-10).** The native F5 installer now
+visits every recognized user after the stock template. A pre-audio launcher
+and user Matrix rebuilt from `19119cd4` created User 1 and saved a Colors
+object in QEMU. Installing the desktop audio profile added Tone to that same
+user while preserving existing program IDs, sibling order, a customized
+executable and saved Colors. The updated user launched Tone after a cold
+boot and produced a 375 Hz stereo recording. A repeat install preserved every
+object head. A private Matrix received no named addition. An old named Nested
+program with no previous manifest stayed pinned under the
+[existing upgrade rules](source/distribution/migrations/README.md).
+
 The complete capture composition required 4,197,719 retained bytes, 3,415 beyond
 the old 4 MiB root quota. The installer correctly refused it before publishing
 changes. The bounded lab allowance is now 8 MiB, with a 32 MiB backing volume to
