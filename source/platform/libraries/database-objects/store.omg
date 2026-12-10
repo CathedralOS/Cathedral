@@ -1180,152 +1180,159 @@ machine publish_impl(
         id: u64,
         expected: u64,
         bytes: @[u8],
-        blen: u64,
+        payload_length: u64,
         parent: u64,
         has_meta: bool,
         meta: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-        requires blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        requires payload_length <= |records|::MAX_BYTES && payload_length == bytes.length && expected < 0xffffffffffffffffu64
         reaches none
     {
-        mutable manifest_buf: [u8; 16689];
-        transition blen <= |records|::INLINE_BYTES {
-            true -> prep_inline(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, @mutable manifest_buf),
-            _ -> prep_chunks(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, @mutable manifest_buf)
+        mutable manifest_buffer: [u8; 16689];
+        transition payload_length <= |records|::INLINE_BYTES {
+            true -> prepare_inline_manifest(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, @mutable manifest_buffer),
+            _ -> prepare_chunked_manifest(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, @mutable manifest_buffer)
         }
     }
-    machine prep_inline(
+    machine prepare_inline_manifest(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
         id: u64,
         expected: u64,
         bytes: @[u8],
-        blen: u64,
+        payload_length: u64,
         parent: u64,
         has_meta: bool,
         meta: |metadata|::Metadata,
-        manifest_buf: @mutable [u8; 16689]
+        manifest_buffer: @mutable [u8; 16689]
     ) -> |ops|::ObjectOutcome
-        requires blen <= |records|::INLINE_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
+        requires payload_length <= |records|::INLINE_BYTES && payload_length == bytes.length && expected < 0xffffffffffffffffu64
         reaches none
     {
-        let mlen: u64 = |layout|::encode_inline(4032u32, bytes, @mutable manifest_buf[..]);
-        transition mlen <= |records|::MAX_MANIFEST_BYTES {
-            true -> finish_prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, manifest_buf, mlen, 0u64),
+        let manifest_length: u64 = |layout|::encode_inline(4032u32, bytes, @mutable manifest_buffer[..]);
+        transition manifest_length <= |records|::MAX_MANIFEST_BYTES {
+            true -> finish_prepare(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, manifest_buffer, manifest_length, 0u64),
             _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine prep_chunks(
+    machine prepare_chunked_manifest(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
         id: u64,
         expected: u64,
         bytes: @[u8],
-        blen: u64,
+        payload_length: u64,
         parent: u64,
         has_meta: bool,
         meta: |metadata|::Metadata,
-        manifest_buf: @mutable [u8; 16689]
+        manifest_buffer: @mutable [u8; 16689]
     ) -> |ops|::ObjectOutcome
-        requires blen > |records|::INLINE_BYTES && blen <= |records|::MAX_BYTES && blen == bytes.length && expected < 0xffffffffffffffffu64
-        reaches none
-    {
-        let cc: u64 = |layout|::chunk_count(blen, 4032u32);
-        transition cc >= 1u64 && cc <= 521u64 {
-            true -> hash_chunks(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, manifest_buf, cc),
-            _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt })
-        }
-    }
-    machine hash_chunks(
-        engine: @mutable |eng|::Engine,
-        backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        bytes: @[u8],
-        blen: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
-        manifest_buf: @mutable [u8; 16689],
-        cc: u64
-    ) -> |ops|::ObjectOutcome
-        requires blen > |records|::INLINE_BYTES
-            && blen <= |records|::MAX_BYTES
-            && blen == bytes.length
+        requires payload_length > |records|::INLINE_BYTES
+            && payload_length <= |records|::MAX_BYTES
+            && payload_length == bytes.length
             && expected < 0xffffffffffffffffu64
-            && cc >= 1u64
-            && cc <= 521u64
         reaches none
     {
-        write_manifest_header(manifest_buf, |layout|::MODE_CHUNKS, blen, 4032u32, cc as u32);
-        hash_loop(bytes, blen, manifest_buf, 0u64, cc);
-        let mlen: u64 = 17u64 + cc * 32u64;
-        finish_prepare(engine, backing, root, id, expected, bytes, blen, parent, has_meta, meta, manifest_buf, mlen, cc)
+        let chunk_count: u64 = |layout|::chunk_count(payload_length, 4032u32);
+        transition chunk_count >= 1u64 && chunk_count <= 521u64 {
+            true -> encode_chunked_manifest(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, manifest_buffer, chunk_count),
+            _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt })
+        }
     }
-    machine hash_loop(
+    machine encode_chunked_manifest(
+        engine: @mutable |eng|::Engine,
+        backing: @mutable [u8],
+        root: u8,
+        id: u64,
+        expected: u64,
         bytes: @[u8],
-        blen: u64,
-        manifest_buf: @mutable [u8; 16689],
-        idx: u64,
-        cc: u64
-    )
-        requires idx <= cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
+        payload_length: u64,
+        parent: u64,
+        has_meta: bool,
+        meta: |metadata|::Metadata,
+        manifest_buffer: @mutable [u8; 16689],
+        chunk_count: u64
+    ) -> |ops|::ObjectOutcome
+        requires payload_length > |records|::INLINE_BYTES
+            && payload_length <= |records|::MAX_BYTES
+            && payload_length == bytes.length
+            && expected < 0xffffffffffffffffu64
+            && chunk_count >= 1u64
+            && chunk_count <= 521u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
     {
-        transition idx < cc {
-            true -> hash_one(bytes, blen, manifest_buf, idx, cc),
+        write_manifest_header(manifest_buffer, |layout|::MODE_CHUNKS, payload_length, 4032u32, chunk_count as u32);
+        hash_next_chunk(bytes, payload_length, manifest_buffer, 0u64, chunk_count);
+        let manifest_length: u64 = 17u64 + chunk_count * 32u64;
+        finish_prepare(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, manifest_buffer, manifest_length, chunk_count)
+    }
+    machine hash_next_chunk(
+        bytes: @[u8],
+        payload_length: u64,
+        manifest_buffer: @mutable [u8; 16689],
+        chunk_index: u64,
+        chunk_count: u64
+    )
+        requires chunk_index <= chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == bytes.length
+        reaches none
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
+    {
+        transition chunk_index < chunk_count {
+            true -> check_chunk_start(bytes, payload_length, manifest_buffer, chunk_index, chunk_count),
             _ -> done()
         }
     }
-    machine hash_one(
+    machine check_chunk_start(
         bytes: @[u8],
-        blen: u64,
-        manifest_buf: @mutable [u8; 16689],
-        idx: u64,
-        cc: u64
+        payload_length: u64,
+        manifest_buffer: @mutable [u8; 16689],
+        chunk_index: u64,
+        chunk_count: u64
     )
-        requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length
+        requires chunk_index < chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == bytes.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
-        let base: u64 = idx * |records|::CHUNK_BYTES;
-        transition base < blen {
-            true -> compute_one(bytes, blen, manifest_buf, idx, cc, base),
+        let chunk_start_offset: u64 = chunk_index * |records|::CHUNK_BYTES;
+        transition chunk_start_offset < payload_length {
+            true -> hash_chunk_and_store_digest(bytes, payload_length, manifest_buffer, chunk_index, chunk_count, chunk_start_offset),
             _ -> done()
         }
     }
-    machine compute_one(
+    machine hash_chunk_and_store_digest(
         bytes: @[u8],
-        blen: u64,
-        manifest_buf: @mutable [u8; 16689],
-        idx: u64,
-        cc: u64,
-        base: u64
+        payload_length: u64,
+        manifest_buffer: @mutable [u8; 16689],
+        chunk_index: u64,
+        chunk_count: u64,
+        chunk_start_offset: u64
     )
-        requires idx < cc && cc <= 521u64 && blen <= |records|::MAX_BYTES && blen == bytes.length && base < blen
+        requires chunk_index < chunk_count
+            && chunk_count <= 521u64
+            && payload_length <= |records|::MAX_BYTES
+            && payload_length == bytes.length
+            && chunk_start_offset < payload_length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(cc)
+        terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
-        let rem: u64 = blen - base;
-        let clen: u64 = min_chunk(rem, |records|::CHUNK_BYTES);
-        let d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @bytes[base..(base + clen)]);
-        copy_digest_into(manifest_buf, 17u64 + idx * 32u64, @d);
-        hash_loop(bytes, blen, manifest_buf, idx + 1u64, cc)
+        let remaining_payload_bytes: u64 = payload_length - chunk_start_offset;
+        let chunk_length: u64 = min_chunk(remaining_payload_bytes, |records|::CHUNK_BYTES);
+        let chunk_digest: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @bytes[chunk_start_offset..(chunk_start_offset + chunk_length)]);
+        copy_digest_into(manifest_buffer, 17u64 + chunk_index * 32u64, @chunk_digest);
+        hash_next_chunk(bytes, payload_length, manifest_buffer, chunk_index + 1u64, chunk_count)
     }
     machine min_chunk(
-        a: u64,
-        b: u64
+        remaining_bytes: u64,
+        maximum_chunk_size: u64
     ) -> u64
-        ensures result <= a && result <= b
+        ensures result <= remaining_bytes && result <= maximum_chunk_size
         reaches none
     {
-        transition a < b {
-            true -> (a),
-            _ -> (b)
+        transition remaining_bytes < maximum_chunk_size {
+            true -> (remaining_bytes),
+            _ -> (maximum_chunk_size)
         }
     }
     machine done()
