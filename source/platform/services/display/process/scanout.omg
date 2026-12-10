@@ -10,6 +10,7 @@ use {engine}/router.omg;
 use {engine}/compositor.omg;
 use {runtime}/kernel.omg;
 use framebuffer.omg as fb;
+use draw_scan.omg;
 
 const ROW_CHUNK: u64 = 512u64;
 const MAX_DIM: u64 = 4096u64;
@@ -57,14 +58,15 @@ public machine redraw_list(
     gate: @|kernel|::Gate,
     surf: @|fb|::HardwareSurface,
     comp: @mutable |compositor|::CompositorState,
-    list: @|geometry|::DamageList
+    list: @|geometry|::DamageList,
+    draw_buf: @mutable [u8; 4096]
 )
     requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
     reaches none
     blocks?
 {
     transition list.count > 0u64 && list.count <= |geometry|::MAX_DAMAGE_RECTS {
-        true -> blocks? paint_all(gate, surf, comp, list, list.count),
+        true -> blocks? paint_all(gate, surf, comp, list, list.count, draw_buf),
         _ -> done()
     }
 
@@ -73,7 +75,8 @@ public machine redraw_list(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |compositor|::CompositorState,
         list: @|geometry|::DamageList,
-        count: u64
+        count: u64,
+        draw_buf: @mutable [u8; 4096]
     )
         requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
@@ -82,7 +85,8 @@ public machine redraw_list(
         comp.stats[3u64] = comp.stats[3u64] +% 1u64;
         mutable row_buf: [u32; 512];
         mutable img_buf: [u32; 512];
-        blocks? rect_loop(gate, surf, comp, list, @mutable row_buf, @mutable img_buf, 0u64, count)
+        mutable cached_handle: |draw_scan|::CachedHandle = |draw_scan|::CachedHandle { handle: 0u64 };
+        blocks? rect_loop(gate, surf, comp, list, @mutable row_buf, @mutable img_buf, draw_buf, @mutable cached_handle, 0u64, count)
     }
 
     machine rect_loop(
@@ -92,6 +96,8 @@ public machine redraw_list(
         list: @|geometry|::DamageList,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         idx: u64,
         count: u64
     )
@@ -101,7 +107,7 @@ public machine redraw_list(
         terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
     {
         transition idx < count {
-            true -> blocks? rect_step(gate, surf, comp, list, row_buf, img_buf, idx, count),
+            true -> blocks? rect_step(gate, surf, comp, list, row_buf, img_buf, draw_buf, cached_handle, idx, count),
             _ -> done()
         }
     }
@@ -113,6 +119,8 @@ public machine redraw_list(
         list: @|geometry|::DamageList,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         idx: u64,
         count: u64
     )
@@ -124,8 +132,8 @@ public machine redraw_list(
         let r: |geometry|::Rect = list.rects[idx];
         let screen: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: surf.width, h: surf.height };
         let clipped: |geometry|::Rect = |geometry|::rect_intersect(r, screen);
-        blocks? paint_rect(gate, surf, comp, clipped, row_buf, img_buf);
-        blocks? rect_loop(gate, surf, comp, list, row_buf, img_buf, idx + 1u64, count)
+        blocks? paint_rect(gate, surf, comp, clipped, row_buf, img_buf, draw_buf, cached_handle);
+        blocks? rect_loop(gate, surf, comp, list, row_buf, img_buf, draw_buf, cached_handle, idx + 1u64, count)
     }
 
     machine paint_rect(
@@ -134,14 +142,16 @@ public machine redraw_list(
         comp: @|compositor|::CompositorState,
         r: |geometry|::Rect,
         row_buf: @mutable [u32; 512],
-        img_buf: @mutable [u32; 512]
+        img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle
     )
         requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
         reaches none
         blocks?
     {
         transition r.w > 0u64 && r.h > 0u64 && r.x <= surf.width && r.w <= surf.width - r.x && r.y <= surf.height && r.h <= surf.height - r.y {
-            true -> blocks? y_loop(gate, surf, comp, r, row_buf, img_buf, 0u64),
+            true -> blocks? y_loop(gate, surf, comp, r, row_buf, img_buf, draw_buf, cached_handle, 0u64),
             _ -> done()
         }
     }
@@ -153,6 +163,8 @@ public machine redraw_list(
         r: |geometry|::Rect,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         dy: u64
     )
         requires surf.width <= MAX_DIM
@@ -168,7 +180,7 @@ public machine redraw_list(
         terminates by dy -> |nat|::Nat::IncreasingTo(MAX_DIM)
     {
         transition dy < r.h {
-            true -> blocks? y_step(gate, surf, comp, r, row_buf, img_buf, dy),
+            true -> blocks? y_step(gate, surf, comp, r, row_buf, img_buf, draw_buf, cached_handle, dy),
             _ -> done()
         }
     }
@@ -180,6 +192,8 @@ public machine redraw_list(
         r: |geometry|::Rect,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         dy: u64
     )
         requires surf.width <= MAX_DIM
@@ -194,8 +208,8 @@ public machine redraw_list(
         blocks?
         terminates by dy -> |nat|::Nat::IncreasingTo(MAX_DIM)
     {
-        blocks? x_loop(gate, surf, comp, r.x, r.y + dy, r.w, row_buf, img_buf, 0u64);
-        blocks? y_loop(gate, surf, comp, r, row_buf, img_buf, dy + 1u64)
+        blocks? x_loop(gate, surf, comp, r.x, r.y + dy, r.w, row_buf, img_buf, draw_buf, cached_handle, 0u64);
+        blocks? y_loop(gate, surf, comp, r, row_buf, img_buf, draw_buf, cached_handle, dy + 1u64)
     }
 
     machine x_loop(
@@ -207,6 +221,8 @@ public machine redraw_list(
         rw: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         dx: u64
     )
         requires surf.width <= MAX_DIM
@@ -221,7 +237,7 @@ public machine redraw_list(
         terminates by dx -> |nat|::Nat::IncreasingTo(MAX_DIM)
     {
         transition dx < rw {
-            true -> blocks? x_step(gate, surf, comp, rx, y, rw, row_buf, img_buf, dx),
+            true -> blocks? x_step(gate, surf, comp, rx, y, rw, row_buf, img_buf, draw_buf, cached_handle, dx),
             _ -> done()
         }
     }
@@ -235,6 +251,8 @@ public machine redraw_list(
         rw: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         dx: u64
     )
         requires surf.width <= MAX_DIM
@@ -250,7 +268,7 @@ public machine redraw_list(
     {
         let rem: u64 = rw - dx;
         transition rem >= 1u64 {
-            true -> blocks? x_run(gate, surf, comp, rx, y, rw, row_buf, img_buf, dx, min_chunk_pos(rem)),
+            true -> blocks? x_run(gate, surf, comp, rx, y, rw, row_buf, img_buf, draw_buf, cached_handle, dx, min_chunk_pos(rem)),
             _ -> done()
         }
     }
@@ -264,6 +282,8 @@ public machine redraw_list(
         rw: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         dx: u64,
         len: u64
     )
@@ -282,8 +302,8 @@ public machine redraw_list(
         terminates by dx -> |nat|::Nat::IncreasingTo(MAX_DIM)
     {
         let x: u64 = rx + dx;
-        blocks? maybe_paint_span(gate, surf, comp, x, y, len, row_buf, img_buf);
-        blocks? x_loop(gate, surf, comp, rx, y, rw, row_buf, img_buf, dx + len)
+        blocks? maybe_paint_span(gate, surf, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle);
+        blocks? x_loop(gate, surf, comp, rx, y, rw, row_buf, img_buf, draw_buf, cached_handle, dx + len)
     }
 
     machine maybe_paint_span(
@@ -294,14 +314,16 @@ public machine redraw_list(
         y: u64,
         len: u64,
         row_buf: @mutable [u32; 512],
-        img_buf: @mutable [u32; 512]
+        img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle
     )
         requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && y < surf.height && len >= 1u64 && len <= ROW_CHUNK
         reaches none
         blocks?
     {
         transition x <= surf.width && len <= surf.width - x {
-            true -> blocks? paint_span(gate, surf, comp, x, y, len, row_buf, img_buf),
+            true -> blocks? paint_span(gate, surf, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle),
             _ -> done()
         }
     }
@@ -314,7 +336,9 @@ public machine redraw_list(
         y: u64,
         len: u64,
         row_buf: @mutable [u32; 512],
-        img_buf: @mutable [u32; 512]
+        img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle
     )
         requires surf.width <= MAX_DIM
             && surf.height <= MAX_DIM
@@ -328,7 +352,7 @@ public machine redraw_list(
         blocks?
     {
         let top: u64 = find_top_solid(@comp.tiles, x, y, len, |tiles|::MAX_TILES);
-        blocks? paint_base_and_tiles(gate, comp, x, y, len, row_buf, img_buf, top);
+        blocks? paint_base_and_tiles(gate, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle, top);
         |scene|::client_paint_row(@comp.clients[0u64], x, y, @mutable row_buf[0u64..len]);
         |scene|::client_paint_row(@comp.clients[1u64], x, y, @mutable row_buf[0u64..len]);
         |scene|::client_paint_row(@comp.clients[2u64], x, y, @mutable row_buf[0u64..len]);
@@ -386,6 +410,8 @@ public machine redraw_list(
         len: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         top: u64
     )
         requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && top <= |tiles|::MAX_TILES
@@ -393,8 +419,8 @@ public machine redraw_list(
         blocks?
     {
         transition top < |tiles|::MAX_TILES {
-            true -> blocks? paint_from_solid(gate, comp, x, y, len, row_buf, img_buf, top),
-            _ -> blocks? paint_from_bg(gate, comp, x, y, len, row_buf, img_buf)
+            true -> blocks? paint_from_solid(gate, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle, top),
+            _ -> blocks? paint_from_bg(gate, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle)
         }
     }
 
@@ -406,6 +432,8 @@ public machine redraw_list(
         len: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         top: u64
     )
         requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && top < |tiles|::MAX_TILES
@@ -413,7 +441,7 @@ public machine redraw_list(
         blocks?
     {
         fill_bg(row_buf, comp.tiles.entries[top].color, 0u64, len);
-        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, top + 1u64)
+        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle, top + 1u64)
     }
 
     machine paint_from_bg(
@@ -423,7 +451,9 @@ public machine redraw_list(
         y: u64,
         len: u64,
         row_buf: @mutable [u32; 512],
-        img_buf: @mutable [u32; 512]
+        img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle
     )
         requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK
         reaches none
@@ -431,7 +461,7 @@ public machine redraw_list(
     {
         fill_bg(row_buf, comp.background, 0u64, len);
         |labels|::labels_paint_row(@comp.labels, x, y, @mutable row_buf[0u64..len]);
-        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, 0u64)
+        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle, 0u64)
     }
 
     machine fill_bg(
@@ -472,6 +502,8 @@ public machine redraw_list(
         len: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         idx: u64
     )
         requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && idx <= |tiles|::MAX_TILES
@@ -480,7 +512,7 @@ public machine redraw_list(
         terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
     {
         transition idx < |tiles|::MAX_TILES {
-            true -> blocks? tile_step(gate, comp, x, y, len, row_buf, img_buf, idx),
+            true -> blocks? tile_step(gate, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle, idx),
             _ -> done()
         }
     }
@@ -493,6 +525,8 @@ public machine redraw_list(
         len: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle,
         idx: u64
     )
         requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && idx < |tiles|::MAX_TILES
@@ -501,19 +535,23 @@ public machine redraw_list(
         terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
     {
         let tile: |tiles|::Tile = comp.tiles.entries[idx];
-        blocks? dispatch_tile(gate, tile, comp.image_tokens[idx], x, y, len, row_buf, img_buf);
-        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, idx + 1u64)
+        blocks? dispatch_tile(gate, comp, tile, comp.image_tokens[idx], comp.draw_owners[idx], x, y, len, row_buf, img_buf, draw_buf, cached_handle);
+        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, draw_buf, cached_handle, idx + 1u64)
     }
 
     machine dispatch_tile(
         gate: @|kernel|::Gate,
+        comp: @|compositor|::CompositorState,
         tile: |tiles|::Tile,
         img_handle: u64,
+        owner_scope: u64,
         x: u64,
         y: u64,
         len: u64,
         row_buf: @mutable [u32; 512],
-        img_buf: @mutable [u32; 512]
+        img_buf: @mutable [u32; 512],
+        draw_buf: @mutable [u8; 4096],
+        cached_handle: @mutable |draw_scan|::CachedHandle
     )
         requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK
         reaches none
@@ -522,6 +560,8 @@ public machine redraw_list(
         transition {
             tile.kind == |tiles|::PAINT_NONE -> done(),
             tile.kind == |tiles|::PAINT_IMAGE -> blocks? paint_image_tile(gate, tile, img_handle, x, y, len, row_buf, img_buf),
+            tile.kind == |tiles|::PAINT_DRAW ->
+                blocks? |draw_scan|::paint_draw_tile(gate, comp, tile, img_handle, owner_scope, x, y, len, row_buf, img_buf, draw_buf, cached_handle),
             _ -> paint_pure_tile(tile, x, y, len, row_buf)
         }
     }

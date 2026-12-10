@@ -12,6 +12,7 @@ public const PAINT_NONE: u64 = 0u64;
 public const PAINT_SOLID: u64 = 1u64;
 public const PAINT_IMAGE: u64 = 2u64;
 public const PAINT_CURSOR: u64 = 3u64;
+public const PAINT_DRAW: u64 = 4u64;
 
 public data Tile [copy] {
     kind: u64;
@@ -24,24 +25,37 @@ public data Tiles [copy] {
     entries: [Tile; 64];
 }
 
-public machine tile_empty() -> Tile reaches none {
+public machine tile_empty(
+) -> Tile
+    reaches none
+{
     (Tile { kind: PAINT_NONE, rect: |geometry|::rect_empty(), color: 0u32, stride: 0u64 })
 }
 
-public machine tiles_empty() -> Tiles reaches none {
+public machine tiles_empty(
+) -> Tiles
+    reaches none
+{
     mutable entries: [Tile; 64];
     (Tiles { entries: entries })
 }
 
-machine tile_equal(a: Tile, b: Tile) -> bool reaches none {
-    (a.kind == b.kind
-        && |geometry|::rect_equal(a.rect, b.rect)
-        && a.color == b.color
-        && a.stride == b.stride)
+machine tile_equal(
+    a: Tile,
+    b: Tile
+) -> bool
+    reaches none
+{
+    (a.kind == b.kind && |geometry|::rect_equal(a.rect, b.rect) && a.color == b.color && a.stride == b.stride)
 }
 
-machine replace_tile(tiles: @mutable Tiles, index: u64, next_tile: Tile) -> |geometry|::Rect reaches none
-requires index < MAX_TILES
+machine replace_tile(
+    tiles: @mutable Tiles,
+    index: u64,
+    next_tile: Tile
+) -> |geometry|::Rect
+    reaches none
+    requires index < MAX_TILES
 {
     let normalized: Tile = normalize(next_tile);
     let old: Tile = tiles.entries[index];
@@ -49,20 +63,34 @@ requires index < MAX_TILES
         true -> |geometry|::rect_empty(),
         false -> commit(tiles, index, old, normalized)
     }
-    machine normalize(t: Tile) -> Tile reaches none {
+    machine normalize(
+        t: Tile
+    ) -> Tile
+        reaches none
+    {
         transition |geometry|::rect_valid(t.rect) {
             true -> (t),
             false -> tile_empty()
         }
     }
-    machine commit(tiles: @mutable Tiles, index: u64, old: Tile, next_t: Tile) -> |geometry|::Rect reaches none
-    requires index < MAX_TILES
+    machine commit(
+        tiles: @mutable Tiles,
+        index: u64,
+        old: Tile,
+        next_t: Tile
+    ) -> |geometry|::Rect
+        reaches none
+        requires index < MAX_TILES
     {
         tiles.entries[index] = next_t;
         let before: |geometry|::Rect = old_rect(old);
         |geometry|::rect_union(before, next_t.rect)
     }
-    machine old_rect(t: Tile) -> |geometry|::Rect reaches none {
+    machine old_rect(
+        t: Tile
+    ) -> |geometry|::Rect
+        reaches none
+    {
         transition t.kind == PAINT_NONE {
             true -> |geometry|::rect_empty(),
             false -> (t.rect)
@@ -70,26 +98,48 @@ requires index < MAX_TILES
     }
 }
 
-public machine tiles_set(tiles: @mutable Tiles, index: u64, rect: |geometry|::Rect, color: u32) -> |geometry|::Rect reaches none
-requires index < MAX_TILES
+public machine tiles_set(
+    tiles: @mutable Tiles,
+    index: u64,
+    rect: |geometry|::Rect,
+    color: u32
+) -> |geometry|::Rect
+    reaches none
+    requires index < MAX_TILES
 {
     replace_tile(tiles, index, Tile { kind: PAINT_SOLID, rect: rect, color: color, stride: 0u64 })
 }
 
-public machine tiles_cursor(tiles: @mutable Tiles, index: u64, rect: |geometry|::Rect, color: u32) -> |geometry|::Rect reaches none
-requires index < MAX_TILES
+public machine tiles_cursor(
+    tiles: @mutable Tiles,
+    index: u64,
+    rect: |geometry|::Rect,
+    color: u32
+) -> |geometry|::Rect
+    reaches none
+    requires index < MAX_TILES
 {
     replace_tile(tiles, index, Tile { kind: PAINT_CURSOR, rect: rect, color: color, stride: 0u64 })
 }
 
-public machine tiles_image(tiles: @mutable Tiles, index: u64, rect: |geometry|::Rect, stride: u64) -> |geometry|::Rect reaches none
-requires index < MAX_TILES
+public machine tiles_image(
+    tiles: @mutable Tiles,
+    index: u64,
+    rect: |geometry|::Rect,
+    stride: u64
+) -> |geometry|::Rect
+    reaches none
+    requires index < MAX_TILES
 {
     let prev: Tile = tiles.entries[index];
     let old: |geometry|::Rect = prev_rect(prev);
     _ = replace_tile(tiles, index, Tile { kind: PAINT_IMAGE, rect: rect, color: 0u32, stride: stride });
     |geometry|::rect_union(old, rect)
-    machine prev_rect(t: Tile) -> |geometry|::Rect reaches none {
+    machine prev_rect(
+        t: Tile
+    ) -> |geometry|::Rect
+        reaches none
+    {
         transition t.kind == PAINT_NONE {
             true -> |geometry|::rect_empty(),
             false -> (t.rect)
@@ -97,50 +147,117 @@ requires index < MAX_TILES
     }
 }
 
-machine min_u64(a: u64, b: u64) -> u64 reaches none
-ensures result <= a && result <= b
+public machine tiles_draw(
+    tiles: @mutable Tiles,
+    index: u64,
+    rect: |geometry|::Rect,
+    batch_bytes: u64
+) -> |geometry|::Rect
+    reaches none
+    requires index < MAX_TILES
 {
-    transition a <= b { true -> (a), false -> (b) }
-}
-
-machine max_u64(a: u64, b: u64) -> u64 reaches none
-ensures result >= a && result >= b
-{
-    transition a >= b { true -> (a), false -> (b) }
-}
-
-public machine tile_paint_row(tile: Tile, x: u64, y: u64, row: @mutable [u32], img: @[u8]) reaches none
-requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
-{
-    transition tile.kind != PAINT_NONE
-        && tile.rect.w != 0u64 && tile.rect.h != 0u64
-        && tile.rect.x <= 0x0000ffffffffffffu64
-        && tile.rect.w <= 0x0000ffffffffffffu64
-        && tile.rect.y <= MAX_U64 - tile.rect.h
-        && y >= tile.rect.y
-        && y - tile.rect.y < tile.rect.h
+    let prev: Tile = tiles.entries[index];
+    let old: |geometry|::Rect = prev_rect(prev);
+    _ = replace_tile(tiles, index, Tile { kind: PAINT_DRAW, rect: rect, color: 0u32, stride: batch_bytes });
+    |geometry|::rect_union(old, rect)
+    machine prev_rect(
+        t: Tile
+    ) -> |geometry|::Rect
+        reaches none
     {
-        true -> check_span(tile, x, y, row, img),
-        false -> {}
+        transition t.kind == PAINT_NONE {
+            true -> |geometry|::rect_empty(),
+            false -> (t.rect)
+        }
     }
-    machine check_span(tile: Tile, x: u64, y: u64, row: @mutable [u32], img: @[u8]) reaches none
+}
+
+machine min_u64(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+    ensures result <= a && result <= b
+{
+    transition a <= b {
+        true -> (a),
+        false -> (b)
+    }
+}
+
+machine max_u64(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+    ensures result >= a && result >= b
+{
+    transition a >= b {
+        true -> (a),
+        false -> (b)
+    }
+}
+
+public machine tile_paint_row(
+    tile: Tile,
+    x: u64,
+    y: u64,
+    row: @mutable [u32],
+    img: @[u8]
+)
+    reaches none
     requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
-        && tile.rect.x <= 0x0000ffffffffffffu64 && tile.rect.w <= 0x0000ffffffffffffu64
-        && y >= tile.rect.y && y - tile.rect.y < tile.rect.h
+{
+    transition tile.kind != PAINT_NONE && tile.rect.w != 0u64 && tile.rect.h != 0u64 && tile.rect.x <= 0x0000ffffffffffffu64 && tile.rect.w <= 0x0000ffffffffffffu64
+            && tile.rect.y <= MAX_U64 - tile.rect.h && y >= tile.rect.y && y - tile.rect.y < tile.rect.h {
+        true -> check_span(tile, x, y, row, img),
+        false -> {
+        }
+    }
+    machine check_span(
+        tile: Tile,
+        x: u64,
+        y: u64,
+        row: @mutable [u32],
+        img: @[u8]
+    )
+        reaches none
+        requires x <= 0x0000ffffffffffffu64
+            && row.length <= MAX_ROW_LEN
+            && tile.rect.x <= 0x0000ffffffffffffu64
+            && tile.rect.w <= 0x0000ffffffffffffu64
+            && y >= tile.rect.y
+            && y - tile.rect.y < tile.rect.h
     {
         let start: u64 = max_u64(x, tile.rect.x);
         let end: u64 = min_u64(x + row.length, tile.rect.x + tile.rect.w);
         transition start < end {
             true -> dispatch(tile, x, y, row, img, start, end),
-            false -> {}
+            false -> {
+            }
         }
     }
-    machine dispatch(tile: Tile, x: u64, y: u64, row: @mutable [u32], img: @[u8], start: u64, end: u64) reaches none
-    requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
-        && tile.rect.x <= 0x0000ffffffffffffu64 && tile.rect.w <= 0x0000ffffffffffffu64
-        && y >= tile.rect.y && y - tile.rect.y < tile.rect.h
-        && start >= x && start >= tile.rect.x && start < end
-        && end <= x + row.length && end <= tile.rect.x + tile.rect.w
+    machine dispatch(
+        tile: Tile,
+        x: u64,
+        y: u64,
+        row: @mutable [u32],
+        img: @[u8],
+        start: u64,
+        end: u64
+    )
+        reaches none
+        requires x <= 0x0000ffffffffffffu64
+            && row.length <= MAX_ROW_LEN
+            && tile.rect.x <= 0x0000ffffffffffffu64
+            && tile.rect.w <= 0x0000ffffffffffffu64
+            && y >= tile.rect.y
+            && y - tile.rect.y < tile.rect.h
+            && start >= x
+            && start >= tile.rect.x
+            && start < end
+            && end <= x + row.length
+            && end <= tile.rect.x + tile.rect.w
     {
         let pos0: u64 = start - x;
         let end_pos: u64 = end - x;
@@ -148,47 +265,94 @@ requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
         let dy: u64 = y - tile.rect.y;
         transition pos0 < end_pos && end_pos <= row.length && dx0 < tile.rect.w && dx0 <= 0x0000ffffffffffffu64 {
             true -> run_kind(tile, dy, dx0, pos0, end_pos, row, img),
-            false -> {}
+            false -> {
+            }
         }
-        machine run_kind(tile: Tile, dy: u64, dx0: u64, pos0: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-        requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length
-            && dy < tile.rect.h && dx0 < tile.rect.w && dx0 <= 0x0000ffffffffffffu64
+        machine run_kind(
+            tile: Tile,
+            dy: u64,
+            dx0: u64,
+            pos0: u64,
+            end_pos: u64,
+            row: @mutable [u32],
+            img: @[u8]
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN
+                && pos0 < end_pos
+                && end_pos <= row.length
+                && dy < tile.rect.h
+                && dx0 < tile.rect.w
+                && dx0 <= 0x0000ffffffffffffu64
         {
             transition tile.kind {
                 1u64 -> fill_solid(row, tile.color, pos0, end_pos),
                 3u64 -> fill_cursor(row, tile.color, dx0, dy, pos0, pos0, end_pos),
                 2u64 -> fill_image_checked(tile, dy, dx0, pos0, end_pos, row, img),
-                _ -> {}
+                _ -> {
+                }
             }
         }
     }
-    machine fill_solid(row: @mutable [u32], color: u32, pos: u64, end_pos: u64) reaches none
-    requires row.length <= MAX_ROW_LEN && pos <= end_pos && end_pos <= row.length
-    terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+    machine fill_solid(
+        row: @mutable [u32],
+        color: u32,
+        pos: u64,
+        end_pos: u64
+    )
+        reaches none
+        requires row.length <= MAX_ROW_LEN && pos <= end_pos && end_pos <= row.length
+        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
     {
         transition pos < end_pos {
             true -> step(row, color, pos, end_pos),
-            false -> {}
+            false -> {
+            }
         }
-        machine step(row: @mutable [u32], color: u32, pos: u64, end_pos: u64) reaches none
-        requires row.length <= MAX_ROW_LEN && pos < end_pos && end_pos <= row.length
-        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        machine step(
+            row: @mutable [u32],
+            color: u32,
+            pos: u64,
+            end_pos: u64
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN && pos < end_pos && end_pos <= row.length
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
         {
             row[pos] = color;
             fill_solid(row, color, pos + 1u64, end_pos)
         }
     }
-    machine fill_cursor(row: @mutable [u32], color: u32, dx_start: u64, dy: u64, pos_start: u64, pos: u64, end_pos: u64) reaches none
-    requires row.length <= MAX_ROW_LEN && pos_start <= pos && pos <= end_pos && end_pos <= row.length && dx_start <= 0x0000ffffffffffffu64
-    terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+    machine fill_cursor(
+        row: @mutable [u32],
+        color: u32,
+        dx_start: u64,
+        dy: u64,
+        pos_start: u64,
+        pos: u64,
+        end_pos: u64
+    )
+        reaches none
+        requires row.length <= MAX_ROW_LEN && pos_start <= pos && pos <= end_pos && end_pos <= row.length && dx_start <= 0x0000ffffffffffffu64
+        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
     {
         transition pos < end_pos {
             true -> step(row, color, dx_start, dy, pos_start, pos, end_pos),
-            false -> {}
+            false -> {
+            }
         }
-        machine step(row: @mutable [u32], color: u32, dx_start: u64, dy: u64, pos_start: u64, pos: u64, end_pos: u64) reaches none
-        requires row.length <= MAX_ROW_LEN && pos_start <= pos && pos < end_pos && end_pos <= row.length && dx_start <= 0x0000ffffffffffffu64
-        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        machine step(
+            row: @mutable [u32],
+            color: u32,
+            dx_start: u64,
+            dy: u64,
+            pos_start: u64,
+            pos: u64,
+            end_pos: u64
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN && pos_start <= pos && pos < end_pos && end_pos <= row.length && dx_start <= 0x0000ffffffffffffu64
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
         {
             let dx: u64 = dx_start + (pos - pos_start);
             let arrow: bool = (dy < 9u64 && dx <= dy / 2u64) || (dy >= 9u64 && dy < 12u64 && dx >= 2u64 && dx < 4u64);
@@ -197,90 +361,199 @@ requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
                 false -> fill_cursor(row, color, dx_start, dy, pos_start, pos + 1u64, end_pos)
             }
         }
-        machine set_px(row: @mutable [u32], color: u32, dx_start: u64, dy: u64, pos_start: u64, pos: u64, end_pos: u64) reaches none
-        requires row.length <= MAX_ROW_LEN && pos_start <= pos && pos < end_pos && end_pos <= row.length && dx_start <= 0x0000ffffffffffffu64
-        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        machine set_px(
+            row: @mutable [u32],
+            color: u32,
+            dx_start: u64,
+            dy: u64,
+            pos_start: u64,
+            pos: u64,
+            end_pos: u64
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN && pos_start <= pos && pos < end_pos && end_pos <= row.length && dx_start <= 0x0000ffffffffffffu64
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
         {
             row[pos] = color;
             fill_cursor(row, color, dx_start, dy, pos_start, pos + 1u64, end_pos)
         }
     }
-    machine fill_image_checked(tile: Tile, dy: u64, dx0: u64, pos0: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-    requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length && dy < tile.rect.h && dx0 < tile.rect.w
+    machine fill_image_checked(
+        tile: Tile,
+        dy: u64,
+        dx0: u64,
+        pos0: u64,
+        end_pos: u64,
+        row: @mutable [u32],
+        img: @[u8]
+    )
+        reaches none
+        requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length && dy < tile.rect.h && dx0 < tile.rect.w
     {
         let span: u64 = end_pos - pos0;
-        transition |composition|::valid_image(tile.rect.w, tile.rect.h, tile.stride, img.length)
-            && tile.stride <= 0x00000000ffffffffu64
-            && dy <= 0x00000000ffffffffu64
-            && dx0 <= 0x0000ffffffffffffu64
-            && img.length <= 0x0000ffffffffffffu64
-            && span <= MAX_ROW_LEN
-        {
+        transition |composition|::valid_image(tile.rect.w, tile.rect.h, tile.stride, img.length) && tile.stride <= 0x00000000ffffffffu64 && dy <= 0x00000000ffffffffu64
+                && dx0 <= 0x0000ffffffffffffu64 && img.length <= 0x0000ffffffffffffu64 && span <= MAX_ROW_LEN {
             true -> check_bytes(tile.stride, dy, dx0, pos0, end_pos, span, row, img),
-            false -> {}
+            false -> {
+            }
         }
-        machine check_bytes(stride: u64, dy: u64, dx0: u64, pos0: u64, end_pos: u64, span: u64, row: @mutable [u32], img: @[u8]) reaches none
-        requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length && span <= MAX_ROW_LEN
-            && dy <= 0x00000000ffffffffu64 && stride <= 0x00000000ffffffffu64 && dx0 <= 0x0000ffffffffffffu64
-            && img.length <= 0x0000ffffffffffffu64
+        machine check_bytes(
+            stride: u64,
+            dy: u64,
+            dx0: u64,
+            pos0: u64,
+            end_pos: u64,
+            span: u64,
+            row: @mutable [u32],
+            img: @[u8]
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN
+                && pos0 < end_pos
+                && end_pos <= row.length
+                && span <= MAX_ROW_LEN
+                && dy <= 0x00000000ffffffffu64
+                && stride <= 0x00000000ffffffffu64
+                && dx0 <= 0x0000ffffffffffffu64
+                && img.length <= 0x0000ffffffffffffu64
         {
             let row_off: u64 = dy * stride;
             transition row_off <= 0x00003fffffffffffu64 {
                 true -> add_dx(row_off, dx0, span, pos0, end_pos, row, img),
-                false -> {}
+                false -> {
+                }
             }
         }
-        machine add_dx(row_off: u64, dx0: u64, span: u64, pos0: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-        requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length && span <= MAX_ROW_LEN
-            && row_off <= 0x00003fffffffffffu64 && dx0 <= 0x0000ffffffffffffu64 && img.length <= 0x0000ffffffffffffu64
+        machine add_dx(
+            row_off: u64,
+            dx0: u64,
+            span: u64,
+            pos0: u64,
+            end_pos: u64,
+            row: @mutable [u32],
+            img: @[u8]
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN
+                && pos0 < end_pos
+                && end_pos <= row.length
+                && span <= MAX_ROW_LEN
+                && row_off <= 0x00003fffffffffffu64
+                && dx0 <= 0x0000ffffffffffffu64
+                && img.length <= 0x0000ffffffffffffu64
         {
             let pixel_start: u64 = row_off + dx0;
             transition pixel_start <= 0x00003fffffffffffu64 {
                 true -> mul_start(pixel_start, span, pos0, end_pos, row, img),
-                false -> {}
+                false -> {
+                }
             }
         }
-        machine mul_start(pixel_start: u64, span: u64, pos0: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-        requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length && span <= MAX_ROW_LEN
-            && pixel_start <= 0x00003fffffffffffu64 && img.length <= 0x0000ffffffffffffu64
+        machine mul_start(
+            pixel_start: u64,
+            span: u64,
+            pos0: u64,
+            end_pos: u64,
+            row: @mutable [u32],
+            img: @[u8]
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN
+                && pos0 < end_pos
+                && end_pos <= row.length
+                && span <= MAX_ROW_LEN
+                && pixel_start <= 0x00003fffffffffffu64
+                && img.length <= 0x0000ffffffffffffu64
         {
             check_bounds(pixel_start * 4u64, span * 4u64, pos0, end_pos, row, img)
         }
-        machine check_bounds(byte_start: u64, byte_len: u64, pos0: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-        requires row.length <= MAX_ROW_LEN && pos0 < end_pos && end_pos <= row.length
-            && byte_start <= 0x0000ffffffffffffu64 && byte_len <= 262144u64
-            && img.length <= 0x0000ffffffffffffu64
+        machine check_bounds(
+            byte_start: u64,
+            byte_len: u64,
+            pos0: u64,
+            end_pos: u64,
+            row: @mutable [u32],
+            img: @[u8]
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN
+                && pos0 < end_pos
+                && end_pos <= row.length
+                && byte_start <= 0x0000ffffffffffffu64
+                && byte_len <= 262144u64
+                && img.length <= 0x0000ffffffffffffu64
         {
             transition byte_start + byte_len <= img.length {
                 true -> blit(byte_start, pos0, pos0, end_pos, row, img),
-                false -> {}
+                false -> {
+                }
             }
         }
-        machine blit(byte_start: u64, pos0: u64, pos: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-        requires row.length <= MAX_ROW_LEN && pos0 <= pos && pos <= end_pos && end_pos <= row.length
-            && byte_start <= 0x0000ffffffffffffu64 && img.length <= 0x0000ffffffffffffu64
-        terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+        machine blit(
+            byte_start: u64,
+            pos0: u64,
+            pos: u64,
+            end_pos: u64,
+            row: @mutable [u32],
+            img: @[u8]
+        )
+            reaches none
+            requires row.length <= MAX_ROW_LEN
+                && pos0 <= pos
+                && pos <= end_pos
+                && end_pos <= row.length
+                && byte_start <= 0x0000ffffffffffffu64
+                && img.length <= 0x0000ffffffffffffu64
+            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
         {
             transition pos < end_pos {
                 true -> check_one(byte_start, pos0, pos, end_pos, row, img),
-                false -> {}
+                false -> {
+                }
             }
-            machine check_one(byte_start: u64, pos0: u64, pos: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-            requires row.length <= MAX_ROW_LEN && pos0 <= pos && pos < end_pos && end_pos <= row.length
-                && byte_start <= 0x0000ffffffffffffu64 && img.length <= 0x0000ffffffffffffu64
-            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+            machine check_one(
+                byte_start: u64,
+                pos0: u64,
+                pos: u64,
+                end_pos: u64,
+                row: @mutable [u32],
+                img: @[u8]
+            )
+                reaches none
+                requires row.length <= MAX_ROW_LEN
+                    && pos0 <= pos
+                    && pos < end_pos
+                    && end_pos <= row.length
+                    && byte_start <= 0x0000ffffffffffffu64
+                    && img.length <= 0x0000ffffffffffffu64
+                terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
             {
                 let byte_at: u64 = byte_start + (pos - pos0) * 4u64;
                 transition img.length >= 4u64 && byte_at <= img.length - 4u64 {
                     true -> step_blit(byte_start, byte_at, pos0, pos, end_pos, row, img),
-                    false -> {}
+                    false -> {
+                    }
                 }
             }
-            machine step_blit(byte_start: u64, byte_at: u64, pos0: u64, pos: u64, end_pos: u64, row: @mutable [u32], img: @[u8]) reaches none
-            requires row.length <= MAX_ROW_LEN && pos0 <= pos && pos < end_pos && end_pos <= row.length
-                && byte_start <= 0x0000ffffffffffffu64 && img.length >= 4u64 && img.length <= 0x0000ffffffffffffu64
-                && byte_at <= img.length - 4u64
-            terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
+            machine step_blit(
+                byte_start: u64,
+                byte_at: u64,
+                pos0: u64,
+                pos: u64,
+                end_pos: u64,
+                row: @mutable [u32],
+                img: @[u8]
+            )
+                reaches none
+                requires row.length <= MAX_ROW_LEN
+                    && pos0 <= pos
+                    && pos < end_pos
+                    && end_pos <= row.length
+                    && byte_start <= 0x0000ffffffffffffu64
+                    && img.length >= 4u64
+                    && img.length <= 0x0000ffffffffffffu64
+                    && byte_at <= img.length - 4u64
+                terminates by pos -> |nat|::Nat::IncreasingTo(MAX_ROW_LEN)
             {
                 let b0: u32 = img[byte_at] as u32;
                 let b1: u32 = img[byte_at + 1u64] as u32;
@@ -292,45 +565,100 @@ requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
     }
 }
 
-public machine tiles_paint_row(tiles: @Tiles, x: u64, y: u64, row: @mutable [u32]) reaches none
-requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+public machine tiles_paint_row(
+    tiles: @Tiles,
+    x: u64,
+    y: u64,
+    row: @mutable [u32]
+)
+    reaches none
+    requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
 {
     let empty: [u8; 1];
     tiles_paint_with_image(tiles, x, y, row, MAX_TILES, @empty[0u64..0u64])
 }
 
-public machine tiles_paint_with_image(tiles: @Tiles, x: u64, y: u64, row: @mutable [u32], img_slot: u64, img: @[u8]) reaches none
-requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
+public machine tiles_paint_with_image(
+    tiles: @Tiles,
+    x: u64,
+    y: u64,
+    row: @mutable [u32],
+    img_slot: u64,
+    img: @[u8]
+)
+    reaches none
+    requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN
 {
     let empty: [u8; 1];
     walk(tiles, x, y, row, img_slot, img, @empty[0u64..0u64], 0u64)
-    machine walk(tiles: @Tiles, x: u64, y: u64, row: @mutable [u32], img_slot: u64, img: @[u8], empty: @[u8], i: u64) reaches none
-    requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i <= MAX_TILES
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
+    machine walk(
+        tiles: @Tiles,
+        x: u64,
+        y: u64,
+        row: @mutable [u32],
+        img_slot: u64,
+        img: @[u8],
+        empty: @[u8],
+        i: u64
+    )
+        reaches none
+        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i <= MAX_TILES
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
     {
         transition i < MAX_TILES {
             true -> step(tiles, x, y, row, img_slot, img, empty, i),
-            false -> {}
+            false -> {
+            }
         }
-        machine step(tiles: @Tiles, x: u64, y: u64, row: @mutable [u32], img_slot: u64, img: @[u8], empty: @[u8], i: u64) reaches none
-        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i < MAX_TILES
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
+        machine step(
+            tiles: @Tiles,
+            x: u64,
+            y: u64,
+            row: @mutable [u32],
+            img_slot: u64,
+            img: @[u8],
+            empty: @[u8],
+            i: u64
+        )
+            reaches none
+            requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i < MAX_TILES
+            terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
         {
             transition i == img_slot {
                 true -> do_img(tiles, x, y, row, img_slot, img, empty, i),
                 false -> do_empty(tiles, x, y, row, img_slot, img, empty, i)
             }
         }
-        machine do_img(tiles: @Tiles, x: u64, y: u64, row: @mutable [u32], img_slot: u64, img: @[u8], empty: @[u8], i: u64) reaches none
-        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i < MAX_TILES
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
+        machine do_img(
+            tiles: @Tiles,
+            x: u64,
+            y: u64,
+            row: @mutable [u32],
+            img_slot: u64,
+            img: @[u8],
+            empty: @[u8],
+            i: u64
+        )
+            reaches none
+            requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i < MAX_TILES
+            terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
         {
             tile_paint_row(tiles.entries[i], x, y, row, img);
             walk(tiles, x, y, row, img_slot, img, empty, i + 1u64)
         }
-        machine do_empty(tiles: @Tiles, x: u64, y: u64, row: @mutable [u32], img_slot: u64, img: @[u8], empty: @[u8], i: u64) reaches none
-        requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i < MAX_TILES
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
+        machine do_empty(
+            tiles: @Tiles,
+            x: u64,
+            y: u64,
+            row: @mutable [u32],
+            img_slot: u64,
+            img: @[u8],
+            empty: @[u8],
+            i: u64
+        )
+            reaches none
+            requires x <= 0x0000ffffffffffffu64 && row.length <= MAX_ROW_LEN && i < MAX_TILES
+            terminates by i -> |nat|::Nat::IncreasingTo(MAX_TILES)
         {
             tile_paint_row(tiles.entries[i], x, y, row, empty);
             walk(tiles, x, y, row, img_slot, img, empty, i + 1u64)

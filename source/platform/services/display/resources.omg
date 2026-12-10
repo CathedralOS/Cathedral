@@ -1,0 +1,449 @@
+// Bounded 16-slot registered image resource table and per-submission draw batch
+// availability evaluation for the display compositor.
+use {omega}/language/core/math/nat.omg;
+use {cathedral_display_contracts}/draw.omg;
+
+public const MAX_RESOURCES: u64 = |draw|::MAX_DRAW_RESOURCES;
+
+public data ResourceSlot [copy] {
+    live: bool;
+    owner_scope: u64;
+    res_id: u64;
+    generation: u64;
+    width: u64;
+    height: u64;
+    stride: u64;
+    handle: u64;
+    bytes: u64;
+}
+
+public data Resources [copy] {
+    entries: [ResourceSlot; 16];
+}
+
+public data SetOutcome [copy] {
+    case Inserted;
+    case Replaced(old_handle: u64);
+    case Full;
+}
+
+public data BatchEval [copy] {
+    missing_count: u64;
+    first_missing_id: u64;
+    first_missing_gen: u64;
+    executed_count: u64;
+}
+
+public machine resource_empty(
+) -> ResourceSlot
+    reaches none
+{
+    ResourceSlot {
+        live: false,
+        owner_scope: 0u64,
+        res_id: 0u64,
+        generation: 0u64,
+        width: 0u64,
+        height: 0u64,
+        stride: 0u64,
+        handle: 0u64,
+        bytes: 0u64
+    }
+}
+
+public machine resources_empty(
+) -> Resources
+    reaches none
+{
+    mutable entries: [ResourceSlot; 16];
+    Resources { entries: entries }
+}
+
+public machine resources_find(
+    res: @Resources,
+    owner_scope: u64,
+    res_id: u64
+) -> u64
+    ensures result <= MAX_RESOURCES
+    reaches none
+{
+    walk(res, owner_scope, res_id, 0u64)
+
+    machine walk(
+        res: @Resources,
+        owner_scope: u64,
+        res_id: u64,
+        i: u64
+    ) -> u64
+        requires i <= MAX_RESOURCES
+        ensures result <= MAX_RESOURCES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RESOURCES)
+    {
+        transition i < MAX_RESOURCES {
+            true -> check(res, owner_scope, res_id, i),
+            _ -> (MAX_RESOURCES)
+        }
+    }
+
+    machine check(
+        res: @Resources,
+        owner_scope: u64,
+        res_id: u64,
+        i: u64
+    ) -> u64
+        requires i < MAX_RESOURCES
+        ensures result <= MAX_RESOURCES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RESOURCES)
+    {
+        let e: ResourceSlot = res.entries[i];
+        transition e.live && e.owner_scope == owner_scope && e.res_id == res_id {
+            true -> (i),
+            _ -> walk(res, owner_scope, res_id, i + 1u64)
+        }
+    }
+}
+
+machine find_free_slot(
+    res: @Resources,
+    i: u64
+) -> u64
+    requires i <= MAX_RESOURCES
+    ensures result <= MAX_RESOURCES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(MAX_RESOURCES)
+{
+    transition i < MAX_RESOURCES {
+        true -> check(res, i),
+        _ -> (MAX_RESOURCES)
+    }
+
+    machine check(
+        res: @Resources,
+        i: u64
+    ) -> u64
+        requires i < MAX_RESOURCES
+        ensures result <= MAX_RESOURCES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RESOURCES)
+    {
+        transition !res.entries[i].live {
+            true -> (i),
+            _ -> find_free_slot(res, i + 1u64)
+        }
+    }
+}
+
+public machine resources_set(
+    res: @mutable Resources,
+    owner_scope: u64,
+    res_id: u64,
+    generation: u64,
+    width: u64,
+    height: u64,
+    stride: u64,
+    handle: u64,
+    bytes: u64
+) -> SetOutcome
+    reaches none
+{
+    let slot: ResourceSlot = ResourceSlot {
+        live: true,
+        owner_scope: owner_scope,
+        res_id: res_id,
+        generation: generation,
+        width: width,
+        height: height,
+        stride: stride,
+        handle: handle,
+        bytes: bytes
+    };
+    let existing: u64 = resources_find(res, owner_scope, res_id);
+    transition existing < MAX_RESOURCES {
+        true -> replace_at(res, existing, slot),
+        _ -> try_insert(res, slot)
+    }
+
+    machine replace_at(
+        res: @mutable Resources,
+        idx: u64,
+        slot: ResourceSlot
+    ) -> SetOutcome
+        requires idx < MAX_RESOURCES
+        reaches none
+    {
+        let old: u64 = res.entries[idx].handle;
+        res.entries[idx] = slot;
+        SetOutcome::Replaced { old_handle: old }
+    }
+
+    machine try_insert(
+        res: @mutable Resources,
+        slot: ResourceSlot
+    ) -> SetOutcome
+        reaches none
+    {
+        let free: u64 = find_free_slot(res, 0u64);
+        transition free < MAX_RESOURCES {
+            true -> insert_at(res, free, slot),
+            _ -> (SetOutcome::Full)
+        }
+    }
+
+    machine insert_at(
+        res: @mutable Resources,
+        idx: u64,
+        slot: ResourceSlot
+    ) -> SetOutcome
+        requires idx < MAX_RESOURCES
+        reaches none
+    {
+        res.entries[idx] = slot;
+        SetOutcome::Inserted
+    }
+}
+
+public machine resources_drop_one(
+    res: @mutable Resources,
+    owner_scope: u64,
+    res_id: u64
+) -> u64
+    reaches none
+{
+    let idx: u64 = resources_find(res, owner_scope, res_id);
+    transition idx < MAX_RESOURCES {
+        true -> clear_at(res, idx),
+        _ -> (0u64)
+    }
+
+    machine clear_at(
+        res: @mutable Resources,
+        idx: u64
+    ) -> u64
+        requires idx < MAX_RESOURCES
+        reaches none
+    {
+        let old: u64 = res.entries[idx].handle;
+        res.entries[idx] = resource_empty();
+        old
+    }
+}
+
+public machine resources_drop_scope(
+    res: @mutable Resources,
+    owner_scope: u64,
+    scope_mask: u64,
+    out_handles: @mutable [u64; 16]
+) -> u64
+    ensures result <= MAX_RESOURCES
+    reaches none
+{
+    walk(res, owner_scope, scope_mask, out_handles, 0u64, 0u64)
+
+    machine walk(
+        res: @mutable Resources,
+        owner_scope: u64,
+        scope_mask: u64,
+        out_handles: @mutable [u64; 16],
+        i: u64,
+        dropped: u64
+    ) -> u64
+        requires i <= MAX_RESOURCES && dropped <= i
+        ensures result <= MAX_RESOURCES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RESOURCES)
+    {
+        transition i < MAX_RESOURCES {
+            true -> step(res, owner_scope, scope_mask, out_handles, i, dropped),
+            _ -> (dropped)
+        }
+    }
+
+    machine step(
+        res: @mutable Resources,
+        owner_scope: u64,
+        scope_mask: u64,
+        out_handles: @mutable [u64; 16],
+        i: u64,
+        dropped: u64
+    ) -> u64
+        requires i < MAX_RESOURCES && dropped <= i
+        ensures result <= MAX_RESOURCES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RESOURCES)
+    {
+        let e: ResourceSlot = res.entries[i];
+        transition e.live && (e.owner_scope & scope_mask) == owner_scope {
+            true -> clear_one(res, owner_scope, scope_mask, out_handles, i, dropped, e.handle),
+            _ -> walk(res, owner_scope, scope_mask, out_handles, i + 1u64, dropped)
+        }
+    }
+
+    machine clear_one(
+        res: @mutable Resources,
+        owner_scope: u64,
+        scope_mask: u64,
+        out_handles: @mutable [u64; 16],
+        i: u64,
+        dropped: u64,
+        handle: u64
+    ) -> u64
+        requires i < MAX_RESOURCES && dropped <= i
+        ensures result <= MAX_RESOURCES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RESOURCES)
+    {
+        out_handles[dropped] = handle;
+        res.entries[i] = resource_empty();
+        walk(res, owner_scope, scope_mask, out_handles, i + 1u64, dropped + 1u64)
+    }
+}
+
+public machine image_available(
+    res: @Resources,
+    owner_scope: u64,
+    res_id: u64,
+    expected_gen: u64,
+    src_x: u64,
+    src_y: u64,
+    dst_w: u64,
+    dst_h: u64
+) -> u64
+    ensures result <= MAX_RESOURCES
+    reaches none
+{
+    let idx: u64 = resources_find(res, owner_scope, res_id);
+    transition idx < MAX_RESOURCES {
+        true -> check_slot(res, idx, expected_gen, src_x, src_y, dst_w, dst_h),
+        _ -> (MAX_RESOURCES)
+    }
+
+    machine check_slot(
+        res: @Resources,
+        idx: u64,
+        expected_gen: u64,
+        src_x: u64,
+        src_y: u64,
+        dst_w: u64,
+        dst_h: u64
+    ) -> u64
+        requires idx < MAX_RESOURCES
+        ensures result <= MAX_RESOURCES
+        reaches none
+    {
+        let e: ResourceSlot = res.entries[idx];
+        let x_ok: bool = src_x <= e.width && dst_w <= e.width - src_x;
+        let y_ok: bool = src_y <= e.height && dst_h <= e.height - src_y;
+        transition e.live && e.handle != 0u64 && e.generation == expected_gen && x_ok && y_ok {
+            true -> (idx),
+            _ -> (MAX_RESOURCES)
+        }
+    }
+}
+
+public machine evaluate_batch(
+    res: @Resources,
+    owner_scope: u64,
+    buf: @[u8; 4096],
+    cmd_count: u64
+) -> BatchEval
+    requires cmd_count <= |draw|::MAX_DRAW_COMMANDS
+    reaches none
+{
+    walk(res, owner_scope, buf, cmd_count, 0u64, 0u64, 0u64, 0u64, 0u64)
+
+    machine walk(
+        res: @Resources,
+        owner_scope: u64,
+        buf: @[u8; 4096],
+        cmd_count: u64,
+        i: u64,
+        missing: u64,
+        first_id: u64,
+        first_gen: u64,
+        executed: u64
+    ) -> BatchEval
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i <= cmd_count && missing <= i && executed <= i
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+    {
+        transition i < cmd_count {
+            true -> step(res, owner_scope, buf, cmd_count, i, missing, first_id, first_gen, executed),
+            _ -> (BatchEval { missing_count: missing, first_missing_id: first_id, first_missing_gen: first_gen, executed_count: executed })
+        }
+    }
+
+    machine step(
+        res: @Resources,
+        owner_scope: u64,
+        buf: @[u8; 4096],
+        cmd_count: u64,
+        i: u64,
+        missing: u64,
+        first_id: u64,
+        first_gen: u64,
+        executed: u64
+    ) -> BatchEval
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i < cmd_count && missing <= i && executed <= i
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+    {
+        let w: [u64; 8] = |draw|::decode_cmd(buf, i);
+        let op: u64 = w[0u64];
+        transition {
+            op == |draw|::DRAW_OP_FILL_RECT || op == |draw|::DRAW_OP_STROKE_RECT || op == |draw|::DRAW_OP_GLYPH_RUN ->
+                walk(res, owner_scope, buf, cmd_count, i + 1u64, missing, first_id, first_gen, executed + 1u64),
+            op == |draw|::DRAW_OP_IMAGE -> check_img(res, owner_scope, buf, cmd_count, i, missing, first_id, first_gen, executed, w),
+            _ -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing, first_id, first_gen, executed)
+        }
+    }
+
+    machine check_img(
+        res: @Resources,
+        owner_scope: u64,
+        buf: @[u8; 4096],
+        cmd_count: u64,
+        i: u64,
+        missing: u64,
+        first_id: u64,
+        first_gen: u64,
+        executed: u64,
+        w: [u64; 8]
+    ) -> BatchEval
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i < cmd_count && missing <= i && executed <= i
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+    {
+        let src_x: u64 = w[7u64] & 0xffffffffu64;
+        let src_y: u64 = w[7u64] >> 32u64;
+        let idx: u64 = image_available(res, owner_scope, w[5u64], w[6u64], src_x, src_y, w[3u64], w[4u64]);
+        transition idx < MAX_RESOURCES {
+            true -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing, first_id, first_gen, executed + 1u64),
+            _ -> record_missing(res, owner_scope, buf, cmd_count, i, missing, first_id, first_gen, executed, w[5u64], w[6u64])
+        }
+    }
+
+    machine record_missing(
+        res: @Resources,
+        owner_scope: u64,
+        buf: @[u8; 4096],
+        cmd_count: u64,
+        i: u64,
+        missing: u64,
+        first_id: u64,
+        first_gen: u64,
+        executed: u64,
+        res_id: u64,
+        gen: u64
+    ) -> BatchEval
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i < cmd_count && missing <= i && executed <= i
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+    {
+        transition first_id == 0u64 {
+            true -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing + 1u64, res_id, gen, executed),
+            _ -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing + 1u64, first_id, first_gen, executed)
+        }
+    }
+}

@@ -7,27 +7,66 @@ use {runtime}/connection/main.omg;
 use {runtime}/waiting.omg;
 use {runtime}/time.omg;
 
-public machine connect(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, sender: u64, receiver: u64, deadline: u64) -> u64
- reaches none blocks? terminates? {
+public machine connect(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    sender: u64,
+    receiver: u64,
+    deadline: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |main|::connect(gate, @mutable context.scene, sender, receiver, deadline);
     context.has_scene = status == 0u64;
     status
 }
-public machine pointer(context: @mutable |shared_state|::State, x: u64, y: u64) -> u64 {
+public machine pointer(
+    context: @mutable |shared_state|::State,
+    x: u64,
+    y: u64
+) -> u64 {
     context.display_work.pointer = true;
     context.display_work.x = x;
     context.display_work.y = y;
     0u64
 }
-public machine submit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 6], object: u64) -> u64
- reaches none blocks? terminates? {
+public machine submit(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    words: [u64; 6],
+    object: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition {
         !context.has_scene -> (|kernel|::DENIED),
         context.display_work.request != 0u64 || context.display_work.ready -> (|kernel|::WOULD_BLOCK),
         _ -> blocks? sending(gate, context, words, object)
     }
-    machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 6], object: u64) -> u64 reaches none blocks? terminates? {
-        let payload: [u64; 8] = [words[0],words[1],words[2],words[3],words[4],words[5],0u64,0u64];
+    machine sending(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        words: [u64; 6],
+        object: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let payload: [u64; 8] = [
+            words[0],
+            words[1],
+            words[2],
+            words[3],
+            words[4],
+            words[5],
+            0u64,
+            0u64
+        ];
         let status: u64 = blocks? |main|::begin_object_bytes(gate, @mutable context.scene, @payload, object, 48u64);
         transition {
             status == 0u64 -> submitted(context),
@@ -35,18 +74,47 @@ public machine submit(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
             _ -> blocks? failed(gate, context, status)
         }
     }
-    machine submitted(context: @mutable |shared_state|::State) -> u64 { context.display_work.request = context.scene.next_id; 0u64 }
-    machine failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) -> u64 reaches none blocks? terminates? {
+    machine submitted(
+        context: @mutable |shared_state|::State
+    ) -> u64 {
+        context.display_work.request = context.scene.next_id;
+        0u64
+    }
+    machine failed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? close(gate, context);
         status
     }
 }
-public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.display_work.request != 0u64 {
         true -> blocks? receiving(gate, context, now),
         _ -> done()
     }
-    machine receiving(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) reaches none blocks? terminates? {
+    machine receiving(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let reply: |main|::Reply = blocks? |main|::poll(gate, @mutable context.scene, now);
         transition reply {
             |main|::Reply::Pending -> done(),
@@ -56,73 +124,203 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
             |main|::Reply::Failed { code } -> blocks? failed(gate, context, code)
         }
     }
-    machine received(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, frame: |main|::Frame, notification: u64) reaches none blocks? terminates? {
+    machine received(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        frame: |main|::Frame,
+        notification: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         transition frame.id == context.display_work.request && frame.bytes == 48u64 && notification == 0u64 {
-            true -> completed(context, frame.payload[0], frame.payload[1]),
+            true -> completed(context, [frame.payload[0], frame.payload[1], frame.payload[2], frame.payload[3], frame.payload[4], frame.payload[5]]),
             _ -> blocks? malformed(gate, context, notification)
         }
     }
-    machine malformed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, notification: u64) reaches none blocks? terminates? {
+    machine malformed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        notification: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
         blocks? failed(gate, context, |kernel|::IO_ERROR);
     }
-    machine unexpected_object(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, object: u64) reaches none blocks? terminates? {
+    machine unexpected_object(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        object: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
         blocks? failed(gate, context, |kernel|::IO_ERROR);
     }
-    machine unexpected_endpoint(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, endpoint: u64) reaches none blocks? terminates? {
+    machine unexpected_endpoint(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        endpoint: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
         blocks? failed(gate, context, |kernel|::IO_ERROR);
     }
-    machine failed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
+    machine failed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        status: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? close(gate, context);
-        completed(context, status, 0u64);
+        completed(context, [status, 0u64, 0u64, 0u64, 0u64, 0u64]);
     }
 }
-machine completed(context: @mutable |shared_state|::State, status: u64, value: u64) {
+machine completed(
+    context: @mutable |shared_state|::State,
+    words: [u64; 6]
+) {
     context.display_work.request = 0u64;
     context.display_work.ready = true;
-    context.display_work.status = status;
-    context.display_work.value = value;
+    context.display_work.status = words[0];
+    context.display_work.value = words[1];
+    context.display_work.reply = words;
 }
-public machine take(context: @mutable |shared_state|::State) -> u64 { context.display_work.ready = false; context.display_work.status }
-public machine close(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+public machine take(
+    context: @mutable |shared_state|::State
+) -> u64 {
+    context.display_work.ready = false;
+    context.display_work.status
+}
+public machine take_reply(
+    context: @mutable |shared_state|::State
+) -> [u64; 8] {
+    context.display_work.ready = false;
+    let r: [u64; 6] = context.display_work.reply;
+    [r[0], r[1], r[2], r[3], r[4], r[5], 0u64, 0u64]
+}
+public machine close(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |main|::close(gate, @mutable context.scene);
     context.has_scene = false;
     context.display_work.request = 0u64;
 }
-public machine watch(context: @|shared_state|::State, set: @mutable |waiting|::Set) {
+public machine watch(
+    context: @|shared_state|::State,
+    set: @mutable |waiting|::Set
+) {
     transition context.display_work.request != 0u64 {
         true -> watched(context, set),
         _ -> done()
     }
-    machine watched(context: @|shared_state|::State, set: @mutable |waiting|::Set) {
+    machine watched(
+        context: @|shared_state|::State,
+        set: @mutable |waiting|::Set
+    ) {
         |waiting|::add(set, |waiting|::IPC, context.scene.receiver);
         |waiting|::add(set, |waiting|::NOTIFICATION, context.scene.bell.wait);
-        transition context.scene.partial { true -> |waiting|::expire_by(set, context.scene.partial_deadline), _ -> done() }
+        transition context.scene.partial {
+            true -> |waiting|::expire_by(set, context.scene.partial_deadline),
+            _ -> done()
+        }
     }
 }
-public machine command(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 6]) -> u64 reaches none blocks? terminates? {
+public machine command(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    words: [u64; 6]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? command_object(gate, context, words, 0u64)
 }
-public machine command_object(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 6], object: u64) -> u64
- reaches none blocks? terminates? {
+public machine command_object(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    words: [u64; 6],
+    object: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? submit(gate, context, words, object);
-    transition status == 0u64 { true -> blocks? waiting(gate, context), _ -> (status) }
-    machine waiting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+    transition status == 0u64 {
+        true -> blocks? waiting(gate, context),
+        _ -> (status)
+    }
+    machine waiting(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, context.clock);
-        transition tick { |time|::Tick::Read { value } -> blocks? checked(gate, context, value), _ -> (|kernel|::IO_ERROR) }
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? checked(gate, context, value),
+            _ -> (|kernel|::IO_ERROR)
+        }
     }
-    machine checked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    machine checked(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? step(gate, context, now);
-        transition context.display_work.ready { true -> (take(context)), _ -> blocks? parked(gate, context, now) }
+        transition context.display_work.ready {
+            true -> (take(context)),
+            _ -> blocks? parked(gate, context, now)
+        }
     }
-    machine parked(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    machine parked(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |main|::wait(gate, @context.scene, |time|::after(now, 1u64));
         blocks? waiting(gate, context)
     }
 }
-public machine read_pixel(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, x: u64, y: u64) -> [u64; 8] reaches none blocks? terminates? {
+public machine read_pixel(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    x: u64,
+    y: u64
+) -> [u64; 8]
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? command(gate, context, [|display|::PIXEL, x, y, 0u64, 0u64, 0u64]);
     let value: u64 = context.display_work.value;
     transition status == 0u64 {
@@ -130,4 +328,5 @@ public machine read_pixel(gate: @|kernel|::Gate, context: @mutable |shared_state
         _ -> ([status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
     }
 }
-machine done() {}
+machine done() {
+}

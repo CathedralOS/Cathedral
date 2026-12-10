@@ -1,0 +1,282 @@
+// Bounded caller-funded drawing command batch encoding and validation.
+// Producers write a frozen CHDRAW1 batch into a 4 KiB sealed memory object
+// and reference registered image resources by (resource_id, expected_generation).
+use {omega}/language/core/math/nat.omg;
+
+public const MATRIX_RESOURCE_SET: u64 = 30u64;
+public const MATRIX_RESOURCE_DROP: u64 = 31u64;
+public const MATRIX_DRAW: u64 = 32u64;
+
+public const DRAW_BATCH_MAGIC: u64 = 0x0031574152444843u64; // "CHDRAW1\0" LE
+public const DRAW_BATCH_VERSION: u64 = 1u64;
+public const DRAW_HEADER_BYTES: u64 = 32u64;
+public const DRAW_CMD_BYTES: u64 = 64u64;
+public const MAX_DRAW_COMMANDS: u64 = 48u64;
+public const MAX_DRAW_RESOURCES: u64 = 16u64;
+public const MAX_CLIP_DEPTH: u64 = 8u64;
+public const MAX_DRAW_EXTENT: u64 = 4096u64;
+public const DRAW_FLAG_ONESHOT: u64 = 1u64;
+
+public const DRAW_OP_FILL_RECT: u64 = 1u64;
+public const DRAW_OP_STROKE_RECT: u64 = 2u64;
+public const DRAW_OP_GLYPH_RUN: u64 = 3u64;
+public const DRAW_OP_IMAGE: u64 = 4u64;
+public const DRAW_OP_PUSH_CLIP: u64 = 5u64;
+public const DRAW_OP_POP_CLIP: u64 = 6u64;
+
+public data BatchValidation [copy] {
+    case Valid(submission_id: u64, cmd_count: u64, total_bytes: u64);
+    case Invalid;
+}
+
+public machine read_u64_le(
+    buf: @[u8; 4096],
+    off: u64
+) -> u64
+    requires off <= 4088u64
+    reaches none
+{
+    let b0: u64 = buf[off] as u64;
+    let b1: u64 = buf[off + 1u64] as u64;
+    let b2: u64 = buf[off + 2u64] as u64;
+    let b3: u64 = buf[off + 3u64] as u64;
+    let b4: u64 = buf[off + 4u64] as u64;
+    let b5: u64 = buf[off + 5u64] as u64;
+    let b6: u64 = buf[off + 6u64] as u64;
+    let b7: u64 = buf[off + 7u64] as u64;
+    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+}
+
+public machine write_u64_le(
+    buf: @mutable [u8; 4096],
+    off: u64,
+    val: u64
+)
+    requires off <= 4088u64
+    reaches none
+{
+    buf[off] = (val & 0xffu64) as u8;
+    buf[off + 1u64] = ((val >> 8u64) & 0xffu64) as u8;
+    buf[off + 2u64] = ((val >> 16u64) & 0xffu64) as u8;
+    buf[off + 3u64] = ((val >> 24u64) & 0xffu64) as u8;
+    buf[off + 4u64] = ((val >> 32u64) & 0xffu64) as u8;
+    buf[off + 5u64] = ((val >> 40u64) & 0xffu64) as u8;
+    buf[off + 6u64] = ((val >> 48u64) & 0xffu64) as u8;
+    buf[off + 7u64] = ((val >> 56u64) & 0xffu64) as u8;
+}
+
+public machine encode_header(
+    buf: @mutable [u8; 4096],
+    cmd_count: u64,
+    submission_id: u64
+) -> u64
+    requires cmd_count <= MAX_DRAW_COMMANDS
+    ensures result >= DRAW_HEADER_BYTES && result <= 4096u64
+    reaches none
+{
+    let total: u64 = DRAW_HEADER_BYTES + cmd_count * DRAW_CMD_BYTES;
+    write_u64_le(buf, 0u64, DRAW_BATCH_MAGIC);
+    write_u64_le(buf, 8u64, DRAW_BATCH_VERSION | (cmd_count << 32u64));
+    write_u64_le(buf, 16u64, submission_id);
+    write_u64_le(buf, 24u64, total);
+    total
+}
+
+public machine encode_cmd(
+    buf: @mutable [u8; 4096],
+    index: u64,
+    words: [u64; 8]
+)
+    requires index < MAX_DRAW_COMMANDS
+    reaches none
+{
+    let base: u64 = DRAW_HEADER_BYTES + index * DRAW_CMD_BYTES;
+    write_u64_le(buf, base, words[0u64]);
+    write_u64_le(buf, base + 8u64, words[1u64]);
+    write_u64_le(buf, base + 16u64, words[2u64]);
+    write_u64_le(buf, base + 24u64, words[3u64]);
+    write_u64_le(buf, base + 32u64, words[4u64]);
+    write_u64_le(buf, base + 40u64, words[5u64]);
+    write_u64_le(buf, base + 48u64, words[6u64]);
+    write_u64_le(buf, base + 56u64, words[7u64]);
+}
+
+public machine decode_cmd(
+    buf: @[u8; 4096],
+    index: u64
+) -> [u64; 8]
+    requires index < MAX_DRAW_COMMANDS
+    reaches none
+{
+    let base: u64 = DRAW_HEADER_BYTES + index * DRAW_CMD_BYTES;
+    [
+        read_u64_le(buf, base),
+        read_u64_le(buf, base + 8u64),
+        read_u64_le(buf, base + 16u64),
+        read_u64_le(buf, base + 24u64),
+        read_u64_le(buf, base + 32u64),
+        read_u64_le(buf, base + 40u64),
+        read_u64_le(buf, base + 48u64),
+        read_u64_le(buf, base + 56u64)
+    ]
+}
+
+public machine validate_batch(
+    buf: @[u8; 4096],
+    max_bytes: u64
+) -> BatchValidation
+    reaches none
+{
+    transition max_bytes >= DRAW_HEADER_BYTES && max_bytes <= 4096u64 {
+        true -> check_header(buf, max_bytes),
+        _ -> (BatchValidation::Invalid)
+    }
+
+    machine check_header(
+        buf: @[u8; 4096],
+        max_bytes: u64
+    ) -> BatchValidation
+        requires max_bytes >= DRAW_HEADER_BYTES && max_bytes <= 4096u64
+        reaches none
+    {
+        let magic: u64 = read_u64_le(buf, 0u64);
+        let ver_cnt: u64 = read_u64_le(buf, 8u64);
+        let ver: u64 = ver_cnt & 0xffffffffu64;
+        let cnt: u64 = ver_cnt >> 32u64;
+        let sub_id: u64 = read_u64_le(buf, 16u64);
+        let total: u64 = read_u64_le(buf, 24u64);
+        transition magic == DRAW_BATCH_MAGIC && ver == DRAW_BATCH_VERSION && cnt <= MAX_DRAW_COMMANDS && sub_id != 0u64 {
+            true -> check_total(buf, max_bytes, sub_id, cnt, total),
+            _ -> (BatchValidation::Invalid)
+        }
+    }
+
+    machine check_total(
+        buf: @[u8; 4096],
+        max_bytes: u64,
+        sub_id: u64,
+        cnt: u64,
+        total: u64
+    ) -> BatchValidation
+        requires max_bytes <= 4096u64 && cnt <= MAX_DRAW_COMMANDS
+        reaches none
+    {
+        let expected: u64 = DRAW_HEADER_BYTES + cnt * DRAW_CMD_BYTES;
+        transition total == expected && total <= max_bytes {
+            true -> check_cmds(buf, sub_id, cnt, total, 0u64, 0u64),
+            _ -> (BatchValidation::Invalid)
+        }
+    }
+
+    machine check_cmds(
+        buf: @[u8; 4096],
+        sub_id: u64,
+        cnt: u64,
+        total: u64,
+        idx: u64,
+        depth: u64
+    ) -> BatchValidation
+        requires cnt <= MAX_DRAW_COMMANDS && idx <= cnt && depth < MAX_CLIP_DEPTH
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(MAX_DRAW_COMMANDS)
+    {
+        transition idx < cnt {
+            true -> check_one(buf, sub_id, cnt, total, idx, depth),
+            _ -> finish(sub_id, cnt, total, depth)
+        }
+    }
+
+    machine finish(
+        sub_id: u64,
+        cnt: u64,
+        total: u64,
+        depth: u64
+    ) -> BatchValidation
+        reaches none
+    {
+        transition depth == 0u64 {
+            true -> (BatchValidation::Valid { submission_id: sub_id, cmd_count: cnt, total_bytes: total }),
+            _ -> (BatchValidation::Invalid)
+        }
+    }
+
+    machine check_one(
+        buf: @[u8; 4096],
+        sub_id: u64,
+        cnt: u64,
+        total: u64,
+        idx: u64,
+        depth: u64
+    ) -> BatchValidation
+        requires cnt <= MAX_DRAW_COMMANDS && idx < cnt && depth < MAX_CLIP_DEPTH
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(MAX_DRAW_COMMANDS)
+    {
+        let w: [u64; 8] = decode_cmd(buf, idx);
+        let op: u64 = w[0u64];
+        transition {
+            op == DRAW_OP_FILL_RECT && valid_fill(@w) -> check_cmds(buf, sub_id, cnt, total, idx + 1u64, depth),
+            op == DRAW_OP_STROKE_RECT && valid_stroke(@w) -> check_cmds(buf, sub_id, cnt, total, idx + 1u64, depth),
+            op == DRAW_OP_GLYPH_RUN && valid_glyph(@w) -> check_cmds(buf, sub_id, cnt, total, idx + 1u64, depth),
+            op == DRAW_OP_IMAGE && valid_image_cmd(@w) -> check_cmds(buf, sub_id, cnt, total, idx + 1u64, depth),
+            op == DRAW_OP_PUSH_CLIP && valid_push_clip(@w) && depth + 1u64 < MAX_CLIP_DEPTH -> check_cmds(buf, sub_id, cnt, total, idx + 1u64, depth + 1u64),
+            op == DRAW_OP_POP_CLIP && valid_pop_clip(@w) && depth > 0u64 -> check_cmds(buf, sub_id, cnt, total, idx + 1u64, depth - 1u64),
+            _ -> (BatchValidation::Invalid)
+        }
+    }
+
+    machine valid_fill(
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        w[1u64] <= MAX_DRAW_EXTENT && w[2u64] <= MAX_DRAW_EXTENT && w[3u64] <= MAX_DRAW_EXTENT && w[4u64] <= MAX_DRAW_EXTENT && w[5u64] <= 0xffffffu64
+            && w[6u64] == 0u64 && w[7u64] == 0u64
+    }
+
+    machine valid_stroke(
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        w[1u64] <= MAX_DRAW_EXTENT && w[2u64] <= MAX_DRAW_EXTENT && w[3u64] <= MAX_DRAW_EXTENT && w[4u64] <= MAX_DRAW_EXTENT && w[5u64] <= 0xffffffu64
+            && w[6u64] >= 1u64 && w[6u64] <= 16u64 && w[7u64] == 0u64
+    }
+
+    machine valid_glyph(
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        w[1u64] <= MAX_DRAW_EXTENT && w[2u64] <= MAX_DRAW_EXTENT && w[3u64] <= 0xffffffu64 && w[4u64] >= 1u64 && w[4u64] <= 4u64 && w[5u64] >= 1u64
+            && w[5u64] <= 16u64
+    }
+
+    machine valid_image_cmd(
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        let src_x: u64 = w[7u64] & 0xffffffffu64;
+        let src_y: u64 = w[7u64] >> 32u64;
+        w[1u64] <= MAX_DRAW_EXTENT && w[2u64] <= MAX_DRAW_EXTENT && w[3u64] <= MAX_DRAW_EXTENT && w[4u64] <= MAX_DRAW_EXTENT && w[5u64] >= 1u64
+            && w[6u64] >= 1u64 && src_x <= MAX_DRAW_EXTENT && src_y <= MAX_DRAW_EXTENT
+    }
+
+    machine valid_push_clip(
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        w[1u64] <= MAX_DRAW_EXTENT && w[2u64] <= MAX_DRAW_EXTENT && w[3u64] <= MAX_DRAW_EXTENT && w[4u64] <= MAX_DRAW_EXTENT && w[5u64] == 0u64
+            && w[6u64] == 0u64 && w[7u64] == 0u64
+    }
+
+    machine valid_pop_clip(
+        w: @[u64; 8]
+    ) -> bool
+        reaches none
+    {
+        w[1u64] == 0u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 && w[6u64] == 0u64 && w[7u64] == 0u64
+    }
+}

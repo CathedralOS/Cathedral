@@ -275,9 +275,13 @@ public machine dispatch_held(
     transition {
         frame.bytes != 64u64 -> blocks? answered(gate, context, slot, issued, error(|kernel|::DENIED)),
         attached && frame.payload[0] == |main|::SURFACE_IMAGE -> blocks? imaging(gate, context, slot, issued, frame, incarnation),
+        attached && frame.payload[0] == |main|::SURFACE_DRAW -> blocks? drawing(gate, context, slot, issued, frame, incarnation),
+        attached && frame.payload[0] == |main|::SURFACE_RESOURCE_SET -> blocks? resource_setting(gate, context, slot, issued, frame, incarnation),
         attached && frame.payload[0] == |main|::CURSOR_PREFERENCE -> blocks? cursor_asset(gate, context, slot, issued, frame, incarnation),
         attached -> blocks? answered(gate, context, slot, issued, error(|kernel|::DENIED)),
-        frame.payload[0] == |main|::SURFACE_IMAGE -> blocks? unattached(gate, context, slot, issued),
+        frame.payload[0] == |main|::SURFACE_IMAGE || frame.payload[0] == |main|::SURFACE_DRAW || frame.payload[0] == |main|::SURFACE_RESOURCE_SET ->
+            blocks? unattached(gate, context, slot, issued),
+        frame.payload[0] == |main|::SURFACE_RESOURCE_DROP -> blocks? resource_dropping(gate, context, slot, issued, frame, incarnation),
         frame.payload[0] == |services|::ACQUIRE -> blocks? acquire(gate, context, slot, issued, frame, incarnation),
         frame.payload[0] == |main|::SURFACE_CREATE -> blocks? creating(gate, context, slot, issued, frame, incarnation),
         frame.payload[0] == |main|::MATRIX_PAINT || frame.payload[0] == |matrix|::MATRIX_ERASE || frame.payload[0] == |matrix|::SURFACE_CURSOR ->
@@ -541,6 +545,65 @@ machine imaging(
 {
     let object: u64 = take_object(context, slot, issued);
     let result: |presentation|::Submission = blocks? |presentation|::image(gate, context, slot, incarnation, issued, frame, object);
+    transition result {
+        |presentation|::Submission::Pending -> (0u64),
+        |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words)
+    }
+}
+machine drawing(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let object: u64 = take_object(context, slot, issued);
+    let result: |presentation|::Submission = blocks? |presentation|::draw(gate, context, slot, incarnation, issued, frame, object);
+    transition result {
+        |presentation|::Submission::Pending -> (0u64),
+        |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words)
+    }
+}
+machine resource_setting(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let object: u64 = take_object(context, slot, issued);
+    let result: |presentation|::Submission = blocks? |presentation|::resource_set(gate, context, slot, incarnation, issued, frame, object);
+    transition result {
+        |presentation|::Submission::Pending -> (0u64),
+        |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words)
+    }
+}
+machine resource_dropping(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    incarnation: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
+    let result: |presentation|::Submission = blocks? |presentation|::resource_drop(gate, context, slot, incarnation, issued, frame);
     transition result {
         |presentation|::Submission::Pending -> (0u64),
         |presentation|::Submission::Answer { words } -> blocks? answered(gate, context, slot, issued, words)
