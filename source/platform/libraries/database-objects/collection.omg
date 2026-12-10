@@ -103,83 +103,83 @@ machine max_u64(
 }
 
 // Compare two 32-byte padded identities: 0 = Less, 1 = Equal, 2 = Greater.
-machine cmp32(
-    a: @[u8; 32],
-    b: @[u8; 32]
+machine compare_padded_identities(
+    left_identity: @[u8; 32],
+    right_identity: @[u8; 32]
 ) -> u64
     reaches none
 {
-    scan(a, b, 0u64)
-    machine scan(
-        a: @[u8; 32],
-        b: @[u8; 32],
-        idx: u64
+    compare_remaining_bytes(left_identity, right_identity, 0u64)
+    machine compare_remaining_bytes(
+        left_identity: @[u8; 32],
+        right_identity: @[u8; 32],
+        byte_index: u64
     ) -> u64
-        requires idx <= 32u64
+        requires byte_index <= 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition idx < 32u64 {
-            true -> step(a, b, idx),
+        transition byte_index < 32u64 {
+            true -> compare_byte(left_identity, right_identity, byte_index),
             _ -> (1u64)
         }
     }
-    machine step(
-        a: @[u8; 32],
-        b: @[u8; 32],
-        idx: u64
+    machine compare_byte(
+        left_identity: @[u8; 32],
+        right_identity: @[u8; 32],
+        byte_index: u64
     ) -> u64
-        requires idx < 32u64
+        requires byte_index < 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        let av: u8 = a[idx];
-        let bv: u8 = b[idx];
+        let left_byte: u8 = left_identity[byte_index];
+        let right_byte: u8 = right_identity[byte_index];
         transition {
-            av < bv -> (0u64),
-            av > bv -> (2u64),
-            _ -> scan(a, b, idx + 1u64)
+            left_byte < right_byte -> (0u64),
+            left_byte > right_byte -> (2u64),
+            _ -> compare_remaining_bytes(left_identity, right_identity, byte_index + 1u64)
         }
     }
 }
 
-machine pad_id(
+machine pad_identity_suffix(
     suffix: @[u8]
 ) -> [u8; 32]
     requires suffix.length <= 32u64
     reaches none
 {
-    mutable out: [u8; 32];
-    let n: u64 = suffix.length;
-    loop_pad(@mutable out, suffix, 0u64, n);
-    out
-    machine loop_pad(
-        out: @mutable [u8; 32],
+    mutable padded_identity: [u8; 32];
+    let suffix_length: u64 = suffix.length;
+    copy_suffix_bytes(@mutable padded_identity, suffix, 0u64, suffix_length);
+    padded_identity
+    machine copy_suffix_bytes(
+        padded_identity: @mutable [u8; 32],
         suffix: @[u8],
-        idx: u64,
-        n: u64
+        byte_index: u64,
+        suffix_length: u64
     )
-        requires idx <= n && n <= 32u64 && n == suffix.length
+        requires byte_index <= suffix_length && suffix_length <= 32u64 && suffix_length == suffix.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(suffix_length)
     {
-        transition idx < n {
-            true -> step(out, suffix, idx, n),
+        transition byte_index < suffix_length {
+            true -> copy_suffix_byte(padded_identity, suffix, byte_index, suffix_length),
             _ -> done()
         }
     }
-    machine step(
-        out: @mutable [u8; 32],
+    machine copy_suffix_byte(
+        padded_identity: @mutable [u8; 32],
         suffix: @[u8],
-        idx: u64,
-        n: u64
+        byte_index: u64,
+        suffix_length: u64
     )
-        requires idx < n && n <= 32u64 && n == suffix.length
+        requires byte_index < suffix_length && suffix_length <= 32u64 && suffix_length == suffix.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(suffix_length)
     {
-        out[idx] = suffix[idx];
-        loop_pad(out, suffix, idx + 1u64, n)
+        padded_identity[byte_index] = suffix[byte_index];
+        copy_suffix_bytes(padded_identity, suffix, byte_index + 1u64, suffix_length)
     }
     machine done()
         reaches none
@@ -268,7 +268,7 @@ machine search_mark_entries(
         reaches none
         terminates by range_length -> |nat|::Nat::Descending
     {
-        let comparison: u64 = cmp32(@entries[midpoint_index], target);
+        let comparison: u64 = compare_padded_identities(@entries[midpoint_index], target);
         transition {
             comparison == 1u64 -> (FindPos::Found),
             comparison == 0u64 -> search_upper_half(entries, target, midpoint_index + 1u64, range_end, range_length),
@@ -328,7 +328,7 @@ machine mark_contains(
         requires suffix.length <= 32u64 && marks.len <= MAX_MARKS_CAP
         reaches none
     {
-        let id: [u8; 32] = pad_id(suffix);
+        let id: [u8; 32] = pad_identity_suffix(suffix);
         let fp: FindPos = search_mark_entries(@marks.entries, marks.len, @id);
         transition fp {
             FindPos::Found -> (true),
@@ -355,7 +355,7 @@ machine mark_insert(
         requires suffix.length <= 32u64 && marks.len <= MAX_MARKS_CAP && marks.limit <= MAX_MARKS_CAP
         reaches none
     {
-        let id: [u8; 32] = pad_id(suffix);
+        let id: [u8; 32] = pad_identity_suffix(suffix);
         let fp: FindPos = search_mark_entries(@marks.entries, marks.len, @id);
         transition fp {
             FindPos::Found -> (MarkInsert::Ok),
@@ -477,7 +477,7 @@ machine search_expanded_entries(
         reaches none
         terminates by range_length -> |nat|::Nat::Descending
     {
-        let comparison: u64 = cmp32(@entries[midpoint_index], target);
+        let comparison: u64 = compare_padded_identities(@entries[midpoint_index], target);
         transition {
             comparison == 1u64 -> (FindPos::Found),
             comparison == 0u64 -> search_upper_half(entries, target, midpoint_index + 1u64, range_end, range_length),
