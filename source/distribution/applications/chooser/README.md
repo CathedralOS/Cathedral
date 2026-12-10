@@ -12,6 +12,11 @@ Start at [app/main.omg](app/main.omg), then [session/session.omg](app/session/se
 - [Settings](app/settings/settings.omg): holds layout edits; [persistence](app/settings/persistence.omg) resolves `Matrix`, reads a pinned revision, rejects concurrent edits, reads back uncertain saves before retry, applies geometry separately, and reports dirty/uncertain drafts to owner `LOSS`.
 - [Rendering](app/rendering/rendering.omg): updates retained surfaces and full images; [Images](app/rendering/images.omg) stages chunks and [pixels](app/rendering/pixels.omg) rasterizes tiles and panels. Epoch changes rebuild surfaces without losing app state.
 
+In taskbar mode each page holds up to five apps. When more apps are installed,
+click the arrow at the right edge of the final tile or press Right with that tile
+selected. The last page cycles back to the first. Clicking the app icon still
+launches the app.
+
 The [policy map](policy/README.md) passes named values directly without intermediate local policy packets (wire formats decode at the session boundary).
 
 ## Native boundary and ownership

@@ -1,0 +1,252 @@
+use {audio}/ring.omg;
+use {audio}/format.omg;
+use {audio}/protocol.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as memory;
+use {runtime}/services/main.omg as services;
+use {runtime}/connection/call.omg;
+use samples.omg;
+
+public data Stream {
+    writer: |memory|::Writer;
+    id: u64;
+    published: u64;
+}
+
+public machine open(
+    gate: @|kernel|::Gate,
+    service: @mutable |services|::Services,
+    clock: u64,
+    stream: @mutable Stream
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition blocks? |memory|::allocate(gate, |ring|::DEFAULT_RING_PAGES) {
+        |memory|::Allocation::Ready { writer } -> blocks? prepare(gate, service, clock, stream, writer),
+        |memory|::Allocation::Failed { code } -> (code)
+    }
+    machine prepare(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        stream: @mutable Stream,
+        writer: |memory|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        stream.writer = writer;
+        let status: u64 = blocks? |samples|::fill(gate, @stream.writer);
+        transition status == 0u64 {
+            true -> blocks? initialize(gate, service, clock, stream),
+            _ -> (status)
+        }
+    }
+    machine initialize(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        stream: @mutable Stream
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        stream.published = |ring|::ring_capacity_frames(|ring|::DEFAULT_RING_PAGES);
+        let status: u64 = blocks? |samples|::publish(gate, @stream.writer, stream.published);
+        transition status == 0u64 {
+            true -> blocks? attach(gate, service, clock, stream),
+            _ -> (status)
+        }
+    }
+    machine attach(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        stream: @mutable Stream
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let packet: [u64; 8] = [
+            |protocol|::AUDIO_OPEN_STREAM,
+            |ring|::DEFAULT_RING_PAGES,
+            |format|::GAIN_UNITY,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let result: |call|::CallReply = blocks? |call|::exchange_shared(gate, @mutable service.broker, clock, @packet, stream.writer.handle);
+        transition result {
+            |call|::CallReply::Received { frame, notification } -> plain(stream, blocks? |services|::received(gate, service, frame, notification)),
+            |call|::CallReply::Object { frame, object } -> plain(stream, blocks? |services|::unexpected_object(gate, service, object)),
+            |call|::CallReply::Endpoint { frame, endpoint } -> plain(stream, blocks? |services|::unexpected_endpoint(gate, service, endpoint)),
+            |call|::CallReply::Failed { code } -> (code)
+        }
+    }
+    machine plain(
+        stream: @mutable Stream,
+        reply: |services|::Reply
+    ) -> u64
+        reaches none
+    {
+        transition reply {
+            |services|::Reply::Received { words } -> opened(stream, words),
+            |services|::Reply::Failed { code } -> (code)
+        }
+    }
+    machine opened(
+        stream: @mutable Stream,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+    {
+        transition {
+            words[0] != 0u64 -> (words[0]),
+            words[1] == 0u64 -> (|kernel|::IO_ERROR),
+            _ -> installed(stream, words)
+        }
+    }
+    machine installed(
+        stream: @mutable Stream,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+    {
+        stream.id = words[1];
+        transition words[2] == |format|::FORMAT_S16LE_48K_STEREO && words[3] == |format|::PERIOD_FRAMES && words[4] == |ring|::DEFAULT_RING_PAGES {
+            true -> (0u64),
+            _ -> (|kernel|::IO_ERROR)
+        }
+    }
+}
+
+public machine replenish(
+    gate: @|kernel|::Gate,
+    service: @mutable |services|::Services,
+    clock: u64,
+    stream: @mutable Stream
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let packet: [u64; 8] = [
+        |protocol|::AUDIO_STREAM_STATUS,
+        stream.id,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    transition blocks? |services|::exchange(gate, service, clock, @packet) {
+        |services|::Reply::Failed { code } -> (code),
+        |services|::Reply::Received { words } -> blocks? refill(gate, stream, words)
+    }
+    machine refill(
+        gate: @|kernel|::Gate,
+        stream: @mutable Stream,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let read: u64 = words[1];
+        transition {
+            words[0] != 0u64 -> (words[0]),
+            read > stream.published || read > 18446744073709547519u64 -> (|kernel|::IO_ERROR),
+            _ -> blocks? advance(gate, stream, read)
+        }
+    }
+    machine advance(
+        gate: @|kernel|::Gate,
+        stream: @mutable Stream,
+        read: u64
+    ) -> u64
+        requires read <= 18446744073709547519u64
+        reaches none
+        blocks?
+    {
+        let next: u64 = read + 4096u64;
+        transition {
+            next < stream.published -> (|kernel|::IO_ERROR),
+            next == stream.published -> (0u64),
+            _ -> blocks? publish(gate, stream, next)
+        }
+    }
+    machine publish(
+        gate: @|kernel|::Gate,
+        stream: @mutable Stream,
+        next: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let status: u64 = blocks? |samples|::publish(gate, @stream.writer, next);
+        stream.published = next;
+        status
+    }
+}
+
+public machine close(
+    gate: @|kernel|::Gate,
+    service: @mutable |services|::Services,
+    clock: u64,
+    stream: @mutable Stream
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition stream.id != 0u64 {
+        true -> blocks? detach(gate, service, clock, stream),
+        _ -> blocks? release(gate, stream)
+    }
+    machine detach(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        stream: @mutable Stream
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let packet: [u64; 8] = [
+            |protocol|::AUDIO_STREAM_CLOSE,
+            stream.id,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = blocks? |services|::exchange(gate, service, clock, @packet);
+        stream.id = 0u64;
+        blocks? release(gate, stream)
+    }
+    machine release(
+        gate: @|kernel|::Gate,
+        stream: @mutable Stream
+    )
+        reaches none
+        blocks?
+    {
+        transition stream.writer.handle != 0u64 {
+            true -> {
+                _ = blocks? |memory|::release_writer(gate, @mutable stream.writer);
+            },
+            _ -> {
+            }
+        }
+    }
+}

@@ -7,149 +7,367 @@ use {decisions}/catalogue/catalogue.omg;
 use state.omg as local_state;
 use transport.omg;
 use session/session.omg;
-public machine reload(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command {
-    s.phase = |local_state|::Phase::Bound; s.found = 0u64; s.template = 0u64; s.background = 0u64; s.after = 0u64; |operations|::Command::BindStorage
+public machine reload(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    s.phase = |local_state|::Phase::Bound;
+    s.found = 0u64;
+    s.template = 0u64;
+    s.background = 0u64;
+    s.after = 0u64;
+    |operations|::Command::BindStorage
 }
-public machine bound(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command {
-    transition |transport|::failed(p) { true -> unavailable(s, p), _ -> ready(s, p) }
-    machine ready(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command { s.realm = p.frame[1]; page(s, p) }
-}
-machine page(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command {
-    let realm: u64 = s.realm; let after: u64 = s.after;
-    let op: |operations|::Command = |transport|::storage(s, p, |local_state|::Phase::Listed, 19u64, realm, 0u64, after, 0u64); p.receive_limit = 4080u64; op
-}
-public machine listed(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command {
-    transition |transport|::failed(p) || p.frame[1] > 51u64 || p.payload_bytes != p.frame[1] * 80u64 { true -> unavailable(s, p), _ -> scan(s, p, 0u64) }
-    machine scan(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
-    {
-        transition i < p.frame[1] && i < 51u64 { true -> row(s, p, i), _ -> complete(s, p) }
+public machine bound(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    transition |transport|::failed(p) {
+        true -> unavailable(s, p),
+        _ -> ready(s, p)
     }
-    machine row(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command
-    requires i < 51u64
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    machine ready(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange
+    ) -> |operations|::Command {
+        s.realm = p.frame[1];
+        page(s, p)
+    }
+}
+machine page(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    let realm: u64 = s.realm;
+    let after: u64 = s.after;
+    let op: |operations|::Command = |transport|::storage(s, p, |local_state|::Phase::Listed, 19u64, realm, 0u64, after, 0u64);
+    p.receive_limit = 4080u64;
+    op
+}
+public machine listed(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    transition |transport|::failed(p) || p.frame[1] > 51u64 || p.payload_bytes != p.frame[1] * 80u64 {
+        true -> unavailable(s, p),
+        _ -> scan(s, p, 0u64)
+    }
+    machine scan(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64
+    ) -> |operations|::Command
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        transition i < p.frame[1] && i < 51u64 {
+            true -> row(s, p, i),
+            _ -> complete(s, p)
+        }
+    }
+    machine row(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64
+    ) -> |operations|::Command
+        requires i < 51u64
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
     {
         copy_metadata(s, p, i, 0u64);
         |metadata|::classify(@s.metadata, @mutable s.classification);
         let id: u64 = p.payload[i * 10u64];
-        transition s.classification.template { true -> template(s, p, i, id), _ -> background(s, p, i, id) }
+        transition s.classification.template {
+            true -> template(s, p, i, id),
+            _ -> background(s, p, i, id)
+        }
     }
-    machine copy_metadata(s: @mutable |local_state|::State, p: @|operations|::Exchange, i: u64, j: u64)
-    requires i < 51u64
-    terminates by j -> |nat|::Nat::IncreasingTo(64u64)
+    machine copy_metadata(
+        s: @mutable |local_state|::State,
+        p: @|operations|::Exchange,
+        i: u64,
+        j: u64
+    )
+        requires i < 51u64
+        terminates by j -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition j < 64u64 { true -> field(s, p, i, j), _ -> done() }
+        transition j < 64u64 {
+            true -> field(s, p, i, j),
+            _ -> done()
+        }
     }
-    machine field(s: @mutable |local_state|::State, p: @|operations|::Exchange, i: u64, j: u64)
-    requires i < 51u64 && j < 64u64
-    terminates by j -> |nat|::Nat::IncreasingTo(64u64)
+    machine field(
+        s: @mutable |local_state|::State,
+        p: @|operations|::Exchange,
+        i: u64,
+        j: u64
+    )
+        requires i < 51u64 && j < 64u64
+        terminates by j -> |nat|::Nat::IncreasingTo(64u64)
     {
         s.metadata[j] = |transport|::byte(p, i * 80u64 + 16u64 + j) as u64;
-        transition { _ -> copy_metadata(s, p, i, j + 1u64) }
+        transition {
+            _ -> copy_metadata(s, p, i, j + 1u64)
+        }
     }
-    machine template(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64, id: u64) -> |operations|::Command
-    requires i < 51u64
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
-    { s.template = id; transition { _ -> background(s, p, i, id) } }
-    machine background(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64, id: u64) -> |operations|::Command
-    requires i < 51u64
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    machine template(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64,
+        id: u64
+    ) -> |operations|::Command
+        requires i < 51u64
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
     {
-        transition s.classification.background { true -> mark_background(s, p, i, id), _ -> executable(s, p, i, id) }
+        s.template = id;
+        transition {
+            _ -> background(s, p, i, id)
+        }
     }
-    machine mark_background(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64, id: u64) -> |operations|::Command
-    requires i < 51u64
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
-    { s.background = id; transition { _ -> executable(s, p, i, id) } }
-    machine executable(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64, id: u64) -> |operations|::Command
-    requires i < 51u64
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    machine background(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64,
+        id: u64
+    ) -> |operations|::Command
+        requires i < 51u64
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
     {
-        transition s.classification.executable && s.found < 51u64 { true -> append(s, p, i, id), _ -> next(s, p, i) }
+        transition s.classification.background {
+            true -> mark_background(s, p, i, id),
+            _ -> executable(s, p, i, id)
+        }
     }
-    machine append(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64, id: u64) -> |operations|::Command
-    requires i < 51u64 && s.found < 51u64
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    machine mark_background(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64,
+        id: u64
+    ) -> |operations|::Command
+        requires i < 51u64
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        s.background = id;
+        transition {
+            _ -> executable(s, p, i, id)
+        }
+    }
+    machine executable(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64,
+        id: u64
+    ) -> |operations|::Command
+        requires i < 51u64
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        transition s.classification.executable && s.found < 51u64 {
+            true -> append(s, p, i, id),
+            _ -> next(s, p, i)
+        }
+    }
+    machine append(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64,
+        id: u64
+    ) -> |operations|::Command
+        requires i < 51u64 && s.found < 51u64
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
     {
         s.catalogue_request.ids[s.found] = id;
         copy_label(s, 0u64);
         s.found = |transport|::add(s.found, 1u64);
-        transition { _ -> next(s, p, i) }
+        transition {
+            _ -> next(s, p, i)
+        }
     }
-    machine copy_label(s: @mutable |local_state|::State, j: u64)
-    requires s.found < 51u64
-    terminates by j -> |nat|::Nat::IncreasingTo(13u64)
+    machine copy_label(
+        s: @mutable |local_state|::State,
+        j: u64
+    )
+        requires s.found < 51u64
+        terminates by j -> |nat|::Nat::IncreasingTo(13u64)
     {
-        transition j < 13u64 { true -> letter(s, j), _ -> done() }
+        transition j < 13u64 {
+            true -> letter(s, j),
+            _ -> done()
+        }
     }
-    machine letter(s: @mutable |local_state|::State, j: u64)
-    requires j < 13u64 && s.found < 51u64
-    terminates by j -> |nat|::Nat::IncreasingTo(13u64)
+    machine letter(
+        s: @mutable |local_state|::State,
+        j: u64
+    )
+        requires j < 13u64 && s.found < 51u64
+        terminates by j -> |nat|::Nat::IncreasingTo(13u64)
     {
         s.candidate_names[s.found][j] = (s.classification.label[j] & 255u64) as u8;
-        transition { _ -> copy_label(s, j + 1u64) }
+        transition {
+            _ -> copy_label(s, j + 1u64)
+        }
     }
-    machine next(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command
-    requires i < 51u64
-    terminates by i -> |nat|::Nat::IncreasingTo(51u64)
-    { transition { _ -> scan(s, p, i + 1u64) } }
-    machine done() {}
-    machine complete(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command {
-        s.after = p.frame[2]; transition p.frame[1] == 51u64 { true -> page(s, p), _ -> resolve(s, p) }
+    machine next(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64
+    ) -> |operations|::Command
+        requires i < 51u64
+        terminates by i -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        transition {
+            _ -> scan(s, p, i + 1u64)
+        }
+    }
+    machine done() {
+    }
+    machine complete(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange
+    ) -> |operations|::Command {
+        s.after = p.frame[2];
+        transition p.frame[1] == 51u64 {
+            true -> page(s, p),
+            _ -> resolve(s, p)
+        }
     }
 }
-machine resolve(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command {
+public machine next_apps(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    s.catalogue_request.start = s.entries.next_start;
+    s.selected = 1u64;
+    resolve(s, p)
+}
+machine resolve(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
     s.catalogue_request.picker = s.picker;
     s.catalogue_request.own = s.own;
     s.catalogue_request.template = s.template;
     s.catalogue_request.background = s.background;
     s.catalogue_request.count = s.found;
     let accepted: bool = |catalogue|::catalogue(@s.catalogue_request, @mutable s.entries);
-    transition accepted {
-        true -> names(s, p, 0u64),
+    transition {
+        accepted && s.catalogue_request.start != 0u64 && s.entries.count <= 1u64 -> first(s, p),
+        accepted -> names(s, p, 0u64),
         _ -> unavailable(s, p)
     }
-    machine names(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command
-    terminates by i -> |nat|::Nat::IncreasingTo(6u64)
+    machine first(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange
+    ) -> |operations|::Command {
+        s.catalogue_request.start = 0u64;
+        s.selected = 1u64;
+        let accepted: bool = |catalogue|::catalogue(@s.catalogue_request, @mutable s.entries);
+        transition accepted {
+            true -> names(s, p, 0u64),
+            _ -> unavailable(s, p)
+        }
+    }
+    machine names(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64
+    ) -> |operations|::Command
+        terminates by i -> |nat|::Nat::IncreasingTo(6u64)
     {
         transition i < 6u64 {
             true -> do_name(s, p, i),
             _ -> finished(s, p)
         }
     }
-    machine do_name(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange, i: u64) -> |operations|::Command
-    requires i < 6u64
-    terminates by i -> |nat|::Nat::IncreasingTo(6u64)
+    machine do_name(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange,
+        i: u64
+    ) -> |operations|::Command
+        requires i < 6u64
+        terminates by i -> |nat|::Nat::IncreasingTo(6u64)
     {
         find_name(s, i, 0u64);
-        transition { _ -> names(s, p, i + 1u64) }
+        transition {
+            _ -> names(s, p, i + 1u64)
+        }
     }
-    machine find_name(s: @mutable |local_state|::State, i: u64, j: u64)
-    requires i < 6u64
-    terminates by j -> |nat|::Nat::IncreasingTo(51u64)
+    machine find_name(
+        s: @mutable |local_state|::State,
+        i: u64,
+        j: u64
+    )
+        requires i < 6u64
+        terminates by j -> |nat|::Nat::IncreasingTo(51u64)
     {
-        transition j < s.found && j < 51u64 { true -> match_name(s, i, j), _ -> done() }
+        transition j < s.found && j < 51u64 {
+            true -> match_name(s, i, j),
+            _ -> done()
+        }
     }
-    machine match_name(s: @mutable |local_state|::State, i: u64, j: u64)
-    requires i < 6u64 && j < 51u64
-    terminates by j -> |nat|::Nat::IncreasingTo(51u64)
+    machine match_name(
+        s: @mutable |local_state|::State,
+        i: u64,
+        j: u64
+    )
+        requires i < 6u64 && j < 51u64
+        terminates by j -> |nat|::Nat::IncreasingTo(51u64)
     {
-        transition s.entries.ids[i] == s.catalogue_request.ids[j] { true -> copy_name(s, i, j, 0u64), _ -> find_name(s, i, j + 1u64) }
+        transition s.entries.ids[i] == s.catalogue_request.ids[j] {
+            true -> copy_name(s, i, j, 0u64),
+            _ -> find_name(s, i, j + 1u64)
+        }
     }
-    machine copy_name(s: @mutable |local_state|::State, i: u64, j: u64, k: u64)
-    requires i < 6u64 && j < 51u64
-    terminates by k -> |nat|::Nat::IncreasingTo(13u64)
+    machine copy_name(
+        s: @mutable |local_state|::State,
+        i: u64,
+        j: u64,
+        k: u64
+    )
+        requires i < 6u64 && j < 51u64
+        terminates by k -> |nat|::Nat::IncreasingTo(13u64)
     {
-        transition k < 13u64 { true -> copy_letter(s, i, j, k), _ -> done() }
+        transition k < 13u64 {
+            true -> copy_letter(s, i, j, k),
+            _ -> done()
+        }
     }
-    machine copy_letter(s: @mutable |local_state|::State, i: u64, j: u64, k: u64)
-    requires i < 6u64 && j < 51u64 && k < 13u64
-    terminates by k -> |nat|::Nat::IncreasingTo(13u64)
+    machine copy_letter(
+        s: @mutable |local_state|::State,
+        i: u64,
+        j: u64,
+        k: u64
+    )
+        requires i < 6u64 && j < 51u64 && k < 13u64
+        terminates by k -> |nat|::Nat::IncreasingTo(13u64)
     {
-        s.names[i][k] = s.candidate_names[j][k]; transition { _ -> copy_name(s, i, j, k + 1u64) }
+        s.names[i][k] = s.candidate_names[j][k];
+        transition {
+            _ -> copy_name(s, i, j, k + 1u64)
+        }
     }
-    machine done() {}
-    machine finished(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command { s.dirty = true; transition s.selected == 6u64 { true -> choose_new(s, p), _ -> |session|::cycle(s, p) } }
-    machine choose_new(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command { s.selected = |transport|::subtract(s.entries.count, 1u64); |session|::cycle(s, p) }
+    machine done() {
+    }
+    machine finished(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange
+    ) -> |operations|::Command {
+        s.dirty = true;
+        transition s.selected == 6u64 {
+            true -> choose_new(s, p),
+            _ -> |session|::cycle(s, p)
+        }
+    }
+    machine choose_new(
+        s: @mutable |local_state|::State,
+        p: @mutable |operations|::Exchange
+    ) -> |operations|::Command {
+        s.selected = |transport|::subtract(s.entries.count, 1u64);
+        |session|::cycle(s, p)
+    }
 }
-public machine unavailable(s: @mutable |local_state|::State, p: @mutable |operations|::Exchange) -> |operations|::Command { s.notice = |outcomes|::Notice::Unavailable; s.dirty = true; |session|::cycle(s, p) }
+public machine unavailable(
+    s: @mutable |local_state|::State,
+    p: @mutable |operations|::Exchange
+) -> |operations|::Command {
+    s.notice = |outcomes|::Notice::Unavailable;
+    s.dirty = true;
+    |session|::cycle(s, p)
+}

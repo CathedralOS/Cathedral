@@ -1,0 +1,196 @@
+use {matrix}/matrix.omg;
+use {input}/input.omg;
+use {runtime}/kernel.omg;
+use {runtime}/services/main.omg as services;
+
+public data Window {
+    epoch: u64;
+    failed_epoch: u64;
+}
+
+public machine stop_pressed(
+    snapshot: [u64; 8]
+) -> bool
+    reaches none
+{
+    let event: [u64; 8] = |matrix|::poll_event(snapshot);
+    let view: [u64; 8] = |matrix|::poll_view(snapshot);
+    let size: u64 = button_size(view[2], view[3]);
+    let left: u64 = (view[2] - size) / 2u64;
+    let top: u64 = (view[3] - size) / 2u64;
+    transition {
+        view[0] != 0u64 || view[1] == 0u64 -> (false),
+        event[2] == |matrix|::KEY && event[3] == |input|::ENTER as u64 && event[4] == |input|::PRESS as u64 -> (true),
+        event[2] == |matrix|::POINTER && (event[5] & 1u64) != 0u64 -> (event[3] >= left && event[3] - left < size && event[4] >= top && event[4] - top < size),
+        _ -> (false)
+    }
+}
+
+machine button_size(
+    width: u64,
+    height: u64
+) -> u64
+    ensures result <= width && result <= height
+    reaches none
+{
+    transition {
+        width <= height && width < 128u64 -> (width / 2u64),
+        height < width && height < 128u64 -> (height / 2u64),
+        _ -> (64u64)
+    }
+}
+
+public machine draw(
+    gate: @|kernel|::Gate,
+    service: @mutable |services|::Services,
+    clock: u64,
+    window: @mutable Window,
+    snapshot: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let view: [u64; 8] = |matrix|::poll_view(snapshot);
+    transition {
+        !|matrix|::poll_frames(snapshot) -> (0u64),
+        view[1] == window.epoch -> (0u64),
+        _ -> blocks? background(gate, service, clock, window, view)
+    }
+    machine background(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        window: @mutable Window,
+        view: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rect: [u64; 5] = [0u64, 0u64, view[2], view[3], 0x203248u64];
+        let rc: u64 = blocks? tile(gate, service, clock, view[1], 0u64, rect);
+        transition rc == 0u64 {
+            true -> blocks? button(gate, service, clock, window, view),
+            _ -> failed(window, view[1], rc)
+        }
+    }
+    machine button(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        window: @mutable Window,
+        view: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let size: u64 = button_size(view[2], view[3]);
+        let rect: [u64; 5] = [
+            (view[2] - size) / 2u64,
+            (view[3] - size) / 2u64,
+            size,
+            size,
+            0xfaf2e0u64
+        ];
+        let rc: u64 = blocks? tile(gate, service, clock, view[1], 1u64, rect);
+        transition rc == 0u64 {
+            true -> painted(window, view[1]),
+            _ -> failed(window, view[1], rc)
+        }
+    }
+    machine painted(
+        window: @mutable Window,
+        epoch: u64
+    ) -> u64 {
+        window.epoch = epoch;
+        window.failed_epoch = 0u64;
+        0u64
+    }
+    machine failed(
+        window: @mutable Window,
+        epoch: u64,
+        rc: u64
+    ) -> u64 {
+        // A resize can revoke the view between POLL and PAINT. Poll once for its successor.
+        let repeated: bool = window.failed_epoch == epoch;
+        window.failed_epoch = epoch;
+        transition repeated {
+            true -> (rc),
+            _ -> (0u64)
+        }
+    }
+}
+
+machine tile(
+    gate: @|kernel|::Gate,
+    service: @mutable |services|::Services,
+    clock: u64,
+    epoch: u64,
+    rank: u64,
+    rect: [u64; 5]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let create: [u64; 8] = [
+        |matrix|::SURFACE_CREATE,
+        epoch,
+        rank,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    transition blocks? |services|::exchange(gate, service, clock, @create) {
+        |services|::Reply::Failed { code } -> (code),
+        |services|::Reply::Received { words } -> blocks? created(gate, service, clock, epoch, rect, words)
+    }
+    machine created(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        epoch: u64,
+        rect: [u64; 5],
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition words[0] == 0u64 {
+            true -> blocks? paint(gate, service, clock, epoch, rect, words[1]),
+            _ -> (words[0])
+        }
+    }
+    machine paint(
+        gate: @|kernel|::Gate,
+        service: @mutable |services|::Services,
+        clock: u64,
+        epoch: u64,
+        rect: [u64; 5],
+        surface: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let paint: [u64; 8] = [
+            |matrix|::PAINT,
+            epoch,
+            surface,
+            rect[0],
+            rect[1],
+            rect[2],
+            rect[3],
+            rect[4]
+        ];
+        transition blocks? |services|::exchange(gate, service, clock, @paint) {
+            |services|::Reply::Failed { code } -> (code),
+            |services|::Reply::Received { words } -> (words[0])
+        }
+    }
+}

@@ -1,0 +1,67 @@
+// 375 Hz at 48 kHz. Each 128-frame cycle fits exactly into the four-page
+// circular sample area, so replay only advances the producer position.
+use {audio}/format.omg;
+use {audio}/ring.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as memory;
+use {omega}/language/core/math/nat.omg;
+
+public machine fill(
+    gate: @|kernel|::Gate,
+    writer: @|memory|::Writer
+) -> u64
+    reaches none
+    blocks?
+{
+    blocks? chunk(gate, writer, 0u64)
+
+    machine chunk(
+        gate: @|kernel|::Gate,
+        writer: @|memory|::Writer,
+        offset: u64
+    ) -> u64
+        requires offset <= 2048u64
+        reaches none
+        blocks?
+        terminates by offset -> |nat|::Nat::IncreasingTo(2048u64)
+    {
+        transition offset <= 2040u64 {
+            true -> blocks? write_chunk(gate, writer, offset),
+            _ -> (0u64)
+        }
+    }
+    machine write_chunk(
+        gate: @|kernel|::Gate,
+        writer: @|memory|::Writer,
+        offset: u64
+    ) -> u64
+        requires offset <= 2040u64
+        reaches none
+        blocks?
+        terminates by offset -> |nat|::Nat::IncreasingTo(2048u64)
+    {
+        // One word holds two stereo frames. Each half-cycle is 32 words.
+        let value: u64 = match (offset / 32u64) % 2u64 {
+            0u64 -> 0x0800080008000800u64,
+            _ -> 0xf800f800f800f800u64
+        };
+        let words: [u64; 8] = [value, value, value, value, value, value, value, value];
+        let status: u64 = blocks? |memory|::write(gate, writer, |ring|::RING_DATA_WORD_OFFSET + offset, @words, 8u64);
+        transition status == 0u64 {
+            true -> blocks? chunk(gate, writer, offset + 8u64),
+            _ -> (status)
+        }
+    }
+}
+
+public machine publish(
+    gate: @|kernel|::Gate,
+    writer: @|memory|::Writer,
+    position: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let words: [u64; 8] = |ring|::encode_ring_header(|ring|::DEFAULT_RING_PAGES, position, 0u64, position, |format|::GAIN_UNITY);
+    blocks? |memory|::write(gate, writer, 0u64, @words, 8u64)
+}
