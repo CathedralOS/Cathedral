@@ -1699,7 +1699,7 @@ machine publish_impl(
                     @mutable charged
                 ),
             _ ->
-                write_chunks_and_meta(
+                retain_chunks_and_write_publication(
                     engine,
                     backing,
                     root,
@@ -1746,7 +1746,7 @@ machine publish_impl(
         transition id_allocation_result {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
             |ops|::U64Outcome::Ok { value } ->
-                write_chunks_and_meta(
+                retain_chunks_and_write_publication(
                     engine,
                     backing,
                     root,
@@ -1909,49 +1909,60 @@ machine publish_impl(
                 retain_remaining_chunks(engine, backing, root, bytes, payload_length, manifest_buffer, chunk_index + 1u64, chunk_count, charged, chunk_scratch)
         }
     }
-    machine write_chunks_and_meta(
+    machine retain_chunks_and_write_publication(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        obj_id: u64,
-        expected: u64,
-        is_new: bool,
-        eff_parent: u64,
+        object_id: u64,
+        expected_revision: u64,
+        is_new_object: bool,
+        parent_id: u64,
         bytes: @[u8],
-        blen: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
-        manifest_buf: @[u8; 16689],
-        mlen: u64,
-        cc: u64,
+        payload_length: u64,
+        has_metadata: bool,
+        requested_metadata: |metadata|::Metadata,
+        manifest_buffer: @[u8; 16689],
+        manifest_length: u64,
+        chunk_count: u64,
         manifest_digest: [u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-        requires blen <= |records|::MAX_BYTES
-            && blen == bytes.length
-            && expected < 0xffffffffffffffffu64
-            && mlen <= |records|::MAX_MANIFEST_BYTES
-            && cc <= 521u64
+        requires payload_length <= |records|::MAX_BYTES
+            && payload_length == bytes.length
+            && expected_revision < 0xffffffffffffffffu64
+            && manifest_length <= |records|::MAX_MANIFEST_BYTES
+            && chunk_count <= 521u64
         reaches none
     {
         mutable chunk_scratch: [u8; 4032];
-        let r: |ops|::UnitOutcome = retain_remaining_chunks(engine, backing, root, bytes, blen, manifest_buf, 0u64, cc, charged, @mutable chunk_scratch);
-        transition r {
+        let chunk_retention_result: |ops|::UnitOutcome = retain_remaining_chunks(
+            engine,
+            backing,
+            root,
+            bytes,
+            payload_length,
+            manifest_buffer,
+            0u64,
+            chunk_count,
+            charged,
+            @mutable chunk_scratch
+        );
+        transition chunk_retention_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
             |ops|::UnitOutcome::Ok ->
                 write_manifest_and_head(
                     engine,
                     backing,
                     root,
-                    obj_id,
-                    expected + 1u64,
-                    is_new,
-                    eff_parent,
-                    blen,
-                    has_meta,
-                    meta,
-                    manifest_buf,
-                    mlen,
+                    object_id,
+                    expected_revision + 1u64,
+                    is_new_object,
+                    parent_id,
+                    payload_length,
+                    has_metadata,
+                    requested_metadata,
+                    manifest_buffer,
+                    manifest_length,
                     manifest_digest,
                     charged
                 )
@@ -1961,40 +1972,40 @@ machine publish_impl(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        obj_id: u64,
-        new_rev: u64,
-        is_new: bool,
-        eff_parent: u64,
-        blen: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
-        manifest_buf: @[u8; 16689],
-        mlen: u64,
+        object_id: u64,
+        new_revision: u64,
+        is_new_object: bool,
+        parent_id: u64,
+        payload_length: u64,
+        has_metadata: bool,
+        requested_metadata: |metadata|::Metadata,
+        manifest_buffer: @[u8; 16689],
+        manifest_length: u64,
         manifest_digest: [u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-        requires mlen <= |records|::MAX_MANIFEST_BYTES
+        requires manifest_length <= |records|::MAX_MANIFEST_BYTES
         reaches none
     {
-        let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @manifest_digest);
-        let rm: |ops|::UnitOutcome = retain_manifest(engine, backing, @mk[..], @manifest_buf[0..mlen], charged);
-        transition rm {
+        let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @manifest_digest);
+        let manifest_retention_result: |ops|::UnitOutcome = retain_manifest(engine, backing, @manifest_key[..], @manifest_buffer[0..manifest_length], charged);
+        transition manifest_retention_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
             |ops|::UnitOutcome::Ok ->
                 write_event_head_edge(
                     engine,
                     backing,
                     root,
-                    obj_id,
+                    object_id,
                     |records|::Head {
-                        revision: new_rev,
+                        revision: new_revision,
                         manifest: manifest_digest,
-                        len: blen,
-                        parent: eff_parent
+                        len: payload_length,
+                        parent: parent_id
                     },
-                    is_new,
-                    has_meta,
-                    meta,
+                    is_new_object,
+                    has_metadata,
+                    requested_metadata,
                     charged
                 )
         }
@@ -2003,80 +2014,81 @@ machine publish_impl(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        obj_id: u64,
+        object_id: u64,
         head: |records|::Head,
-        is_new: bool,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
+        is_new_object: bool,
+        has_metadata: bool,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let hbytes: [u8; 56] = |records|::encode_head(@head);
-        let ek: [u8; 18] = |records|::event_key(root, obj_id, head.revision);
-        let r1: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @ek[..], @hbytes[..], charged);
-        transition r1 {
+        let encoded_head: [u8; 56] = |records|::encode_head(@head);
+        let event_key: [u8; 18] = |records|::event_key(root, object_id, head.revision);
+        let event_write_result: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @event_key[..], @encoded_head[..], charged);
+        transition event_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> write_h(engine, backing, root, obj_id, head, @hbytes, is_new, has_meta, meta, charged)
+            |ops|::UnitOutcome::Ok ->
+                write_publication_head(engine, backing, root, object_id, head, @encoded_head, is_new_object, has_metadata, requested_metadata, charged)
         }
     }
-    machine write_h(
+    machine write_publication_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        obj_id: u64,
+        object_id: u64,
         head: |records|::Head,
-        hbytes: @[u8; 56],
-        is_new: bool,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
+        encoded_head: @[u8; 56],
+        is_new_object: bool,
+        has_metadata: bool,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let hk: [u8; 10] = |records|::head_key(root, obj_id);
-        let r2: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @hk[..], @hbytes[..], charged);
-        transition r2 {
+        let head_key: [u8; 10] = |records|::head_key(root, object_id);
+        let head_write_result: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @head_key[..], @encoded_head[..], charged);
+        transition head_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> maybe_edge(engine, backing, root, obj_id, head, is_new, has_meta, meta, charged)
+            |ops|::UnitOutcome::Ok -> write_parent_edge_if_new(engine, backing, root, object_id, head, is_new_object, has_metadata, requested_metadata, charged)
         }
     }
-    machine maybe_edge(
+    machine write_parent_edge_if_new(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        obj_id: u64,
+        object_id: u64,
         head: |records|::Head,
-        is_new: bool,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
+        is_new_object: bool,
+        has_metadata: bool,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        transition is_new {
-            true -> write_e(engine, backing, root, obj_id, head, has_meta, meta, charged),
-            _ -> maybe_meta(engine, backing, root, obj_id, head, has_meta, meta, charged)
+        transition is_new_object {
+            true -> write_publication_parent_edge(engine, backing, root, object_id, head, has_metadata, requested_metadata, charged),
+            _ -> maybe_meta(engine, backing, root, object_id, head, has_metadata, requested_metadata, charged)
         }
     }
-    machine write_e(
+    machine write_publication_parent_edge(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        obj_id: u64,
+        object_id: u64,
         head: |records|::Head,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
+        has_metadata: bool,
+        requested_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let tk: [u8; 18] = |records|::edge_key(root, head.parent, obj_id);
-        let empty: [u8; 0] = [];
-        let r3: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @tk[..], @empty[..], charged);
-        transition r3 {
+        let parent_edge_key: [u8; 18] = |records|::edge_key(root, head.parent, object_id);
+        let empty_edge_value: [u8; 0] = [];
+        let edge_write_result: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @parent_edge_key[..], @empty_edge_value[..], charged);
+        transition edge_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> maybe_meta(engine, backing, root, obj_id, head, has_meta, meta, charged)
+            |ops|::UnitOutcome::Ok -> maybe_meta(engine, backing, root, object_id, head, has_metadata, requested_metadata, charged)
         }
     }
     machine maybe_meta(
