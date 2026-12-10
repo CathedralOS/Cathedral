@@ -26,16 +26,21 @@ keyboard navigation.
 
 The Matrix scope and owner-policy tests passed on both native and Psi. They cover
 two-hop opens, denied requests, retained gain after a refused mute update, and
-slot reuse. The mixer retirement test passed natively and in a checked Psi
-entry. The registered mixer comparison on the provisioned compiler still
-reported a native-artifact interval inspection error on its Psi branch. A
-separate checked Psi run against the real mixer observed gain 24,576 and mute
-flags 0, 1, 1, 0 across an update, mute, refusal and unmute. Source-layout
-validation reported 761 Omega package edges and zero Rust edges.
+slot reuse. With the compiler fix in Omega #11426, the registered mixer
+retirement test passed both native and checked Psi execution. A separate
+checked Psi run against the real mixer observed gain 24,576 and mute flags
+0, 1, 1, 0 across an update, mute, refusal and unmute. The source-layout
+check found 762 Omega package edges and zero Rust edges.
 
-The stock `desktop-audio` harness drives the graphical chooser and records
-separate AC97 WAV samples for play, mute, unmute, close and reopen. Run it
-against the ordinary desktop profile for the live acceptance receipt.
+The stock `desktop-audio` harness passed in QEMU 8.2.2 with OVMF and
+256 MiB. It launched Tone from the ordinary chooser, recorded 375 Hz on
+both channels, muted and unmuted the focused subtree, stopped the child
+and reopened it. The mute and close recordings contained 120,249 and
+120,491 silent stereo frames. Three nested desktops passed on fresh and
+cold boots with 24 dynamic task slots. Without an optional AC97 device or
+its grant, the desktop reached the chooser. Requiring an absent device
+refused boot. A saved user also gained Tone on reinstall and kept their
+custom executable, saved Colors data, app order and object identities.
 
 Latest-main reconciliation: `origin/work/omega-segment-selectors` at `ed9f8924` has two commit
 IDs outside main's ancestry, but their content is already squash-merged as
