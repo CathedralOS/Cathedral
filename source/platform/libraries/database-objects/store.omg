@@ -2635,7 +2635,7 @@ machine read_contents(
         chunk_index: u64,
         read_offset: u64,
         read_end_offset: u64,
-        chunk_buffer: @[u8; 4032],
+        stored_chunk_bytes: @[u8; 4032],
         stored_chunk_length: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
@@ -2646,128 +2646,129 @@ machine read_contents(
             && read_end_offset - read_offset == destination_bytes.length
         reaches none
     {
-        let chunk_start_offset: u64 = chunk_index * |records|::CHUNK_BYTES;
-        transition chunk_start_offset >= object_length || stored_chunk_length > |records|::CHUNK_BYTES {
+        let chunk_start_in_object: u64 = chunk_index * |records|::CHUNK_BYTES;
+        transition chunk_start_in_object >= object_length || stored_chunk_length > |records|::CHUNK_BYTES {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             _ ->
-                check_chunk_digest(
+                verify_stored_chunk_length_and_digest(
                     object_length,
                     expected_chunk_digest,
-                    chunk_start_offset,
+                    chunk_start_in_object,
                     read_offset,
                     read_end_offset,
-                    chunk_buffer,
+                    stored_chunk_bytes,
                     stored_chunk_length,
                     destination_bytes
                 )
         }
     }
-    machine check_chunk_digest(
+    machine verify_stored_chunk_length_and_digest(
         object_length: u64,
         expected_chunk_digest: @[u8; 32],
-        chunk_start_offset: u64,
+        chunk_start_in_object: u64,
         read_offset: u64,
         read_end_offset: u64,
-        chunk_buffer: @[u8; 4032],
+        stored_chunk_bytes: @[u8; 4032],
         stored_chunk_length: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         requires object_length <= |records|::MAX_BYTES
-            && chunk_start_offset < object_length
+            && chunk_start_in_object < object_length
             && stored_chunk_length <= |records|::CHUNK_BYTES
             && read_offset < read_end_offset
             && read_end_offset <= object_length
             && read_end_offset - read_offset == destination_bytes.length
         reaches none
     {
-        let expected_chunk_length: u64 = min_u64(object_length - chunk_start_offset, |records|::CHUNK_BYTES);
-        let computed_chunk_digest: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @chunk_buffer[0..stored_chunk_length]);
+        let expected_chunk_length: u64 = min_u64(object_length - chunk_start_in_object, |records|::CHUNK_BYTES);
+        let computed_chunk_digest: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @stored_chunk_bytes[0..stored_chunk_length]);
         transition stored_chunk_length == expected_chunk_length && |records|::digest_equal(@computed_chunk_digest, expected_chunk_digest) {
-            true -> copy_chunk_overlap(chunk_start_offset, read_offset, read_end_offset, chunk_buffer, stored_chunk_length, destination_bytes),
+            true ->
+                copy_requested_chunk_overlap(chunk_start_in_object, read_offset, read_end_offset, stored_chunk_bytes, stored_chunk_length, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine copy_chunk_overlap(
-        chunk_start_offset: u64,
+    machine copy_requested_chunk_overlap(
+        chunk_start_in_object: u64,
         read_offset: u64,
         read_end_offset: u64,
-        chunk_buffer: @[u8; 4032],
+        stored_chunk_bytes: @[u8; 4032],
         chunk_length: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires chunk_start_offset <= |records|::MAX_BYTES
+        requires chunk_start_in_object <= |records|::MAX_BYTES
             && chunk_length <= |records|::CHUNK_BYTES
             && read_offset < read_end_offset
             && read_end_offset <= |records|::MAX_BYTES
             && read_end_offset - read_offset == destination_bytes.length
         reaches none
     {
-        let overlap_start_offset: u64 = max_u64(read_offset, chunk_start_offset);
-        let overlap_end_offset: u64 = min_u64(read_end_offset, chunk_start_offset + chunk_length);
-        transition overlap_start_offset <= overlap_end_offset && overlap_start_offset >= read_offset && overlap_start_offset >= chunk_start_offset {
+        let overlap_start_in_object: u64 = max_u64(read_offset, chunk_start_in_object);
+        let overlap_end_in_object: u64 = min_u64(read_end_offset, chunk_start_in_object + chunk_length);
+        transition overlap_start_in_object <= overlap_end_in_object && overlap_start_in_object >= read_offset && overlap_start_in_object >= chunk_start_in_object {
             true ->
                 check_chunk_copy_bounds(
-                    overlap_start_offset - read_offset,
-                    overlap_start_offset - chunk_start_offset,
-                    overlap_end_offset - overlap_start_offset,
-                    chunk_buffer,
+                    overlap_start_in_object - read_offset,
+                    overlap_start_in_object - chunk_start_in_object,
+                    overlap_end_in_object - overlap_start_in_object,
+                    stored_chunk_bytes,
                     destination_bytes
                 ),
             _ -> (|ops|::UnitOutcome::Ok)
         }
     }
     machine check_chunk_copy_bounds(
-        destination_offset: u64,
-        source_offset: u64,
+        offset_in_destination: u64,
+        offset_in_chunk: u64,
         copy_byte_count: u64,
-        chunk_buffer: @[u8; 4032],
+        stored_chunk_bytes: @[u8; 4032],
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition copy_byte_count <= 4032u64 && source_offset <= 4032u64 - copy_byte_count && copy_byte_count <= destination_bytes.length && destination_offset <= destination_bytes.length - copy_byte_count
-                && destination_offset <= 0x0000ffffffffffffu64 {
-            true -> check_source_slice_bounds(destination_offset, source_offset, copy_byte_count, chunk_buffer, destination_bytes),
+        transition copy_byte_count <= 4032u64 && offset_in_chunk <= 4032u64 - copy_byte_count && copy_byte_count <= destination_bytes.length && offset_in_destination <= destination_bytes.length - copy_byte_count
+                && offset_in_destination <= 0x0000ffffffffffffu64 {
+            true -> check_source_slice_bounds(offset_in_destination, offset_in_chunk, copy_byte_count, stored_chunk_bytes, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine check_source_slice_bounds(
-        destination_offset: u64,
-        source_offset: u64,
+        offset_in_destination: u64,
+        offset_in_chunk: u64,
         copy_byte_count: u64,
-        chunk_buffer: @[u8; 4032],
+        stored_chunk_bytes: @[u8; 4032],
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         requires copy_byte_count <= 4032u64
-            && source_offset <= 4032u64 - copy_byte_count
+            && offset_in_chunk <= 4032u64 - copy_byte_count
             && copy_byte_count <= destination_bytes.length
-            && destination_offset <= destination_bytes.length - copy_byte_count
-            && destination_offset <= 0x0000ffffffffffffu64
+            && offset_in_destination <= destination_bytes.length - copy_byte_count
+            && offset_in_destination <= 0x0000ffffffffffffu64
         reaches none
     {
-        let source_bytes: @[u8] = @chunk_buffer[..];
-        transition source_offset <= 4032u64 && source_bytes.length >= copy_byte_count && source_offset <= source_bytes.length - copy_byte_count {
-            true -> copy_chunk_bytes(destination_offset, source_offset, copy_byte_count, source_bytes, destination_bytes),
+        let stored_chunk_slice: @[u8] = @stored_chunk_bytes[..];
+        transition offset_in_chunk <= 4032u64 && stored_chunk_slice.length >= copy_byte_count && offset_in_chunk <= stored_chunk_slice.length - copy_byte_count {
+            true -> copy_chunk_bytes(offset_in_destination, offset_in_chunk, copy_byte_count, stored_chunk_slice, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine copy_chunk_bytes(
-        destination_offset: u64,
-        source_offset: u64,
+        offset_in_destination: u64,
+        offset_in_chunk: u64,
         copy_byte_count: u64,
-        source_bytes: @[u8],
+        stored_chunk_slice: @[u8],
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         requires copy_byte_count <= 4032u64
-            && source_offset <= 4032u64
-            && source_bytes.length >= copy_byte_count
-            && source_offset <= source_bytes.length - copy_byte_count
+            && offset_in_chunk <= 4032u64
+            && stored_chunk_slice.length >= copy_byte_count
+            && offset_in_chunk <= stored_chunk_slice.length - copy_byte_count
             && copy_byte_count <= destination_bytes.length
-            && destination_offset <= destination_bytes.length - copy_byte_count
-            && destination_offset <= 0x0000ffffffffffffu64
+            && offset_in_destination <= destination_bytes.length - copy_byte_count
+            && offset_in_destination <= 0x0000ffffffffffffu64
         reaches none
     {
-        |ops|::copy_bytes(destination_bytes, destination_offset, source_bytes, source_offset, copy_byte_count);
+        |ops|::copy_bytes(destination_bytes, offset_in_destination, stored_chunk_slice, offset_in_chunk, copy_byte_count);
         |ops|::UnitOutcome::Ok
     }
     machine min_u64(
