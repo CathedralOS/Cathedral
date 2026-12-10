@@ -521,7 +521,7 @@ public machine retain_small(
     retain_record(engine, backing, key, bytes, charged, @mutable scratch[..])
 }
 
-// Remove `key` if present and refund `key.len + old_val.len` from `charged`.
+// Remove `key` if present and refund the stored key and value lengths from `charged`.
 public machine remove_if_present(
     engine: @mutable |eng|::Engine,
     backing: @mutable [u8],
@@ -530,65 +530,65 @@ public machine remove_if_present(
 ) -> UnitOutcome
     reaches none
 {
-    let g: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, key);
-    transition g {
+    let record_lookup_result: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, key);
+    transition record_lookup_result {
         |eng|::GetOutcome::NotFound -> (UnitOutcome::Ok),
         |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> do_remove(engine, backing, key, len, charged)
+        |eng|::GetOutcome::Found { len } -> compute_refund_size(engine, backing, key, len, charged)
     }
-    machine do_remove(
+    machine compute_refund_size(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         key: @[u8],
-        val_len: u64,
+        stored_value_length: u64,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let kl: u64 = key.length;
-        transition kl > 0xffffffffffffffffu64 - val_len {
+        let key_length: u64 = key.length;
+        transition key_length > 0xffffffffffffffffu64 - stored_value_length {
             true -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
-            _ -> refund_and_delete(engine, backing, key, kl + val_len, charged)
+            _ -> refund_and_delete(engine, backing, key, key_length + stored_value_length, charged)
         }
     }
     machine refund_and_delete(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         key: @[u8],
-        reclaimed: u64,
-        acc: @mutable Charged
+        reclaimed_byte_count: u64,
+        quota_counter: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let q: |records|::QuotaOutcome = |records|::refund_quota(acc.bytes, reclaimed);
-        transition q {
+        let quota_refund_result: |records|::QuotaOutcome = |records|::refund_quota(quota_counter.bytes, reclaimed_byte_count);
+        transition quota_refund_result {
             |records|::QuotaOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            |records|::QuotaOutcome::Updated { charged } -> apply_remove(engine, backing, key, charged, acc)
+            |records|::QuotaOutcome::Updated { charged } -> remove_record(engine, backing, key, charged, quota_counter)
         }
     }
-    machine apply_remove(
+    machine remove_record(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         key: @[u8],
-        next: u64,
+        refunded_charge: u64,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        let r: |eng|::RemoveOutcome = |eng|::engine_remove(engine, backing, key);
-        transition r {
-            |eng|::RemoveOutcome::Removed -> finish(next, charged),
+        let record_removal_result: |eng|::RemoveOutcome = |eng|::engine_remove(engine, backing, key);
+        transition record_removal_result {
+            |eng|::RemoveOutcome::Removed -> store_refunded_charge(refunded_charge, charged),
             |eng|::RemoveOutcome::NotFound -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::RemoveOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
         }
     }
-    machine finish(
-        next: u64,
+    machine store_refunded_charge(
+        refunded_charge: u64,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        charged.bytes = next;
+        charged.bytes = refunded_charge;
         UnitOutcome::Ok
     }
 }
