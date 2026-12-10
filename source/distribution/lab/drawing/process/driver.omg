@@ -1,0 +1,1481 @@
+// Live QEMU/OVMF driver proving Drawing, Images, and Resource Availability
+// across real Display Compositor <- Root Matrix <- Nested Matrix <- Leaf Apps +
+// Destination-Side Remote Host Proxy via exact hardware GOP framebuffer reads.
+use {display}/composition.omg as disp_comp;
+use {display}/display.omg as disp;
+use {display}/draw.omg;
+use {display}/pointer.omg as disp_ptr;
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+use wire.omg;
+
+data LabState {
+    clock: u64;
+    width: u64;
+    height: u64;
+    disp_task: u64;
+    root_task: u64;
+    matrix: |conn|::Peer;
+    source: |conn|::Peer;
+    app_a_s0: u64;
+    app_a_s1: u64;
+    app_b_s0: u64;
+    proxy_s0: u64;
+}
+
+data DisplayStart [copy] {
+    case Ok(task_id: u64, send: u64, recv: u64, width: u64, height: u64);
+    case Failed(code: u64);
+}
+
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition clock < |kernel|::ERROR_BASE {
+        true -> blocks? boot(gate, clock),
+        _ -> (1u64)
+    }
+
+    machine boot(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: LabState;
+        st.clock = clock;
+        let rc: u64 = blocks? start_stack(gate, @mutable st);
+        transition rc == 0u64 {
+            true -> blocks? run_p1(gate, @mutable st),
+            _ -> blocks? teardown(gate, @mutable st, rc)
+        }
+    }
+
+    machine run_p1(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r: u64 = blocks? phase1_nested_drawing(gate, st);
+        transition r == 0u64 {
+            true -> blocks? run_p2(gate, st),
+            _ -> blocks? teardown(gate, st, r)
+        }
+    }
+
+    machine run_p2(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r: u64 = blocks? phase2_missing_and_stale(gate, st);
+        transition r == 0u64 {
+            true -> blocks? run_p3(gate, st),
+            _ -> blocks? teardown(gate, st, r)
+        }
+    }
+
+    machine run_p3(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r: u64 = blocks? phase3_isolation_and_retirement(gate, st);
+        transition r == 0u64 {
+            true -> blocks? run_p4(gate, st),
+            _ -> blocks? teardown(gate, st, r)
+        }
+    }
+
+    machine run_p4(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r: u64 = blocks? phase4_custody_and_negatives(gate, st);
+        transition r == 0u64 {
+            true -> blocks? run_p5(gate, st),
+            _ -> blocks? teardown(gate, st, r)
+        }
+    }
+
+    machine run_p5(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r: u64 = blocks? phase5_remote_upload(gate, st);
+        blocks? teardown(gate, st, r)
+    }
+
+    machine teardown(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let i1: u64 = blocks? |conn|::close(gate, @mutable st.source);
+        let i2: u64 = blocks? |conn|::close(gate, @mutable st.matrix);
+        blocks? stop_task(gate, st.root_task);
+        blocks? stop_task(gate, st.disp_task);
+        transition code == 0u64 {
+            true -> announce_ok(gate),
+            _ -> (code)
+        }
+    }
+
+    machine stop_task(
+        gate: @|kernel|::Gate,
+        id: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition id != 0u64 {
+            true -> blocks? do_stop(gate, id),
+            _ -> done()
+        }
+        machine do_stop(
+            gate: @|kernel|::Gate,
+            id: u64
+        )
+            reaches none
+            blocks?
+            terminates?
+        {
+            let c: u64 = blocks? |kernel|::Kernel::task_cancel(gate, id);
+            mutable rec: [u64; 8];
+            let w: u64 = blocks? |kernel|::Kernel::task_wait(gate, id, @mutable rec);
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine announce_ok(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        |wire|::write_line(gate, "Cathedral drawing: verified\n");
+        0u64
+    }
+}
+
+machine route_nested(
+    words: [u64; 8],
+    child: u64
+) -> [u64; 8]
+    requires child <= 4u64
+    reaches none
+{
+    |wire|::route(|wire|::route(words, child), 0u64)
+}
+
+machine call_nested(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState,
+    child: u64,
+    words: [u64; 8]
+) -> |wire|::CallResult
+    requires child <= 4u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let r: [u64; 8] = route_nested(words, child);
+    blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @r)
+}
+
+machine call_root_child(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState,
+    child: u64,
+    words: [u64; 8]
+) -> |wire|::CallResult
+    requires child <= 4u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let r: [u64; 8] = |wire|::route(words, child);
+    blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @r)
+}
+
+machine pixel_eq(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState,
+    x: u64,
+    y: u64,
+    expected: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [|matrix|::READ_PIXEL, x, y, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let rep: |wire|::CallResult = blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @req);
+    transition rep {
+        |wire|::CallResult::Ok { frame } -> (frame.bytes == 64u64 && frame.payload[0] == 0u64 && frame.payload[1] == expected),
+        |wire|::CallResult::Failed { code } -> (false)
+    }
+}
+
+machine match_draw_reply(
+    r: |wire|::CallResult,
+    sub_id: u64,
+    missing: u64,
+    first_id: u64,
+    first_gen: u64,
+    executed: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        |wire|::CallResult::Ok { frame } ->
+            (frame.bytes == 64u64 && frame.payload[0] == 0u64 && frame.payload[1] == sub_id && frame.payload[2] == missing && frame.payload[3] == first_id
+                && frame.payload[4] == first_gen && frame.payload[5] == executed),
+        |wire|::CallResult::Failed { code } -> (false)
+    }
+}
+
+machine start_stack(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable disp_ctrl: |conn|::Peer;
+    let ds: DisplayStart = blocks? start_display(gate, st.clock, @mutable disp_ctrl);
+    transition ds {
+        DisplayStart::Ok { task_id, send, recv, width, height } -> blocks? after_display(gate, st, @mutable disp_ctrl, task_id, send, recv, width, height),
+        DisplayStart::Failed { code } -> (code)
+    }
+
+    machine after_display(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        disp_ctrl: @mutable |conn|::Peer,
+        disp_task: u64,
+        disp_send: u64,
+        disp_recv: u64,
+        width: u64,
+        height: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.disp_task = disp_task;
+        st.width = width;
+        st.height = height;
+        let denied_ok: bool = blocks? test_non_control_draw_ops(gate, disp_ctrl, st.clock);
+        let ignored: u64 = blocks? |conn|::close(gate, disp_ctrl);
+        transition denied_ok {
+            true -> blocks? spawn_root(gate, st, disp_send, disp_recv),
+            _ -> (20u64)
+        }
+    }
+
+    // Direct non-control MATRIX_RESOURCE_DROP, MATRIX_RESOURCE_SET, and MATRIX_DRAW
+    // against Display Compositor must all return DENIED.
+    machine test_non_control_draw_ops(
+        gate: @|kernel|::Gate,
+        disp_ctrl: @mutable |conn|::Peer,
+        clock: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let drop_req: [u64; 8] = [
+            |draw|::MATRIX_RESOURCE_DROP,
+            1u64,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let drop_rep: |wire|::CallResult = blocks? |wire|::call48(gate, disp_ctrl, clock, @drop_req);
+        let drop_ok: bool = is_denied(drop_rep);
+        transition drop_ok {
+            true -> blocks? test_attached_denied(gate, disp_ctrl, clock),
+            _ -> (false)
+        }
+        machine is_denied(
+            r: |wire|::CallResult
+        ) -> bool
+            reaches none
+        {
+            transition r {
+                |wire|::CallResult::Ok { frame } -> (frame.bytes == 48u64 && frame.payload[0] == |kernel|::DENIED),
+                |wire|::CallResult::Failed { code } -> (false)
+            }
+        }
+        machine test_attached_denied(
+            gate: @|kernel|::Gate,
+            disp_ctrl: @mutable |conn|::Peer,
+            clock: u64
+        ) -> bool
+            reaches none
+            blocks?
+            terminates?
+        {
+            let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+            transition h > 0u64 && h < |kernel|::ERROR_BASE {
+                true -> blocks? freeze_and_test(gate, disp_ctrl, clock, h),
+                _ -> (false)
+            }
+        }
+        machine freeze_and_test(
+            gate: @|kernel|::Gate,
+            disp_ctrl: @mutable |conn|::Peer,
+            clock: u64,
+            h: u64
+        ) -> bool
+            reaches none
+            blocks?
+            terminates?
+        {
+            let fst: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+            transition fst == 0u64 {
+                true -> blocks? send_both(gate, disp_ctrl, clock, h),
+                _ -> blocks? drop_false(gate, h)
+            }
+        }
+        machine send_both(
+            gate: @|kernel|::Gate,
+            disp_ctrl: @mutable |conn|::Peer,
+            clock: u64,
+            h: u64
+        ) -> bool
+            reaches none
+            blocks?
+            terminates?
+        {
+            let r_set: [u64; 8] = [
+                |draw|::MATRIX_RESOURCE_SET,
+                1u64,
+                1u64,
+                1u64,
+                16u64 | (16u64 << 16u64) | (16u64 << 32u64),
+                0u64,
+                0u64,
+                0u64
+            ];
+            let rep1: |wire|::CallResult = blocks? |wire|::call_bytes_obj(gate, disp_ctrl, clock, @r_set, 48u64, h, |wire|::CALL_TICKS);
+            let r_draw: [u64; 8] = [
+                |draw|::MATRIX_DRAW,
+                0u64,
+                0u64,
+                16u64,
+                16u64,
+                1u64,
+                0u64,
+                0u64
+            ];
+            let rep2: |wire|::CallResult = blocks? |wire|::call_bytes_obj(gate, disp_ctrl, clock, @r_draw, 48u64, h, |wire|::CALL_TICKS);
+            let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+            is_denied_or_closed(rep1) && is_denied_or_closed(rep2)
+        }
+        machine is_denied_or_closed(
+            r: |wire|::CallResult
+        ) -> bool
+            reaches none
+        {
+            transition r {
+                |wire|::CallResult::Ok { frame } -> (frame.bytes == 48u64 && frame.payload[0] == |kernel|::DENIED),
+                |wire|::CallResult::Failed { code } -> (true)
+            }
+        }
+        machine drop_false(
+            gate: @|kernel|::Gate,
+            h: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+            false
+        }
+    }
+
+    machine spawn_root(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        disp_send: u64,
+        disp_recv: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let o1: |ipc|::Opened = |ipc|::open(gate);
+        transition o1 {
+            |ipc|::Opened::Ready { channel } -> blocks? open_src2(gate, st, disp_send, disp_recv, channel),
+            |ipc|::Opened::Failed { code } -> (21u64)
+        }
+    }
+
+    machine open_src2(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        disp_send: u64,
+        disp_recv: u64,
+        c1: |ipc|::Channel
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let o2: |ipc|::Opened = |ipc|::open(gate);
+        transition o2 {
+            |ipc|::Opened::Ready { channel } -> blocks? fund_and_launch_root(gate, st, disp_send, disp_recv, c1, channel),
+            |ipc|::Opened::Failed { code } -> (22u64)
+        }
+    }
+
+    machine fund_and_launch_root(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        disp_send: u64,
+        disp_recv: u64,
+        c1: |ipc|::Channel,
+        c2: |ipc|::Channel
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let root_launch: u64 = |task|::launch(gate, |wire|::STAGE_ROOT);
+        let cap: u64 = |kernel|::Kernel::pool_available(gate);
+        let img0: u64 = |task|::image_at(gate, 0u64);
+        let img1: u64 = |task|::image_at(gate, 1u64);
+        transition root_launch < |kernel|::ERROR_BASE && cap >= 5u64 && cap <= 16u64 && img0 < |kernel|::ERROR_BASE && img1 < |kernel|::ERROR_BASE {
+            true -> blocks? apply_fund(gate, st, root_launch, cap, img0, img1, disp_send, disp_recv, c1, c2),
+            _ -> (23u64)
+        }
+    }
+
+    machine apply_fund(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        root_launch: u64,
+        cap: u64,
+        img0: u64,
+        img1: u64,
+        disp_send: u64,
+        disp_recv: u64,
+        c1: |ipc|::Channel,
+        c2: |ipc|::Channel
+    ) -> u64
+        requires cap >= 5u64 && cap <= 16u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let priv: u64 = 96u64;
+        let limits: [u64; 3] = [priv, 96u64, 96u64];
+        let s1: u64 = |kernel|::Kernel::resource_assign(gate, root_launch, @limits);
+        let s2: u64 = |task|::assign_slots(gate, root_launch, cap);
+        let frames: u64 = (cap + 1u64) * |kernel|::ADMISSION_ALLOWANCE_FRAMES + priv;
+        let s3: u64 = |task|::assign_frames(gate, root_launch, frames);
+        let s4: u64 = |task|::allow_image(gate, root_launch, img0);
+        let s5: u64 = |task|::allow_image(gate, root_launch, img1);
+        transition s1 == 0u64 && s2 == 0u64 && s3 == 0u64 && s4 == 0u64 && s5 == 0u64 {
+            true -> blocks? do_spawn_root(gate, st, root_launch, disp_send, disp_recv, c1.sender, c1.receiver, c2.sender, c2.receiver),
+            _ -> (24u64)
+        }
+    }
+
+    machine do_spawn_root(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        root_launch: u64,
+        disp_send: u64,
+        disp_recv: u64,
+        src_send: u64,
+        src_in: u64,
+        src_out: u64,
+        src_recv: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let eps: [u64; 5] = [disp_send, disp_recv, src_in, src_out, 0u64];
+        let loans: [u64; 14] = [
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let root_id: u64 = blocks? |task|::spawn(gate, root_launch, 0u64, @eps, 4u64, @loans, 0u64);
+        transition root_id < |kernel|::ERROR_BASE {
+            true -> blocks? connect_root_and_source(gate, st, root_launch, root_id, src_send, src_recv),
+            _ -> (25u64)
+        }
+    }
+
+    machine connect_root_and_source(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        root_launch: u64,
+        root_id: u64,
+        src_send: u64,
+        src_recv: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.root_task = root_id;
+        let port: |task|::Control = |task|::control(gate, root_launch);
+        let tick: |time|::Tick = |time|::read(gate, st.clock);
+        transition port {
+            |task|::Control::Ready { channel } -> blocks? open_root_ctrl(gate, st, channel, src_send, src_recv, tick),
+            |task|::Control::Failed { code } -> (26u64)
+        }
+    }
+
+    machine open_root_ctrl(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        ch: |ipc|::Channel,
+        src_send: u64,
+        src_recv: u64,
+        tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? connect_both(gate, st, ch, src_send, src_recv, |time|::after(value, |wire|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (27u64)
+        }
+    }
+
+    machine connect_both(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        ch: |ipc|::Channel,
+        src_send: u64,
+        src_recv: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c_root: u64 = blocks? |conn|::connect(gate, @mutable st.matrix, ch.sender, ch.receiver, deadline);
+        let h_ok: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let b_ok: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            [
+                |matrix|::BIND,
+                st.width,
+                st.height,
+                |matrix|::KEY_MASK,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ]
+        );
+        let c_src: u64 = blocks? |conn|::connect(gate, @mutable st.source, src_send, src_recv, deadline);
+        transition c_root == 0u64 && h_ok && b_ok && c_src == 0u64 {
+            true -> blocks? launch_tree(gate, st),
+            _ -> (28u64)
+        }
+    }
+
+    machine launch_tree(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Root slot 0: Nested Matrix at (100, 80, 420, 260) with 12 surfaces.
+        let m0: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::RUN_MEMORY, 0u64, 2048u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let m1: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::RUN_PAGES, 0u64, 48u64, 48u64, 0u64, 0u64, 0u64, 0u64]);
+        let m2: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::RUN, 0u64, 0u64, 0u64, 32u64, 3u64, 3u64, 0u64]);
+        let m3: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::SURFACE_LIMIT, 0u64, 12u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let m4: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            [
+                |matrix|::PLACE,
+                0u64,
+                100u64,
+                80u64,
+                420u64,
+                260u64,
+                |matrix|::KEY_MASK,
+                0u64
+            ]
+        );
+        // Nested slot 0: App A at (20, 20, 180, 160) -> screen (120, 100, 180, 160).
+        let a0: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::RUN_PAGES, 0u64, 16u64, 16u64, 0u64, 0u64, 0u64, 0u64], 0u64)
+        );
+        let a1: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::RUN, 0u64, 1u64, 1u64, 4u64, 0u64, 0u64, 0u64], 0u64)
+        );
+        let a2: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::SURFACE_LIMIT, 0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)
+        );
+        let a3: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::PLACE, 0u64, 20u64, 20u64, 180u64, 160u64, |matrix|::KEY_MASK, 0u64], 0u64)
+        );
+        // Nested slot 1: Sibling App B at (220, 20, 160, 160) -> screen (320, 100, 160, 160).
+        let b0: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::RUN_PAGES, 1u64, 16u64, 16u64, 0u64, 0u64, 0u64, 0u64], 0u64)
+        );
+        let b1: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::RUN, 1u64, 1u64, 1u64, 4u64, 0u64, 0u64, 0u64], 0u64)
+        );
+        let b2: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::SURFACE_LIMIT, 1u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)
+        );
+        let b3: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::PLACE, 1u64, 220u64, 20u64, 160u64, 160u64, |matrix|::KEY_MASK, 0u64], 0u64)
+        );
+        // Root slot 1: Destination Host Proxy at (100, 345, 240, 50).
+        let p0: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::RUN_PAGES, 1u64, 16u64, 16u64, 0u64, 0u64, 0u64, 0u64]);
+        let p1: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::RUN, 1u64, 1u64, 1u64, 4u64, 0u64, 0u64, 0u64]);
+        let p2: bool = blocks? |wire|::owner_ok(gate, @mutable st.matrix, st.clock, [|matrix|::SURFACE_LIMIT, 1u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let p3: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            [
+                |matrix|::PLACE,
+                1u64,
+                100u64,
+                345u64,
+                240u64,
+                50u64,
+                |matrix|::KEY_MASK,
+                0u64
+            ]
+        );
+        transition m0 && m1 && m2 && m3 && m4 && a0 && a1 && a2 && a3 && b0 && b1 && b2 && b3 && p0 && p1 && p2 && p3 {
+            true -> (0u64),
+            _ -> (29u64)
+        }
+    }
+}
+
+machine start_display(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    ctrl: @mutable |conn|::Peer
+) -> DisplayStart
+    reaches none
+    blocks?
+    terminates?
+{
+    let launch: u64 = |task|::launch(gate, |wire|::STAGE_DISPLAY);
+    transition launch < |kernel|::ERROR_BASE {
+        true -> blocks? open_c1(gate, clock, ctrl, launch),
+        _ -> (DisplayStart::Failed { code: 10u64 })
+    }
+
+    machine open_c1(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        launch: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let o1: |ipc|::Opened = |ipc|::open(gate);
+        transition o1 {
+            |ipc|::Opened::Ready { channel } -> blocks? open_c2(gate, clock, ctrl, launch, channel),
+            |ipc|::Opened::Failed { code } -> (DisplayStart::Failed { code: 11u64 })
+        }
+    }
+
+    machine open_c2(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        launch: u64,
+        c1: |ipc|::Channel
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let o2: |ipc|::Opened = |ipc|::open(gate);
+        transition o2 {
+            |ipc|::Opened::Ready { channel } -> blocks? spawn_disp(gate, clock, ctrl, launch, c1.sender, c1.receiver, channel.sender, channel.receiver),
+            |ipc|::Opened::Failed { code } -> (DisplayStart::Failed { code: 12u64 })
+        }
+    }
+
+    machine spawn_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        launch: u64,
+        send: u64,
+        inp_ep: u64,
+        out_ep: u64,
+        recv: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let eps: [u64; 5] = [inp_ep, out_ep, 0u64, 0u64, 0u64];
+        let loans: [u64; 14] = [
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let child: u64 = blocks? |task|::spawn(gate, launch, 0u64, @eps, 2u64, @loans, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> blocks? connect_disp(gate, clock, ctrl, launch, child, send, recv),
+            _ -> (DisplayStart::Failed { code: 13u64 })
+        }
+    }
+
+    machine connect_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        launch: u64,
+        child: u64,
+        send: u64,
+        recv: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let port: |task|::Control = |task|::control(gate, launch);
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition port {
+            |task|::Control::Ready { channel } -> blocks? open_disp(gate, clock, ctrl, child, send, recv, channel, tick),
+            |task|::Control::Failed { code } -> (DisplayStart::Failed { code: 14u64 })
+        }
+    }
+
+    machine open_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        child: u64,
+        send: u64,
+        recv: u64,
+        ch: |ipc|::Channel,
+        tick: |time|::Tick
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? configure_disp(gate, clock, ctrl, child, send, recv, ch, |time|::after(value, |wire|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (DisplayStart::Failed { code: 15u64 })
+        }
+    }
+
+    machine configure_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        child: u64,
+        send: u64,
+        recv: u64,
+        ch: |ipc|::Channel,
+        deadline: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let st: u64 = blocks? |conn|::connect(gate, ctrl, ch.sender, ch.receiver, deadline);
+        transition st == 0u64 {
+            true -> blocks? query_info(gate, clock, ctrl, child, send, recv),
+            _ -> (DisplayStart::Failed { code: 16u64 })
+        }
+    }
+
+    machine query_info(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        child: u64,
+        send: u64,
+        recv: u64
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let info_req: [u64; 8] = [|disp|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let rep: |wire|::CallResult = blocks? |wire|::call48(gate, ctrl, clock, @info_req);
+        transition rep {
+            |wire|::CallResult::Ok { frame } -> blocks? init_disp(gate, clock, ctrl, child, send, recv, frame),
+            |wire|::CallResult::Failed { code } -> (DisplayStart::Failed { code: 17u64 })
+        }
+    }
+
+    machine init_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        child: u64,
+        send: u64,
+        recv: u64,
+        frame: |conn|::Frame
+    ) -> DisplayStart
+        reaches none
+        blocks?
+        terminates?
+    {
+        let w: u64 = frame.payload[1];
+        let h: u64 = frame.payload[2];
+        let bg: [u64; 8] = [
+            |disp_comp|::BACKGROUND,
+            |wire|::BG_COLOR,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let en: [u64; 8] = [|disp_ptr|::ENABLE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let r1: |wire|::CallResult = blocks? |wire|::call48(gate, ctrl, clock, @bg);
+        let r2: |wire|::CallResult = blocks? |wire|::call48(gate, ctrl, clock, @en);
+        transition frame.bytes == 48u64 && frame.payload[0] == 0u64 && w >= 600u64 && h >= 400u64 && is_disp_ok(r1) && is_disp_ok(r2) {
+            true -> (DisplayStart::Ok { task_id: child, send: send, recv: recv, width: w, height: h }),
+            _ -> (DisplayStart::Failed { code: 18u64 })
+        }
+        machine is_disp_ok(
+            r: |wire|::CallResult
+        ) -> bool
+            reaches none
+        {
+            transition r {
+                |wire|::CallResult::Ok { frame } -> (frame.bytes == 48u64 && frame.payload[0] == 0u64),
+                |wire|::CallResult::Failed { code } -> (false)
+            }
+        }
+    }
+}
+
+// Phase 1: Prepared drawing (FILL_RECT, STROKE_RECT, GLYPH_RUN, PUSH_CLIP/POP_CLIP)
+// and completed IMAGE resource composed together through Nested Matrix -> Root Matrix
+// -> Display Compositor with strict clip stack and viewport clipping.
+machine phase1_nested_drawing(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let init_r: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_INIT_SURFACE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition init_r {
+        |wire|::CallResult::Ok { frame } -> blocks? after_init(gate, st, frame),
+        |wire|::CallResult::Failed { code } -> (101u64)
+    }
+
+    machine after_init(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition frame.payload[0] == 0u64 && frame.payload[2] != 0u64 {
+            true -> blocks? reg_and_draw(gate, st, frame.payload[2]),
+            _ -> (102u64)
+        }
+    }
+
+    machine reg_and_draw(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        surf: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.app_a_s0 = surf;
+        let reg_r: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_REG_IMAGE, 1u64, 1u64, |wire|::IMG1_GREEN, 16u64, 16u64, 0u64, 0u64]);
+        let reg_ok: bool = check_reg_ok(reg_r, 1u64, 1u64);
+        let dr: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_DRAW_PHASE1, surf, 101u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let dr_ok: bool = match_draw_reply(dr, 101u64, 0u64, 0u64, 0u64, 6u64);
+        transition reg_ok && dr_ok {
+            true -> blocks? verify_pixels(gate, st),
+            _ -> (103u64)
+        }
+    }
+
+    machine check_reg_ok(
+        r: |wire|::CallResult,
+        res_id: u64,
+        gen: u64
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            |wire|::CallResult::Ok { frame } -> (frame.payload[0] == 0u64 && frame.payload[1] == res_id && frame.payload[2] == gen),
+            |wire|::CallResult::Failed { code } -> (false)
+        }
+    }
+
+    machine verify_pixels(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // App A screen origin = (120, 100), size = (180, 160).
+        let p_bg: bool = blocks? pixel_eq(gate, st, 124u64, 104u64, |wire|::SLATE_BG);
+        let p_stroke: bool = blocks? pixel_eq(gate, st, 130u64, 110u64, |wire|::AMBER_STROKE);
+        let p_in: bool = blocks? pixel_eq(gate, st, 133u64, 113u64, |wire|::SLATE_BG);
+        let p_glyph: bool = blocks? pixel_eq(gate, st, 136u64, 116u64, |wire|::GLYPH_WHITE);
+        let p_clip_in: bool = blocks? pixel_eq(gate, st, 190u64, 120u64, |wire|::CLIP_BLUE);
+        let p_clip_out: bool = blocks? pixel_eq(gate, st, 174u64, 120u64, |wire|::SLATE_BG);
+        let p_img: bool = blocks? pixel_eq(gate, st, 224u64, 114u64, |wire|::IMG1_GREEN);
+        let p_ov_in: bool = blocks? pixel_eq(gate, st, 295u64, 110u64, |wire|::OVERFLOW_MAGENTA);
+        let p_ov_out: bool = blocks? pixel_eq(gate, st, 305u64, 110u64, |wire|::BG_COLOR);
+        transition p_bg && p_stroke && p_in && p_glyph && p_clip_in && p_clip_out && p_img && p_ov_in && p_ov_out {
+            true -> ok_p1(gate),
+            _ -> (104u64)
+        }
+    }
+
+    machine ok_p1(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        |wire|::write_line(gate, "Cathedral drawing: phase1 nested drawing+clip+image ok\n");
+        0u64
+    }
+}
+
+// Phase 2: Missing image omission, prior-frame contribution removal, exact
+// per-submission missing identity, stale-generation refusal, and reacquire.
+machine phase2_missing_and_stale(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let surf: u64 = st.app_a_s0;
+    // Submit batch referencing missing (res_id=2, gen=1) right over prior green image at (100,10).
+    let r1: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_DRAW_PHASE2, surf, 102u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
+    let rep1_ok: bool = match_draw_reply(r1, 102u64, 1u64, 2u64, 1u64, 3u64);
+    let px_erased: bool = blocks? pixel_eq(gate, st, 224u64, 114u64, |wire|::SLATE_BG);
+    let px_img1: bool = blocks? pixel_eq(gate, st, 244u64, 114u64, |wire|::IMG1_GREEN);
+    let px_cyan: bool = blocks? pixel_eq(gate, st, 135u64, 165u64, |wire|::CYAN_FILL);
+    transition rep1_ok && px_erased && px_img1 && px_cyan {
+        true -> blocks? check_stale_gen(gate, st, surf),
+        _ -> (201u64)
+    }
+
+    machine check_stale_gen(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        surf: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Register res_id=2 at gen=2 (red), then submit expecting gen=1 -> must refuse substitution!
+        let reg2: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_REG_IMAGE, 2u64, 2u64, |wire|::IMG2_RED, 16u64, 16u64, 0u64, 0u64]);
+        let reg2_ok: bool = check_ok(reg2);
+        let r_stale: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_DRAW_PHASE2, surf, 103u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
+        let stale_ok: bool = match_draw_reply(r_stale, 103u64, 1u64, 2u64, 1u64, 3u64);
+        let px_still_erased: bool = blocks? pixel_eq(gate, st, 224u64, 114u64, |wire|::SLATE_BG);
+        transition reg2_ok && stale_ok && px_still_erased {
+            true -> blocks? check_reacquire(gate, st, surf),
+            _ -> (202u64)
+        }
+    }
+
+    machine check_reacquire(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        surf: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Resubmit expecting exact (res_id=2, gen=2) -> renders red cleanly!
+        let r_ok: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_DRAW_PHASE2, surf, 104u64, 2u64, 0u64, 0u64, 0u64, 0u64]);
+        let rep_ok: bool = match_draw_reply(r_ok, 104u64, 0u64, 0u64, 0u64, 4u64);
+        let px_red: bool = blocks? pixel_eq(gate, st, 224u64, 114u64, |wire|::IMG2_RED);
+        transition rep_ok && px_red {
+            true -> ok_p2(gate),
+            _ -> (203u64)
+        }
+    }
+
+    machine check_ok(
+        r: |wire|::CallResult
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            |wire|::CallResult::Ok { frame } -> (frame.payload[0] == 0u64),
+            |wire|::CallResult::Failed { code } -> (false)
+        }
+    }
+
+    machine ok_p2(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        |wire|::write_line(gate, "Cathedral drawing: phase2 missing+stale-gen+reacquire ok\n");
+        0u64
+    }
+}
+
+// Phase 3: Cross-client namespace isolation (App B cannot reference App A's res_id=1),
+// independent same-ID registration, and incarnation retirement on STOP.
+machine phase3_isolation_and_retirement(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let init_b: |wire|::CallResult = blocks? call_nested(gate, st, 1u64, [|wire|::OP_INIT_SURFACE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition init_b {
+        |wire|::CallResult::Ok { frame } -> blocks? after_b_init(gate, st, frame),
+        |wire|::CallResult::Failed { code } -> (301u64)
+    }
+
+    machine after_b_init(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition frame.payload[0] == 0u64 && frame.payload[2] != 0u64 {
+            true -> blocks? test_isolation(gate, st, frame.payload[2]),
+            _ -> (302u64)
+        }
+    }
+
+    machine test_isolation(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        surf_b: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.app_b_s0 = surf_b;
+        // App B tries to draw App A's (res_id=1, gen=1) -> MUST be omitted as missing!
+        let r1: |wire|::CallResult = blocks? call_nested(gate, st, 1u64, [|wire|::OP_DRAW_SIBLING, surf_b, 201u64, 1u64, 1u64, 0u64, 0u64, 0u64]);
+        let iso_ok: bool = match_draw_reply(r1, 201u64, 1u64, 1u64, 1u64, 1u64);
+        // App B screen origin = (320, 100): purple drawn, image area stays BG_COLOR.
+        let p_purp: bool = blocks? pixel_eq(gate, st, 330u64, 110u64, |wire|::SIBLING_PURPLE);
+        let p_miss: bool = blocks? pixel_eq(gate, st, 384u64, 114u64, |wire|::BG_COLOR);
+        // App B registers its OWN (res_id=1, gen=1) in yellow and draws it -> no collision with App A!
+        let reg_b: |wire|::CallResult = blocks? call_nested(
+            gate,
+            st,
+            1u64,
+            [
+                |wire|::OP_REG_IMAGE,
+                1u64,
+                1u64,
+                |wire|::SIBLING_YELLOW,
+                16u64,
+                16u64,
+                0u64,
+                0u64
+            ]
+        );
+        let r2: |wire|::CallResult = blocks? call_nested(gate, st, 1u64, [|wire|::OP_DRAW_SIBLING, surf_b, 202u64, 1u64, 1u64, 0u64, 0u64, 0u64]);
+        let b_ok: bool = match_draw_reply(r2, 202u64, 0u64, 0u64, 0u64, 2u64);
+        let p_yel: bool = blocks? pixel_eq(gate, st, 384u64, 114u64, |wire|::SIBLING_YELLOW);
+        let p_a_still_green: bool = blocks? pixel_eq(gate, st, 244u64, 114u64, |wire|::IMG1_GREEN);
+        transition iso_ok && p_purp && p_miss && b_ok && p_yel && p_a_still_green {
+            true -> blocks? retire_b(gate, st),
+            _ -> (303u64)
+        }
+    }
+
+    machine retire_b(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Stop App B via Nested Matrix STOP(slot=1) -> retires App B's surfaces and drops App B's resources upstream.
+        let stop_ok: bool = blocks? |wire|::owner_ok(
+            gate,
+            @mutable st.matrix,
+            st.clock,
+            |wire|::route([|matrix|::STOP, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)
+        );
+        // App B cleared; App A's resources and pixels remain intact!
+        let p_b_gone: bool = blocks? pixel_eq(gate, st, 384u64, 114u64, |wire|::BG_COLOR);
+        let p_a_red: bool = blocks? pixel_eq(gate, st, 224u64, 114u64, |wire|::IMG2_RED);
+        let p_a_green: bool = blocks? pixel_eq(gate, st, 244u64, 114u64, |wire|::IMG1_GREEN);
+        transition stop_ok && p_b_gone && p_a_red && p_a_green {
+            true -> ok_p3(gate),
+            _ -> (304u64)
+        }
+    }
+
+    machine ok_p3(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        |wire|::write_line(gate, "Cathedral drawing: phase3 isolation+retirement ok\n");
+        0u64
+    }
+}
+
+// Phase 4: Hostile/negative controls (mutation race, malformed magic, unbalanced clip,
+// over-budget commands, unattached draw, no capture access) + one-shot vs retained custody.
+machine phase4_custody_and_negatives(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let surf0: u64 = st.app_a_s0;
+    let neg_r: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_NEGATIVE_CONTROLS, surf0, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let neg_ok: bool = check_neg(neg_r);
+    // Existing pixels MUST be untouched after all 6 rejected attempts.
+    let p_still_red: bool = blocks? pixel_eq(gate, st, 224u64, 114u64, |wire|::IMG2_RED);
+    // Create rank 1 surface for one-shot draw.
+    let init_s1: |wire|::CallResult = blocks? call_nested(gate, st, 0u64, [|wire|::OP_INIT_SURFACE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition neg_ok && p_still_red {
+        true -> blocks? run_oneshot_and_retained(gate, st, surf0, init_s1),
+        _ -> (401u64)
+    }
+
+    machine check_neg(
+        r: |wire|::CallResult
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            |wire|::CallResult::Ok { frame } -> (frame.payload[0] == 0u64 && frame.payload[1] == 6u64),
+            |wire|::CallResult::Failed { code } -> (false)
+        }
+    }
+
+    machine run_oneshot_and_retained(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        surf0: u64,
+        init_s1: |wire|::CallResult
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition init_s1 {
+            |wire|::CallResult::Ok { frame } -> blocks? do_custody(gate, st, surf0, frame.payload[2]),
+            |wire|::CallResult::Failed { code } -> (402u64)
+        }
+    }
+
+    machine do_custody(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        surf0: u64,
+        surf1: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.app_a_s1 = surf1;
+        // One-shot draw paints orange at (120+10..40, 100+100..130) and releases handle immediately after scanout.
+        let r_one: |wire|::CallResult = blocks? call_nested(
+            gate,
+            st,
+            0u64,
+            [
+                |wire|::OP_DRAW_ONESHOT,
+                surf1,
+                105u64,
+                |wire|::ONESHOT_ORANGE,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ]
+        );
+        let one_ok: bool = match_draw_reply(r_one, 105u64, 0u64, 0u64, 0u64, 1u64);
+        let p_orange: bool = blocks? pixel_eq(gate, st, 140u64, 210u64, |wire|::ONESHOT_ORANGE);
+        // Retained replacement on surf0 (producer immediately releases local handle; compositor preserves backing).
+        let r_ret: |wire|::CallResult = blocks? call_nested(
+            gate,
+            st,
+            0u64,
+            [
+                |wire|::OP_DRAW_RETAINED_DROP,
+                surf0,
+                106u64,
+                |wire|::RETAINED_TEAL,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ]
+        );
+        let ret_ok: bool = match_draw_reply(r_ret, 106u64, 0u64, 0u64, 0u64, 1u64);
+        // Replacing surf0 repaints over the one-shot region cleanly since one-shot is not retained!
+        let p_teal: bool = blocks? pixel_eq(gate, st, 140u64, 210u64, |wire|::RETAINED_TEAL);
+        transition one_ok && p_orange && ret_ok && p_teal {
+            true -> ok_p4(gate),
+            _ -> (403u64)
+        }
+    }
+
+    machine ok_p4(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        |wire|::write_line(gate, "Cathedral drawing: phase4 custody+negatives ok\n");
+        0u64
+    }
+}
+
+// Phase 5: Destination-side remote host upload:
+// remote names grant zero local authority; destination allocates its own funded local
+// sealed backing, registers under local res_id=10, reuses unchanged resource across
+// multiple frames, and replaces cleanly without custody violations.
+machine phase5_remote_upload(
+    gate: @|kernel|::Gate,
+    st: @mutable LabState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let init_p: |wire|::CallResult = blocks? call_root_child(gate, st, 1u64, [|wire|::OP_INIT_SURFACE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition init_p {
+        |wire|::CallResult::Ok { frame } -> blocks? after_p_init(gate, st, frame),
+        |wire|::CallResult::Failed { code } -> (501u64)
+    }
+
+    machine after_p_init(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition frame.payload[0] == 0u64 && frame.payload[2] != 0u64 {
+            true -> blocks? run_remote(gate, st, frame.payload[2]),
+            _ -> (502u64)
+        }
+    }
+
+    machine run_remote(
+        gate: @|kernel|::Gate,
+        st: @mutable LabState,
+        surf: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.proxy_s0 = surf;
+        // 1. Remote foreign name 0xdeadbeef grants zero local authority (omitted as missing).
+        let r0: |wire|::CallResult = blocks? call_root_child(
+            gate,
+            st,
+            1u64,
+            [
+                |wire|::OP_DRAW_REMOTE,
+                surf,
+                300u64,
+                |wire|::REMOTE_FOREIGN_ID,
+                1u64,
+                10u64,
+                0u64,
+                0u64
+            ]
+        );
+        let foreign_ok: bool = match_draw_reply(r0, 300u64, 1u64, |wire|::REMOTE_FOREIGN_ID, 1u64, 1u64);
+        let p_f_bg: bool = blocks? pixel_eq(gate, st, 114u64, 359u64, |wire|::REMOTE_BG);
+        // 2. Destination uploads remote pixels into its OWN funded local backing (local res_id=10, gen=1).
+        let up1: |wire|::CallResult = blocks? call_root_child(
+            gate,
+            st,
+            1u64,
+            [
+                |wire|::OP_REG_IMAGE,
+                10u64,
+                1u64,
+                |wire|::REMOTE_BLUE,
+                16u64,
+                16u64,
+                0u64,
+                0u64
+            ]
+        );
+        // 3. Frame 1 draws at local x=10 -> screen (110..126, 355..371).
+        let r1: |wire|::CallResult = blocks? call_root_child(gate, st, 1u64, [|wire|::OP_DRAW_REMOTE, surf, 301u64, 10u64, 1u64, 10u64, 0u64, 0u64]);
+        let f1_ok: bool = match_draw_reply(r1, 301u64, 0u64, 0u64, 0u64, 2u64);
+        let p_f1: bool = blocks? pixel_eq(gate, st, 114u64, 359u64, |wire|::REMOTE_BLUE);
+        // 4. Frame 2 reuses unchanged uploaded resource at local x=50 without re-uploading!
+        let r2: |wire|::CallResult = blocks? call_root_child(gate, st, 1u64, [|wire|::OP_DRAW_REMOTE, surf, 302u64, 10u64, 1u64, 50u64, 0u64, 0u64]);
+        let f2_ok: bool = match_draw_reply(r2, 302u64, 0u64, 0u64, 0u64, 2u64);
+        let p_f2_new: bool = blocks? pixel_eq(gate, st, 154u64, 359u64, |wire|::REMOTE_BLUE);
+        let p_f2_old: bool = blocks? pixel_eq(gate, st, 114u64, 359u64, |wire|::REMOTE_BG);
+        // 5. Remote resource replacement (gen=2 violet) preserves active-use custody and updates cleanly.
+        let up2: |wire|::CallResult = blocks? call_root_child(
+            gate,
+            st,
+            1u64,
+            [
+                |wire|::OP_REG_IMAGE,
+                10u64,
+                2u64,
+                |wire|::REMOTE_VIOLET,
+                16u64,
+                16u64,
+                0u64,
+                0u64
+            ]
+        );
+        let r3: |wire|::CallResult = blocks? call_root_child(gate, st, 1u64, [|wire|::OP_DRAW_REMOTE, surf, 303u64, 10u64, 2u64, 50u64, 0u64, 0u64]);
+        let f3_ok: bool = match_draw_reply(r3, 303u64, 0u64, 0u64, 0u64, 2u64);
+        let p_f3: bool = blocks? pixel_eq(gate, st, 154u64, 359u64, |wire|::REMOTE_VIOLET);
+        transition foreign_ok && p_f_bg && f1_ok && p_f1 && f2_ok && p_f2_new && p_f2_old && f3_ok && p_f3 {
+            true -> ok_p5(gate),
+            _ -> (503u64)
+        }
+    }
+
+    machine ok_p5(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        |wire|::write_line(gate, "Cathedral drawing: phase5 remote destination upload ok\n");
+        0u64
+    }
+}

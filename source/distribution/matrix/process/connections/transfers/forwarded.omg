@@ -13,24 +13,66 @@ use {protocol}/main.omg as protocol_main;
 use presentation.omg as presentation_file;
 use responses.omg;
 
-public machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, ticket: |server_main|::Ticket, frame: |main|::Frame, packet: [u64; 8], object: u64) -> u64
- reaches none requires slot <= 4u64 blocks? terminates? {
+public machine begin(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    ticket: |server_main|::Ticket,
+    frame: |main|::Frame,
+    packet: [u64; 8],
+    object: u64
+) -> u64
+    reaches none
+    requires slot <= 4u64
+    blocks?
+    terminates?
+{
     transition context.slots[slot].listener.peer.pipeline {
         true -> blocks? held(gate, context, slot, ticket, frame, packet, object),
         _ -> retained(context, slot, ticket, frame, packet, object)
     }
-    machine held(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, slot: u64, ticket: |server_main|::Ticket, frame: |main|::Frame, packet: [u64; 8], object: u64) -> u64 reaches none requires slot <= 4u64 blocks? terminates? {
+    machine held(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        ticket: |server_main|::Ticket,
+        frame: |main|::Frame,
+        packet: [u64; 8],
+        object: u64
+    ) -> u64
+        reaches none
+        requires slot <= 4u64
+        blocks?
+        terminates?
+    {
         let status: u64 = |responses|::retain(context, slot, ticket);
         transition status == 0u64 {
             true -> retained(context, slot, ticket, frame, packet, object),
             _ -> blocks? refused(gate, object, status)
         }
     }
-    machine refused(gate: @|kernel|::Gate, object: u64, status: u64) -> u64 reaches none blocks? terminates? {
+    machine refused(
+        gate: @|kernel|::Gate,
+        object: u64,
+        status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |presentation_file|::release(gate, object);
         status
     }
-    machine retained(context: @mutable |shared_state|::State, slot: u64, ticket: |server_main|::Ticket, frame: |main|::Frame, packet: [u64; 8], object: u64) -> u64 requires slot <= 4u64 {
+    machine retained(
+        context: @mutable |shared_state|::State,
+        slot: u64,
+        ticket: |server_main|::Ticket,
+        frame: |main|::Frame,
+        packet: [u64; 8],
+        object: u64
+    ) -> u64
+        requires slot <= 4u64
+    {
         mutable work: |presentation|::Transfer;
         work.active = true;
         work.slot = slot as + |bounds|::ChildSlot;
@@ -43,7 +85,14 @@ public machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::St
         0u64
     }
 }
-public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
     transition {
         !context.presentation_work.active -> done(),
@@ -53,11 +102,25 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         _ -> blocks? submit(gate, context)
     }
 }
-machine draining(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+machine draining(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
     let status: u64 = blocks? |responses|::step(gate, context, slot);
 }
-machine submit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+machine submit(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let packet: [u64; 8] = context.presentation_work.packet;
     let object: u64 = context.presentation_work.object;
     let status: u64 = blocks? |backing|::submit(gate, context, packet, object);
@@ -66,9 +129,20 @@ machine submit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) r
         status == |kernel|::WOULD_BLOCK -> done(),
         _ -> blocks? finish(gate, context, status)
     }
-    machine submitted(context: @mutable |shared_state|::State) { context.presentation_work.submitted = true; }
+    machine submitted(
+        context: @mutable |shared_state|::State
+    ) {
+        context.presentation_work.submitted = true;
+    }
 }
-machine waiting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+machine waiting(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     // Leave a completed reply with this job while the child's previous plain
     // answer is backpressured. Never overwrite that answer or repeat the image.
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
@@ -76,29 +150,70 @@ machine waiting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) 
         true -> blocks? received(gate, context),
         _ -> done()
     }
-    machine received(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
-        let status: u64 = |backing|::take(context);
+    machine received(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let answer: [u64; 8] = |backing|::take_reply(context);
         transition |transfer|::current(context) {
-            true -> blocks? finish(gate, context, status),
+            true -> blocks? finish_reply(gate, context, answer),
             _ -> blocks? finish(gate, context, |kernel|::DENIED)
         }
     }
 }
-machine finish(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
+machine finish(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    status: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? finish_reply(gate, context, |presentation_file|::error(status))
+}
+machine finish_reply(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    reply: [u64; 8]
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let work: |presentation|::Transfer = context.presentation_work;
     let slot: u64 = |bounds|::child_slot(work.slot);
     let empty: |presentation|::Transfer;
     context.presentation_work = empty;
     context.next_child = ((slot + 1u64) % 5u64) as + |bounds|::ChildSlot;
-    blocks? settled(gate, context, work, status);
-    let reply: [u64; 8] = |presentation_file|::error(status);
+    blocks? settled(gate, context, work, reply[0]);
     let sent: u64 = blocks? |responses|::send(gate, context, slot, work.ticket, reply);
 }
-machine settled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, work: |presentation|::Transfer, status: u64) reaches none blocks? terminates? {
+machine settled(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    work: |presentation|::Transfer,
+    status: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let slot: u64 = |bounds|::child_slot(work.slot);
-    transition work.frame.payload[0] == |protocol_main|::SURFACE_IMAGE {
-        true -> blocks? |presentation_file|::finish_image(gate, context, slot, work.ticket.incarnation, work.frame, work.packet[2], work.object, status),
+    let op: u64 = work.frame.payload[0];
+    transition {
+        op == |protocol_main|::SURFACE_IMAGE ->
+            blocks? |presentation_file|::finish_image(gate, context, slot, work.ticket.incarnation, work.frame, work.packet[2], work.object, status),
+        op == |protocol_main|::SURFACE_DRAW ->
+            blocks? |presentation_file|::finish_draw(gate, context, slot, work.ticket.incarnation, work.frame, work.packet[2], work.object, status),
+        op == |protocol_main|::SURFACE_RESOURCE_SET -> blocks? |presentation_file|::release(gate, work.object),
+        op == |protocol_main|::SURFACE_RESOURCE_DROP -> done(),
         _ -> blocks? |presentation_file|::finish_update(gate, context, slot, work.ticket.incarnation, work.frame, work.packet[2], status)
     }
 }
-machine done() {}
+machine done() {
+}

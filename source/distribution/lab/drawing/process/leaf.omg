@@ -1,0 +1,811 @@
+// Nested drawing leaf app and destination-side remote host proxy (argument == 1).
+// Allocates caller-funded sealed image resources and CHDRAW1 drawing batches,
+// submits them through ordinary Matrix interaction, and runs hostile/negative
+// mutation-race, malformed-batch, over-budget, unattached, and capture checks.
+use {omega}/language/core/math/nat.omg;
+use {display}/composition.omg as disp_comp;
+use {display}/draw.omg;
+use {protocol}/main.omg as proto;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rt;
+use {runtime}/server/main.omg as server;
+use {runtime}/server/owner.omg;
+use {runtime}/services/main.omg as services;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use wire.omg;
+
+data LeafState {
+    clock: u64;
+    control: |server|::Server;
+    parent: |services|::Services;
+    page: [u8; 4096];
+}
+
+data FreezeOutcome [copy] {
+    case Ok(handle: u64);
+    case Failed(code: u64);
+}
+
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let startup: |rt|::Startup = |rt|::start(gate);
+    transition startup {
+        |rt|::Startup::Ready { environment } -> blocks? open_clock(gate, @environment),
+        _ -> (1u64)
+    }
+
+    machine open_clock(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        transition clock < |kernel|::ERROR_BASE {
+            true -> blocks? init_deadline(gate, env, clock),
+            _ -> (2u64)
+        }
+    }
+
+    machine init_deadline(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? open_ctrl(gate, env, clock, |time|::after(value, |wire|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (3u64)
+        }
+    }
+
+    machine open_ctrl(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment,
+        clock: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: LeafState;
+        st.clock = clock;
+        let cs: u64 = blocks? |owner|::open(gate, @mutable st.control, deadline);
+        transition cs == 0u64 {
+            true -> blocks? open_parent(gate, env, @mutable st, deadline),
+            _ -> (4u64)
+        }
+    }
+
+    machine open_parent(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment,
+        st: @mutable LeafState,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ps: u64 = blocks? |services|::open(gate, @mutable st.parent, env, deadline);
+        transition ps == 0u64 {
+            true -> blocks? acquire_interaction(gate, st),
+            _ -> (5u64)
+        }
+    }
+
+    machine acquire_interaction(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let is_st: u64 = blocks? |services|::interaction(gate, @mutable st.parent, st.clock, 1u64, 1u64);
+        transition is_st == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> (6u64)
+        }
+    }
+}
+
+machine serve(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, st.clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? poll_ctrl(gate, st, value),
+        |time|::Tick::Failed { code } -> (10u64)
+    }
+
+    machine poll_ctrl(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ev: |server|::Event = blocks? |server|::poll(gate, @mutable st.control, now);
+        transition ev {
+            |server|::Event::Failed { code } -> blocks? finish_exit(gate, st),
+            |server|::Event::Pending -> blocks? wait_ctrl(gate, st, now),
+            |server|::Event::Request { frame } -> blocks? handle(gate, st, frame)
+        }
+    }
+
+    machine wait_ctrl(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable set: |waiting|::Set;
+        |waiting|::add(@mutable set, |waiting|::IPC, st.control.peer.receiver);
+        |waiting|::add(@mutable set, |waiting|::NOTIFICATION, st.control.peer.bell.wait);
+        |waiting|::expire_by(@mutable set, |time|::after(now, 50u64));
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        blocks? serve(gate, st)
+    }
+
+    machine handle(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let op: u64 = frame.payload[0];
+        transition {
+            op == |wire|::OP_EXIT -> blocks? do_exit(gate, st),
+            op == |wire|::OP_INIT_SURFACE -> blocks? do_init_surface(gate, st, frame.payload[1]),
+            op == |wire|::OP_REG_IMAGE ->
+                blocks? do_reg_image(gate, st, frame.payload[1], frame.payload[2], frame.payload[3], frame.payload[4], frame.payload[5]),
+            op == |wire|::OP_DROP_IMAGE -> blocks? do_drop_image(gate, st, frame.payload[1]),
+            op == |wire|::OP_DRAW_PHASE1 -> blocks? do_draw_phase1(gate, st, frame.payload[1], frame.payload[2]),
+            op == |wire|::OP_DRAW_PHASE2 -> blocks? do_draw_phase2(gate, st, frame.payload[1], frame.payload[2], frame.payload[3]),
+            op == |wire|::OP_DRAW_SIBLING -> blocks? do_draw_sibling(gate, st, frame.payload[1], frame.payload[2], frame.payload[3], frame.payload[4]),
+            op == |wire|::OP_DRAW_ONESHOT -> blocks? do_draw_oneshot(gate, st, frame.payload[1], frame.payload[2], frame.payload[3]),
+            op == |wire|::OP_DRAW_RETAINED_DROP -> blocks? do_draw_retained(gate, st, frame.payload[1], frame.payload[2], frame.payload[3]),
+            op == |wire|::OP_NEGATIVE_CONTROLS -> blocks? do_negatives(gate, st, frame.payload[1]),
+            op == |wire|::OP_DRAW_REMOTE ->
+                blocks? do_draw_remote(gate, st, frame.payload[1], frame.payload[2], frame.payload[3], frame.payload[4], frame.payload[5]),
+            _ -> blocks? reply_and_loop(gate, st, [|kernel|::DENIED, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine reply_and_loop(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+        blocks? serve(gate, st)
+    }
+
+    machine do_exit(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let ignored: u64 = blocks? |server|::reply(gate, @mutable st.control, @ok);
+        blocks? finish_exit(gate, st)
+    }
+
+    machine finish_exit(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? |services|::close(gate, @mutable st.parent);
+        blocks? |server|::close(gate, @mutable st.control);
+        0u64
+    }
+
+    machine call_parent(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        words: [u64; 8],
+        object: u64
+    ) -> [u64; 8]
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r: |wire|::CallResult = blocks? |wire|::call_bytes_obj(gate, @mutable st.parent.broker, st.clock, @words, 64u64, object, |wire|::CALL_TICKS);
+        transition r {
+            |wire|::CallResult::Ok { frame } -> (frame.payload),
+            |wire|::CallResult::Failed { code } -> ([code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+    }
+
+    machine read_view(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState
+    ) -> [u64; 8]
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? call_parent(gate, st, [|proto|::MATRIX_VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)
+    }
+
+    machine clear_page(
+        page: @mutable [u8; 4096],
+        i: u64
+    )
+        requires i <= 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> step_clr(page, i),
+            _ -> done()
+        }
+        machine step_clr(
+            page: @mutable [u8; 4096],
+            i: u64
+        )
+            requires i < 4096u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        {
+            page[i] = 0u8;
+            clear_page(page, i + 1u64)
+        }
+    }
+
+    machine fill_solid_rgbx(
+        page: @mutable [u8; 4096],
+        color: u64,
+        count: u64,
+        i: u64
+    )
+        requires count <= 1024u64 && i <= count
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(1024u64)
+    {
+        transition i < count {
+            true -> step_px(page, color, count, i),
+            _ -> done()
+        }
+        machine step_px(
+            page: @mutable [u8; 4096],
+            color: u64,
+            count: u64,
+            i: u64
+        )
+            requires count <= 1024u64 && i < count
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(1024u64)
+        {
+            let off: u64 = i * 4u64;
+            page[off] = (color & 0xffu64) as u8;
+            page[off + 1u64] = ((color >> 8u64) & 0xffu64) as u8;
+            page[off + 2u64] = ((color >> 16u64) & 0xffu64) as u8;
+            page[off + 3u64] = 0xffu8;
+            fill_solid_rgbx(page, color, count, i + 1u64)
+        }
+    }
+
+    machine freeze_page(
+        gate: @|kernel|::Gate,
+        page: @[u8; 4096],
+        bytes: u64
+    ) -> FreezeOutcome
+        requires bytes >= 1u64 && bytes <= 4096u64
+        reaches none
+        blocks?
+    {
+        let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition h < |kernel|::ERROR_BASE {
+            true -> blocks? write_and_freeze(gate, h, page, bytes),
+            _ -> (FreezeOutcome::Failed { code: h })
+        }
+        machine write_and_freeze(
+            gate: @|kernel|::Gate,
+            h: u64,
+            page: @[u8; 4096],
+            bytes: u64
+        ) -> FreezeOutcome
+            requires bytes >= 1u64 && bytes <= 4096u64
+            reaches none
+            blocks?
+        {
+            let ws: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, page, bytes);
+            transition ws == 0u64 {
+                true -> blocks? seal(gate, h),
+                _ -> blocks? fail_rel(gate, h, ws)
+            }
+        }
+        machine seal(
+            gate: @|kernel|::Gate,
+            h: u64
+        ) -> FreezeOutcome
+            reaches none
+            blocks?
+        {
+            let fs: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+            transition fs == 0u64 {
+                true -> (FreezeOutcome::Ok { handle: h }),
+                _ -> blocks? fail_rel(gate, h, fs)
+            }
+        }
+        machine fail_rel(
+            gate: @|kernel|::Gate,
+            h: u64,
+            code: u64
+        ) -> FreezeOutcome
+            reaches none
+            blocks?
+        {
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+            FreezeOutcome::Failed { code: code }
+        }
+    }
+
+    machine submit_draw_page(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64,
+        w: u64,
+        h: u64,
+        flags: u64,
+        bytes: u64
+    ) -> [u64; 8]
+        requires bytes >= 1u64 && bytes <= 4096u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let view: [u64; 8] = blocks? read_view(gate, st);
+        transition view[0] == 0u64 {
+            true -> blocks? do_freeze(gate, st, view[1], surf, w, h, flags, bytes),
+            _ -> (view)
+        }
+        machine do_freeze(
+            gate: @|kernel|::Gate,
+            st: @mutable LeafState,
+            epoch: u64,
+            surf: u64,
+            w: u64,
+            h: u64,
+            flags: u64,
+            bytes: u64
+        ) -> [u64; 8]
+            requires bytes >= 1u64 && bytes <= 4096u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            let fr: FreezeOutcome = blocks? freeze_page(gate, @st.page, bytes);
+            transition fr {
+                FreezeOutcome::Ok { handle } -> blocks? send_and_drop(gate, st, epoch, surf, w, h, flags, handle),
+                FreezeOutcome::Failed { code } -> ([code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            }
+        }
+        machine send_and_drop(
+            gate: @|kernel|::Gate,
+            st: @mutable LeafState,
+            epoch: u64,
+            surf: u64,
+            w: u64,
+            h: u64,
+            flags: u64,
+            handle: u64
+        ) -> [u64; 8]
+            reaches none
+            blocks?
+            terminates?
+        {
+            let req: [u64; 8] = [|proto|::SURFACE_DRAW, epoch, surf, 0u64, 0u64, w, h, flags];
+            let rep: [u64; 8] = blocks? call_parent(gate, st, req, handle);
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+            rep
+        }
+    }
+
+    machine do_init_surface(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        rank: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let view: [u64; 8] = blocks? read_view(gate, st);
+        transition view[0] == 0u64 {
+            true -> blocks? create_s(gate, st, view[1], view[2], view[3], rank),
+            _ -> blocks? reply_and_loop(gate, st, view)
+        }
+        machine create_s(
+            gate: @|kernel|::Gate,
+            st: @mutable LeafState,
+            epoch: u64,
+            vw: u64,
+            vh: u64,
+            rank: u64
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            let req: [u64; 8] = [
+                |proto|::SURFACE_CREATE,
+                epoch,
+                rank,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ];
+            let rep: [u64; 8] = blocks? call_parent(gate, st, req, 0u64);
+            transition rep[0] == 0u64 {
+                true -> blocks? reply_and_loop(gate, st, [0u64, epoch, rep[1], vw, vh, 0u64, 0u64, 0u64]),
+                _ -> blocks? reply_and_loop(gate, st, rep)
+            }
+        }
+    }
+
+    machine do_reg_image(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        res_id: u64,
+        gen: u64,
+        color: u64,
+        w: u64,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let view: [u64; 8] = blocks? read_view(gate, st);
+        transition view[0] == 0u64 && w >= 1u64 && w <= 32u64 && h >= 1u64 && h <= 32u64 {
+            true -> blocks? make_img(gate, st, view[1], res_id, gen, color, w, h),
+            _ -> blocks? reply_and_loop(gate, st, [|kernel|::INVALID_ARGUMENT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        }
+        machine make_img(
+            gate: @|kernel|::Gate,
+            st: @mutable LeafState,
+            epoch: u64,
+            res_id: u64,
+            gen: u64,
+            color: u64,
+            w: u64,
+            h: u64
+        ) -> u64
+            requires w >= 1u64 && w <= 32u64 && h >= 1u64 && h <= 32u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            let px_count: u64 = w * h;
+            fill_solid_rgbx(@mutable st.page, color, px_count, 0u64);
+            let fr: FreezeOutcome = blocks? freeze_page(gate, @st.page, px_count * 4u64);
+            transition fr {
+                FreezeOutcome::Ok { handle } -> blocks? send_reg(gate, st, epoch, res_id, gen, w, h, handle),
+                FreezeOutcome::Failed { code } -> blocks? reply_and_loop(gate, st, [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            }
+        }
+        machine send_reg(
+            gate: @|kernel|::Gate,
+            st: @mutable LeafState,
+            epoch: u64,
+            res_id: u64,
+            gen: u64,
+            w: u64,
+            h: u64,
+            handle: u64
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            let req: [u64; 8] = [
+                |proto|::SURFACE_RESOURCE_SET,
+                epoch,
+                res_id,
+                gen,
+                w,
+                h,
+                w,
+                0u64
+            ];
+            let rep: [u64; 8] = blocks? call_parent(gate, st, req, handle);
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+            blocks? reply_and_loop(gate, st, rep)
+        }
+    }
+
+    machine do_drop_image(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        res_id: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let view: [u64; 8] = blocks? read_view(gate, st);
+        transition view[0] == 0u64 {
+            true -> blocks? send_drop(gate, st, view[1], res_id),
+            _ -> blocks? reply_and_loop(gate, st, view)
+        }
+        machine send_drop(
+            gate: @|kernel|::Gate,
+            st: @mutable LeafState,
+            epoch: u64,
+            res_id: u64
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            let req: [u64; 8] = [
+                |proto|::SURFACE_RESOURCE_DROP,
+                epoch,
+                res_id,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ];
+            let rep: [u64; 8] = blocks? call_parent(gate, st, req, 0u64);
+            blocks? reply_and_loop(gate, st, rep)
+        }
+    }
+
+    machine do_draw_phase1(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64,
+        sub_id: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        clear_page(@mutable st.page, 0u64);
+        let bytes: u64 = |draw|::encode_header(@mutable st.page, 8u64, sub_id);
+        |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_FILL_RECT, 0u64, 0u64, 180u64, 160u64, |wire|::SLATE_BG, 0u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 1u64, [|draw|::DRAW_OP_STROKE_RECT, 10u64, 10u64, 40u64, 30u64, |wire|::AMBER_STROKE, 2u64, 0u64]);
+        // "HI": 'H' (0x48) at byte 0, 'I' (0x49) at byte 1 -> 0x4948 LE.
+        |draw|::encode_cmd(@mutable st.page, 2u64, [|draw|::DRAW_OP_GLYPH_RUN, 16u64, 16u64, |wire|::GLYPH_WHITE, 1u64, 2u64, 0x4948u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 3u64, [|draw|::DRAW_OP_PUSH_CLIP, 60u64, 10u64, 30u64, 30u64, 0u64, 0u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 4u64, [|draw|::DRAW_OP_FILL_RECT, 50u64, 10u64, 60u64, 40u64, |wire|::CLIP_BLUE, 0u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 5u64, [|draw|::DRAW_OP_POP_CLIP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 6u64, [|draw|::DRAW_OP_IMAGE, 100u64, 10u64, 16u64, 16u64, 1u64, 1u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 7u64, [|draw|::DRAW_OP_FILL_RECT, 170u64, 0u64, 50u64, 50u64, |wire|::OVERFLOW_MAGENTA, 0u64, 0u64]);
+        // Request width 220 (> 180 view) to prove nested Matrix clips to 180.
+        let rep: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 220u64, 160u64, 0u64, bytes);
+        blocks? reply_and_loop(gate, st, rep)
+    }
+
+    machine do_draw_phase2(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64,
+        sub_id: u64,
+        req_gen: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        clear_page(@mutable st.page, 0u64);
+        let bytes: u64 = |draw|::encode_header(@mutable st.page, 4u64, sub_id);
+        |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_FILL_RECT, 0u64, 0u64, 180u64, 160u64, |wire|::SLATE_BG, 0u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 1u64, [|draw|::DRAW_OP_IMAGE, 100u64, 10u64, 16u64, 16u64, 2u64, req_gen, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 2u64, [|draw|::DRAW_OP_IMAGE, 120u64, 10u64, 16u64, 16u64, 1u64, 1u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 3u64, [|draw|::DRAW_OP_FILL_RECT, 10u64, 60u64, 20u64, 20u64, |wire|::CYAN_FILL, 0u64, 0u64]);
+        let rep: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, bytes);
+        blocks? reply_and_loop(gate, st, rep)
+    }
+
+    machine do_draw_sibling(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64,
+        sub_id: u64,
+        res_id: u64,
+        gen: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        clear_page(@mutable st.page, 0u64);
+        let bytes: u64 = |draw|::encode_header(@mutable st.page, 2u64, sub_id);
+        |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_FILL_RECT, 0u64, 0u64, 40u64, 40u64, |wire|::SIBLING_PURPLE, 0u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 1u64, [|draw|::DRAW_OP_IMAGE, 60u64, 10u64, 16u64, 16u64, res_id, gen, 0u64]);
+        let rep: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 160u64, 160u64, 0u64, bytes);
+        blocks? reply_and_loop(gate, st, rep)
+    }
+
+    machine do_draw_oneshot(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64,
+        sub_id: u64,
+        color: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        clear_page(@mutable st.page, 0u64);
+        let bytes: u64 = |draw|::encode_header(@mutable st.page, 1u64, sub_id);
+        |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_FILL_RECT, 10u64, 100u64, 30u64, 30u64, color, 0u64, 0u64]);
+        let rep: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, |proto|::DRAW_FLAG_ONESHOT, bytes);
+        blocks? reply_and_loop(gate, st, rep)
+    }
+
+    machine do_draw_retained(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64,
+        sub_id: u64,
+        color: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        clear_page(@mutable st.page, 0u64);
+        let bytes: u64 = |draw|::encode_header(@mutable st.page, 1u64, sub_id);
+        |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_FILL_RECT, 0u64, 0u64, 180u64, 160u64, color, 0u64, 0u64]);
+        let rep: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, bytes);
+        blocks? reply_and_loop(gate, st, rep)
+    }
+
+    machine do_draw_remote(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64,
+        sub_id: u64,
+        res_id: u64,
+        gen: u64,
+        dst_x: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        clear_page(@mutable st.page, 0u64);
+        let bytes: u64 = |draw|::encode_header(@mutable st.page, 2u64, sub_id);
+        |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_FILL_RECT, 0u64, 0u64, 240u64, 100u64, |wire|::REMOTE_BG, 0u64, 0u64]);
+        |draw|::encode_cmd(@mutable st.page, 1u64, [|draw|::DRAW_OP_IMAGE, dst_x, 10u64, 16u64, 16u64, res_id, gen, 0u64]);
+        let rep: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 240u64, 100u64, 0u64, bytes);
+        blocks? reply_and_loop(gate, st, rep)
+    }
+
+    machine do_negatives(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        surf: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // 1. Mutation-race refusal on frozen batch object.
+        let m1: bool = blocks? check_mutation_refused(gate, st);
+        // 2. Bad magic batch refused with INVALID_ARGUMENT.
+        clear_page(@mutable st.page, 0u64);
+        |draw|::write_u64_le(@mutable st.page, 0u64, 0x12345678u64);
+        let r2: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, 32u64);
+        let m2: bool = r2[0] == |kernel|::INVALID_ARGUMENT;
+        // 3. Unbalanced PUSH_CLIP without POP_CLIP refused with INVALID_ARGUMENT.
+        clear_page(@mutable st.page, 0u64);
+        let b3: u64 = |draw|::encode_header(@mutable st.page, 1u64, 901u64);
+        |draw|::encode_cmd(@mutable st.page, 0u64, [|draw|::DRAW_OP_PUSH_CLIP, 0u64, 0u64, 10u64, 10u64, 0u64, 0u64, 0u64]);
+        let r3: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, b3);
+        let m3: bool = r3[0] == |kernel|::INVALID_ARGUMENT;
+        // 4. Over-budget cmd_count = 49 > MAX_DRAW_COMMANDS refused with INVALID_ARGUMENT.
+        clear_page(@mutable st.page, 0u64);
+        |draw|::write_u64_le(@mutable st.page, 0u64, |draw|::DRAW_BATCH_MAGIC);
+        |draw|::write_u64_le(@mutable st.page, 8u64, |draw|::DRAW_BATCH_VERSION | (49u64 << 32u64));
+        |draw|::write_u64_le(@mutable st.page, 16u64, 902u64);
+        |draw|::write_u64_le(@mutable st.page, 24u64, 3168u64);
+        let r4: [u64; 8] = blocks? submit_draw_page(gate, st, surf, 180u64, 160u64, 0u64, 3168u64);
+        let m4: bool = r4[0] == |kernel|::INVALID_ARGUMENT;
+        // 5. Unattached SURFACE_DRAW refused with DENIED.
+        let view: [u64; 8] = blocks? read_view(gate, st);
+        let r5: [u64; 8] = blocks? call_parent(gate, st, [|proto|::SURFACE_DRAW, view[1], surf, 0u64, 0u64, 180u64, 160u64, 0u64], 0u64);
+        let m5: bool = r5[0] == |kernel|::DENIED;
+        // 6. Unauthorized capture/PIXEL attempt on interaction channel refused.
+        let r6: [u64; 8] = blocks? call_parent(gate, st, [|disp_comp|::PIXEL, 10u64, 10u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64);
+        let m6: bool = r6[0] != 0u64;
+        let passed: u64 = b2u(m1) + b2u(m2) + b2u(m3) + b2u(m4) + b2u(m5) + b2u(m6);
+        transition passed == 6u64 {
+            true -> blocks? reply_and_loop(gate, st, [0u64, passed, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            _ -> blocks? reply_and_loop(gate, st, [|kernel|::IO_ERROR, passed, b2u(m1), b2u(m2), b2u(m3), b2u(m4), b2u(m5), b2u(m6)])
+        }
+
+        machine check_mutation_refused(
+            gate: @|kernel|::Gate,
+            st: @mutable LeafState
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            clear_page(@mutable st.page, 0u64);
+            let fr: FreezeOutcome = blocks? freeze_page(gate, @st.page, 32u64);
+            transition fr {
+                FreezeOutcome::Ok { handle } -> blocks? try_write_frozen(gate, @st.page, handle),
+                FreezeOutcome::Failed { code } -> (false)
+            }
+        }
+
+        machine try_write_frozen(
+            gate: @|kernel|::Gate,
+            page: @[u8; 4096],
+            handle: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            let ws: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, 0u64, page, 32u64);
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+            ws != 0u64
+        }
+
+        machine b2u(
+            b: bool
+        ) -> u64
+            ensures result <= 1u64
+            reaches none
+        {
+            transition b {
+                true -> (1u64),
+                _ -> (0u64)
+            }
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

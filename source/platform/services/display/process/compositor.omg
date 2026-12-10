@@ -17,6 +17,7 @@ use framebuffer.omg as fb;
 use delay_probe.omg;
 use log.omg;
 use scanout.omg;
+use draw_ops.omg;
 use transport.omg;
 
 data PendingWait [copy] {
@@ -30,6 +31,7 @@ data RuntimeState {
     surface: |fb|::HardwareSurface;
     comp: |comp_engine|::CompositorState;
     scratch: |scene|::Scene;
+    draw_buf: [u8; 4096];
     net: |transport|::Transport;
     delay: |delay_probe|::DelayGate;
     pending_waits: [PendingWait; 3];
@@ -402,7 +404,7 @@ public machine run(
         maybe_log_source_lost(gate, @st.comp, client, incarnation);
         clear_app_wait(st, client, incarnation);
         let dmg: |geometry|::DamageList = |comp_engine|::compositor_disconnected(@mutable st.comp, client, incarnation);
-        blocks? |scanout|::redraw_list(gate, @st.surface, @mutable st.comp, @dmg);
+        blocks? |scanout|::redraw_list(gate, @st.surface, @mutable st.comp, @dmg, @mutable st.draw_buf);
         blocks? deliver_all(gate, st);
         blocks? event_loop(gate, st)
     }
@@ -500,7 +502,7 @@ public machine run(
         }
     }
 
-    // Handle Event::Memory (MATRIX_IMAGE or MATRIX_POINTER_ASSET).
+    // Handle Event::Memory (MATRIX_IMAGE, MATRIX_POINTER_ASSET, MATRIX_RESOURCE_SET, or MATRIX_DRAW).
     machine handle_memory_request(
         gate: @|kernel|::Gate,
         st: @mutable RuntimeState,
@@ -521,10 +523,58 @@ public machine run(
         terminates?
     {
         let op: u64 = frame.payload[0u64] & 0xffffu64;
-        transition op == |wire|::MATRIX_POINTER_ASSET {
-            true -> blocks? handle_cursor_asset_req(gate, st, is_control, client, incarnation, req_id, frame, object),
+        transition {
+            op == |wire|::MATRIX_POINTER_ASSET -> blocks? handle_cursor_asset_req(gate, st, is_control, client, incarnation, req_id, frame, object),
+            op == |wire|::MATRIX_RESOURCE_SET -> blocks? handle_resource_set_req(gate, st, is_control, client, incarnation, req_id, frame, object),
+            op == |wire|::MATRIX_DRAW -> blocks? handle_draw_req(gate, st, is_control, client, incarnation, req_id, frame, object),
             _ -> blocks? handle_image_req(gate, st, is_control, client, incarnation, req_id, frame, object)
         }
+    }
+
+    machine handle_resource_set_req(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame,
+        object: u64
+    ) -> u64
+        requires client < 6u64
+            && st.surface.width <= |fb|::MAX_DIM
+            && st.surface.height <= |fb|::MAX_DIM
+            && st.surface.stride <= |fb|::MAX_DIM
+            && st.net.client_count <= 6u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply_words: [u64; 6] = blocks? |draw_ops|::process_resource_set(gate, @mutable st.comp, is_control, frame, object);
+        blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply_words)
+    }
+
+    machine handle_draw_req(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame,
+        object: u64
+    ) -> u64
+        requires client < 6u64
+            && st.surface.width <= |fb|::MAX_DIM
+            && st.surface.height <= |fb|::MAX_DIM
+            && st.surface.stride <= |fb|::MAX_DIM
+            && st.net.client_count <= 6u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply_words: [u64; 6] = blocks? |draw_ops|::process_draw(gate, @st.surface, @mutable st.comp, @mutable st.draw_buf, is_control, frame, object);
+        blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply_words)
     }
 
     machine handle_image_req(
@@ -546,7 +596,7 @@ public machine run(
         blocks?
         terminates?
     {
-        let reply_words: [u64; 6] = blocks? process_matrix_image(gate, @st.surface, @mutable st.comp, is_control, frame, object);
+        let reply_words: [u64; 6] = blocks? process_matrix_image(gate, @st.surface, @mutable st.comp, @mutable st.draw_buf, is_control, frame, object);
         blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply_words)
     }
 
@@ -569,7 +619,7 @@ public machine run(
         blocks?
         terminates?
     {
-        let reply_words: [u64; 6] = blocks? process_cursor_asset(gate, @st.surface, @mutable st.comp, is_control, frame, object);
+        let reply_words: [u64; 6] = blocks? process_cursor_asset(gate, @st.surface, @mutable st.comp, @mutable st.draw_buf, is_control, frame, object);
         blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply_words)
     }
 
@@ -577,6 +627,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         is_control: bool,
         frame: |conn|::Frame,
         object: u64
@@ -587,7 +638,7 @@ public machine run(
     {
         transition !is_control {
             true -> blocks? reject_img(gate, comp, false, object, |user|::DENIED),
-            _ -> blocks? validate_cursor_asset(gate, surf, comp, frame, object)
+            _ -> blocks? validate_cursor_asset(gate, surf, comp, draw_buf, frame, object)
         }
     }
 
@@ -595,6 +646,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         frame: |conn|::Frame,
         object: u64
     ) -> [u64; 6]
@@ -610,7 +662,7 @@ public machine run(
         let gen: u64 = frame.payload[5u64];
         transition frame.bytes == 48u64 && frame.payload[0u64] == |wire|::MATRIX_POINTER_ASSET && pages == 1u64 && w >= 1u64 && w <= |wire|::POINTER_ASSET_MAX_DIM
                 && h >= 1u64 && h <= |wire|::POINTER_ASSET_MAX_DIM && hx < w && hy < h && gen != 0u64 {
-            true -> blocks? map_cursor_asset(gate, surf, comp, object, w, h, hx, hy, gen),
+            true -> blocks? map_cursor_asset(gate, surf, comp, draw_buf, object, w, h, hx, hy, gen),
             _ -> blocks? reject_img(gate, comp, true, object, |user|::INVALID_ARGUMENT)
         }
     }
@@ -619,6 +671,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         object: u64,
         w: u64,
         h: u64,
@@ -632,7 +685,7 @@ public machine run(
     {
         let map_st: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, object);
         transition map_st == 0u64 {
-            true -> blocks? install_cursor_asset(gate, surf, comp, object, w, h, hx, hy, gen),
+            true -> blocks? install_cursor_asset(gate, surf, comp, draw_buf, object, w, h, hx, hy, gen),
             _ -> blocks? reject_img(gate, comp, true, object, map_st)
         }
     }
@@ -641,6 +694,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         object: u64,
         w: u64,
         h: u64,
@@ -655,7 +709,6 @@ public machine run(
         let before: [|geometry|::Rect; 2] = |router|::router_cursor_bounds(@comp.pointers);
         let old: u64 = comp.cursor_asset_handle;
         comp.cursor_asset_handle = object;
-        blocks? maybe_release_replaced(gate, old != 0u64 && old != object, old);
         |router|::router_set_physical_asset(@mutable comp.pointers, w, h, hx, hy, gen);
         let after: [|geometry|::Rect; 2] = |router|::router_cursor_bounds(@comp.pointers);
         mutable dmg: |geometry|::DamageList = |geometry|::damage_empty();
@@ -663,7 +716,8 @@ public machine run(
         |geometry|::damage_push(@mutable dmg, before[1u64]);
         |geometry|::damage_push(@mutable dmg, after[0u64]);
         |geometry|::damage_push(@mutable dmg, after[1u64]);
-        blocks? |scanout|::redraw_list(gate, surf, comp, @dmg);
+        blocks? |scanout|::redraw_list(gate, surf, comp, @dmg, draw_buf);
+        blocks? maybe_release_replaced(gate, old != 0u64 && old != object, old);
         [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
     }
 
@@ -671,6 +725,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         is_control: bool,
         frame: |conn|::Frame,
         object: u64
@@ -681,7 +736,7 @@ public machine run(
     {
         transition !is_control {
             true -> blocks? reject_img(gate, comp, false, object, |user|::DENIED),
-            _ -> blocks? check_img_pages(gate, surf, comp, frame, object)
+            _ -> blocks? check_img_pages(gate, surf, comp, draw_buf, frame, object)
         }
     }
 
@@ -689,6 +744,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         frame: |conn|::Frame,
         object: u64
     ) -> [u64; 6]
@@ -698,7 +754,7 @@ public machine run(
     {
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
         transition pages < |kernel|::ERROR_BASE && pages >= 1u64 && pages <= 512u64 {
-            true -> blocks? validate_img_header(gate, surf, comp, frame, object, pages * 4096u64),
+            true -> blocks? validate_img_header(gate, surf, comp, draw_buf, frame, object, pages * 4096u64),
             _ -> blocks? reject_img(gate, comp, true, object, |user|::INVALID_ARGUMENT)
         }
     }
@@ -707,6 +763,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         frame: |conn|::Frame,
         object: u64,
         image_len: u64
@@ -729,7 +786,7 @@ public machine run(
                 stride,
                 image_len
             ) && rect_ok {
-            true -> blocks? map_and_stage_img(gate, surf, comp, frame, object, image_len, tile_idx),
+            true -> blocks? map_and_stage_img(gate, surf, comp, draw_buf, frame, object, image_len, tile_idx),
             _ -> blocks? reject_img(gate, comp, true, object, |user|::INVALID_ARGUMENT)
         }
     }
@@ -738,6 +795,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         frame: |conn|::Frame,
         object: u64,
         image_len: u64,
@@ -749,7 +807,7 @@ public machine run(
     {
         let map_st: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, object);
         transition map_st == 0u64 {
-            true -> blocks? commit_img(gate, surf, comp, frame, object, image_len, tile_idx),
+            true -> blocks? commit_img(gate, surf, comp, draw_buf, frame, object, image_len, tile_idx),
             _ -> blocks? reject_img(gate, comp, true, object, map_st)
         }
     }
@@ -758,6 +816,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         frame: |conn|::Frame,
         object: u64,
         image_len: u64,
@@ -774,7 +833,7 @@ public machine run(
         let reply: |comp_engine|::CompositorReply = |comp_engine|::compositor_matrix_image(comp, true, @req_bytes[0u64..48u64], image_len, object);
         transition reply.words[0u64] != 0u64 {
             true -> blocks? release_failed_img(gate, object, reply.words),
-            _ -> blocks? after_img_ok(gate, surf, comp, in_batch, old_token, tile_idx, reply)
+            _ -> blocks? after_img_ok(gate, surf, comp, draw_buf, in_batch, old_token, tile_idx, reply)
         }
     }
 
@@ -794,6 +853,7 @@ public machine run(
         gate: @|kernel|::Gate,
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
+        draw_buf: @mutable [u8; 4096],
         in_batch: bool,
         old_token: u64,
         tile_idx: u64,
@@ -803,8 +863,8 @@ public machine run(
         reaches none
         blocks?
     {
+        blocks? |scanout|::redraw_list(gate, surf, comp, @reply.damage, draw_buf);
         blocks? maybe_release_replaced(gate, !in_batch && old_token != 0u64 && old_token != comp.image_tokens[tile_idx], old_token);
-        blocks? |scanout|::redraw_list(gate, surf, comp, @reply.damage);
         reply.words
     }
 
@@ -1020,11 +1080,35 @@ public machine run(
         blocks?
         terminates?
     {
+        let is_drop: bool = frame.bytes == 48u64 && frame.payload[0u64] == |wire|::MATRIX_RESOURCE_DROP;
         let is_submit: bool = !is_control && has_client && |comp_engine|::app_index(client) < 3u64 && frame.bytes == 48u64 && frame.payload[0u64] == |wire|::SUBMIT;
-        transition is_submit {
-            true -> blocks? handle_submit(gate, st, client, incarnation, req_id, frame),
+        transition {
+            is_drop -> blocks? handle_resource_drop_req(gate, st, is_control, client, incarnation, req_id, frame),
+            is_submit -> blocks? handle_submit(gate, st, client, incarnation, req_id, frame),
             _ -> blocks? handle_general_request(gate, st, is_control, has_client, client, incarnation, req_id, frame)
         }
+    }
+
+    machine handle_resource_drop_req(
+        gate: @|kernel|::Gate,
+        st: @mutable RuntimeState,
+        is_control: bool,
+        client: u64,
+        incarnation: u64,
+        req_id: u64,
+        frame: |conn|::Frame
+    ) -> u64
+        requires client < 6u64
+            && st.surface.width <= |fb|::MAX_DIM
+            && st.surface.height <= |fb|::MAX_DIM
+            && st.surface.stride <= |fb|::MAX_DIM
+            && st.net.client_count <= 6u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply_words: [u64; 6] = blocks? |draw_ops|::process_resource_drop(gate, @st.surface, @mutable st.comp, @mutable st.draw_buf, is_control, frame);
+        blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply_words)
     }
 
     machine handle_submit(
@@ -1044,7 +1128,16 @@ public machine run(
         blocks?
         terminates?
     {
-        let reply_words: [u64; 6] = blocks? run_submit(gate, @st.surface, @mutable st.comp, @mutable st.scratch, client, incarnation, frame);
+        let reply_words: [u64; 6] = blocks? run_submit(
+            gate,
+            @st.surface,
+            @mutable st.comp,
+            @mutable st.scratch,
+            @mutable st.draw_buf,
+            client,
+            incarnation,
+            frame
+        );
         blocks? finish_reply(gate, st, false, client, incarnation, req_id, reply_words)
     }
 
@@ -1053,6 +1146,7 @@ public machine run(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         scratch: @mutable |scene|::Scene,
+        draw_buf: @mutable [u8; 4096],
         client: u64,
         incarnation: u64,
         frame: |conn|::Frame
@@ -1063,7 +1157,7 @@ public machine run(
     {
         let link: u64 = |kernel|::Kernel::link_handle(gate, client);
         transition link < |kernel|::ERROR_BASE {
-            true -> blocks? accept_submit_region(gate, surf, comp, scratch, client, incarnation, frame, link),
+            true -> blocks? accept_submit_region(gate, surf, comp, scratch, draw_buf, client, incarnation, frame, link),
             _ -> ([link, 0u64, 0u64, 0u64, 0u64, 0u64])
         }
     }
@@ -1073,6 +1167,7 @@ public machine run(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         scratch: @mutable |scene|::Scene,
+        draw_buf: @mutable [u8; 4096],
         client: u64,
         incarnation: u64,
         frame: |conn|::Frame,
@@ -1084,7 +1179,7 @@ public machine run(
     {
         let region: u64 = blocks? |kernel|::Kernel::legacy_shared_accept(gate, frame.payload[2u64], link);
         transition region < |kernel|::ERROR_BASE {
-            true -> blocks? read_and_apply_submit(gate, surf, comp, scratch, client, incarnation, frame, region),
+            true -> blocks? read_and_apply_submit(gate, surf, comp, scratch, draw_buf, client, incarnation, frame, region),
             _ -> ([region, 0u64, 0u64, 0u64, 0u64, 0u64])
         }
     }
@@ -1094,6 +1189,7 @@ public machine run(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         scratch: @mutable |scene|::Scene,
+        draw_buf: @mutable [u8; 4096],
         client: u64,
         incarnation: u64,
         frame: |conn|::Frame,
@@ -1108,7 +1204,7 @@ public machine run(
         // Completion always follows release of the accepted reader.
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, region);
         transition read_st == 0u64 {
-            true -> blocks? apply_submit(gate, surf, comp, scratch, client, incarnation, frame, @snap_buf),
+            true -> blocks? apply_submit(gate, surf, comp, scratch, draw_buf, client, incarnation, frame, @snap_buf),
             _ -> ([read_st, 0u64, 0u64, 0u64, 0u64, 0u64])
         }
     }
@@ -1118,6 +1214,7 @@ public machine run(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         scratch: @mutable |scene|::Scene,
+        draw_buf: @mutable [u8; 4096],
         client: u64,
         incarnation: u64,
         frame: |conn|::Frame,
@@ -1137,7 +1234,7 @@ public machine run(
             @snap_buf[0u64..1936u64],
             trailing
         );
-        blocks? |scanout|::redraw_list(gate, surf, comp, @reply.damage);
+        blocks? |scanout|::redraw_list(gate, surf, comp, @reply.damage, draw_buf);
         reply.words
     }
 
@@ -1179,10 +1276,10 @@ public machine run(
             @req_bytes[0u64..safe_len],
             px
         );
+        blocks? |scanout|::redraw_list(gate, @st.surface, @mutable st.comp, @reply.damage, @mutable st.draw_buf);
         blocks? release_replaced_tokens(gate, @old_tokens, @st.comp.image_tokens, 0u64);
         blocks? maybe_release_replaced(gate, old_cursor != 0u64 && old_cursor != st.comp.cursor_asset_handle, old_cursor);
         blocks? maybe_release_aborted(gate, @aborted_tokens, is_abort && reply.words[0u64] == 0u64);
-        blocks? |scanout|::redraw_list(gate, @st.surface, @mutable st.comp, @reply.damage);
         blocks? finish_reply(gate, st, is_control, client, incarnation, req_id, reply.words)
     }
 
@@ -1351,6 +1448,7 @@ public machine run(
     {
         blocks? rel_installed(gate, comp, 0u64);
         blocks? rel_staged(gate, comp, 0u64);
+        blocks? |draw_ops|::release_all_resources(gate, comp);
         let ch: u64 = comp.cursor_asset_handle;
         comp.cursor_asset_handle = 0u64;
         blocks? maybe_release_replaced(gate, ch != 0u64, ch)
