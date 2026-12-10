@@ -715,13 +715,13 @@ public machine batch_outcome_key(
 ) -> [u8; 26]
     reaches none
 {
-    mutable out: [u8; 26];
-    out[0] = root;
-    out[1] = KIND_BATCH_OUTCOME;
-    put_u64_be(@mutable out[..], 2u64, scope0);
-    put_u64_be(@mutable out[..], 10u64, scope1);
-    put_u64_be(@mutable out[..], 18u64, request_id);
-    out
+    mutable outcome_key_bytes: [u8; 26];
+    outcome_key_bytes[0] = root;
+    outcome_key_bytes[1] = KIND_BATCH_OUTCOME;
+    put_u64_be(@mutable outcome_key_bytes[..], 2u64, scope0);
+    put_u64_be(@mutable outcome_key_bytes[..], 10u64, scope1);
+    put_u64_be(@mutable outcome_key_bytes[..], 18u64, request_id);
+    outcome_key_bytes
 }
 
 public machine encode_batch_ring(
@@ -742,10 +742,10 @@ public machine decode_batch_ring(
     reaches none
 {
     transition bytes.length == BATCH_RING_SIZE {
-        true -> parse_exact(bytes),
+        true -> decode_ring_entry_fields(bytes),
         _ -> (BatchRingDecode::Err { error: |error|::StoreError::Corrupt })
     }
-    machine parse_exact(
+    machine decode_ring_entry_fields(
         bytes: @[u8]
     ) -> BatchRingDecode
         requires bytes.length == 24u64
@@ -772,11 +772,11 @@ public machine encode_batch_outcome(
     copy_32_bytes(@mutable encoded_outcome[..], 16u64, @rec.digest);
     put_u64_le(@mutable encoded_outcome[..], 48u64, rec.scope0);
     put_u64_le(@mutable encoded_outcome[..], 56u64, rec.scope1);
-    write_results(@mutable encoded_outcome, rec, 0u64);
+    encode_remaining_batch_results(@mutable encoded_outcome, rec, 0u64);
     encoded_outcome
-    machine write_results(
+    machine encode_remaining_batch_results(
         encoded_outcome: @mutable [u8; 192],
-        rec: @BatchOutcomeRecord,
+        outcome_record: @BatchOutcomeRecord,
         result_index: u64
     )
         requires result_index <= 8u64
@@ -784,13 +784,13 @@ public machine encode_batch_outcome(
         terminates by result_index -> |nat|::Nat::IncreasingTo(8u64)
     {
         transition result_index < 8u64 {
-            true -> write_result_entry(encoded_outcome, rec, result_index),
+            true -> encode_batch_result_entry(encoded_outcome, outcome_record, result_index),
             _ -> done()
         }
     }
-    machine write_result_entry(
+    machine encode_batch_result_entry(
         encoded_outcome: @mutable [u8; 192],
-        rec: @BatchOutcomeRecord,
+        outcome_record: @BatchOutcomeRecord,
         result_index: u64
     )
         requires result_index < 8u64
@@ -798,9 +798,9 @@ public machine encode_batch_outcome(
         terminates by result_index -> |nat|::Nat::IncreasingTo(8u64)
     {
         let result_byte_offset: u64 = 64u64 + result_index * 16u64;
-        put_u64_le(@mutable encoded_outcome[..], result_byte_offset, rec.results[result_index].object);
-        put_u64_le(@mutable encoded_outcome[..], result_byte_offset + 8u64, rec.results[result_index].revision);
-        write_results(encoded_outcome, rec, result_index + 1u64)
+        put_u64_le(@mutable encoded_outcome[..], result_byte_offset, outcome_record.results[result_index].object);
+        put_u64_le(@mutable encoded_outcome[..], result_byte_offset + 8u64, outcome_record.results[result_index].revision);
+        encode_remaining_batch_results(encoded_outcome, outcome_record, result_index + 1u64)
     }
     machine done()
         reaches none
@@ -814,10 +814,10 @@ public machine decode_batch_outcome(
     reaches none
 {
     transition bytes.length == BATCH_OUTCOME_SIZE {
-        true -> parse_exact(bytes),
+        true -> check_batch_outcome_header(bytes),
         _ -> (BatchOutcomeDecode::Err { error: |error|::StoreError::Corrupt })
     }
-    machine parse_exact(
+    machine check_batch_outcome_header(
         bytes: @[u8]
     ) -> BatchOutcomeDecode
         requires bytes.length == 192u64
@@ -827,10 +827,10 @@ public machine decode_batch_outcome(
         let mutation_count: u64 = get_u64_le(bytes, 8u64);
         transition sequence_number == 0u64 || mutation_count == 0u64 || mutation_count > 8u64 {
             true -> (BatchOutcomeDecode::Err { error: |error|::StoreError::Corrupt }),
-            _ -> extract(bytes, sequence_number, mutation_count)
+            _ -> decode_batch_outcome_fields(bytes, sequence_number, mutation_count)
         }
     }
-    machine extract(
+    machine decode_batch_outcome_fields(
         bytes: @[u8],
         sequence_number: u64,
         mutation_count: u64
@@ -844,7 +844,7 @@ public machine decode_batch_outcome(
         copy_digest(@mutable outcome_record.digest, bytes, 0u64);
         outcome_record.scope0 = get_u64_le(bytes, 48u64);
         outcome_record.scope1 = get_u64_le(bytes, 56u64);
-        read_results(@mutable outcome_record, bytes, 0u64);
+        decode_remaining_batch_results(@mutable outcome_record, bytes, 0u64);
         BatchOutcomeDecode::Valid { record: outcome_record }
     }
     machine copy_digest(
@@ -873,7 +873,7 @@ public machine decode_batch_outcome(
         outcome_digest[digest_byte_index] = bytes[16u64 + digest_byte_index];
         copy_digest(outcome_digest, bytes, digest_byte_index + 1u64)
     }
-    machine read_results(
+    machine decode_remaining_batch_results(
         outcome_record: @mutable BatchOutcomeRecord,
         bytes: @[u8],
         result_index: u64
@@ -883,11 +883,11 @@ public machine decode_batch_outcome(
         terminates by result_index -> |nat|::Nat::IncreasingTo(8u64)
     {
         transition result_index < 8u64 {
-            true -> read_result_entry(outcome_record, bytes, result_index),
+            true -> decode_batch_result_entry(outcome_record, bytes, result_index),
             _ -> done()
         }
     }
-    machine read_result_entry(
+    machine decode_batch_result_entry(
         outcome_record: @mutable BatchOutcomeRecord,
         bytes: @[u8],
         result_index: u64
@@ -901,7 +901,7 @@ public machine decode_batch_outcome(
             object: get_u64_le(bytes, result_byte_offset),
             revision: get_u64_le(bytes, result_byte_offset + 8u64)
         };
-        read_results(outcome_record, bytes, result_index + 1u64)
+        decode_remaining_batch_results(outcome_record, bytes, result_index + 1u64)
     }
     machine done()
         reaches none
