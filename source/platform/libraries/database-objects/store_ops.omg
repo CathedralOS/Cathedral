@@ -271,21 +271,21 @@ public machine read_quota(
     reaches none
 {
     let quota_key: [u8; 2] = |records|::quota_key(root);
-    mutable quota_bytes: [u8; 8];
-    let quota_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @quota_key[..], @mutable quota_bytes[..]);
-    transition quota_result {
+    mutable quota_record_buffer: [u8; 8];
+    let quota_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @quota_key[..], @mutable quota_record_buffer[..]);
+    transition quota_lookup_result {
         |eng|::GetOutcome::NotFound -> (U64Outcome::Ok { value: 0u64 }),
-        |eng|::GetOutcome::Found { len } -> decode_quota(@quota_bytes, len),
+        |eng|::GetOutcome::Found { len as quota_record_length } -> decode_quota_record(@quota_record_buffer, quota_record_length),
         |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) })
     }
-    machine decode_quota(
-        quota_bytes: @[u8; 8],
+    machine decode_quota_record(
+        quota_record_buffer: @[u8; 8],
         record_length: u64
     ) -> U64Outcome
         reaches none
     {
         transition record_length == 8u64 {
-            true -> (U64Outcome::Ok { value: get_u64_le_slice(@quota_bytes[..], 0u64) }),
+            true -> (U64Outcome::Ok { value: get_u64_le_slice(@quota_record_buffer[..], 0u64) }),
             _ -> (U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -300,10 +300,10 @@ public machine write_quota(
     reaches none
 {
     let quota_key: [u8; 2] = |records|::quota_key(root);
-    mutable quota_bytes: [u8; 8];
-    put_u64_le_slice(@mutable quota_bytes[..], 0u64, value);
-    let quota_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @quota_key[..], @quota_bytes[..]);
-    transition quota_result {
+    mutable encoded_quota_record: [u8; 8];
+    put_u64_le_slice(@mutable encoded_quota_record[..], 0u64, value);
+    let quota_write_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @quota_key[..], @encoded_quota_record[..]);
+    transition quota_write_result {
         |eng|::PutOutcome::Inserted -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Replaced -> (UnitOutcome::Ok),
         |eng|::PutOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
@@ -534,7 +534,7 @@ public machine remove_if_present(
     transition record_lookup_result {
         |eng|::GetOutcome::NotFound -> (UnitOutcome::Ok),
         |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> compute_refund_size(engine, backing, key, len, charged)
+        |eng|::GetOutcome::Found { len as stored_value_length } -> compute_refund_size(engine, backing, key, stored_value_length, charged)
     }
     machine compute_refund_size(
         engine: @mutable |eng|::Engine,
@@ -548,10 +548,10 @@ public machine remove_if_present(
         let key_length: u64 = key.length;
         transition key_length > 0xffffffffffffffffu64 - stored_value_length {
             true -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
-            _ -> refund_and_delete(engine, backing, key, key_length + stored_value_length, charged)
+            _ -> compute_refunded_charge(engine, backing, key, key_length + stored_value_length, charged)
         }
     }
-    machine refund_and_delete(
+    machine compute_refunded_charge(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         key: @[u8],
@@ -563,32 +563,32 @@ public machine remove_if_present(
         let quota_refund_result: |records|::QuotaOutcome = |records|::refund_quota(quota_counter.bytes, reclaimed_byte_count);
         transition quota_refund_result {
             |records|::QuotaOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            |records|::QuotaOutcome::Updated { charged } -> remove_record(engine, backing, key, charged, quota_counter)
+            |records|::QuotaOutcome::Updated { charged } -> remove_record_with_refund(engine, backing, key, charged, quota_counter)
         }
     }
-    machine remove_record(
+    machine remove_record_with_refund(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         key: @[u8],
-        refunded_charge: u64,
+        remaining_charge_bytes: u64,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
         let record_removal_result: |eng|::RemoveOutcome = |eng|::engine_remove(engine, backing, key);
         transition record_removal_result {
-            |eng|::RemoveOutcome::Removed -> store_refunded_charge(refunded_charge, charged),
+            |eng|::RemoveOutcome::Removed -> apply_refunded_charge(remaining_charge_bytes, charged),
             |eng|::RemoveOutcome::NotFound -> (UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::RemoveOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) })
         }
     }
-    machine store_refunded_charge(
-        refunded_charge: u64,
+    machine apply_refunded_charge(
+        remaining_charge_bytes: u64,
         charged: @mutable Charged
     ) -> UnitOutcome
         reaches none
     {
-        charged.bytes = refunded_charge;
+        charged.bytes = remaining_charge_bytes;
         UnitOutcome::Ok
     }
 }
