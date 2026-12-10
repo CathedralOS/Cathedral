@@ -2509,75 +2509,91 @@ machine read_contents(
         let expected_chunk_length: u64 = min_u64(object_length - chunk_start_offset, |records|::CHUNK_BYTES);
         let computed_chunk_digest: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @chunk_buffer[0..stored_chunk_length]);
         transition stored_chunk_length == expected_chunk_length && |records|::digest_equal(@computed_chunk_digest, expected_chunk_digest) {
-            true -> copy_intersection(chunk_start_offset, read_offset, read_end_offset, chunk_buffer, stored_chunk_length, destination_bytes),
+            true -> copy_chunk_overlap(chunk_start_offset, read_offset, read_end_offset, chunk_buffer, stored_chunk_length, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine copy_intersection(
-        base: u64,
-        offset: u64,
-        end: u64,
-        chunk_buf: @[u8; 4032],
-        part_len: u64,
-        out: @mutable [u8]
+    machine copy_chunk_overlap(
+        chunk_start_offset: u64,
+        read_offset: u64,
+        read_end_offset: u64,
+        chunk_buffer: @[u8; 4032],
+        chunk_length: u64,
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires base <= |records|::MAX_BYTES && part_len <= |records|::CHUNK_BYTES && offset < end && end <= |records|::MAX_BYTES && end - offset == out.length
+        requires chunk_start_offset <= |records|::MAX_BYTES
+            && chunk_length <= |records|::CHUNK_BYTES
+            && read_offset < read_end_offset
+            && read_end_offset <= |records|::MAX_BYTES
+            && read_end_offset - read_offset == destination_bytes.length
         reaches none
     {
-        let from: u64 = max_u64(offset, base);
-        let to: u64 = min_u64(end, base + part_len);
-        transition from <= to && from >= offset && from >= base {
-            true -> do_copy_chunk(from - offset, from - base, to - from, chunk_buf, out),
+        let overlap_start_offset: u64 = max_u64(read_offset, chunk_start_offset);
+        let overlap_end_offset: u64 = min_u64(read_end_offset, chunk_start_offset + chunk_length);
+        transition overlap_start_offset <= overlap_end_offset && overlap_start_offset >= read_offset && overlap_start_offset >= chunk_start_offset {
+            true ->
+                check_chunk_copy_bounds(
+                    overlap_start_offset - read_offset,
+                    overlap_start_offset - chunk_start_offset,
+                    overlap_end_offset - overlap_start_offset,
+                    chunk_buffer,
+                    destination_bytes
+                ),
             _ -> (|ops|::UnitOutcome::Ok)
         }
     }
-    machine do_copy_chunk(
-        dst_off: u64,
-        src_off: u64,
-        count: u64,
-        chunk_buf: @[u8; 4032],
-        out: @mutable [u8]
+    machine check_chunk_copy_bounds(
+        destination_offset: u64,
+        source_offset: u64,
+        copy_byte_count: u64,
+        chunk_buffer: @[u8; 4032],
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition count <= 4032u64 && src_off <= 4032u64 - count && count <= out.length && dst_off <= out.length - count && dst_off <= 0x0000ffffffffffffu64 {
-            true -> copy_now(dst_off, src_off, count, chunk_buf, out),
+        transition copy_byte_count <= 4032u64 && source_offset <= 4032u64 - copy_byte_count && copy_byte_count <= destination_bytes.length && destination_offset <= destination_bytes.length - copy_byte_count
+                && destination_offset <= 0x0000ffffffffffffu64 {
+            true -> check_source_slice_bounds(destination_offset, source_offset, copy_byte_count, chunk_buffer, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine copy_now(
-        dst_off: u64,
-        src_off: u64,
-        count: u64,
-        chunk_buf: @[u8; 4032],
-        out: @mutable [u8]
+    machine check_source_slice_bounds(
+        destination_offset: u64,
+        source_offset: u64,
+        copy_byte_count: u64,
+        chunk_buffer: @[u8; 4032],
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires count <= 4032u64 && src_off <= 4032u64 - count && count <= out.length && dst_off <= out.length - count && dst_off <= 0x0000ffffffffffffu64
+        requires copy_byte_count <= 4032u64
+            && source_offset <= 4032u64 - copy_byte_count
+            && copy_byte_count <= destination_bytes.length
+            && destination_offset <= destination_bytes.length - copy_byte_count
+            && destination_offset <= 0x0000ffffffffffffu64
         reaches none
     {
-        let src: @[u8] = @chunk_buf[..];
-        transition src_off <= 4032u64 && src.length >= count && src_off <= src.length - count {
-            true -> finish_copy(dst_off, src_off, count, src, out),
+        let source_bytes: @[u8] = @chunk_buffer[..];
+        transition source_offset <= 4032u64 && source_bytes.length >= copy_byte_count && source_offset <= source_bytes.length - copy_byte_count {
+            true -> copy_chunk_bytes(destination_offset, source_offset, copy_byte_count, source_bytes, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine finish_copy(
-        dst_off: u64,
-        src_off: u64,
-        count: u64,
-        src: @[u8],
-        out: @mutable [u8]
+    machine copy_chunk_bytes(
+        destination_offset: u64,
+        source_offset: u64,
+        copy_byte_count: u64,
+        source_bytes: @[u8],
+        destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires count <= 4032u64
-            && src_off <= 4032u64
-            && src.length >= count
-            && src_off <= src.length - count
-            && count <= out.length
-            && dst_off <= out.length - count
-            && dst_off <= 0x0000ffffffffffffu64
+        requires copy_byte_count <= 4032u64
+            && source_offset <= 4032u64
+            && source_bytes.length >= copy_byte_count
+            && source_offset <= source_bytes.length - copy_byte_count
+            && copy_byte_count <= destination_bytes.length
+            && destination_offset <= destination_bytes.length - copy_byte_count
+            && destination_offset <= 0x0000ffffffffffffu64
         reaches none
     {
-        |ops|::copy_bytes(out, dst_off, src, src_off, count);
+        |ops|::copy_bytes(destination_bytes, destination_offset, source_bytes, source_offset, copy_byte_count);
         |ops|::UnitOutcome::Ok
     }
     machine min_u64(
