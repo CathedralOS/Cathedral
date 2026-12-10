@@ -345,76 +345,76 @@ machine mark_insert(
     reaches none
 {
     transition marks.len <= MAX_MARKS_CAP && marks.limit <= MAX_MARKS_CAP {
-        true -> do_insert(marks, suffix),
+        true -> insert_missing_mark(marks, suffix),
         _ -> (MarkInsert::Overflow)
     }
-    machine do_insert(
+    machine insert_missing_mark(
         marks: @mutable MarkSet,
         suffix: @[u8]
     ) -> MarkInsert
         requires suffix.length <= 32u64 && marks.len <= MAX_MARKS_CAP && marks.limit <= MAX_MARKS_CAP
         reaches none
     {
-        let id: [u8; 32] = pad_identity_suffix(suffix);
-        let fp: FindPos = search_mark_entries(@marks.entries, marks.len, @id);
-        transition fp {
+        let padded_identity: [u8; 32] = pad_identity_suffix(suffix);
+        let search_result: FindPos = search_mark_entries(@marks.entries, marks.len, @padded_identity);
+        transition search_result {
             FindPos::Found -> (MarkInsert::Ok),
-            FindPos::InsertAt { pos } -> insert_at(marks, pos, id)
+            FindPos::InsertAt { pos } -> insert_at(marks, pos, padded_identity)
         }
     }
     machine insert_at(
         marks: @mutable MarkSet,
-        pos: u64,
-        id: [u8; 32]
+        insertion_index: u64,
+        padded_identity: [u8; 32]
     ) -> MarkInsert
         requires marks.len <= MAX_MARKS_CAP && marks.limit <= MAX_MARKS_CAP
         reaches none
     {
-        let cur_len: u64 = marks.len;
-        transition cur_len >= marks.limit || cur_len >= MAX_MARKS_CAP || pos > cur_len {
+        let entry_count: u64 = marks.len;
+        transition entry_count >= marks.limit || entry_count >= MAX_MARKS_CAP || insertion_index > entry_count {
             true -> (MarkInsert::Overflow),
-            _ -> shift_and_put(marks, pos, cur_len, id)
+            _ -> shift_and_insert_mark(marks, insertion_index, entry_count, padded_identity)
         }
     }
-    machine shift_and_put(
+    machine shift_and_insert_mark(
         marks: @mutable MarkSet,
-        pos: u64,
-        cur_len: u64,
-        id: [u8; 32]
+        insertion_index: u64,
+        entry_count: u64,
+        padded_identity: [u8; 32]
     ) -> MarkInsert
-        requires cur_len < MAX_MARKS_CAP && pos <= cur_len
+        requires entry_count < MAX_MARKS_CAP && insertion_index <= entry_count
         reaches none
     {
-        shift_loop(marks, pos, cur_len);
-        marks.entries[pos] = id;
-        marks.len = cur_len + 1u64;
+        shift_entries_right(marks, insertion_index, entry_count);
+        marks.entries[insertion_index] = padded_identity;
+        marks.len = entry_count + 1u64;
         MarkInsert::Ok
     }
-    machine shift_loop(
+    machine shift_entries_right(
         marks: @mutable MarkSet,
-        pos: u64,
-        idx: u64
+        insertion_index: u64,
+        shift_destination_index: u64
     )
-        requires pos <= idx && idx < MAX_MARKS_CAP
+        requires insertion_index <= shift_destination_index && shift_destination_index < MAX_MARKS_CAP
         reaches none
-        terminates by idx -> |nat|::Nat::Descending
+        terminates by shift_destination_index -> |nat|::Nat::Descending
     {
-        transition idx > pos {
-            true -> shift_one(marks, pos, idx),
+        transition shift_destination_index > insertion_index {
+            true -> shift_entry_right(marks, insertion_index, shift_destination_index),
             _ -> done()
         }
     }
-    machine shift_one(
+    machine shift_entry_right(
         marks: @mutable MarkSet,
-        pos: u64,
-        idx: u64
+        insertion_index: u64,
+        shift_destination_index: u64
     )
-        requires pos < idx && idx < MAX_MARKS_CAP
+        requires insertion_index < shift_destination_index && shift_destination_index < MAX_MARKS_CAP
         reaches none
-        terminates by idx -> |nat|::Nat::Descending
+        terminates by shift_destination_index -> |nat|::Nat::Descending
     {
-        marks.entries[idx] = marks.entries[idx - 1u64];
-        shift_loop(marks, pos, idx - 1u64)
+        marks.entries[shift_destination_index] = marks.entries[shift_destination_index - 1u64];
+        shift_entries_right(marks, insertion_index, shift_destination_index - 1u64)
     }
     machine done()
         reaches none
