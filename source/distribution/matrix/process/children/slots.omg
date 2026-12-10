@@ -10,11 +10,14 @@ use {protocol}/matrix.omg;
 use {protocol}/services.omg;
 use {policy}/requests/desktop.omg;
 use workspace.omg;
+use {connections}/audio.omg;
+use {connections}/audio_scope.omg;
 use {shared}/state.omg as shared_state;
 use {shared}/host_probe.omg;
 use {runtime}/kernel.omg;
 use {runtime}/server/main.omg as server_main;
 use {runtime}/connection/main.omg as connection_main;
+use {runtime}/connection/mailbox.omg;
 use {runtime}/admission/offer.omg;
 use {world}/main.omg as world_main;
 use {world}/children.omg as world_children;
@@ -179,6 +182,7 @@ machine receive(
     blocks?
     terminates?
 {
+    context.slots[slot].listener.shared_readers = true;
     let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.slots[slot].listener, now);
     transition event {
         |server_main|::Event::Request { frame } -> blocks? routed(gate, context, slot, frame, now),
@@ -274,6 +278,10 @@ public machine dispatch_held(
         || frame.payload[0] == |main|::PRESENT_RECTS;
     transition {
         frame.bytes != 64u64 -> blocks? answered(gate, context, slot, issued, error(|kernel|::DENIED)),
+        frame.attachment == |mailbox|::SHARED_READER && |audio_scope|::is_open(frame.payload[0]) ->
+            blocks? audio_request(gate, context, slot, issued, frame, true),
+        frame.attachment == |mailbox|::SHARED_READER -> blocks? answered(gate, context, slot, issued, error(|kernel|::DENIED)),
+        !attached && |audio_scope|::is_control(frame.payload[0]) -> blocks? audio_request(gate, context, slot, issued, frame, false),
         attached && frame.payload[0] == |main|::SURFACE_IMAGE -> blocks? imaging(gate, context, slot, issued, frame, incarnation),
         attached && frame.payload[0] == |main|::SURFACE_DRAW -> blocks? drawing(gate, context, slot, issued, frame, incarnation),
         attached && frame.payload[0] == |main|::SURFACE_RESOURCE_SET -> blocks? resource_setting(gate, context, slot, issued, frame, incarnation),
@@ -302,6 +310,27 @@ public machine dispatch_held(
         frame.payload[0] == |desktop|::RETRY_SAVES -> blocks? save_query(gate, context, slot, issued, frame, incarnation, true),
         _ -> blocks? asked(gate, context, slot, issued, frame, incarnation)
     }
+}
+machine audio_request(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    slot: u64,
+    issued: |server_main|::Ticket,
+    frame: |connection_main|::Frame,
+    attached: bool
+) -> u64
+    requires slot < 5u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let reader: u64 = match attached {
+        true -> take_object(context, slot, issued),
+        _ -> 0u64
+    };
+    let answer: [u64; 8] = blocks? |audio|::request(gate, context, slot, frame.payload, reader);
+    blocks? |presentation|::release(gate, reader);
+    blocks? answered(gate, context, slot, issued, answer)
 }
 machine entering(
     gate: @|kernel|::Gate,

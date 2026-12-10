@@ -9,21 +9,65 @@ use connection/main.omg;
 public const NONE: u64 = 0u64;
 public const OBJECT: u64 = 1u64;
 public const ENDPOINT: u64 = 2u64;
+public const SHARED_READER: u64 = 4u64;
 public const NOTIFICATION: u64 = 3u64;
-public machine send(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], object: u64) -> u64 reaches none blocks? {
+public machine send(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    object: u64
+) -> u64
+    reaches none
+    blocks?
+{
     blocks? send_sized(gate, peer, id, payload, object, 64u64)
 }
 // Frames carry `bytes` of the payload; the display's six-word requests use 48.
-public machine send_sized(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], object: u64, bytes: u64) -> u64 requires bytes <= 64u64 reaches none blocks? {
+public machine send_sized(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    object: u64,
+    bytes: u64
+) -> u64
+    requires bytes <= 64u64
+    reaches none
+    blocks?
+{
     transition object == 0u64 {
         true -> blocks? send_attached_sized(gate, peer, id, payload, NONE, 0u64, bytes),
         _ -> blocks? send_attached_sized(gate, peer, id, payload, OBJECT, object, bytes)
     }
 }
-public machine send_attached(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], kind: u64, handle: u64) -> u64 requires kind <= 3u64 reaches none blocks? {
+public machine send_attached(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    kind: u64,
+    handle: u64
+) -> u64
+    requires kind <= 4u64
+    reaches none
+    blocks?
+{
     blocks? send_attached_sized(gate, peer, id, payload, kind, handle, 64u64)
 }
-public machine send_attached_sized(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], kind: u64, handle: u64, bytes: u64) -> u64 requires kind <= 3u64 && bytes <= 64u64 reaches none blocks? {
+public machine send_attached_sized(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    kind: u64,
+    handle: u64,
+    bytes: u64
+) -> u64
+    requires kind <= 4u64 && bytes <= 64u64
+    reaches none
+    blocks?
+{
     mutable header: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer.reader.handle, 1u64, @mutable header, 1u64);
     transition status == 0u64 {
@@ -34,25 +78,66 @@ public machine send_attached_sized(gate: @|kernel|::Gate, peer: @mutable |main|:
 // WOULD_BLOCK is returned only before publication or a successful handoff.
 // Callers may retry it with their original right. Once frame writes start,
 // failure is terminal, including a failure after a right was delegated.
-machine availability(peer: @|main|::Peer, ack: u64) -> u64 {
+machine availability(
+    peer: @|main|::Peer,
+    ack: u64
+) -> u64 {
     transition {
         ack > peer.sent || peer.sent == 0xffffffffffffffffu64 -> (|kernel|::IO_ERROR),
         ack == peer.sent -> (0u64),
         _ -> (|kernel|::WOULD_BLOCK)
     }
 }
-machine acknowledged(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], kind: u64, handle: u64, bytes: u64, ack: u64) -> u64 requires kind <= 3u64 && bytes <= 64u64 reaches none blocks? {
+machine acknowledged(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    kind: u64,
+    handle: u64,
+    bytes: u64,
+    ack: u64
+) -> u64
+    requires kind <= 4u64 && bytes <= 64u64
+    reaches none
+    blocks?
+{
     let status: u64 = availability(peer, ack);
     transition status == 0u64 {
         true -> blocks? attached(gate, peer, id, payload, kind, handle, bytes),
         _ -> (status)
     }
 }
-machine writing(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], attachment: u64, bytes: u64) -> u64 requires bytes <= 64u64 reaches none blocks? {
+machine writing(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    attachment: u64,
+    bytes: u64
+) -> u64
+    requires bytes <= 64u64
+    reaches none
+    blocks?
+{
     let status: u64 = blocks? body(gate, peer, id, payload, attachment, bytes);
-    transition status == |kernel|::WOULD_BLOCK || status == |kernel|::NO_MEMORY || status == |kernel|::BUSY { true -> (|kernel|::IO_ERROR), _ -> (status) }
+    transition status == |kernel|::WOULD_BLOCK || status == |kernel|::NO_MEMORY || status == |kernel|::BUSY {
+        true -> (|kernel|::IO_ERROR),
+        _ -> (status)
+    }
 }
-machine body(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], attachment: u64, bytes: u64) -> u64 requires bytes <= 64u64 reaches none blocks? {
+machine body(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    attachment: u64,
+    bytes: u64
+) -> u64
+    requires bytes <= 64u64
+    reaches none
+    blocks?
+{
     mutable first: [u64; 8];
     // Keep length and the first payload words together. Publication remains a
     // separate final write, so a partial body never makes a new frame visible.
@@ -70,31 +155,77 @@ machine body(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payloa
         _ -> (status)
     }
 }
-machine attached(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], kind: u64, handle: u64, bytes: u64) -> u64 requires kind <= 3u64 && bytes <= 64u64 reaches none blocks? {
+machine attached(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    id: u64,
+    payload: @[u64; 8],
+    kind: u64,
+    handle: u64,
+    bytes: u64
+) -> u64
+    requires kind <= 4u64 && bytes <= 64u64
+    reaches none
+    blocks?
+{
     transition kind == NONE || handle == 0u64 {
         true -> blocks? writing(gate, peer, id, payload, NONE, bytes),
         _ -> blocks? delegate(gate, peer, id, payload, kind, handle, bytes)
     }
     // Each typed send carries the request ID as its correlation word. A failed
     // send leaves the right with the caller; the frame is never written without it.
-    machine delegate(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], kind: u64, handle: u64, bytes: u64) -> u64 requires kind <= 3u64 && bytes <= 64u64 reaches none blocks? {
+    machine delegate(
+        gate: @|kernel|::Gate,
+        peer: @mutable |main|::Peer,
+        id: u64,
+        payload: @[u64; 8],
+        kind: u64,
+        handle: u64,
+        bytes: u64
+    ) -> u64
+        requires kind <= 4u64 && bytes <= 64u64
+        reaches none
+        blocks?
+    {
         mutable packet: [u64; 10];
-        packet[0] = 8u64; packet[1] = handle; packet[2] = id;
+        packet[0] = 8u64;
+        packet[1] = handle;
+        packet[2] = id;
         let sender: u64 = peer.sender;
         transition {
             kind == OBJECT -> blocks? delegated(gate, peer, id, payload, kind, bytes, |kernel|::Kernel::object_send(gate, sender, @packet)),
+            kind == SHARED_READER -> blocks? delegated(gate, peer, id, payload, kind, bytes, |kernel|::Kernel::shared_send(gate, sender, @packet)),
             kind == ENDPOINT -> blocks? delegated(gate, peer, id, payload, kind, bytes, |kernel|::Kernel::endpoint_send(gate, sender, @packet)),
             _ -> blocks? delegated(gate, peer, id, payload, kind, bytes, |kernel|::Kernel::notify_send(gate, sender, @packet))
         }
     }
-    machine delegated(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, id: u64, payload: @[u64; 8], kind: u64, bytes: u64, status: u64) -> u64 requires kind <= 3u64 && bytes <= 64u64 reaches none blocks? {
+    machine delegated(
+        gate: @|kernel|::Gate,
+        peer: @mutable |main|::Peer,
+        id: u64,
+        payload: @[u64; 8],
+        kind: u64,
+        bytes: u64,
+        status: u64
+    ) -> u64
+        requires kind <= 4u64 && bytes <= 64u64
+        reaches none
+        blocks?
+    {
         transition status == 8u64 {
             true -> blocks? writing(gate, peer, id, payload, kind, bytes),
             _ -> (status)
         }
     }
 }
-machine tail(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, payload: @[u64; 8]) -> u64 reaches none blocks? {
+machine tail(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    payload: @[u64; 8]
+) -> u64
+    reaches none
+    blocks?
+{
     mutable last: [u64; 8];
     last[0] = payload[5];
     last[1] = payload[6];
@@ -105,13 +236,26 @@ machine tail(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, payload: @[u64;
         _ -> (status)
     }
 }
-machine publish(gate: @|kernel|::Gate, peer: @mutable |main|::Peer) -> u64 reaches none blocks? {
+machine publish(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer
+) -> u64
+    reaches none
+    blocks?
+{
     let previous: u64 = peer.sent;
     transition previous < 0xffffffffffffffffu64 {
         true -> blocks? next(gate, peer, previous + 1u64),
         _ -> (|kernel|::IO_ERROR)
     }
-    machine next(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, sequence: u64) -> u64 reaches none blocks? {
+    machine next(
+        gate: @|kernel|::Gate,
+        peer: @mutable |main|::Peer,
+        sequence: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         mutable word: [u64; 8];
         word[0] = sequence;
         let status: u64 = blocks? |kernel|::Kernel::shared_write(gate, peer.writer.handle, 0u64, @word, 1u64);
@@ -124,7 +268,13 @@ machine publish(gate: @|kernel|::Gate, peer: @mutable |main|::Peer) -> u64 reach
 // never chooses copy bounds. Check the sequence again after the remaining words;
 // no atomic multiword snapshot is promised against a hostile writer. The later
 // steps borrow these private copies; no shared-memory reference escapes a read.
-public machine receive(gate: @|kernel|::Gate, peer: @mutable |main|::Peer) -> u64 reaches none blocks? {
+public machine receive(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer
+) -> u64
+    reaches none
+    blocks?
+{
     mutable first: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer.reader.handle, 0u64, @mutable first, 8u64);
     transition status == 0u64 {
@@ -132,26 +282,57 @@ public machine receive(gate: @|kernel|::Gate, peer: @mutable |main|::Peer) -> u6
         _ -> (status)
     }
 }
-machine published(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, first: @[u64; 8]) -> u64 reaches none blocks? {
+machine published(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    first: @[u64; 8]
+) -> u64
+    reaches none
+    blocks?
+{
     transition first[0] == peer.received {
         true -> (|kernel|::WOULD_BLOCK),
         _ -> blocks? validate(gate, peer, first)
     }
-    machine validate(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, first: @[u64; 8]) -> u64 reaches none blocks? {
+    machine validate(
+        gate: @|kernel|::Gate,
+        peer: @mutable |main|::Peer,
+        first: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let previous: u64 = peer.received;
         transition previous < 0xffffffffffffffffu64 {
             true -> blocks? successor(gate, peer, first, previous + 1u64),
             _ -> (|kernel|::IO_ERROR)
         }
     }
-    machine successor(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, first: @[u64; 8], expected: u64) -> u64 reaches none blocks? {
+    machine successor(
+        gate: @|kernel|::Gate,
+        peer: @mutable |main|::Peer,
+        first: @[u64; 8],
+        expected: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         transition first[0] == expected && first[2] >= 16u64 && first[2] <= 80u64 {
             true -> blocks? snapshot_tail(gate, peer, first, first[2]),
             _ -> (|kernel|::IO_ERROR)
         }
     }
 }
-machine snapshot_tail(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, first: @[u64; 8], bytes: u64) -> u64 requires bytes >= 16u64 && bytes <= 80u64 reaches none blocks? {
+machine snapshot_tail(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    first: @[u64; 8],
+    bytes: u64
+) -> u64
+    requires bytes >= 16u64 && bytes <= 80u64
+    reaches none
+    blocks?
+{
     mutable last: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer.reader.handle, 8u64, @mutable last, 5u64);
     transition status == 0u64 {
@@ -159,7 +340,17 @@ machine snapshot_tail(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, first:
         _ -> (status)
     }
 }
-machine stable(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, bytes: u64, first: @[u64; 8], last: @[u64; 8]) -> u64 requires bytes >= 16u64 && bytes <= 80u64 reaches none blocks? {
+machine stable(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    bytes: u64,
+    first: @[u64; 8],
+    last: @[u64; 8]
+) -> u64
+    requires bytes >= 16u64 && bytes <= 80u64
+    reaches none
+    blocks?
+{
     mutable word: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer.reader.handle, 0u64, @mutable word, 1u64);
     transition status == 0u64 && word[0] == first[0] && first[3] != 0u64 {
@@ -169,7 +360,17 @@ machine stable(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, bytes: u64, f
 }
 // Acknowledge only the completely copied, sequence-checked frame. Installation
 // follows a successful acknowledgement so the next reply cannot outrun it.
-machine acknowledge(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, bytes: u64, first: @[u64; 8], last: @[u64; 8]) -> u64 requires bytes >= 16u64 && bytes <= 80u64 reaches none blocks? {
+machine acknowledge(
+    gate: @|kernel|::Gate,
+    peer: @mutable |main|::Peer,
+    bytes: u64,
+    first: @[u64; 8],
+    last: @[u64; 8]
+) -> u64
+    requires bytes >= 16u64 && bytes <= 80u64
+    reaches none
+    blocks?
+{
     mutable word: [u64; 8];
     word[0] = first[0];
     let status: u64 = blocks? |kernel|::Kernel::shared_write(gate, peer.writer.handle, 1u64, @word, 1u64);
@@ -178,7 +379,14 @@ machine acknowledge(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, bytes: u
         _ -> (status)
     }
 }
-machine installed(peer: @mutable |main|::Peer, bytes: u64, first: @[u64; 8], last: @[u64; 8]) -> u64 requires bytes >= 16u64 && bytes <= 80u64 {
+machine installed(
+    peer: @mutable |main|::Peer,
+    bytes: u64,
+    first: @[u64; 8],
+    last: @[u64; 8]
+) -> u64
+    requires bytes >= 16u64 && bytes <= 80u64
+{
     peer.received = first[0];
     peer.has_frame = true;
     peer.frame.id = first[3];

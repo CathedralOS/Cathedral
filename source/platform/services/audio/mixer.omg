@@ -694,7 +694,47 @@ public machine mixer_policy_revoke(
     ensures result <= MAX_STREAMS
     reaches none
 {
+    // A replacement child can reuse the same Matrix slot. Its inherited
+    // policy starts afresh while rules owned by ancestors and siblings survive.
+    clear_subtree_rules(m, target_scope, scope_mask, 0u64);
     sweep(m, target_scope, scope_mask, out_handles, 0u64, 0u64)
+
+    machine clear_subtree_rules(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        i: u64
+    )
+        requires i <= MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        transition i < MAX_POLICY_RULES {
+            true -> clear_one(m, target, mask, i),
+            _ -> {
+            }
+        }
+    }
+    machine clear_one(
+        m: @mutable MixerState,
+        target: u64,
+        mask: u64,
+        i: u64
+    )
+        requires i < MAX_POLICY_RULES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+    {
+        let rule: PolicyRule = m.rules[i];
+        let contained: bool = rule.active && (rule.scope_mask & mask) == mask && |aproto|::scope_matches(rule.target_scope, target, mask);
+        m.rules[i] = match contained {
+            true -> empty_rule(),
+            _ -> rule
+        };
+        transition {
+            _ -> clear_subtree_rules(m, target, mask, i + 1u64)
+        }
+    }
 
     machine sweep(
         m: @mutable MixerState,

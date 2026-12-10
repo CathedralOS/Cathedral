@@ -29,12 +29,12 @@ endpoint lookup. A matched bit says only that the supplied offer satisfies that
 declaration. Actual authority and provider behavior remain separate. The API uses
 typed records; the stock matrix's temporary native packet is not this contract.
 
-The [stock policy](../../../distribution/matrix/service/children/launch/imports.omg) filters its
-offer before calling this matcher: interaction/storage, plus input production
-for brokered startup. Capture is supported by other hosts; it is not supplied by
-the stock matrix just because its contract ID is recognized. Missing legacy
-records use an explicit two-required-interface declaration at the distribution
-boundary.
+The stock Matrix offers interaction and storage, and workspace or user slots may
+also offer playback (contract 32, version 1). A playback grant authorizes stream
+operations on the existing broker connection. Brokered startup may additionally
+offer input production. Capture is available through other hosts. Programs
+without a declaration keep their original two required interfaces. See the
+[stock import policy](../../../distribution/matrix/service/children/launch/imports.omg).
 
 ELF record discovery starts at [image.omg](image.omg). `begin_image` and
 `advance_image` request bounded byte spans from one immutable image, then return
