@@ -1028,20 +1028,20 @@ public machine read_entry_meta(
     transition edge_lookup_result {
         |eng|::GetOutcome::NotFound -> (MetaReadOutcome::Err { error: |error|::StoreError::Corrupt }),
         |eng|::GetOutcome::Err { error } -> (MetaReadOutcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> decode_edge(@edge_value_bytes, len)
+        |eng|::GetOutcome::Found { len as edge_value_length } -> check_metadata_record_length(@edge_value_bytes, edge_value_length)
     }
-    machine decode_edge(
+    machine check_metadata_record_length(
         edge_value_bytes: @[u8; 64],
         edge_value_length: u64
     ) -> MetaReadOutcome
         reaches none
     {
         transition edge_value_length <= 64u64 {
-            true -> parse_meta(@edge_value_bytes[0..edge_value_length]),
+            true -> decode_entry_metadata(@edge_value_bytes[0..edge_value_length]),
             _ -> (MetaReadOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine parse_meta(
+    machine decode_entry_metadata(
         metadata_bytes: @[u8]
     ) -> MetaReadOutcome
         reaches none
@@ -1049,7 +1049,7 @@ public machine read_entry_meta(
         let metadata_decode_result: |metadata|::MetadataOutcome = |metadata|::decode(metadata_bytes);
         transition metadata_decode_result {
             |metadata|::MetadataOutcome::Invalid -> (MetaReadOutcome::Err { error: |error|::StoreError::Corrupt }),
-            |metadata|::MetadataOutcome::Valid { value } -> (MetaReadOutcome::Ok { metadata: value })
+            |metadata|::MetadataOutcome::Valid { value as decoded_metadata } -> (MetaReadOutcome::Ok { metadata: decoded_metadata })
         }
     }
 }
@@ -1068,9 +1068,9 @@ public machine clear_entry_meta(
     let metadata_read_result: MetaReadOutcome = read_entry_meta(engine, backing, root, id, head);
     transition metadata_read_result {
         MetaReadOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-        MetaReadOutcome::Ok { metadata } -> clear_name(engine, backing, root, id, head, metadata, charged)
+        MetaReadOutcome::Ok { metadata } -> check_name_before_removal(engine, backing, root, id, head, metadata, charged)
     }
-    machine clear_name(
+    machine check_name_before_removal(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
@@ -1082,11 +1082,11 @@ public machine clear_entry_meta(
         reaches none
     {
         transition |metadata|::field_is_empty(@old_metadata.name) {
-            true -> clear_type(engine, backing, root, object_id, head, old_metadata, charged),
-            _ -> remove_name(engine, backing, root, object_id, head, old_metadata, charged)
+            true -> check_media_type_before_removal(engine, backing, root, object_id, head, old_metadata, charged),
+            _ -> remove_name_index(engine, backing, root, object_id, head, old_metadata, charged)
         }
     }
-    machine remove_name(
+    machine remove_name_index(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
@@ -1098,13 +1098,13 @@ public machine clear_entry_meta(
         reaches none
     {
         let name_index_key: [u8; 42] = |records|::name_key(root, head.parent, @old_metadata.name);
-        let removal_result: UnitOutcome = remove_if_present(engine, backing, @name_index_key[..], charged);
-        transition removal_result {
+        let name_index_removal_result: UnitOutcome = remove_if_present(engine, backing, @name_index_key[..], charged);
+        transition name_index_removal_result {
             UnitOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            UnitOutcome::Ok -> clear_type(engine, backing, root, object_id, head, old_metadata, charged)
+            UnitOutcome::Ok -> check_media_type_before_removal(engine, backing, root, object_id, head, old_metadata, charged)
         }
     }
-    machine clear_type(
+    machine check_media_type_before_removal(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
@@ -1116,11 +1116,11 @@ public machine clear_entry_meta(
         reaches none
     {
         transition |metadata|::field_is_empty(@old_metadata.media_type) {
-            true -> clear_edge(engine, backing, root, object_id, head, charged),
-            _ -> remove_type(engine, backing, root, object_id, head, old_metadata, charged)
+            true -> remove_parent_edge(engine, backing, root, object_id, head, charged),
+            _ -> remove_media_type_index(engine, backing, root, object_id, head, old_metadata, charged)
         }
     }
-    machine remove_type(
+    machine remove_media_type_index(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
@@ -1132,13 +1132,13 @@ public machine clear_entry_meta(
         reaches none
     {
         let media_type_index_key: [u8; 50] = |records|::type_key(root, head.parent, @old_metadata.media_type, object_id);
-        let removal_result: UnitOutcome = remove_if_present(engine, backing, @media_type_index_key[..], charged);
-        transition removal_result {
+        let media_type_index_removal_result: UnitOutcome = remove_if_present(engine, backing, @media_type_index_key[..], charged);
+        transition media_type_index_removal_result {
             UnitOutcome::Err { error } -> (UnitOutcome::Err { error: error }),
-            UnitOutcome::Ok -> clear_edge(engine, backing, root, object_id, head, charged)
+            UnitOutcome::Ok -> remove_parent_edge(engine, backing, root, object_id, head, charged)
         }
     }
-    machine clear_edge(
+    machine remove_parent_edge(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
