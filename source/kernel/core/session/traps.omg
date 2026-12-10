@@ -1,7 +1,8 @@
 // Unified 93-opcode syscall family router and trap-entry scheduler policy
 // matching source-rs/kernel/core/user_tasks/{syscalls/syscalls.rs,execution/traps.rs}.
 use {cathedral_kernel_contracts}/user.omg;
-use {cathedral_core_scheduler}/shares.omg as shares;
+use {cathedral_core_ipc}/memory.omg as imem;
+use {cathedral_core_scheduler}/shares.omg;
 use {cathedral_core_scheduler}/scheduler.omg as sch;
 use {cathedral_core_user_tasks}/pending.omg as pend;
 use {cathedral_core_user_tasks}/retirement.omg as ret;
@@ -27,57 +28,27 @@ public data SyscallFamily [copy] {
 
 // Route every ABI syscall opcode to its owning authority/resource family
 // matching source-rs/kernel/core/user_tasks/syscalls/syscalls.rs.
-public machine classify_syscall(number: u64) -> SyscallFamily reaches none {
+public machine classify_syscall(
+    number: u64
+) -> SyscallFamily
+    reaches none
+{
     transition {
-        (number >= |user|::TASK_EXECUTABLE && number <= |user|::TASK_CPU_ASSIGN)
-            || number == |user|::TASK_IMAGE_FROM_OBJECT
-            || number == |user|::TASK_IMAGE_RELEASE -> (SyscallFamily::Admission),
-        number == |user|::RESOURCE_BUDGET
-            || number == |user|::RESOURCE_GROW
-            || number == |user|::RESOURCE_ASSIGN
-            || number == |user|::PHYSICAL_BUDGET
-            || number == |user|::PHYSICAL_ASSIGN -> (SyscallFamily::Resources),
-        (number >= |user|::NOTIFY_CREATE && number <= |user|::NOTIFY_BUDGET)
-            || number == |user|::NOTIFY_TRY_RECEIVE -> (SyscallFamily::Notifications),
+        (number >= |user|::TASK_EXECUTABLE && number <= |user|::TASK_CPU_ASSIGN) || number == |user|::TASK_IMAGE_FROM_OBJECT || number == |user|::TASK_IMAGE_RELEASE ->
+            (SyscallFamily::Admission),
+        number == |user|::RESOURCE_BUDGET || number == |user|::RESOURCE_GROW || number == |user|::RESOURCE_ASSIGN || number == |user|::PHYSICAL_BUDGET || number == |user|::PHYSICAL_ASSIGN ->
+            (SyscallFamily::Resources),
+        (number >= |user|::NOTIFY_CREATE && number <= |user|::NOTIFY_BUDGET) || number == |user|::NOTIFY_TRY_RECEIVE -> (SyscallFamily::Notifications),
         number == |user|::WRITE -> (SyscallFamily::Diagnostics),
-        (number >= |user|::IPC_HANDLE && number <= |user|::IPC_REVOKE)
-            || number == |user|::LINK_HANDLE
-            || number == |user|::LINK_CONNECT
-            || number == |user|::IPC_RECEIVE_UNTIL
-            || number == |user|::IPC_WAIT_TWO
-            || (number >= |user|::IPC_CREATE && number <= |user|::IPC_RECEIVE_CAP)
-            || number == |user|::IPC_WAIT_MANY
-            || number == |user|::EVENT_WAIT
-            || number == |user|::IPC_BUDGET
-            || number == |user|::IPC_SEND_SHARED
-            || number == |user|::IPC_RECEIVE_SHARED
-            || (number >= |user|::IPC_SEND_MEMORY && number <= |user|::IPC_TRY_RECEIVE_MEMORY)
-            || number == |user|::IPC_TRY_RECEIVE_CAP -> (SyscallFamily::Ipc),
-        (number >= |user|::DEVICE_HANDLE && number <= |user|::DEVICE_RELEASE)
-            || number == |user|::KEYBOARD_READ
-            || number == |user|::INPUT_VIRTUAL_POINTER
-            || number == |user|::KEYBOARD_WRITE
-            || number == |user|::KEYBOARD_READ_UNTIL
-            || (number >= |user|::DISK_REGISTER_READ && number <= |user|::DISK_TRANSFER)
-            || number == |user|::DISPLAY_INFO -> (SyscallFamily::Devices),
-        number == |user|::CLOCK_HANDLE
-            || number == |user|::CLOCK_READ
-            || number == |user|::CPU_READ -> (SyscallFamily::Time),
-        number == |user|::YIELD
-            || number == |user|::EXIT
-            || (number >= |user|::TASK_LAUNCH && number <= |user|::TASK_WAIT_UNTIL)
-            || number == |user|::TASK_SPAWN_WITH
-            || number == |user|::TASK_ENVIRONMENT
-            || number == |user|::TASK_SPAWN_TREE
-            || number == |user|::TASK_SPAWN_BEGIN
-            || number == |user|::TASK_SPAWN_RESULT
-            || number == |user|::TASK_CANCEL_BEGIN
-            || number == |user|::TASK_TRY_WAIT -> (SyscallFamily::Tasks),
-        (number >= |user|::MEMORY_ALLOCATE && number <= |user|::MEMORY_PAGES)
-            || number == |user|::MEMORY_SHARE_MUTABLE
-            || number == |user|::MEMORY_MAP_SHARED
-            || number == |user|::MEMORY_PRIVATE_ADDRESS
-            || (number >= |user|::MEMORY_FREEZE && number <= |user|::MEMORY_UNMAP_OBJECT) -> (SyscallFamily::Memory),
+        (number >= |user|::IPC_HANDLE && number <= |user|::IPC_REVOKE) || number == |user|::LINK_HANDLE || number == |user|::LINK_CONNECT || number == |user|::IPC_RECEIVE_UNTIL || number == |user|::IPC_WAIT_TWO || (number >= |user|::IPC_CREATE && number <= |user|::IPC_RECEIVE_CAP) || number == |user|::IPC_WAIT_MANY || number == |user|::EVENT_WAIT || number == |user|::IPC_BUDGET || number == |user|::IPC_SEND_SHARED || number == |user|::IPC_RECEIVE_SHARED || (number >= |user|::IPC_SEND_MEMORY && number <= |user|::IPC_TRY_RECEIVE_MEMORY) || number == |user|::IPC_TRY_RECEIVE_CAP ->
+            (SyscallFamily::Ipc),
+        (number >= |user|::DEVICE_HANDLE && number <= |user|::DEVICE_RELEASE) || number == |user|::KEYBOARD_READ || number == |user|::INPUT_VIRTUAL_POINTER || number == |user|::KEYBOARD_WRITE || number == |user|::KEYBOARD_READ_UNTIL || (number >= |user|::DISK_REGISTER_READ && number <= |user|::DISK_TRANSFER) || number == |user|::DISPLAY_INFO ->
+            (SyscallFamily::Devices),
+        number == |user|::CLOCK_HANDLE || number == |user|::CLOCK_READ || number == |user|::CPU_READ -> (SyscallFamily::Time),
+        number == |user|::YIELD || number == |user|::EXIT || (number >= |user|::TASK_LAUNCH && number <= |user|::TASK_WAIT_UNTIL) || number == |user|::TASK_SPAWN_WITH || number == |user|::TASK_ENVIRONMENT || number == |user|::TASK_SPAWN_TREE || number == |user|::TASK_SPAWN_BEGIN || number == |user|::TASK_SPAWN_RESULT || number == |user|::TASK_CANCEL_BEGIN || number == |user|::TASK_TRY_WAIT ->
+            (SyscallFamily::Tasks),
+        (number >= |user|::MEMORY_ALLOCATE && number <= |user|::MEMORY_PAGES) || number == |user|::MEMORY_SHARE_MUTABLE || number == |user|::MEMORY_MAP_SHARED || number == |user|::MEMORY_PRIVATE_ADDRESS || (number >= |user|::MEMORY_FREEZE && number <= |user|::MEMORY_UNMAP_OBJECT) ->
+            (SyscallFamily::Memory),
         _ -> (SyscallFamily::Unknown)
     }
 }
@@ -97,22 +68,45 @@ public data TrapDecision [copy] {
     exited: bool;
 }
 
-public machine session_deferred_pending(s: @|sess|::Session) -> bool reaches none {
-    |pend|::pending_any(@s.deferred)
-        || |ret|::retirement_pending(@s.retirement)
-        || |waits|::registry_pending(@s.waits)
+public machine session_deferred_pending(
+    s: @|sess|::Session
+) -> bool
+    reaches none
+{
+    |pend|::pending_any(@s.deferred) || |ret|::retirement_pending(@s.retirement) || |imem|::ipc_memory_retirement_pending(@s.ipc) || |waits|::registry_pending(@s.waits)
 }
 
-machine cause_is_timer(c: SwitchCause) -> bool reaches none {
-    transition c { SwitchCause::Timer -> (true), _ -> (false) }
+machine cause_is_timer(
+    c: SwitchCause
+) -> bool
+    reaches none
+{
+    transition c {
+        SwitchCause::Timer -> (true),
+        _ -> (false)
+    }
 }
 
-machine cause_is_yield(c: SwitchCause) -> bool reaches none {
-    transition c { SwitchCause::Yield -> (true), _ -> (false) }
+machine cause_is_yield(
+    c: SwitchCause
+) -> bool
+    reaches none
+{
+    transition c {
+        SwitchCause::Yield -> (true),
+        _ -> (false)
+    }
 }
 
-machine event_is_exit(ev: |sch|::Event) -> bool reaches none {
-    transition ev { |sch|::Event::Exit -> (true), _ -> (false) }
+machine event_is_exit(
+    ev: |sch|::Event
+) -> bool
+    reaches none
+{
+    transition ev {
+        |sch|::Event::Exit -> (true),
+        _ -> (false)
+    }
 }
 
 // Pure-policy trap scheduler mirroring execution/traps.rs::schedule.
@@ -130,7 +124,9 @@ public machine session_trap_schedule(
     kbd_lost: bool,
     kbd_bytes: @[u16],
     writable_mask: u32
-) -> TrapDecision reaches none {
+) -> TrapDecision
+    reaches none
+{
     let prev_o: |shares|::SlotOutcome = |sch|::scheduler_current(@s.scheduler);
     let has_prev: bool = slot_has(prev_o);
     let prev: u64 = slot_get(prev_o);
@@ -138,13 +134,31 @@ public machine session_trap_schedule(
     maybe_irq_work(s, cause, now, irq_mask, kbd_lost, kbd_bytes, writable_mask);
     choose_next(s, has_prev, prev, cause, ev, now, cpu_time_us)
 
-    machine slot_has(o: |shares|::SlotOutcome) -> bool reaches none {
-        transition o { |shares|::SlotOutcome::Some { slot } -> (true), _ -> (false) }
+    machine slot_has(
+        o: |shares|::SlotOutcome
+    ) -> bool
+        reaches none
+    {
+        transition o {
+            |shares|::SlotOutcome::Some { slot } -> (true),
+            _ -> (false)
+        }
     }
-    machine slot_get(o: |shares|::SlotOutcome) -> u64 reaches none {
-        transition o { |shares|::SlotOutcome::Some { slot } -> (slot), _ -> (0u64) }
+    machine slot_get(
+        o: |shares|::SlotOutcome
+    ) -> u64
+        reaches none
+    {
+        transition o {
+            |shares|::SlotOutcome::Some { slot } -> (slot),
+            _ -> (0u64)
+        }
     }
-    machine base_event(cause: SwitchCause) -> |sch|::Event reaches none {
+    machine base_event(
+        cause: SwitchCause
+    ) -> |sch|::Event
+        reaches none
+    {
         transition cause {
             SwitchCause::Timer -> (|sch|::Event::Timer),
             SwitchCause::Device -> (|sch|::Event::Continue),
@@ -157,30 +171,41 @@ public machine session_trap_schedule(
         prev: u64,
         cause: SwitchCause,
         syscall_event: |sch|::Event
-    ) -> |sch|::Event reaches none {
+    ) -> |sch|::Event
+        reaches none
+    {
         transition {
             !has_prev -> base_event(cause),
             prev >= |sess|::MAX_TASKS -> base_event(cause),
             _ -> match_cause(s, prev, cause, syscall_event)
         }
-        machine match_cause(s: @mutable |sess|::Session, slot: u64, cause: SwitchCause, sys_ev: |sch|::Event) -> |sch|::Event
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+        machine match_cause(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            cause: SwitchCause,
+            sys_ev: |sch|::Event
+        ) -> |sch|::Event
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             transition cause {
                 SwitchCause::Fault { vector, error, address, instruction } -> set_fault(s, slot, vector, error, address, instruction),
                 SwitchCause::Syscall -> (sys_ev),
                 _ -> base_event(cause)
             }
         }
-        machine set_fault(s: @mutable |sess|::Session, slot: u64, vec: u64, err: u64, addr: u64, rip: u64) -> |sch|::Event
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
-            s.tasks[slot].report.exit = |sess|::ExitOutcome::Fault {
-                vector: vec,
-                error: err,
-                address: addr,
-                instruction: rip,
-            };
+        machine set_fault(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            vec: u64,
+            err: u64,
+            addr: u64,
+            rip: u64
+        ) -> |sch|::Event
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
+            s.tasks[slot].report.exit = |sess|::ExitOutcome::Fault { vector: vec, error: err, address: addr, instruction: rip };
             |sch|::Event::Exit
         }
     }
@@ -192,14 +217,25 @@ public machine session_trap_schedule(
         kbd_lost: bool,
         kbd_bytes: @[u16],
         wmask: u32
-    ) reaches none {
+    )
+        reaches none
+    {
         transition cause {
             SwitchCause::Timer -> do_irq(s, now, irq_mask, kbd_lost, kbd_bytes, wmask),
             SwitchCause::Device -> do_irq(s, now, irq_mask, kbd_lost, kbd_bytes, wmask),
             SwitchCause::Syscall -> |iops|::session_wake_waits(s, now, wmask),
             _ -> done()
         }
-        machine do_irq(s: @mutable |sess|::Session, now: u64, irq_mask: u32, kbd_lost: bool, kbd_bytes: @[u16], wmask: u32) reaches none {
+        machine do_irq(
+            s: @mutable |sess|::Session,
+            now: u64,
+            irq_mask: u32,
+            kbd_lost: bool,
+            kbd_bytes: @[u16],
+            wmask: u32
+        )
+            reaches none
+        {
             |mdev|::session_device_interrupts(s, irq_mask);
             |mdev|::session_keyboard_poll(s, now, kbd_lost, kbd_bytes);
             |iops|::session_wake_waits(s, now, wmask);
@@ -213,27 +249,53 @@ public machine session_trap_schedule(
         ev: |sch|::Event,
         now: u64,
         cpu_us: u64
-    ) -> TrapDecision reaches none {
+    ) -> TrapDecision
+        reaches none
+    {
         let pend_work: bool = session_deferred_pending(s);
         transition {
             event_is_exit(ev) && has_prev && prev < |sess|::MAX_TASKS -> do_exit(s, prev, ev, now, cpu_us),
             |pend|::return_to_boot(pend_work, has_prev, cause_is_yield(cause)) -> do_boot(s, ev, now, cpu_us),
             _ -> do_advance(s, has_prev, prev, cause, ev, now, cpu_us)
         }
-        machine do_exit(s: @mutable |sess|::Session, slot: u64, ev: |sch|::Event, now: u64, cpu_us: u64) -> TrapDecision
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+        machine do_exit(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            ev: |sch|::Event,
+            now: u64,
+            cpu_us: u64
+        ) -> TrapDecision
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             |life|::lifecycle_withdraw_task(s, slot);
             s.completed = s.completed +% 1u64;
             s.tasks[slot].report.completion_order = s.completed;
             _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, cpu_us);
             _ = |sch|::scheduler_park(@mutable s.scheduler, ev, now);
-            TrapDecision { has_next: false, next: 0u64, return_to_boot: true, exited: true }
+            TrapDecision {
+                has_next: false,
+                next: 0u64,
+                return_to_boot: true,
+                exited: true
+            }
         }
-        machine do_boot(s: @mutable |sess|::Session, ev: |sch|::Event, now: u64, cpu_us: u64) -> TrapDecision reaches none {
+        machine do_boot(
+            s: @mutable |sess|::Session,
+            ev: |sch|::Event,
+            now: u64,
+            cpu_us: u64
+        ) -> TrapDecision
+            reaches none
+        {
             _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, cpu_us);
             _ = |sch|::scheduler_park(@mutable s.scheduler, ev, now);
-            TrapDecision { has_next: false, next: 0u64, return_to_boot: true, exited: false }
+            TrapDecision {
+                has_next: false,
+                next: 0u64,
+                return_to_boot: true,
+                exited: false
+            }
         }
         machine do_advance(
             s: @mutable |sess|::Session,
@@ -243,7 +305,9 @@ public machine session_trap_schedule(
             ev: |sch|::Event,
             now: u64,
             cpu_us: u64
-        ) -> TrapDecision reaches none {
+        ) -> TrapDecision
+            reaches none
+        {
             _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, cpu_us);
             let next_o: |shares|::SlotOutcome = |sch|::scheduler_advance(@mutable s.scheduler, ev, now, true);
             let has_n: bool = slot_has(next_o);
@@ -251,25 +315,59 @@ public machine session_trap_schedule(
             let preempted: bool = cause_is_timer(cause) && has_prev && prev < |sess|::MAX_TASKS && (!has_n || n != prev);
             maybe_preempt(s, preempted, prev);
             maybe_sel_timing(s, has_n, n, cpu_us);
-            TrapDecision { has_next: has_n, next: n, return_to_boot: !has_n, exited: false }
+            TrapDecision {
+                has_next: has_n,
+                next: n,
+                return_to_boot: !has_n,
+                exited: false
+            }
         }
-        machine maybe_preempt(s: @mutable |sess|::Session, hit: bool, slot: u64) reaches none {
+        machine maybe_preempt(
+            s: @mutable |sess|::Session,
+            hit: bool,
+            slot: u64
+        )
+            reaches none
+        {
             transition {
                 hit && slot < |sess|::MAX_TASKS -> inc_p(s, slot),
                 _ -> done()
             }
-            machine inc_p(s: @mutable |sess|::Session, slot: u64)
-            requires slot < |sess|::MAX_TASKS
-            reaches none {
+            machine inc_p(
+                s: @mutable |sess|::Session,
+                slot: u64
+            )
+                requires slot < |sess|::MAX_TASKS
+                reaches none
+            {
                 s.tasks[slot].report.preemptions = s.tasks[slot].report.preemptions +% 1u64;
             }
         }
-        machine maybe_sel_timing(s: @mutable |sess|::Session, has_n: bool, n: u64, cpu_us: u64) reaches none {
-            transition has_n { true -> rec_s(s, n, cpu_us), _ -> done() }
-            machine rec_s(s: @mutable |sess|::Session, n: u64, cpu_us: u64) reaches none {
+        machine maybe_sel_timing(
+            s: @mutable |sess|::Session,
+            has_n: bool,
+            n: u64,
+            cpu_us: u64
+        )
+            reaches none
+        {
+            transition has_n {
+                true -> rec_s(s, n, cpu_us),
+                _ -> done()
+            }
+            machine rec_s(
+                s: @mutable |sess|::Session,
+                n: u64,
+                cpu_us: u64
+            )
+                reaches none
+            {
                 |tel|::timing_wait_selected(@mutable s.timing, n, cpu_us);
             }
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }

@@ -1,0 +1,532 @@
+// Worker roles for the memory-budgets verification lab:
+//   - Role 2 (`run_direct_worker`): direct bounded allocator / grandchild /
+//     sibling / producer (allocates ordinary `Extent` directly with 0 ancestor
+//     IPC, exhausts budget to NO_MEMORY, or shares & queues sealed objects and
+//     exits abruptly for Phase 4 retention tests).
+//   - Role 5 (`run_nx_fault_probe`): allocates ordinary backing `Extent`,
+//     writes a `ret` (0xC3) byte, and jumps to `extent.base` -> must raise
+//     hardware Ring-3 NX `#PF` (vector 14, error 21).
+//   - Role 6 (`run_retained_reader`): accepts a sealed memory object over IPC,
+//     holds it across producer death + slot re-launch + nested subtree death,
+//     re-verifies its contents, and releases on command.
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/extent.omg;
+use {runtime}/kernel.omg;
+use {backing}/main.omg as backing;
+use common.omg as c;
+use ordinary_backing.omg as ord;
+
+// --- Role 5: Hardware NX Fault Probe ----------------------------------------
+
+public machine run_nx_fault_probe(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, 6000u64, |backing|::STANDARD_ALIGN);
+    transition res {
+        |backing|::BackingResult::Granted { claim } -> blocks? jump_into_extent(gate, claim),
+        |backing|::BackingResult::Refused { code } -> (50u64)
+    }
+
+    machine jump_into_extent(
+        gate: @|kernel|::Gate,
+        claim: |backing|::BackingClaim
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let { extent, handle } = claim;
+        let base_u: u64 = extent.base as u64;
+        // Write 0xC3 (`ret`) at every byte of the freshly zeroed ordinary extent.
+        // If NX were missing, `call base_u` would immediately execute `ret` and
+        // return normally; with NX enforced, Ring-3 instruction fetch traps `#PF(21)`.
+        let zero_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
+        let fill_ok: bool = |kernel|::Kernel::memory_raw_fill(gate, handle, 0xc3u64, 1u64) == 0u64;
+        let raw: |extent|::Extent = extent as - |backing|::OrdinaryBacking;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+        transition zero_ok && fill_ok {
+            true -> trigger_nx(gate, base_u),
+            _ -> (51u64)
+        }
+    }
+
+    machine trigger_nx(
+        gate: @|kernel|::Gate,
+        target: u64
+    ) -> u64
+        reaches none
+    {
+        // Mode 2 = `call rdi` (instruction fetch). Must fault and never return!
+        let _rc: u64 = |kernel|::Kernel::memory_fault_probe(gate, target, 2u64);
+        52u64
+    }
+}
+
+// --- Role 6: Retained Reader ------------------------------------------------
+
+public machine run_retained_reader(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ctrl_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let ctrl_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    // Receive the data channel rx from coordinator (producer sends sealed object here).
+    mutable ep_pkt: [u64; 10];
+    let r_ep: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable ep_pkt);
+    let data_rx: u64 = ep_pkt[1u64];
+    transition |c|::is_ok(r_ep) && data_rx != 0u64 {
+        true -> blocks? loop (gate, ctrl_rx, ctrl_tx, data_rx, 0u64),
+        _ -> (60u64)
+    }
+
+    machine loop(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        data_rx: u64,
+        held: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
+        transition {
+            !m.ok -> (61u64),
+            m.w0 == |c|::OP_STOP -> (0u64),
+            m.w0 == |c|::OP_READER_ACCEPT_HOLD -> blocks? accept_hold(gate, ctrl_rx, ctrl_tx, data_rx),
+            m.w0 == |c|::OP_READER_VERIFY_AND_RELEASE -> blocks? verify_release(gate, ctrl_rx, ctrl_tx, data_rx, held),
+            _ -> (62u64)
+        }
+    }
+
+    machine accept_hold(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        data_rx: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable pkt: [u64; 10];
+        let rc: u64 = blocks? |kernel|::Kernel::object_receive(gate, data_rx, @mutable pkt);
+        let h: u64 = pkt[1u64];
+        let pages: u64 = |kernel|::Kernel::memory_pages(gate, h);
+        let mapped: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, h);
+        let check_ok: bool = |kernel|::Kernel::memory_raw_check(gate, h, 0x77u64, 0u64) == 0u64;
+        let ok: bool = |c|::is_ok(rc) && h != 0u64 && |c|::is_ok(mapped) && check_ok;
+        let _rep: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match ok {
+                true -> 0u64,
+                _ -> 1u64
+            },
+            pages,
+            0u64,
+            0u64
+        );
+        transition ok {
+            true -> blocks? loop (gate, ctrl_rx, ctrl_tx, data_rx, h),
+            _ -> (63u64)
+        }
+    }
+
+    machine verify_release(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        data_rx: u64,
+        held: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let check_ok: bool = held != 0u64 && |kernel|::Kernel::memory_raw_check(gate, held, 0x77u64, 0u64) == 0u64;
+        let rel_ok: bool = blocks? |kernel|::Kernel::memory_release(gate, held) == 0u64;
+        let ok: bool = check_ok && rel_ok;
+        let _rep: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match ok {
+                true -> 0u64,
+                _ -> 1u64
+            },
+            1u64,
+            0u64,
+            0u64
+        );
+        transition ok {
+            true -> blocks? loop (gate, ctrl_rx, ctrl_tx, data_rx, 0u64),
+            _ -> (64u64)
+        }
+    }
+}
+
+// --- Role 2: Direct Worker / Grandchild / Sibling / Producer ----------------
+
+public machine run_direct_worker(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ctrl_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let ctrl_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    mutable held: [u64; 24];
+    blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, @mutable held, 0u64)
+
+    machine cmd_loop(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
+        transition {
+            !m.ok -> (20u64),
+            m.w0 == |c|::OP_STOP -> blocks? finish_stop(gate, held, held_count),
+            m.w0 == |c|::OP_PING -> blocks? do_ping(gate, ctrl_rx, ctrl_tx, held, held_count),
+            m.w0 == |c|::OP_QUERY_BUDGETS -> blocks? do_query(gate, ctrl_rx, ctrl_tx, held, held_count),
+            m.w0 == |c|::OP_ALLOC_DIRECT -> blocks? do_alloc_direct(gate, ctrl_rx, ctrl_tx, held, held_count, m.w1),
+            m.w0 == |c|::OP_EXHAUST_BUDGET -> blocks? do_exhaust(gate, ctrl_rx, ctrl_tx, held, held_count),
+            m.w0 == |c|::OP_RELEASE_ALL -> blocks? do_release_all(gate, ctrl_rx, ctrl_tx, held, held_count),
+            m.w0 == |c|::OP_ALLOC_SHARE_QUEUE_EXIT -> blocks? do_share_queue_exit(gate, ctrl_rx, ctrl_tx),
+            _ -> (21u64)
+        }
+    }
+
+    machine finish_stop(
+        gate: @|kernel|::Gate,
+        held: @mutable [u64; 24],
+        count: u64
+    ) -> u64
+        requires count <= 24u64
+        reaches none
+        blocks?
+    {
+        let _ok: bool = blocks? rel_all(gate, held, 0u64, count, true);
+        0u64
+    }
+
+    machine do_ping(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let _ok: bool = blocks? |c|::send_cmd(gate, ctrl_tx, 0u64, 1u64, 0u64, 0u64);
+        blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, held_count)
+    }
+
+    machine do_query(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let b: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p: |c|::PhysSnap = |c|::read_phys(gate);
+        mutable w: [u64; 8];
+        w[0u64] = b.priv_lim;
+        w[1u64] = b.priv_use;
+        w[2u64] = p.limit;
+        w[3u64] = p.used;
+        w[4u64] = b.shared_lim;
+        w[5u64] = b.shared_use;
+        let _ok: bool = blocks? |c|::send_msg(gate, ctrl_tx, @w);
+        blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, held_count)
+    }
+
+    // Direct bounded allocation without any ancestor IPC: allocates via
+    // `backing::allocate_bytes`, verifies zeroing, writes 0x42, carves locally,
+    // releases cleanly, and returns (0, usable_bytes, base).
+    machine do_alloc_direct(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64,
+        min_bytes: u64
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, |backing|::STANDARD_ALIGN);
+        transition res {
+            |backing|::BackingResult::Granted { claim } -> blocks? finish_direct(gate, ctrl_rx, ctrl_tx, held, held_count, claim),
+            |backing|::BackingResult::Refused { code } -> blocks? fail_direct(gate, ctrl_rx, ctrl_tx, held, held_count, code)
+        }
+    }
+
+    machine finish_direct(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64,
+        claim: |backing|::BackingClaim
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let { extent, handle } = claim;
+        let base_u: u64 = extent.base as u64;
+        let len_u: u64 = extent.length;
+        let zero_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
+        let fill_ok: bool = |kernel|::Kernel::memory_raw_fill(gate, handle, 0x42u64, 0u64) == 0u64;
+        let check_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0x42u64, 0u64) == 0u64;
+        let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
+        let rel_ok: bool = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
+        let st: u64 = match zero_ok && fill_ok && check_ok && rel_ok {
+            true -> 0u64,
+            _ -> |kernel|::IO_ERROR
+        };
+        let _ok: bool = blocks? |c|::send_cmd(gate, ctrl_tx, st, len_u, base_u, 0u64);
+        blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, held_count)
+    }
+
+    machine maybe_carve(
+        ext: |extent|::Extent in |backing|::OrdinaryBacking
+    ) -> |extent|::Extent in |backing|::OrdinaryBacking
+        reaches none
+    {
+        transition ext.length >= 4096u64 {
+            true -> |ord|::verify_local_carving(ext),
+            _ -> (ext)
+        }
+    }
+
+    machine fail_direct(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64,
+        code: u64
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let _ok: bool = blocks? |c|::send_cmd(gate, ctrl_tx, code, 0u64, 0u64, 0u64);
+        blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, held_count)
+    }
+
+    // Allocate 1-page blocks until `NO_MEMORY`, holding them so siblings can be tested!
+    machine do_exhaust(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let next_cnt: u64 = blocks? fill_loop(gate, held, held_count);
+        let oom: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        let b: |c|::BudgetSnap = |c|::read_budget(gate);
+        let _ok: bool = blocks? |c|::send_cmd(gate, ctrl_tx, 0u64, b.priv_use, oom, next_cnt);
+        blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, next_cnt)
+    }
+
+    machine fill_loop(
+        gate: @|kernel|::Gate,
+        held: @mutable [u64; 24],
+        i: u64
+    ) -> u64
+        requires i <= 24u64
+        ensures result <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        transition i < 24u64 {
+            true -> blocks? try_one(gate, held, i),
+            _ -> (24u64)
+        }
+    }
+
+    machine try_one(
+        gate: @|kernel|::Gate,
+        held: @mutable [u64; 24],
+        i: u64
+    ) -> u64
+        requires i < 24u64
+        ensures result <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition |c|::is_ok(h) && h != 0u64 {
+            true -> blocks? store(gate, held, i, h),
+            _ -> (i)
+        }
+    }
+
+    machine store(
+        gate: @|kernel|::Gate,
+        held: @mutable [u64; 24],
+        i: u64,
+        h: u64
+    ) -> u64
+        requires i < 24u64
+        ensures result <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        held[i] = h;
+        blocks? fill_loop(gate, held, i + 1u64)
+    }
+
+    machine do_release_all(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        held: @mutable [u64; 24],
+        held_count: u64
+    ) -> u64
+        requires held_count <= 24u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: bool = blocks? rel_all(gate, held, 0u64, held_count, true);
+        let _rep: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match ok {
+                true -> 0u64,
+                _ -> 1u64
+            },
+            held_count,
+            0u64,
+            0u64
+        );
+        blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, 0u64)
+    }
+
+    machine rel_all(
+        gate: @|kernel|::Gate,
+        held: @mutable [u64; 24],
+        i: u64,
+        count: u64,
+        acc: bool
+    ) -> bool
+        requires i <= count && count <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition i < count {
+            true -> blocks? rel_one(gate, held, i, count, acc),
+            _ -> (acc)
+        }
+    }
+
+    machine rel_one(
+        gate: @|kernel|::Gate,
+        held: @mutable [u64; 24],
+        i: u64,
+        count: u64,
+        acc: bool
+    ) -> bool
+        requires i < count && count <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        let rc: u64 = blocks? |kernel|::Kernel::memory_release(gate, held[i]);
+        held[i] = 0u64;
+        blocks? rel_all(gate, held, i + 1u64, count, acc && rc == 0u64)
+    }
+
+    // Phase 4 Producer action:
+    //   1. Receive `reader_tx` and `queue_tx` endpoints on `ctrl_rx`.
+    //   2. Allocate 4 pages -> fill 0x77 -> freeze -> send to `reader_tx` -> release own handle.
+    //   3. Allocate 3 pages -> fill 0x88 -> freeze -> queue into `queue_tx` (never drained!) -> release own handle.
+    //   4. Reply (0, 7, 0) and exit(0) IMMEDIATELY while both backing objects are still retained/queued!
+    machine do_share_queue_exit(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable p0: [u64; 10];
+        mutable p1: [u64; 10];
+        let e0: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable p0);
+        let e1: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable p1);
+        let reader_tx: u64 = p0[1u64];
+        let queue_tx: u64 = p1[1u64];
+        let h_ret: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 4u64);
+        let f_ret: u64 = |kernel|::Kernel::memory_raw_fill(gate, h_ret, 0x77u64, 0u64);
+        let z_ret: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h_ret);
+        let s_ret: bool = blocks? |c|::send_obj_retry(gate, reader_tx, h_ret);
+        let r_ret: u64 = blocks? |kernel|::Kernel::memory_release(gate, h_ret);
+
+        let h_que: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 3u64);
+        let f_que: u64 = |kernel|::Kernel::memory_raw_fill(gate, h_que, 0x88u64, 0u64);
+        let z_que: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h_que);
+        let s_que: bool = blocks? |c|::send_obj_retry(gate, queue_tx, h_que);
+        let r_que: u64 = blocks? |kernel|::Kernel::memory_release(gate, h_que);
+
+        let ok: bool = |c|::is_ok(e0) && |c|::is_ok(e1) && |c|::is_ok(h_ret) && f_ret == 0u64 && z_ret == 0u64 && s_ret && r_ret == 0u64 && |c|::is_ok(h_que)
+            && f_que == 0u64 && z_que == 0u64 && s_que && r_que == 0u64;
+        let _rep: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match ok {
+                true -> 0u64,
+                _ -> 1u64
+            },
+            7u64,
+            0u64,
+            0u64
+        );
+        match ok {
+            true -> 0u64,
+            _ -> 25u64
+        }
+    }
+}

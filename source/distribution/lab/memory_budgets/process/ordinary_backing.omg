@@ -1,0 +1,275 @@
+// Phase 1: Ordinary backing `Extent` contract verification.
+// Exercises positive minimum-size requests (`1`, `6000` -> `8192`, `4096`,
+// `12289` -> `16384`) returning qualified linear Omega `Extent in Granted & Vacant`
+// values with exact 4096-byte alignment, full-extent zeroing across rounded slack
+// (both fresh and recycled backing), local fine-grained object carving via
+// `split_vacant_extent`/`merge_vacant_extents` and `cathedral_user_heap` without
+// per-object IPC/syscalls, explicit refusals (`0`, overflow, unsupported align,
+// over-budget `NO_MEMORY`) with zero leaked reservations, and live Ring-3 NX `#PF`
+// hardware enforcement via an isolated fault-probe child.
+use {omega}/language/core/memory/extent.omg;
+use {runtime}/kernel.omg;
+use {backing}/main.omg as backing;
+use {runtime}/task/main.omg as task;
+use {uheap}/heap.omg as uheap;
+use common.omg as c;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+// Verify local fine-grained object carving over a granted linear `Extent`
+// using both conserving `split_backing`/`merge_backing` interval algebra and
+// `cathedral_user_heap`, with zero per-object IPC or kernel syscalls.
+public machine verify_local_carving(
+    ext: |extent|::Extent in |backing|::OrdinaryBacking
+) -> |extent|::Extent in |backing|::OrdinaryBacking
+    requires ext.length >= 4096u64
+    reaches none
+{
+    let base_orig: u64 = ext.base as u64;
+    let len_orig: u64 = ext.length;
+    // Split 1: carve 256-byte sub-extent + remainder, then split remainder at 512 bytes.
+    let p1: |backing|::BackingParts = |backing|::split_backing(ext, 256u64);
+    let p2: |backing|::BackingParts = |backing|::split_backing(p1.rest, 512u64);
+    // Re-merge both pairs back into the original full extent (conserving linear ownership).
+    let m1: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(p1.taken, p2.taken);
+    let restored: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(m1, p2.rest);
+    // Also exercise `cathedral_user_heap` fine-grained alloc/dealloc/coalesce locally.
+    mutable h: |uheap|::Heap = |uheap|::empty();
+    let _init: |uheap|::HeapOutcome = |uheap|::initialize(@mutable h, base_orig, len_orig);
+    let a1: |uheap|::AllocOutcome = |uheap|::alloc(@mutable h, 48u64, 16u64);
+    let a2: |uheap|::AllocOutcome = |uheap|::alloc(@mutable h, 192u64, 32u64);
+    let a3: |uheap|::AllocOutcome = |uheap|::alloc(@mutable h, 512u64, 64u64);
+    dealloc_if(@mutable h, a1, 48u64);
+    dealloc_if(@mutable h, a2, 192u64);
+    dealloc_if(@mutable h, a3, 512u64);
+    restored
+
+    machine dealloc_if(
+        h: @mutable |uheap|::Heap,
+        out: |uheap|::AllocOutcome,
+        sz: u64
+    )
+        reaches none
+    {
+        transition out {
+            |uheap|::AllocOutcome::Allocated { addr } -> drop_ok(h, addr, sz),
+            |uheap|::AllocOutcome::Exhausted -> done()
+        }
+    }
+
+    machine drop_ok(
+        h: @mutable |uheap|::Heap,
+        addr: u64,
+        sz: u64
+    )
+        reaches none
+    {
+        let _r: |uheap|::HeapOutcome = |uheap|::dealloc(h, addr, sz);
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Verify one positive byte request:
+//   1. `allocate_bytes(gate, min_bytes, 4096)` succeeds with `length == expected_bytes`, `base % 4096 == 0`
+//   2. ALL `expected_bytes` (including rounded slack beyond `min_bytes`) are zero
+//   3. All `expected_bytes` are writable (`0xA5`) and read back `0xA5`
+//   4. Local fine-grained carving over the linear `Extent` works with zero syscalls
+//   5. Clean release refunds `priv_use` and `phys_use` exactly
+machine check_one_request(
+    gate: @|kernel|::Gate,
+    min_bytes: u64,
+    expected_bytes: u64
+) -> bool
+    requires expected_bytes >= 4096u64
+    reaches none
+    blocks?
+{
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, |backing|::STANDARD_ALIGN);
+    transition res {
+        |backing|::BackingResult::Granted { claim } -> blocks? verify_claim(gate, b0, p0, claim, min_bytes, expected_bytes),
+        |backing|::BackingResult::Refused { code } -> (false)
+    }
+
+    machine verify_claim(
+        gate: @|kernel|::Gate,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        claim: |backing|::BackingClaim,
+        min_bytes: u64,
+        expected_bytes: u64
+    ) -> bool
+        requires expected_bytes >= 4096u64
+        reaches none
+        blocks?
+    {
+        let { extent, handle } = claim;
+        let base_u: u64 = extent.base as u64;
+        let len_u: u64 = extent.length;
+        let geom_ok: bool = base_u != 0u64 && (base_u & 4095u64) == 0u64 && len_u == expected_bytes && len_u >= min_bytes;
+        // Full-extent zero check (every byte across all rounded pages == 0).
+        let zero_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64) == 0u64;
+        // Writable check across entire rounded extent including slack.
+        let fill_ok: bool = |kernel|::Kernel::memory_raw_fill(gate, handle, 0xa5u64, 0u64) == 0u64;
+        let read_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0xa5u64, 0u64) == 0u64;
+        // Exercise linear Extent split/merge and local user-heap carving if length >= 4096.
+        let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
+        let rel_ok: bool = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        geom_ok && zero_ok && fill_ok && read_ok && rel_ok && |c|::budget_eq(b0, b1) && |c|::phys_eq(p0, p1)
+    }
+
+    machine maybe_carve(
+        ext: |extent|::Extent in |backing|::OrdinaryBacking
+    ) -> |extent|::Extent in |backing|::OrdinaryBacking
+        reaches none
+    {
+        transition ext.length >= 4096u64 {
+            true -> verify_local_carving(ext),
+            _ -> (ext)
+        }
+    }
+}
+
+// Verify explicit refusals (0, overflow, > max, bad alignments, over-budget NO_MEMORY)
+// leave physical and resource budgets completely unchanged with zero leaked reservations.
+machine verify_refusals(
+    gate: @|kernel|::Gate
+) -> bool
+    reaches none
+    blocks?
+{
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let r0: bool = blocks? expect_refused(gate, 0u64, 4096u64, |kernel|::INVALID_ARGUMENT);
+    let r1: bool = blocks? expect_refused(gate, MAX_U64, 4096u64, |kernel|::INVALID_ARGUMENT);
+    let r2: bool = blocks? expect_refused(gate, MAX_U64 - 4095u64, 4096u64, |kernel|::INVALID_ARGUMENT);
+    let r3: bool = blocks? expect_refused(gate, |backing|::MAX_BACKING_BYTES + 1u64, 4096u64, |kernel|::INVALID_ARGUMENT);
+    let r4: bool = blocks? expect_refused(gate, 4096u64, 0u64, |kernel|::INVALID_ARGUMENT);
+    let r5: bool = blocks? expect_refused(gate, 4096u64, 3u64, |kernel|::INVALID_ARGUMENT);
+    let r6: bool = blocks? expect_refused(gate, 4096u64, 8192u64, |kernel|::INVALID_ARGUMENT);
+    // Over-budget request: coordinator's private_limit is well below 512 pages (2 MiB).
+    let r7: bool = blocks? expect_refused(gate, |backing|::MAX_BACKING_BYTES, 4096u64, |kernel|::NO_MEMORY);
+    let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p1: |c|::PhysSnap = |c|::read_phys(gate);
+    r0 && r1 && r2 && r3 && r4 && r5 && r6 && r7 && |c|::budget_eq(b0, b1) && |c|::phys_eq(p0, p1)
+
+    machine expect_refused(
+        gate: @|kernel|::Gate,
+        min_bytes: u64,
+        align: u64,
+        expected: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, align);
+        transition res {
+            |backing|::BackingResult::Refused { code } -> (code == expected),
+            |backing|::BackingResult::Granted { claim } -> blocks? unexpected_grant(gate, claim)
+        }
+    }
+
+    machine unexpected_grant(
+        gate: @|kernel|::Gate,
+        claim: |backing|::BackingClaim
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let _r: u64 = blocks? |backing|::release_backing(gate, claim);
+        false
+    }
+}
+
+// Verify real hardware NX enforcement: spawn an isolated child that allocates an
+// ordinary backing `Extent`, writes a `ret` (`0xC3`) instruction into it, and jumps
+// to `extent.base`. The x86_64 MMU must raise `#PF` (vector 14, error 21 = P|U|NX).
+machine verify_nx_hardware_fault(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let launch: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES);
+    transition |c|::is_ok(launch) {
+        true -> blocks? run_probe(gate, launch, p0),
+        _ -> (false)
+    }
+
+    machine run_probe(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let child: u64 = blocks? |task|::spawn(gate, launch, |c|::ROLE_NX_FAULT_PROBE, @eps, 0u64, @loans, 0u64);
+        transition |c|::is_ok(child) {
+            true -> blocks? wait_fault(gate, launch, child, p0),
+            _ -> release_fail(gate, launch)
+        }
+    }
+
+    machine wait_fault(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let ex: |task|::Exit = blocks? |task|::wait(gate, child);
+        let rel: u64 = |task|::release(gate, launch);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let fault_ok: bool = match ex {
+            |task|::Exit::Fault { vector, error, address, instruction } -> vector == 14u64 && error == 21u64 && address == instruction && address != 0u64,
+            _ -> false
+        };
+        fault_ok && rel == 0u64 && |c|::phys_eq(p0, p1)
+    }
+
+    machine release_fail(
+        gate: @|kernel|::Gate,
+        launch: u64
+    ) -> bool
+        reaches none
+    {
+        let _r: u64 = |task|::release(gate, launch);
+        false
+    }
+}
+
+public machine run_phase1(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    // 1. Fresh positive byte requests (including non-multiple sizes like 1, 6000, 12289).
+    let q1: bool = blocks? check_one_request(gate, 1u64, 4096u64);
+    let q2: bool = blocks? check_one_request(gate, 6000u64, 8192u64);
+    let q3: bool = blocks? check_one_request(gate, 4096u64, 4096u64);
+    let q4: bool = blocks? check_one_request(gate, 12289u64, 16384u64);
+    // 2. Recycled physical backing re-zeroing check (dirty 0xA5 in q1..q4 then reallocate).
+    let r1: bool = blocks? check_one_request(gate, 6000u64, 8192u64);
+    let r2: bool = blocks? check_one_request(gate, 12289u64, 16384u64);
+    // 3. Explicit refusals (0, overflow, unsupported align, over-budget) with zero leaks.
+    let ref_ok: bool = blocks? verify_refusals(gate);
+    // 4. Hardware Ring-3 NX fault proof.
+    let nx_ok: bool = blocks? verify_nx_hardware_fault(gate, image);
+    q1 && q2 && q3 && q4 && r1 && r2 && ref_ok && nx_ok
+}

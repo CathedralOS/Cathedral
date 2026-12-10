@@ -1,0 +1,425 @@
+// Shared IPC helpers, budget snapshots, and serial logging for the
+// memory-budgets and allocator-delegation verification lab.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+
+// Role numbers passed as the task launch argument (`task_environment`).
+public const ROLE_COORDINATOR: u64 = 0u64;
+public const ROLE_NESTED_MATRIX: u64 = 1u64;
+public const ROLE_DIRECT_WORKER: u64 = 2u64;
+public const ROLE_ALLOCATOR_PROVIDER: u64 = 3u64;
+public const ROLE_INTERPOSED_CLIENT: u64 = 4u64;
+public const ROLE_NX_FAULT_PROBE: u64 = 5u64;
+public const ROLE_RETAINED_READER: u64 = 6u64;
+
+// Control opcodes shared between coordinator, nested matrix, workers, provider, and reader.
+public const OP_PING: u64 = 1u64;
+public const OP_ALLOC_DIRECT: u64 = 2u64; // arg1 = min_bytes; reply: (0, usable_bytes, base)
+public const OP_EXHAUST_BUDGET: u64 = 3u64; // allocates until NO_MEMORY; reply: (0, pages_held, oom_code)
+public const OP_RELEASE_ALL: u64 = 4u64; // releases all held claims; reply: (0, released_count, 0)
+public const OP_QUERY_BUDGETS: u64 = 5u64; // reply: (priv_lim, priv_use, phys_lim, phys_use, shared_lim, shared_use)
+public const OP_ALLOC_SHARE_QUEUE_EXIT: u64 = 6u64; // Phase 4: alloc 4p->seal->send to reader_tx, alloc 3p->seal->queue to queue_tx, drop own, exit(0)
+public const OP_NESTED_DELEGATE_RUN: u64 = 7u64; // Phase 2: nested matrix runs delegation, conservation, exhaustion, sibling survival
+public const OP_NESTED_HOLD_AND_PARK: u64 = 8u64; // Phase 4: nested matrix spawns producer child that shares with reader & exits, then parks until cancelled
+public const OP_PROVIDER_ALLOC: u64 = 9u64; // arg1 = min_bytes, arg2 = align; provider replies with status (and sends exclusive writable handle if ok)
+public const OP_PROVIDER_STATS: u64 = 10u64; // reply: (priv_lim, priv_use, phys_lim, phys_use, grants_issued, denied_count)
+public const OP_READER_ACCEPT_HOLD: u64 = 11u64; // accepts sealed handle on bootstrap(2), checks 0x77 pattern, replies (0, pages, 0)
+public const OP_READER_VERIFY_AND_RELEASE: u64 = 12u64; // re-verifies 0x77 pattern, releases handle, replies (0, 1, 0)
+public const OP_STOP: u64 = 99u64;
+
+public data BudgetSnap [copy] {
+    priv_lim: u64;
+    shared_lim: u64;
+    chan_lim: u64;
+    priv_use: u64;
+    shared_use: u64;
+    chan_use: u64;
+    ok: bool;
+}
+
+public data PhysSnap [copy] {
+    limit: u64;
+    used: u64;
+    ok: bool;
+}
+
+public data Msg [copy] {
+    ok: bool;
+    w0: u64;
+    w1: u64;
+    w2: u64;
+    w3: u64;
+    w4: u64;
+    w5: u64;
+    w6: u64;
+    w7: u64;
+}
+
+public machine is_ok(
+    v: u64
+) -> bool
+    reaches none
+{
+    v < |kernel|::ERROR_BASE
+}
+
+public machine read_budget(
+    gate: @|kernel|::Gate
+) -> BudgetSnap
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::resource_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true ->
+            (BudgetSnap {
+                priv_lim: rec[0u64],
+                shared_lim: rec[1u64],
+                chan_lim: rec[2u64],
+                priv_use: rec[3u64],
+                shared_use: rec[4u64],
+                chan_use: rec[5u64],
+                ok: true
+            }),
+        _ -> (BudgetSnap { priv_lim: 0u64, shared_lim: 0u64, chan_lim: 0u64, priv_use: 0u64, shared_use: 0u64, chan_use: 0u64, ok: false, })
+    }
+}
+
+public machine read_phys(
+    gate: @|kernel|::Gate
+) -> PhysSnap
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::physical_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true -> (PhysSnap { limit: rec[0u64], used: rec[1u64], ok: true }),
+        _ -> (PhysSnap { limit: 0u64, used: 0u64, ok: false })
+    }
+}
+
+public machine budget_eq(
+    a: BudgetSnap,
+    b: BudgetSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.priv_lim == b.priv_lim && a.shared_lim == b.shared_lim && a.chan_lim == b.chan_lim && a.priv_use == b.priv_use && a.shared_use == b.shared_use
+        && a.chan_use == b.chan_use
+}
+
+public machine phys_eq(
+    a: PhysSnap,
+    b: PhysSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.limit == b.limit && a.used == b.used
+}
+
+// Reliable 64-byte message send retrying WOULD_BLOCK on 1-deep mailboxes.
+public machine send_msg(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    words: @[u64; 8]
+) -> bool
+    reaches none
+    blocks?
+{
+    blocks? try_loop(gate, tx, words, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, words, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::send(gate, tx, words, 64u64);
+        transition {
+            rc == 64u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, words, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, words, rem)
+    }
+}
+
+public machine send_cmd(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    op: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable w: [u64; 8];
+    w[0u64] = op;
+    w[1u64] = a1;
+    w[2u64] = a2;
+    w[3u64] = a3;
+    blocks? send_msg(gate, tx, @w)
+}
+
+public machine recv_msg(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> Msg
+    reaches none
+    blocks?
+{
+    mutable w: [u64; 8];
+    let rc: u64 = blocks? |kernel|::Kernel::receive(gate, rx, @mutable w);
+    transition rc == 64u64 {
+        true -> (Msg { ok: true, w0: w[0u64], w1: w[1u64], w2: w[2u64], w3: w[3u64], w4: w[4u64], w5: w[5u64], w6: w[6u64], w7: w[7u64], }),
+        _ -> (Msg { ok: false, w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64, })
+    }
+}
+
+public machine send_ep_retry(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    ep: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[1u64] = ep;
+    blocks? try_loop(gate, tx, @pkt, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::endpoint_send(gate, tx, pkt);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, pkt, rem)
+    }
+}
+
+public machine send_obj_retry(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[1u64] = handle;
+    blocks? try_loop(gate, tx, @pkt, 4096u64)
+
+    machine try_loop(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::object_send(gate, tx, pkt);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_retry(gate, tx, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? try_loop(gate, tx, pkt, rem)
+    }
+}
+
+public machine wait_returned_zero(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition blocks? |task|::wait(gate, child) {
+        |task|::Exit::Returned { status } -> (status == 0u64),
+        _ -> (false)
+    }
+}
+
+public machine wait_cancelled(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition blocks? |task|::wait(gate, child) {
+        |task|::Exit::Cancelled -> (true),
+        _ -> (false)
+    }
+}
+
+public machine write_line(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+) -> bool
+    reaches none
+{
+    let n: u64 = text.length;
+    transition n <= 256u64 {
+        true -> emit(gate, text, n),
+        _ -> (false)
+    }
+
+    machine emit(
+        gate: @|kernel|::Gate,
+        text: @[u8],
+        n: u64
+    ) -> bool
+        requires n <= 256u64 && n == text.length
+        reaches none
+    {
+        mutable buf: [u8; 256];
+        copy(@mutable buf, text, n, 0u64);
+        is_ok(|kernel|::Kernel::write_bytes(gate, @buf, n))
+    }
+
+    machine copy(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n == src.length && i <= n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(dst, src, n, i),
+            _ -> done()
+        }
+    }
+
+    machine step(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n == src.length && i < n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[i] = src[i];
+        copy(dst, src, n, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
