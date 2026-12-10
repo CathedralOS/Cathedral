@@ -25,15 +25,17 @@ writing a script in Omega, fix that gap in Omega rather than falling back to
 another scripting language.
 
 Use existing tests appropriate to changed behavior. Hosted policy checks,
-standalone Omega user tools, and QEMU/OVMF boot suites run through
-`tools/boot-harness/` and `tools/boot-harness-rs/run.py` (`--smoke`,
-`--ipc-test`, `--matrix-test`, `--matrix-desktop-test --release`, and unit
-tests under both directories). Run
-`omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /`
+standalone Omega user tools, and QEMU/OVMF boot suites run through pure-Omega
+`tools/boot-harness/harness-cli/build.omg` and
+`tools/boot-harness-rs/harness/build.omg` (`--self-test-all`, `--source-layout`,
+`--check-boundary`, and `--boot` for `smoke`, `interactive`, and `desktop*`
+workloads). Run
+`cathedral-harness --source-layout <repo> <compiler> <target>` (or
+`omega run --psi-work-budget 100000000 tools/source-layout/build.omg -- --root /`)
 when moving packages or changing composition. Format any `source/**/*.omg`
 files you edit or add before committing with
-`python tools/boot-harness-rs/run.py --format` (and verify with
-`python tools/boot-harness-rs/run.py --format-check`); do not bulk-reformat
+`cathedral-harness --format <repo> <compiler>` (and verify with
+`cathedral-harness --format-check <repo> <compiler>`); do not bulk-reformat
 untouched `.omg` files.
 
 Record unresolved owner-level semantic or trust choices in

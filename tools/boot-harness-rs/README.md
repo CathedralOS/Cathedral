@@ -1,14 +1,28 @@
 # Cathedral boot harness
 
-Run `python tools/boot-harness-rs/run.py --smoke` from the repository root to build the pure-Omega UEFI kernel (`source/kernel/boot/uefi/`) and test its UEFI boot under QEMU/OVMF (~20-60 s against a 120 s timeout). The serial log records kernel phases and, from the IPC echo client, `STORAGE_TRACE ipc-roundtrip 32 <fastest us> <total us>`: eight bursts of 32 round trips between two small tasks, showing the fastest burst (the switch cost per hop without timer ticks or preemption) and total time. Needs only standard Python 3 and the Omega compiler.
+The Cathedral host harness and every supporting tool under `tools/boot-harness-rs/`
+are written in pure Omega (zero Python, zero Rust). Build and run
+[harness/build.omg](harness/build.omg):
 
-In VS Code, press **F5** with **Cathedral: Build & Run in QEMU** selected. It runs:
-
-```powershell
-python tools/boot-harness-rs/run.py --release --window --fresh
+```sh
+omega --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
+build/tools/harness/omega-program --self-test
+build/tools/harness/omega-program --format-check "$PWD" "$OMEGA_BIN" origin/main
+build/tools/harness/omega-program --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64
+build/tools/harness/omega-program --check-boundary "$PWD" "$OMEGA_BIN" linux_x86_64
+build/tools/harness/omega-program --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 120000 256 /usr/bin/qemu-system-x86_64 -
 ```
 
-Each F5 launch starts a fresh disk: after building, it backs up the saved disk and receipt to `build/boot-harness-rs/before-fresh-*` and creates a new disk with current stock programs (you must recreate users). To keep state across runs, pick **Cathedral: Resume Saved Lab in QEMU** or drop `--fresh`. Old lab users and templates are not kept compatible. The reset fails if the disk is busy and rolls back if moving the receipt fails.
+Individual native pure-Omega engines live beside `harness/`:
+[omega-kernel](omega-kernel/build.omg), [qemu-runner](qemu-runner/build.omg),
+[desktop-runner](desktop-runner/build.omg), [desktop-composition](desktop-composition/build.omg),
+[desktop-timing](desktop-timing/build.omg), [desktop-soak](desktop-soak/build.omg),
+[bundle-v2](bundle-v2/build.omg), [disk-image](disk-image/build.omg),
+[artifact-capture](artifact-capture/build.omg), [elf-limits](elf-limits/build.omg),
+[probe-programs](probe-programs/build.omg), [resource-budgets](resource-budgets/build.omg),
+[timing-report](timing-report/build.omg), [control-timing](control-timing/build.omg),
+and [trace-timing](trace-timing/build.omg).
 
 Click **NEW USER** to create a user, click its avatar to enter, then click **Notes**, **Colors**, or **Split** and click the app to focus it. Notes: type, F1 save/check, F2 reload. Colors: Enter changes color. Both apps have an **X** button (Notes asks Save / Discard / Cancel for unsaved drafts, or Discard / Cancel without storage). Entering a user replaces the boot picker with the full display and bottom taskbar; restart QEMU to switch users. The picker lists users horizontally; the user's launcher shows app tiles. Default QEMU input uses an absolute virtual mouse with PS/2 fallback. The taskbar's SETTINGS saves bar height and outer spacing and applies them immediately without closing apps; Cancel discards local edits, and SAVED; RESTART means live apply failed after commit (retry Save or restart). Build logs and serial output appear in the integrated terminal; close QEMU or press Ctrl+C to stop.
 

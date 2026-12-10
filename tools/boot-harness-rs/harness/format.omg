@@ -1,0 +1,234 @@
+// Changed-file Omega source formatting helper for Cathedral.
+// Pure-Omega replacement for `tools/boot-harness-rs/source_format.py`.
+//
+// Scopes `omega source format` strictly to `.omg` files under `source/` that
+// were added or modified relative to a Git base revision (default: `origin/main`).
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use util.omg as u;
+
+const MAX_FILES: u64 = 64;
+
+data FileList {
+    paths: [|u|::PathBuf; 64];
+    count: u64;
+}
+
+public machine is_checked_omega_path(rel: @[u8]) -> bool
+reaches none {
+    let ok_pre: bool = |u|::starts_with(rel, "source/") || |u|::starts_with(rel, "source\\");
+    let ok_ext: bool = |u|::ends_with(rel, ".omg");
+    let is_fix: bool = |u|::contains(rel, "/tests/fixtures/") || |u|::contains(rel, "\\tests\\fixtures\\");
+    ok_pre && ok_ext && !is_fix
+}
+
+machine list_has(list: @mutable FileList, candidate: @[u8]) -> bool
+reaches none {
+    let n: u64 = |u|::clamp_u64(list.count, MAX_FILES);
+    scan(list, candidate, 0, n)
+    machine scan(list: @mutable FileList, cand: @[u8], i: u64, fuel: u64) -> bool
+    requires i <= MAX_FILES
+    terminates by fuel {
+        transition fuel > 0 && i < MAX_FILES {
+            true -> match |u|::bytes_eq(|u|::pslice(@list.paths[i]), cand) {
+                true -> true,
+                false -> scan(list, cand, i + 1, fuel - 1)
+            },
+            false -> false
+        }
+    }
+}
+
+machine collect_lines(repo: @[u8], raw: @[u8], list: @mutable FileList) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    blocks? walk(repo, raw, 0, raw.length, list)
+    machine walk(repo: @[u8], raw: @[u8], pos: u64, fuel: u64, list: @mutable FileList) -> bool
+    requires pos <= raw.length
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        transition fuel > 0 && pos < raw.length {
+            true -> {
+                let nl: u64 = |u|::find_byte(raw, pos, 10);
+                let end: u64 = match nl > pos && raw[nl - 1] == 13 { true -> nl - 1, false -> nl };
+                let rel: @[u8] = @raw[pos..end];
+                let ok: bool = blocks? maybe_add(repo, rel, list);
+                let next: u64 = match nl < raw.length { true -> nl + 1, false -> raw.length };
+                transition ok && next > pos && next <= raw.length {
+                    true -> blocks? walk(repo, raw, next, fuel - 1, list),
+                    false -> ok
+                }
+            },
+            false -> true
+        }
+    }
+    machine maybe_add(repo: @[u8], rel: @[u8], list: @mutable FileList) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        transition rel.length > 0 && is_checked_omega_path(rel) {
+            true -> {
+                mutable full: |u|::PathBuf;
+                transition |u|::p_join(repo, rel, @mutable full) {
+                    true -> {
+                        let fs_p: @[u8] = |u|::pslice(@full);
+                        match blocks? |u|::is_regular_file(fs_p) {
+                            true -> match list_has(list, fs_p) {
+                                true -> true,
+                                false -> {
+                                    let idx: u64 = list.count;
+                                    transition idx < MAX_FILES {
+                                        true -> {
+                                            _ = |u|::p_set(@mutable list.paths[idx], fs_p);
+                                            list.count = idx + 1;
+                                            true
+                                        },
+                                        false -> false
+                                    }
+                                }
+                            },
+                            false -> true
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> true
+        }
+    }
+}
+
+machine resolve_git(dst: @mutable |u|::PathBuf) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    match blocks? |u|::is_regular_file("/usr/bin/git") {
+        true -> |u|::p_set(dst, "/usr/bin/git"),
+        false -> match blocks? |u|::is_regular_file("/usr/local/bin/git") {
+            true -> |u|::p_set(dst, "/usr/local/bin/git"),
+            false -> match blocks? |u|::is_regular_file("/opt/homebrew/bin/git") {
+                true -> |u|::p_set(dst, "/opt/homebrew/bin/git"),
+                false -> match blocks? |u|::is_regular_file("C:/Program Files/Git/cmd/git.exe") {
+                    true -> |u|::p_set(dst, "C:/Program Files/Git/cmd/git.exe"),
+                    false -> |u|::p_set(dst, "git")
+                }
+            }
+        }
+    }
+}
+
+public machine run_format(repo: @[u8], compiler: @[u8], base: @[u8], check: bool) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+    mutable rev_arg: |u|::PathBuf;
+    mutable git_exe: |u|::PathBuf;
+    let ok_r: bool = |u|::p_set(@mutable rev_arg, base)
+        && |u|::p_append(@mutable rev_arg, "^{commit}")
+        && (blocks? resolve_git(@mutable git_exe));
+    transition ok_r {
+        true -> blocks? run_git(repo, compiler, |u|::pslice(@git_exe), |u|::pslice(@rev_arg), check),
+        false -> |u|::fail("source-format: base ref too long")
+    }
+    machine run_git(repo: @[u8], compiler: @[u8], git_exe: @[u8], rev_spec: @[u8], check: bool) -> i32
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        let env: [@[u8]; 0] = [];
+        let av_rev: [@[u8]; 4] = ["rev-parse", "--verify", "--end-of-options", rev_spec];
+        mutable out: |u|::OutBuf;
+        let rc1: i32 = blocks? |u|::spawn_capture(git_exe, @av_rev[..], repo, @env[..], @mutable out);
+        transition rc1 == 0 {
+            true -> {
+                let raw1: @[u8] = |u|::oslice(@out);
+                mutable commit_buf: |u|::PathBuf;
+                _ = |u|::p_set(@mutable commit_buf, @raw1[0..|u|::trim_right(raw1)]);
+                let av_mb: [@[u8]; 3] = ["merge-base", |u|::pslice(@commit_buf), "HEAD"];
+                let rc2: i32 = blocks? |u|::spawn_capture(git_exe, @av_mb[..], repo, @env[..], @mutable out);
+                transition rc2 == 0 {
+                    true -> {
+                        let raw2: @[u8] = |u|::oslice(@out);
+                        mutable anc_buf: |u|::PathBuf;
+                        _ = |u|::p_set(@mutable anc_buf, @raw2[0..|u|::trim_right(raw2)]);
+                        blocks? collect_and_format(repo, compiler, git_exe, |u|::pslice(@anc_buf), check)
+                    },
+                    false -> |u|::fail("source-format: git merge-base failed")
+                }
+            },
+            false -> |u|::fail("source-format: git rev-parse failed")
+        }
+    }
+    machine collect_and_format(repo: @[u8], compiler: @[u8], git_exe: @[u8], ancestor: @[u8], check: bool) -> i32
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+        let env: [@[u8]; 0] = [];
+        mutable out: |u|::OutBuf;
+        mutable files: FileList;
+        files.count = 0;
+        let av_diff: [@[u8]; 7] = ["diff", "--name-only", "--diff-filter=ACMT", "--no-renames", ancestor, "--", "*.omg"];
+        let rc_d: i32 = blocks? |u|::spawn_capture(git_exe, @av_diff[..], repo, @env[..], @mutable out);
+        transition rc_d == 0 {
+            true -> {
+                let ok1: bool = blocks? collect_lines(repo, |u|::oslice(@out), @mutable files);
+                let av_ls: [@[u8]; 5] = ["ls-files", "--others", "--exclude-standard", "--", "*.omg"];
+                let rc_u: i32 = blocks? |u|::spawn_capture(git_exe, @av_ls[..], repo, @env[..], @mutable out);
+                transition ok1 && rc_u == 0 {
+                    true -> {
+                        let ok2: bool = blocks? collect_lines(repo, |u|::oslice(@out), @mutable files);
+                        transition ok2 {
+                            true -> blocks? invoke_all(repo, compiler, @files, check),
+                            false -> |u|::fail("source-format: too many edited files (>64)")
+                        }
+                    },
+                    false -> |u|::fail("source-format: git ls-files failed")
+                }
+            },
+            false -> |u|::fail("source-format: git diff failed")
+        }
+    }
+    machine invoke_all(repo: @[u8], compiler: @[u8], files: @FileList, check: bool) -> i32
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+        let n: u64 = |u|::clamp_u64(files.count, MAX_FILES);
+        transition n == 0 {
+            true -> {
+                |u|::info("source format: no edited .omg files under source/");
+                0
+            },
+            false -> blocks? fmt_each(repo, compiler, files, 0, n, check)
+        }
+    }
+    machine fmt_each(repo: @[u8], compiler: @[u8], files: @FileList, i: u64, fuel: u64, check: bool) -> i32
+    requires i <= MAX_FILES
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+        transition fuel > 0 && i < MAX_FILES {
+            true -> {
+                let env: [@[u8]; 0] = [];
+                let p: @[u8] = |u|::pslice(@files.paths[i]);
+                let rc: i32 = match check {
+                    true -> {
+                        let av: [@[u8]; 5] = ["source", "format", "--check", "--", p];
+                        blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..])
+                    },
+                    false -> {
+                        let av: [@[u8]; 4] = ["source", "format", "--", p];
+                        blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..])
+                    }
+                };
+                match rc == 0 {
+                    true -> blocks? fmt_each(repo, compiler, files, i + 1, fuel - 1, check),
+                    false -> rc
+                }
+            },
+            false -> 0
+        }
+    }
+}
+
+public machine self_test() -> bool
+reaches none {
+    is_checked_omega_path("source/kernel/main.omg")
+        && is_checked_omega_path("source\\distribution\\app.omg")
+        && !is_checked_omega_path("tools/boot-harness-rs/harness/main.omg")
+        && !is_checked_omega_path("source/kernel/README.md")
+        && !is_checked_omega_path("source/kernel/tests/fixtures/bad.omg")
+}
