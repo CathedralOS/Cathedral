@@ -1,0 +1,142 @@
+// QEMU wavcapture output. Look for the installed Tone's 128-frame period on
+// both channels. RMS alone would accept an unrelated desktop notification.
+use {omega}/language/core/authority/filesystem_authority.omg as fa;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use qmp.omg;
+
+data Pattern {
+    sign: u64;
+    width: u64;
+    halves: u64;
+    longest: u64;
+}
+
+machine sign(sample: u64) -> u64 {
+    transition { sample >= 32 && sample < 32768 -> 1, sample >= 32768 && sample <= 65504 -> 2, _ -> 0 }
+}
+
+machine observe(s: @mutable Pattern, left: u64, right: u64) {
+    let a: u64 = sign(left);
+    let b: u64 = sign(right);
+    let current: u64 = match a == b { true -> a, false -> 0 };
+    transition current != 0 && current == s.sign {
+        true -> { s.width = s.width +| 1; },
+        false -> {
+            let valid: bool = current != 0 && s.sign != 0 && s.width >= 63 && s.width <= 65;
+            s.halves = match valid { true -> s.halves +| 1, false -> 0 };
+            s.longest = match s.longest < s.halves { true -> s.halves, false -> s.longest };
+            s.width = 1;
+            s.sign = current;
+        }
+    }
+}
+
+public machine self_test() -> bool {
+    mutable tone: Pattern;
+    mutable other: Pattern;
+    generate(@mutable tone, 64, 0);
+    generate(@mutable other, 48, 0);
+    tone.longest >= 16 && other.longest == 0
+
+    machine generate(s: @mutable Pattern, half: u64, i: u64)
+    requires half > 0 && i <= 1600
+    terminates by 1600 - i {
+        transition i < 1600 {
+            true -> {
+                let value: u64 = match (i / half) % 2 == 0 { true -> 2048, false -> 63488 };
+                observe(s, value, value);
+                transition { _ -> generate(s, half, i + 1) }
+            },
+            false -> {}
+        }
+    }
+}
+
+machine read_exact(f: @|fs|::File, buf: @mutable [u8], i: u64) -> bool
+requires i <= buf.length
+reaches |fa|::FilesystemContentRead
+blocks? terminates? {
+    let remaining: u64 = buf.length - i;
+    let end: u64 = buf.length;
+    transition i < end {
+        true -> match blocks? |fs|::Filesystem::read($f, @mutable buf[i..end], remaining) {
+            |fs|::IoResult::Ok { count } -> match count > 0 && count <= buf.length - i {
+                true -> blocks? read_exact(f, buf, i + count), false -> false
+            },
+            _ -> false
+        },
+        false -> true
+    }
+}
+
+machine pcm(buf: @[u8], i: u64, s: @mutable Pattern)
+requires i <= buf.length && buf.length <= 4096
+terminates by buf.length - i {
+    transition i + 4 <= buf.length {
+        true -> {
+            let l: u64 = buf[i] as u64 | ((buf[i + 1] as u64) << 8);
+            let r: u64 = buf[i + 2] as u64 | ((buf[i + 3] as u64) << 8);
+            observe(s, l, r);
+            transition { _ -> pcm(buf, i + 4, s) }
+        },
+        false -> {}
+    }
+}
+
+public machine verify(path: @[u8], audible: bool) -> bool
+blocks? terminates?
+reaches |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite + |fa|::FilesystemNamespaceMutation + |fa|::FilesystemMetadataMutation {
+    transition |bytes|::no_nul(path) {
+        true -> blocks? open(path, audible),
+        false -> false
+    }
+    machine open(path: @[u8], audible: bool) -> bool
+    requires |bytes|::no_nul(path)
+    blocks? terminates?
+    reaches |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite + |fa|::FilesystemNamespaceMutation + |fa|::FilesystemMetadataMutation {
+        transition blocks? |fs|::Filesystem::open(path as + |paths|::Path) {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable header: [u8; 44];
+                let ok: bool = blocks? read_exact(@file, @mutable header[..], 0) && blocks? data(@file, @header, audible);
+                _ = blocks? |fs|::Filesystem::close(file);
+                ok
+            },
+            _ -> false
+        }
+    }
+    machine data(f: @|fs|::File, h: @[u8; 44], audible: bool) -> bool
+    blocks? terminates?
+    reaches |fa|::FilesystemContentRead {
+        let length: u64 = h[40] as u64 | ((h[41] as u64) << 8) | ((h[42] as u64) << 16) | ((h[43] as u64) << 24);
+        let format: bool = |qmp|::bytes_eq(@h[0..4], "RIFF") && |qmp|::bytes_eq(@h[8..16], "WAVEfmt ")
+            && h[16] == 16 && h[17] == 0 && h[18] == 0 && h[19] == 0 && h[20] == 1 && h[21] == 0 && h[22] == 2 && h[23] == 0
+            && h[24] == 128 && h[25] == 187 && h[26] == 0 && h[27] == 0 && h[32] == 4 && h[33] == 0 && h[34] == 16 && h[35] == 0
+            && |qmp|::bytes_eq(@h[36..40], "data");
+        // Require actual captured frames in every phase, including muted ones.
+        transition format && length >= 16384 && length <= 16777216 && length % 4 == 0 {
+            true -> {
+                mutable pattern: Pattern;
+                mutable buf: [u8; 4096];
+                blocks? chunks(f, length, @mutable buf, @mutable pattern) && (pattern.longest >= 16) == audible
+            },
+            false -> false
+        }
+    }
+    machine chunks(f: @|fs|::File, left: u64, buf: @mutable [u8; 4096], s: @mutable Pattern) -> bool
+    blocks? terminates?
+    reaches |fa|::FilesystemContentRead {
+        let n: u64 = |qmp|::clamp_u64(left, 4096);
+        transition left == 0 { true -> true, false -> {
+            let ok: bool = blocks? read_exact(f, @mutable buf[0..n], 0);
+            transition ok {
+                true -> {
+                    pcm(@buf[0..n], 0, s);
+                    blocks? chunks(f, left - n, buf, s)
+                },
+                false -> false
+            }
+        } }
+    }
+}

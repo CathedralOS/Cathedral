@@ -7,6 +7,8 @@ use qmp.omg as qmp;
 use qmp_colors_suites.omg as qcs;
 use qmp_matrix_lifecycle.omg as qml;
 use qmp_omega_desktop.omg as qod;
+use qmp_desktop_audio.omg as desktop_audio;
+use tone_wav.omg;
 use qmp_pointer_session.omg as qps;
 use qmp_provider_settings.omg as qpset;
 use qmp_recovery_mgmt.omg as qrm;
@@ -932,12 +934,13 @@ terminates? {
         + |net_auth|::NetworkReceive
         + |time_host|::TimeHost
     terminates? {
-        transition mode == 1 {
-            true -> {
+        transition {
+            mode == 21 -> blocks? |desktop_audio|::run(flow, qb, serial_s, out_dir, extra, sbuf),
+            mode == 1 -> {
                 let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
                 blocks? |qs|::run_compositor_suite(flow, qb, @sbuf.bytes[0..n], out_dir, extra)
             },
-            false -> match mode == 2 {
+            _ -> match mode == 2 {
                 true -> {
                     let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
                     blocks? |qs|::run_matrix_desktop_boot1(flow, qb, @sbuf.bytes[0..n], serial_s, out_dir, |qmp|::bytes_eq(extra, "1"))
@@ -1421,7 +1424,7 @@ terminates? {
     }
 }
 
-machine run_omega_desktop_test(slab: @ArgSlab) -> i32
+machine run_desktop_suite(slab: @ArgSlab, mode: u8) -> i32
 blocks?
 reaches |proc_auth|::StandardInput
     + |proc_auth|::StandardOutput
@@ -1440,7 +1443,7 @@ terminates? {
     transition slab.count >= 7 && |qmp|::bytes_eq(arg_at(slab, 5), "--") {
         true -> blocks? run_capture_core(
             slab,
-            7,
+            mode,
             arg_at(slab, 2),
             |qmp|::parse_u64(arg_at(slab, 3)),
             false,
@@ -1449,7 +1452,7 @@ terminates? {
             6
         ),
         false -> {
-            |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-omega-desktop-test <out-dir> <timeout-ms> <font.hex> -- <qemu...>");
+            |stderr|::ErrorConsole::write_line("qemu-runner: desktop suite requires <out-dir> <timeout-ms> <font.hex> -- <qemu...>");
             2
         }
     }
@@ -2320,7 +2323,7 @@ terminates? {
             true -> {
                 let cmd: @[u8] = arg_at(slab, 1);
                 match |qmp|::bytes_eq(cmd, "--self-test") {
-                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test() && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() && |qwit|::witness_self_test() && |qcs|::colors_suites_self_test() && |qml|::matrix_lifecycle_self_test() && |qpset|::provider_settings_self_test() && |qrm|::recovery_mgmt_self_test() {
+                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test() && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() && |tone_wav|::self_test() && |qwit|::witness_self_test() && |qcs|::colors_suites_self_test() && |qml|::matrix_lifecycle_self_test() && |qpset|::provider_settings_self_test() && |qrm|::recovery_mgmt_self_test() {
                         true -> { |console|::Console::write_line("self-test ok"); 0 },
                         false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
                     },
@@ -2406,8 +2409,8 @@ terminates? {
                     true -> blocks? run_pointer_test(slab),
                     false -> match |qmp|::bytes_eq(cmd, "--run-session-test") {
                         true -> blocks? run_session_test(slab),
-                        false -> match |qmp|::bytes_eq(cmd, "--run-omega-desktop-test") {
-                            true -> blocks? run_omega_desktop_test(slab),
+                        false -> match |qmp|::bytes_eq(cmd, "--run-omega-desktop-test") || |qmp|::bytes_eq(cmd, "--run-desktop-audio-test") {
+                            true -> blocks? run_desktop_suite(slab, match |qmp|::bytes_eq(cmd, "--run-desktop-audio-test") { true -> 21, false -> 7 }),
                             false -> match |qmp|::bytes_eq(cmd, "--run-witness") {
                                 true -> blocks? run_witness(slab),
                                 false -> match |qmp|::bytes_eq(cmd, "--run-colors-test") {
@@ -2525,7 +2528,7 @@ terminates? {
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --run-compositor-test ... | --run-matrix-desktop-test ... | --run-pointer-test ... | --run-session-test ... | --run-omega-desktop-test ... | --run-witness ... | --run-colors-test ... | --run-hierarchy-test ... | --run-startup-test ... | --run-bootstrap-test ... | --run-matrix-db-test ... | --run-notes-db-test ... | --run-lifecycle-test ... | --run-provider-startup-test ... | --run-settings-test ... | --run-provider-live-test ... | --run-launcher-recovery-test ... | --run-management-test ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm ... | --verify-pointer-ppm ... | --verify-session-ppm ... | --check-ppm <ppm> <font|-> <png|-> <op...> | --diff-ppm <a.ppm> <b.ppm> <equal|x,y,w,h> [x,y,w,h] | --check-failed-children <serial.log> | --verify-matrix-desktop-serial ...");
+        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --run-compositor-test ... | --run-matrix-desktop-test ... | --run-pointer-test ... | --run-session-test ... | --run-omega-desktop-test ... | --run-desktop-audio-test ... | --run-witness ... | --run-colors-test ... | --run-hierarchy-test ... | --run-startup-test ... | --run-bootstrap-test ... | --run-matrix-db-test ... | --run-notes-db-test ... | --run-lifecycle-test ... | --run-provider-startup-test ... | --run-settings-test ... | --run-provider-live-test ... | --run-launcher-recovery-test ... | --run-management-test ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm ... | --verify-pointer-ppm ... | --verify-session-ppm ... | --check-ppm <ppm> <font|-> <png|-> <op...> | --diff-ppm <a.ppm> <b.ppm> <equal|x,y,w,h> [x,y,w,h] | --check-failed-children <serial.log> | --verify-matrix-desktop-serial ...");
         2
     }
 }

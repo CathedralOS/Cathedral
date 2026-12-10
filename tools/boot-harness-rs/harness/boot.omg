@@ -165,6 +165,7 @@ reaches none {
         || |u|::bytes_eq(mode, "session-test")
         || |u|::bytes_eq(mode, "matrix-desktop-test")
         || |u|::bytes_eq(mode, "omega-desktop")
+        || |u|::bytes_eq(mode, "desktop-audio")
         || protocol_marker(mode).length > 0
         || desktop_workload_name(mode).length > 0
 }
@@ -479,6 +480,8 @@ machine spawn_with_qemu_audio<'a>(
     qemu_exe: @'a [u8],
     oa: @'a OvmfArgs,
     audio_arg: @'a [u8],
+    has_disk: bool,
+    disk_arg: @'a [u8],
     repo: @[u8]
 ) -> i32
 requires prefix.length <= 7 && (oa.count == 2 || oa.count == 4)
@@ -497,9 +500,10 @@ reaches |launch_auth|::ProgramLaunch {
     let o1: @'a [u8] = |u|::pslice(@oa.toks[1]);
     let o2: @'a [u8] = |u|::pslice(@oa.toks[2]);
     let o3: @'a [u8] = |u|::pslice(@oa.toks[3]);
+    let trim: u64 = match has_disk { true -> 0, false -> 6 };
     match oa.count == 4 {
         true -> {
-            let av: [@'a [u8]; 39] = [
+            let av: [@'a [u8]; 45] = [
                 p0, p1, p2, p3, p4, p5, p6, "--",
                 qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
                 "-m", memory_mib, "-device", "virtio-tablet-pci",
@@ -507,12 +511,15 @@ reaches |launch_auth|::ProgramLaunch {
                 "-drive", "format=raw,snapshot=on,file=fat:esp",
                 "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
                 "-audiodev", audio_arg, "-device", "ac97,audiodev=snd0",
-                "-nographic"
+                "-nographic",
+                "-device", "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                "-drive", disk_arg,
+                "-device", "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA"
             ];
-            blocks? |u|::spawn_inherit(exe, @av[start..39], repo, @env[..])
+            blocks? |u|::spawn_inherit(exe, @av[start..(45 - trim)], repo, @env[..])
         },
         false -> {
-            let av: [@'a [u8]; 37] = [
+            let av: [@'a [u8]; 43] = [
                 p0, p1, p2, p3, p4, p5, p6, "--",
                 qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
                 "-m", memory_mib, "-device", "virtio-tablet-pci",
@@ -520,9 +527,12 @@ reaches |launch_auth|::ProgramLaunch {
                 "-drive", "format=raw,snapshot=on,file=fat:esp",
                 "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
                 "-audiodev", audio_arg, "-device", "ac97,audiodev=snd0",
-                "-nographic"
+                "-nographic",
+                "-device", "isa-ide,id=cathedral-ata,iobase=0x170,iobase2=0x376,irq=15",
+                "-drive", disk_arg,
+                "-device", "ide-hd,drive=cathedral-data,bus=cathedral-ata.0,unit=0,serial=CATHEDRAL-LAB-DATA"
             ];
-            blocks? |u|::spawn_inherit(exe, @av[start..37], repo, @env[..])
+            blocks? |u|::spawn_inherit(exe, @av[start..(43 - trim)], repo, @env[..])
         }
     }
 
@@ -744,7 +754,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         ),
                         false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
                             true -> blocks? run_matrix_desktop(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                            false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") {
+                            false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") {
                                 true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
                                 false -> blocks? dispatch_desktop(
                                     repo, compiler, target, mode, timeout_ms, memory_mib,
@@ -1129,7 +1139,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
               + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
             let marker: @'b [u8] = protocol_marker(mode);
             let pre: [@'b [u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", marker];
-            let rc: i32 = blocks? spawn_with_qemu_audio(qr_bin, @pre[..], memory_mib, qemu_exe, oa, audio_arg, repo);
+            let rc: i32 = blocks? spawn_with_qemu_audio(qr_bin, @pre[..], memory_mib, qemu_exe, oa, audio_arg, false, "", repo);
             transition rc == 0 {
                 true -> match blocks? |awav|::verify_wav_file(wav_p) {
                     true -> 0,
@@ -1200,11 +1210,14 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         true -> "--run-compositor-test",
                         false -> match |u|::bytes_eq(mode, "pointer-test") {
                             true -> "--run-pointer-test",
-                            false -> "--run-omega-desktop-test"
+                            false -> match |u|::bytes_eq(mode, "desktop-audio") { true -> "--run-desktop-audio-test", false -> "--run-omega-desktop-test" }
                         }
                     };
                     let pre: [@'b [u8]; 4] = [flag, out_dir, timeout_ms, font_hex];
-                    blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
+                    match |u|::bytes_eq(mode, "desktop-audio") {
+                        true -> blocks? spawn_with_qemu_audio(qr_bin, @pre[..], memory_mib, qemu_exe, oa, "none,id=snd0", has_disk, disk_arg, repo),
+                        false -> blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
+                    }
                 }
             }
         }
@@ -1400,6 +1413,8 @@ reaches none {
         && is_valid_boot_mode("session-test")
         && is_valid_boot_mode("matrix-desktop-test")
         && is_valid_boot_mode("omega-desktop")
+        && is_valid_boot_mode("desktop-audio")
+        && |u|::bytes_eq(profile_rel_for_mode("desktop-audio"), "source/distribution/profile.json")
         && is_valid_boot_mode("desktop")
         && is_valid_boot_mode("desktop-soak")
         && is_valid_boot_mode("desktop-service-imports")
