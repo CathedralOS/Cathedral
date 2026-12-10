@@ -1,0 +1,173 @@
+// Top-level entry dispatch and 5-phase coordinator for the memory-budgets and
+// allocator-delegation verification lab.
+use {runtime}/kernel.omg;
+use common.omg as c;
+use delegation.omg as del;
+use induced.omg as ind;
+use ordinary_backing.omg as ord;
+use provider.omg as prov;
+use workers.omg as work;
+
+public machine run(
+    gate: @|kernel|::Gate,
+    role: u64,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        role == 0u64 -> blocks? run_coordinator(gate),
+        mode == |c|::ROLE_NESTED_MATRIX -> blocks? |del|::run_nested_matrix(gate),
+        mode == |c|::ROLE_DIRECT_WORKER -> blocks? |work|::run_direct_worker(gate),
+        mode == |c|::ROLE_ALLOCATOR_PROVIDER -> blocks? |prov|::run_provider(gate),
+        mode == |c|::ROLE_INTERPOSED_CLIENT -> blocks? |prov|::run_interposed_client(gate),
+        mode == |c|::ROLE_NX_FAULT_PROBE -> blocks? |work|::run_nx_fault_probe(gate),
+        mode == |c|::ROLE_RETAINED_READER -> blocks? |work|::run_retained_reader(gate),
+        _ -> (254u64)
+    }
+}
+
+machine run_coordinator(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let launch0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let image: u64 = |kernel|::Kernel::task_executable(gate, launch0);
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let slots0: u64 = |kernel|::Kernel::pool_available(gate);
+    transition |c|::is_ok(launch0) && |c|::is_ok(image) && b0.ok && p0.ok && slots0 >= 4u64 {
+        true -> blocks? execute_phases(gate, image, b0, p0, slots0),
+        _ -> (1u64)
+    }
+
+    machine execute_phases(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ph1: bool = blocks? |ord|::run_phase1(gate, image);
+        log_phase(gate, ph1, "phase1 ordinary-backing-extent: ok\n", "phase1 ordinary-backing-extent: FAIL\n");
+        transition ph1 {
+            true -> blocks? phase2(gate, image, b0, p0, slots0),
+            _ -> (2u64)
+        }
+    }
+
+    machine phase2(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ph2: bool = blocks? |del|::run_phase2(gate, image);
+        log_phase(gate, ph2, "phase2 conserved-delegation-sibling-isolation: ok\n", "phase2 conserved-delegation-sibling-isolation: FAIL\n");
+        transition ph2 {
+            true -> blocks? phase3(gate, image, b0, p0, slots0),
+            _ -> (3u64)
+        }
+    }
+
+    machine phase3(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ph3: bool = blocks? |prov|::run_phase3(gate, image);
+        log_phase(gate, ph3, "phase3 substituted-allocator-provider: ok\n", "phase3 substituted-allocator-provider: FAIL\n");
+        transition ph3 {
+            true -> blocks? phase4(gate, image, b0, p0, slots0),
+            _ -> (4u64)
+        }
+    }
+
+    machine phase4(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ph4: bool = blocks? |del|::run_phase4(gate, image);
+        log_phase(gate, ph4, "phase4 retention-queued-grants-subtree-death: ok\n", "phase4 retention-queued-grants-subtree-death: FAIL\n");
+        transition ph4 {
+            true -> blocks? phase5(gate, image, b0, p0, slots0),
+            _ -> (5u64)
+        }
+    }
+
+    machine phase5(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap,
+        slots0: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ph5: bool = blocks? |ind|::run_phase5(gate, image);
+        log_phase(gate, ph5, "phase5 induced-metadata-total-memory-bound: ok\n", "phase5 induced-metadata-total-memory-bound: FAIL\n");
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let slots1: u64 = |kernel|::Kernel::pool_available(gate);
+        let all_ok: bool = ph5 && |c|::budget_eq(b0, b1) && |c|::phys_eq(p0, p1) && slots0 == slots1;
+        transition all_ok {
+            true -> emit_done(gate),
+            _ -> (6u64)
+        }
+    }
+
+    machine log_phase(
+        gate: @|kernel|::Gate,
+        ok: bool,
+        ok_msg: @[u8],
+        fail_msg: @[u8]
+    )
+        reaches none
+    {
+        transition ok {
+            true -> emit_one(gate, ok_msg),
+            _ -> emit_one(gate, fail_msg)
+        }
+    }
+
+    machine emit_one(
+        gate: @|kernel|::Gate,
+        msg: @[u8]
+    )
+        reaches none
+    {
+        let _w: bool = |c|::write_line(gate, msg);
+    }
+
+    machine emit_done(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        let _w: bool = |c|::write_line(gate, "Cathedral memory budgets: verified\n");
+        0u64
+    }
+}

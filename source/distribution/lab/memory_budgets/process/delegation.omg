@@ -1,0 +1,771 @@
+// Phases 2 & 4: Conserved hierarchical delegation, sibling isolation, and
+// retained-reader / queued-grant / producer-death / subtree-death verification.
+//
+// Phase 2 (`run_phase2` + `run_nested_matrix` OP_NESTED_DELEGATE_RUN):
+//   - Root Matrix partitions its physical & resource envelope across Nested
+//     Matrix (priv=20, shared=8, chan=14, slots=2, phys=3*ADMISSION+20) and
+//     Sibling B (priv=8, shared=4, chan=4, slots=0, phys=ADMISSION+8).
+//   - Proves exact conservation (`root_before == root_after + nested + sibling`),
+//     over-delegation refusal (`NO_MEMORY`), and shrink-below-used refusal (`BUSY`).
+//   - Nested Matrix delegates its envelope across Grandchild A1 (priv=6) and
+//     Grandchild A2 (priv=6), proving second-level conservation, over-delegation
+//     refusal, interleaved/concurrent allocation, direct bounded allocation with
+//     0 ancestor IPC hops, and Grandchild A1 exhaustion (`NO_MEMORY`) leaving both
+//     Grandchild A2 and Sibling B completely usable!
+//
+// Phase 4 (`run_phase4` + `run_nested_matrix` OP_NESTED_HOLD_AND_PARK):
+//   - Nested Matrix spawns Producer (priv=8, phys=ADMISSION+8) which allocates
+//     4 pages (0x77, frozen, sent to external Retained Reader) + 3 pages (0x88,
+//     frozen, queued into an unread IPC channel), drops its own handles, and
+//     EXITS abruptly.
+//   - Proves:
+//     (a) `task_release(prod_l)` fails with `BUSY` (no premature refund!).
+//     (b) Re-launching a fresh incarnation in the EXACT SAME `prod_l` slot sees
+//         `priv_use == 7` (only 1 spare page left; 2-page alloc -> `NO_MEMORY`!
+//         Zero account-reuse escape!).
+//     (c) Closing the queued IPC channel discharges the 3-page escrowed grant
+//         (`priv_use` drops `7 -> 4`, 4-page alloc succeeds, 5-page -> `NO_MEMORY`),
+//         while Retained Reader keeps its 4-page charge alive.
+//     (d) Cancelling the entire Nested Matrix subtree discharges Nested Matrix's
+//         unretained backing and returns `prod_l` as a fresh owned launch grant to
+//         Root Matrix whose `task_release` STILL fails with `BUSY` while external
+//         Retained Reader holds the 4-page object!
+//     (e) Retained Reader verifies all 16,384 bytes still read `0x77` after both
+//         Producer and Nested Matrix died, then releases -> `task_release` succeeds
+//         and Root Matrix's physical & resource budgets return to EXACT baseline!
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+// --- Role 1: Nested Matrix --------------------------------------------------
+
+public machine run_nested_matrix(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ctrl_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let ctrl_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let image: u64 = |task|::image_at(gate, 0u64);
+    transition |c|::is_ok(image) {
+        true -> blocks? dispatch(gate, ctrl_rx, ctrl_tx, image),
+        _ -> (10u64)
+    }
+
+    machine dispatch(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        image: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
+        transition {
+            !m.ok -> (11u64),
+            m.w0 == |c|::OP_NESTED_DELEGATE_RUN -> blocks? do_phase2_nested(gate, ctrl_rx, ctrl_tx, image),
+            m.w0 == |c|::OP_NESTED_HOLD_AND_PARK -> blocks? do_phase4_nested(gate, ctrl_rx, ctrl_tx, image),
+            _ -> (12u64)
+        }
+    }
+
+    // Phase 2 nested matrix: partition envelope across Grandchild A1 & A2,
+    // verify conservation & over-delegation refusal, exhaust A1 while proving A2
+    // stays usable via direct bounded allocation, signal Root to verify Sibling B,
+    // then tear down cleanly with exact conservation back to baseline!
+    machine do_phase2_nested(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        image: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p0: |c|::PhysSnap = |c|::read_phys(gate);
+        let child_phys: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES + 6u64;
+        // Reserve Grandchild A1 (priv=6, shared=2, chan=4) and Grandchild A2 (priv=6, shared=2, chan=4).
+        let a1_l: u64 = |task|::reserve(gate, image, 6u64, 2u64, 4u64, 0u64, 256u64, child_phys);
+        let a2_l: u64 = |task|::reserve(gate, image, 6u64, 2u64, 4u64, 0u64, 256u64, child_phys);
+        let b_mid: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p_mid: |c|::PhysSnap = |c|::read_phys(gate);
+        // Conservation check: Nested Matrix's remaining priv_lim decreased by exactly 12,
+        // and physical limit decreased by exactly 2 * child_phys!
+        let conserve_ok: bool = b0.ok && p0.ok && b_mid.ok && p_mid.ok && b_mid.priv_lim <= b0.priv_lim && b0.priv_lim - b_mid.priv_lim == 12u64
+            && p_mid.limit <= p0.limit && p0.limit - p_mid.limit == 2u64 * child_phys;
+        // Over-delegation refusal: attempting to assign more physical frames than
+        // Nested Matrix + A1 combined MUST fail with NO_MEMORY without changing budgets!
+        let over_phys: u64 = |task|::assign_frames(gate, a1_l, p0.limit +% 1u64);
+        let over_priv: u64 = |task|::assign_limits(gate, a1_l, b0.priv_lim +% 1u64, 2u64, 4u64);
+        let p_after_ref: |c|::PhysSnap = |c|::read_phys(gate);
+        let ref_ok: bool = over_phys == |kernel|::NO_MEMORY && over_priv == |kernel|::NO_MEMORY && |c|::phys_eq(p_mid, p_after_ref);
+        transition |c|::is_ok(a1_l) && |c|::is_ok(a2_l) && conserve_ok && ref_ok {
+            true -> blocks? spawn_grandchildren(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, b0, p0),
+            _ -> (13u64)
+        }
+    }
+
+    machine spawn_grandchildren(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        a1_l: u64,
+        a2_l: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let a1_c: u64 = blocks? |task|::spawn(gate, a1_l, |c|::ROLE_DIRECT_WORKER, @eps, 0u64, @loans, 0u64);
+        let a2_c: u64 = blocks? |task|::spawn(gate, a2_l, |c|::ROLE_DIRECT_WORKER, @eps, 0u64, @loans, 0u64);
+        let a1_ctrl: |task|::Control = |task|::control(gate, a1_l);
+        let a2_ctrl: |task|::Control = |task|::control(gate, a2_l);
+        transition |c|::is_ok(a1_c) && |c|::is_ok(a2_c) {
+            true -> blocks? unwrap_a1(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, a1_ctrl, a2_ctrl, b0, p0),
+            _ -> (14u64)
+        }
+    }
+
+    machine unwrap_a1(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        a1_l: u64,
+        a2_l: u64,
+        a1_c: u64,
+        a2_c: u64,
+        a1_ctrl: |task|::Control,
+        a2_ctrl: |task|::Control,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        transition a1_ctrl {
+            |task|::Control::Ready { channel as ch1 } -> blocks? unwrap_a2(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, ch1, a2_ctrl, b0, p0),
+            _ -> (15u64)
+        }
+    }
+
+    machine unwrap_a2(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        a1_l: u64,
+        a2_l: u64,
+        a1_c: u64,
+        a2_c: u64,
+        ch1: |ipc|::Channel,
+        a2_ctrl: |task|::Control,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        transition a2_ctrl {
+            |task|::Control::Ready { channel as ch2 } -> blocks? run_gc_tests(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, ch1, ch2, b0, p0),
+            _ -> (16u64)
+        }
+    }
+
+    machine run_gc_tests(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        a1_l: u64,
+        a2_l: u64,
+        a1_c: u64,
+        a2_c: u64,
+        ch1: |ipc|::Channel,
+        ch2: |ipc|::Channel,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // 1. Interleaved/concurrent direct bounded allocation across A1 and A2 (0 ancestor IPC!).
+        let _s1: bool = blocks? |c|::send_cmd(gate, ch1.sender, |c|::OP_ALLOC_DIRECT, 6000u64, 0u64, 0u64);
+        let _s2: bool = blocks? |c|::send_cmd(gate, ch2.sender, |c|::OP_ALLOC_DIRECT, 6000u64, 0u64, 0u64);
+        let r1: |c|::Msg = blocks? |c|::recv_msg(gate, ch1.receiver);
+        let r2: |c|::Msg = blocks? |c|::recv_msg(gate, ch2.receiver);
+        // 2. Exhaust Grandchild A1 completely (6 pages held -> 7th fails NO_MEMORY).
+        let _ex: bool = blocks? |c|::send_cmd(gate, ch1.sender, |c|::OP_EXHAUST_BUDGET, 0u64, 0u64, 0u64);
+        let rex: |c|::Msg = blocks? |c|::recv_msg(gate, ch1.receiver);
+        // 3. While A1 is exhausted, prove Grandchild A2 STILL allocates directly cleanly!
+        let _s2b: bool = blocks? |c|::send_cmd(gate, ch2.sender, |c|::OP_ALLOC_DIRECT, 8192u64, 0u64, 0u64);
+        let r2b: |c|::Msg = blocks? |c|::recv_msg(gate, ch2.receiver);
+        // 4. Signal Root Matrix while A1 is exhausted so Root Matrix exercises Sibling B too!
+        let mid_ok: bool = r1.ok && r1.w0 == 0u64 && r1.w1 == 8192u64 && r2.ok && r2.w0 == 0u64 && r2.w1 == 8192u64 && rex.ok && rex.w0 == 0u64
+            && rex.w1 == 6u64 && rex.w2 == |kernel|::NO_MEMORY && r2b.ok && r2b.w0 == 0u64 && r2b.w1 == 8192u64;
+        let _notify: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match mid_ok {
+                true -> 0u64,
+                _ -> 1u64
+            },
+            rex.w1,
+            0u64,
+            0u64
+        );
+        // Wait for Root Matrix to finish Sibling B test and send OP_STOP.
+        let go: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
+        // 5. Release A1's held pages, stop both grandchildren, release both launches, verify exact conservation!
+        let _ra1: bool = blocks? |c|::send_cmd(gate, ch1.sender, |c|::OP_RELEASE_ALL, 0u64, 0u64, 0u64);
+        let _rra1: |c|::Msg = blocks? |c|::recv_msg(gate, ch1.receiver);
+        let _st1: bool = blocks? |c|::send_cmd(gate, ch1.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let _st2: bool = blocks? |c|::send_cmd(gate, ch2.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let w1: bool = blocks? |c|::wait_returned_zero(gate, a1_c);
+        let w2: bool = blocks? |c|::wait_returned_zero(gate, a2_c);
+        let _cl0: u64 = |kernel|::Kernel::close(gate, ch1.sender);
+        let _cl1: u64 = |kernel|::Kernel::close(gate, ch1.receiver);
+        let _cl2: u64 = |kernel|::Kernel::close(gate, ch2.sender);
+        let _cl3: u64 = |kernel|::Kernel::close(gate, ch2.receiver);
+        let rel1: u64 = |task|::release(gate, a1_l);
+        let rel2: u64 = |task|::release(gate, a2_l);
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let end_ok: bool = mid_ok && go.ok && go.w0 == |c|::OP_STOP && w1 && w2 && rel1 == 0u64 && rel2 == 0u64 && |c|::budget_eq(b0, b1) && |c|::phys_eq(
+            p0,
+            p1
+        );
+        let _fin: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match end_ok {
+                true -> 0u64,
+                _ -> 2u64
+            },
+            0u64,
+            0u64,
+            0u64
+        );
+        match end_ok {
+            true -> 0u64,
+            _ -> 17u64
+        }
+    }
+
+    // Phase 4 nested matrix:
+    //   1. Receive `reader_tx` and `queue_tx` endpoints from coordinator.
+    //   2. Reserve Producer (`prod_l`, priv=8, phys=ADMISSION+8), spawn it, send it
+    //      OP_ALLOC_SHARE_QUEUE_EXIT + endpoints -> Producer allocates 4p (reader) +
+    //      3p (queued), drops own handles, and EXITS(0)!
+    //   3. Verify `task_release(prod_l) == BUSY` AND `assign_frames(prod_l, 5) == BUSY`!
+    //   4. Re-launch a fresh incarnation in the EXACT SAME `prod_l` slot, query its
+    //      budgets (`priv_use == 7`!) and prove a 2-page direct alloc fails `NO_MEMORY`
+    //      (ZERO account-reuse escape!).
+    //   5. Tell coordinator `PHASE4_READY_TO_DROP_QUEUE`, wait for coordinator to close
+    //      the queued channel -> query re-launched Producer (`priv_use` dropped `7 -> 4`!)
+    //      and prove a 4-page direct alloc now succeeds while 5-page fails `NO_MEMORY`!
+    //   6. Allocate 2 unretained private pages inside Nested Matrix itself, stop the
+    //      re-launched Producer cleanly, tell coordinator `PHASE4_READY_FOR_SUBTREE_CANCEL`,
+    //      and park waiting to be cancelled by Root Matrix!
+    machine do_phase4_nested(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        image: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable p0: [u64; 10];
+        mutable p1: [u64; 10];
+        let e0: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable p0);
+        let e1: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, ctrl_rx, @mutable p1);
+        let reader_tx: u64 = p0[1u64];
+        let queue_tx: u64 = p1[1u64];
+        let prod_phys: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES + 8u64;
+        let prod_l: u64 = |task|::reserve(gate, image, 8u64, 4u64, 4u64, 0u64, 256u64, prod_phys);
+        transition |c|::is_ok(e0) && |c|::is_ok(e1) && |c|::is_ok(prod_l) {
+            true -> blocks? run_prod_incarnation1(gate, ctrl_rx, ctrl_tx, prod_l, reader_tx, queue_tx),
+            _ -> (70u64)
+        }
+    }
+
+    machine run_prod_incarnation1(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        prod_l: u64,
+        reader_tx: u64,
+        queue_tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let prod_c: u64 = blocks? |task|::spawn(gate, prod_l, |c|::ROLE_DIRECT_WORKER, @eps, 0u64, @loans, 0u64);
+        let ctrl: |task|::Control = |task|::control(gate, prod_l);
+        transition |c|::is_ok(prod_c) {
+            true -> blocks? unwrap_p1(gate, ctrl_rx, ctrl_tx, prod_l, prod_c, ctrl, reader_tx, queue_tx),
+            _ -> (71u64)
+        }
+    }
+
+    machine unwrap_p1(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        prod_l: u64,
+        prod_c: u64,
+        ctrl: |task|::Control,
+        reader_tx: u64,
+        queue_tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        transition ctrl {
+            |task|::Control::Ready { channel as pch } -> blocks? prod_share_and_die(gate, ctrl_rx, ctrl_tx, prod_l, prod_c, pch, reader_tx, queue_tx),
+            _ -> (72u64)
+        }
+    }
+
+    machine prod_share_and_die(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        prod_l: u64,
+        prod_c: u64,
+        pch: |ipc|::Channel,
+        reader_tx: u64,
+        queue_tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let _s0: bool = blocks? |c|::send_cmd(gate, pch.sender, |c|::OP_ALLOC_SHARE_QUEUE_EXIT, 0u64, 0u64, 0u64);
+        let _s1: bool = blocks? |c|::send_ep_retry(gate, pch.sender, reader_tx);
+        let _s2: bool = blocks? |c|::send_ep_retry(gate, pch.sender, queue_tx);
+        let rep: |c|::Msg = blocks? |c|::recv_msg(gate, pch.receiver);
+        let died_ok: bool = blocks? |c|::wait_returned_zero(gate, prod_c);
+        let _cl0: u64 = |kernel|::Kernel::close(gate, pch.sender);
+        let _cl1: u64 = |kernel|::Kernel::close(gate, pch.receiver);
+        // Producer is DEAD, yet 7 pages (4 retained + 3 queued) remain charged on `prod_l`!
+        let rel_busy: u64 = |task|::release(gate, prod_l);
+        let shrink_busy: u64 = |task|::assign_frames(gate, prod_l, 5u64);
+        let ok1: bool = rep.ok && rep.w0 == 0u64 && rep.w1 == 7u64 && died_ok && rel_busy == |kernel|::BUSY && shrink_busy == |kernel|::BUSY;
+        transition ok1 {
+            true -> blocks? relaunch_same_slot(gate, ctrl_rx, ctrl_tx, prod_l),
+            _ -> (73u64)
+        }
+    }
+
+    // Re-launch a fresh worker in the EXACT SAME `prod_l` slot to prove ZERO account-reuse escape!
+    machine relaunch_same_slot(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        prod_l: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let prod_c2: u64 = blocks? |task|::spawn(gate, prod_l, |c|::ROLE_DIRECT_WORKER, @eps, 0u64, @loans, 0u64);
+        let ctrl2: |task|::Control = |task|::control(gate, prod_l);
+        transition |c|::is_ok(prod_c2) {
+            true -> blocks? unwrap_p2(gate, ctrl_rx, ctrl_tx, prod_l, prod_c2, ctrl2),
+            _ -> (74u64)
+        }
+    }
+
+    machine unwrap_p2(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        prod_l: u64,
+        prod_c2: u64,
+        ctrl2: |task|::Control
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        transition ctrl2 {
+            |task|::Control::Ready { channel as pch2 } -> blocks? verify_no_reuse_escape(gate, ctrl_rx, ctrl_tx, prod_l, prod_c2, pch2),
+            _ -> (75u64)
+        }
+    }
+
+    machine verify_no_reuse_escape(
+        gate: @|kernel|::Gate,
+        ctrl_rx: u64,
+        ctrl_tx: u64,
+        prod_l: u64,
+        prod_c2: u64,
+        pch2: |ipc|::Channel
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // Query re-launched slot: MUST still show priv_use == 7 (4 retained + 3 queued)!
+        let _q1: bool = blocks? |c|::send_cmd(gate, pch2.sender, |c|::OP_QUERY_BUDGETS, 0u64, 0u64, 0u64);
+        let b1: |c|::Msg = blocks? |c|::recv_msg(gate, pch2.receiver);
+        // Attempting to allocate 2 pages (8192B) MUST fail with NO_MEMORY (only 1 spare page left!).
+        let _a2: bool = blocks? |c|::send_cmd(gate, pch2.sender, |c|::OP_ALLOC_DIRECT, 8192u64, 0u64, 0u64);
+        let ra2: |c|::Msg = blocks? |c|::recv_msg(gate, pch2.receiver);
+        // 1 page (4096B) succeeds!
+        let _a1: bool = blocks? |c|::send_cmd(gate, pch2.sender, |c|::OP_ALLOC_DIRECT, 4096u64, 0u64, 0u64);
+        let ra1: |c|::Msg = blocks? |c|::recv_msg(gate, pch2.receiver);
+        let no_escape_ok: bool = b1.ok && b1.w0 == 8u64 && b1.w1 == 7u64 && ra2.ok && ra2.w0 == |kernel|::NO_MEMORY && ra1.ok && ra1.w0 == 0u64
+            && ra1.w1 == 4096u64;
+        // Tell coordinator to accept in Retained Reader and close the queued channel!
+        let _m1: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match no_escape_ok {
+                true -> 1u64,
+                _ -> 99u64
+            },
+            b1.w1,
+            0u64,
+            0u64
+        );
+        let go_q: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
+        // After queued channel closed: priv_use MUST drop 7 -> 4 (3 queued discharged, 4 retained alive!).
+        let _q2: bool = blocks? |c|::send_cmd(gate, pch2.sender, |c|::OP_QUERY_BUDGETS, 0u64, 0u64, 0u64);
+        let b2: |c|::Msg = blocks? |c|::recv_msg(gate, pch2.receiver);
+        // Now 4 pages (16384B) succeeds, while 5 pages (20480B) fails NO_MEMORY!
+        let _a4: bool = blocks? |c|::send_cmd(gate, pch2.sender, |c|::OP_ALLOC_DIRECT, 16384u64, 0u64, 0u64);
+        let ra4: |c|::Msg = blocks? |c|::recv_msg(gate, pch2.receiver);
+        let _a5: bool = blocks? |c|::send_cmd(gate, pch2.sender, |c|::OP_ALLOC_DIRECT, 20480u64, 0u64, 0u64);
+        let ra5: |c|::Msg = blocks? |c|::recv_msg(gate, pch2.receiver);
+        // Stop re-launched producer cleanly.
+        let _stp: bool = blocks? |c|::send_cmd(gate, pch2.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let w2: bool = blocks? |c|::wait_returned_zero(gate, prod_c2);
+        let _cl0: u64 = |kernel|::Kernel::close(gate, pch2.sender);
+        let _cl1: u64 = |kernel|::Kernel::close(gate, pch2.receiver);
+        // Allocate 2 unretained pages in Nested Matrix itself to prove subtree cancel discharges them!
+        let unret: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 2u64);
+        let ok2: bool = no_escape_ok && go_q.ok && b2.ok && b2.w1 == 4u64 && ra4.ok && ra4.w0 == 0u64 && ra4.w1 == 16384u64 && ra5.ok && ra5.w0 == |kernel|::NO_MEMORY
+            && w2 && |c|::is_ok(unret);
+        let _m2: bool = blocks? |c|::send_cmd(
+            gate,
+            ctrl_tx,
+            match ok2 {
+                true -> 2u64,
+                _ -> 99u64
+            },
+            b2.w1,
+            0u64,
+            0u64
+        );
+        // Park until Root Matrix cancels this entire Nested Matrix subtree!
+        let _park: |c|::Msg = blocks? |c|::recv_msg(gate, ctrl_rx);
+        0u64
+    }
+}
+
+// --- Coordinator driver for Phase 2 -----------------------------------------
+
+public machine run_phase2(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    // Partition envelope:
+    //   Nested Matrix: priv=20, shared=8, chan=14, slots=2, phys=3*ADMISSION+20
+    //   Sibling B:     priv=8,  shared=4, chan=4,  slots=0, phys=ADMISSION+8
+    let nested_phys: u64 = 3u64 * |kernel|::ADMISSION_ALLOWANCE_FRAMES + 20u64;
+    let sib_phys: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES + 8u64;
+    let nested_l: u64 = |task|::reserve(gate, image, 20u64, 8u64, 14u64, 2u64, 256u64, nested_phys);
+    let sib_l: u64 = |task|::reserve(gate, image, 8u64, 4u64, 4u64, 0u64, 256u64, sib_phys);
+    let allow_ok: u64 = |task|::allow_image(gate, nested_l, image);
+    let b_mid: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p_mid: |c|::PhysSnap = |c|::read_phys(gate);
+    // Conservation check at Root Matrix level!
+    let root_conserve: bool = b0.ok && p0.ok && b_mid.ok && p_mid.ok && b_mid.priv_lim <= b0.priv_lim && b0.priv_lim - b_mid.priv_lim == 28u64
+        && p_mid.limit <= p0.limit && p0.limit - p_mid.limit == nested_phys + sib_phys;
+    // Over-delegation refusal at Root Matrix level!
+    let over_p: u64 = |task|::assign_frames(gate, sib_l, p0.limit +% 1u64);
+    let over_r: u64 = |task|::assign_limits(gate, sib_l, b0.priv_lim +% 1u64, 4u64, 4u64);
+    let p_after_over: |c|::PhysSnap = |c|::read_phys(gate);
+    let over_ok: bool = over_p == |kernel|::NO_MEMORY && over_r == |kernel|::NO_MEMORY && |c|::phys_eq(p_mid, p_after_over);
+    transition |c|::is_ok(nested_l) && |c|::is_ok(sib_l) && allow_ok == 0u64 && root_conserve && over_ok {
+        true -> blocks? spawn_top(gate, nested_l, sib_l, b0, p0),
+        _ -> (false)
+    }
+
+    machine spawn_top(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        sib_l: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let nested_c: u64 = blocks? |task|::spawn(gate, nested_l, |c|::ROLE_NESTED_MATRIX, @eps, 0u64, @loans, 0u64);
+        let sib_c: u64 = blocks? |task|::spawn(gate, sib_l, |c|::ROLE_DIRECT_WORKER, @eps, 0u64, @loans, 0u64);
+        let n_ctrl: |task|::Control = |task|::control(gate, nested_l);
+        let s_ctrl: |task|::Control = |task|::control(gate, sib_l);
+        transition |c|::is_ok(nested_c) && |c|::is_ok(sib_c) {
+            true -> blocks? unwrap_n(gate, nested_l, sib_l, nested_c, sib_c, n_ctrl, s_ctrl, b0, p0),
+            _ -> (false)
+        }
+    }
+
+    machine unwrap_n(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        sib_l: u64,
+        nested_c: u64,
+        sib_c: u64,
+        n_ctrl: |task|::Control,
+        s_ctrl: |task|::Control,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition n_ctrl {
+            |task|::Control::Ready { channel as nch } -> blocks? unwrap_s(gate, nested_l, sib_l, nested_c, sib_c, nch, s_ctrl, b0, p0),
+            _ -> (false)
+        }
+    }
+
+    machine unwrap_s(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        sib_l: u64,
+        nested_c: u64,
+        sib_c: u64,
+        nch: |ipc|::Channel,
+        s_ctrl: |task|::Control,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition s_ctrl {
+            |task|::Control::Ready { channel as sch } -> blocks? run_coord_phase2(gate, nested_l, sib_l, nested_c, sib_c, nch, sch, b0, p0),
+            _ -> (false)
+        }
+    }
+
+    machine run_coord_phase2(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        sib_l: u64,
+        nested_c: u64,
+        sib_c: u64,
+        nch: |ipc|::Channel,
+        sch: |ipc|::Channel,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Tell Nested Matrix to run its delegation/exhaustion phase.
+        let _go: bool = blocks? |c|::send_cmd(gate, nch.sender, |c|::OP_NESTED_DELEGATE_RUN, 0u64, 0u64, 0u64);
+        // Wait until Grandchild A1 is exhausted inside Nested Matrix.
+        let m_ex: |c|::Msg = blocks? |c|::recv_msg(gate, nch.receiver);
+        // While Grandchild A1 is exhausted, prove Sibling B allocates directly with 0 ancestor IPC!
+        let _sb: bool = blocks? |c|::send_cmd(gate, sch.sender, |c|::OP_ALLOC_DIRECT, 12289u64, 0u64, 0u64);
+        let r_sb: |c|::Msg = blocks? |c|::recv_msg(gate, sch.receiver);
+        // Also test live `resource_grow` on Sibling B (+2 priv, +0, +0, +2 phys, +0) -> succeeds!
+        let g_ok: u64 = |task|::grow(gate, sib_l, [2u64, 0u64, 0u64, 0u64, 2u64]);
+        let _sb2: bool = blocks? |c|::send_cmd(gate, sch.sender, |c|::OP_ALLOC_DIRECT, 36864u64, 0u64, 0u64); // 9 pages (was 8, grew to 10!)
+        let r_sb2: |c|::Msg = blocks? |c|::recv_msg(gate, sch.receiver);
+        // Tell Nested Matrix to finish & clean up.
+        let _done_n: bool = blocks? |c|::send_cmd(gate, nch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let m_fin: |c|::Msg = blocks? |c|::recv_msg(gate, nch.receiver);
+        let _done_s: bool = blocks? |c|::send_cmd(gate, sch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let wn: bool = blocks? |c|::wait_returned_zero(gate, nested_c);
+        let ws: bool = blocks? |c|::wait_returned_zero(gate, sib_c);
+        let _cl0: u64 = |kernel|::Kernel::close(gate, nch.sender);
+        let _cl1: u64 = |kernel|::Kernel::close(gate, nch.receiver);
+        let _cl2: u64 = |kernel|::Kernel::close(gate, sch.sender);
+        let _cl3: u64 = |kernel|::Kernel::close(gate, sch.receiver);
+        let rel_n: u64 = |task|::release(gate, nested_l);
+        let rel_s: u64 = |task|::release(gate, sib_l);
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        m_ex.ok && m_ex.w0 == 0u64 && m_ex.w1 == 6u64 && r_sb.ok && r_sb.w0 == 0u64 && r_sb.w1 == 16384u64 && g_ok == 0u64 && r_sb2.ok && r_sb2.w0 == 0u64
+            && r_sb2.w1 == 36864u64 && m_fin.ok && m_fin.w0 == 0u64 && wn && ws && rel_n == 0u64 && rel_s == 0u64 && |c|::budget_eq(b0, b1) && |c|::phys_eq(
+            p0,
+            p1
+        )
+    }
+}
+
+// --- Coordinator driver for Phase 4 -----------------------------------------
+
+public machine run_phase4(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    // Reserve Nested Matrix (slots=1, priv=12, phys=2*ADMISSION+12) + external Retained Reader (shared=8, phys=ADMISSION).
+    let nested_phys: u64 = 2u64 * |kernel|::ADMISSION_ALLOWANCE_FRAMES + 12u64;
+    let reader_phys: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES;
+    let nested_l: u64 = |task|::reserve(gate, image, 12u64, 4u64, 10u64, 1u64, 256u64, nested_phys);
+    let reader_l: u64 = |task|::reserve(gate, image, 0u64, 8u64, 4u64, 0u64, 256u64, reader_phys);
+    let allow_ok: u64 = |task|::allow_image(gate, nested_l, image);
+    transition |c|::is_ok(nested_l) && |c|::is_ok(reader_l) && allow_ok == 0u64 {
+        true -> blocks? spawn_p4(gate, nested_l, reader_l, b0, p0),
+        _ -> (false)
+    }
+
+    machine spawn_p4(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        reader_l: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let eps: [u64; 5];
+        let loans: [u64; 14];
+        let nested_c: u64 = blocks? |task|::spawn(gate, nested_l, |c|::ROLE_NESTED_MATRIX, @eps, 0u64, @loans, 0u64);
+        let reader_c: u64 = blocks? |task|::spawn(gate, reader_l, |c|::ROLE_RETAINED_READER, @eps, 0u64, @loans, 0u64);
+        let n_ctrl: |task|::Control = |task|::control(gate, nested_l);
+        let r_ctrl: |task|::Control = |task|::control(gate, reader_l);
+        transition |c|::is_ok(nested_c) && |c|::is_ok(reader_c) {
+            true -> blocks? unwrap_n(gate, nested_l, reader_l, nested_c, reader_c, n_ctrl, r_ctrl, b0, p0),
+            _ -> (false)
+        }
+    }
+
+    machine unwrap_n(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        reader_l: u64,
+        nested_c: u64,
+        reader_c: u64,
+        n_ctrl: |task|::Control,
+        r_ctrl: |task|::Control,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition n_ctrl {
+            |task|::Control::Ready { channel as nch } -> blocks? unwrap_r(gate, nested_l, reader_l, nested_c, reader_c, nch, r_ctrl, b0, p0),
+            _ -> (false)
+        }
+    }
+
+    machine unwrap_r(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        reader_l: u64,
+        nested_c: u64,
+        reader_c: u64,
+        nch: |ipc|::Channel,
+        r_ctrl: |task|::Control,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition r_ctrl {
+            |task|::Control::Ready { channel as rch } -> blocks? run_coord_phase4(gate, nested_l, reader_l, nested_c, reader_c, nch, rch, b0, p0),
+            _ -> (false)
+        }
+    }
+
+    machine run_coord_phase4(
+        gate: @|kernel|::Gate,
+        nested_l: u64,
+        reader_l: u64,
+        nested_c: u64,
+        reader_c: u64,
+        nch: |ipc|::Channel,
+        rch: |ipc|::Channel,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Create reader channel (Producer -> Retained Reader) and unread queue channel (Producer -> Coordinator).
+        mutable r_pair: [u64; 8];
+        mutable q_pair: [u64; 8];
+        let c1: u64 = |kernel|::Kernel::channel(gate, @mutable r_pair);
+        let c2: u64 = |kernel|::Kernel::channel(gate, @mutable q_pair);
+        let e_r: bool = blocks? |c|::send_ep_retry(gate, rch.sender, r_pair[1u64]);
+        // Start Nested Matrix Phase 4 and pass `reader_tx` + `queue_tx`!
+        let _go: bool = blocks? |c|::send_cmd(gate, nch.sender, |c|::OP_NESTED_HOLD_AND_PARK, 0u64, 0u64, 0u64);
+        let e_n0: bool = blocks? |c|::send_ep_retry(gate, nch.sender, r_pair[0u64]);
+        let e_n1: bool = blocks? |c|::send_ep_retry(gate, nch.sender, q_pair[0u64]);
+        // Wait for Nested Matrix to finish: Producer died, `task_release == BUSY`, re-launched slot proved `priv_use == 7`!
+        let m1: |c|::Msg = blocks? |c|::recv_msg(gate, nch.receiver);
+        // Have external Retained Reader accept & verify the 4-page 0x77 object.
+        let _acc: bool = blocks? |c|::send_cmd(gate, rch.sender, |c|::OP_READER_ACCEPT_HOLD, 0u64, 0u64, 0u64);
+        let r_acc: |c|::Msg = blocks? |c|::recv_msg(gate, rch.receiver);
+        // Close our unread queue receiver -> discharges the 3-page queued grant in kernel escrow!
+        let cl_q: u64 = |kernel|::Kernel::close(gate, q_pair[1u64]);
+        let _y0: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        // Tell Nested Matrix to verify `priv_use` dropped `7 -> 4`!
+        let _go2: bool = blocks? |c|::send_cmd(gate, nch.sender, 1u64, 0u64, 0u64, 0u64);
+        let m2: |c|::Msg = blocks? |c|::recv_msg(gate, nch.receiver);
+        // Cancel the entire Nested Matrix subtree!
+        let canc: u64 = blocks? |task|::cancel(gate, nested_c);
+        let wn: bool = blocks? |c|::wait_cancelled(gate, nested_c);
+        let _cln0: u64 = |kernel|::Kernel::close(gate, nch.sender);
+        let _cln1: u64 = |kernel|::Kernel::close(gate, nch.receiver);
+        // Nested Matrix's own unretained 2-page allocation is discharged, so `nested_l` releases cleanly!
+        let rel_n: u64 = |task|::release(gate, nested_l);
+        // Locate the returned descendant launch `prod_l` (distinct from `reader_l`,
+        // independent of launch-table swap-remove ordering after `rel_n`).
+        let cand1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
+        let cand2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+        let ret_prod_l: u64 = match |c|::is_ok(cand1) && cand1 != reader_l {
+            true -> cand1,
+            _ -> cand2
+        };
+        // While external Retained Reader holds the 4-page object, releasing `ret_prod_l` MUST fail with BUSY!
+        let ret_busy: u64 = |task|::release(gate, ret_prod_l);
+        // Now tell Retained Reader to re-verify all 16,384 bytes still read `0x77` AND release!
+        let _rrel: bool = blocks? |c|::send_cmd(gate, rch.sender, |c|::OP_READER_VERIFY_AND_RELEASE, 0u64, 0u64, 0u64);
+        let r_rel_rep: |c|::Msg = blocks? |c|::recv_msg(gate, rch.receiver);
+        let _rstop: bool = blocks? |c|::send_cmd(gate, rch.sender, |c|::OP_STOP, 0u64, 0u64, 0u64);
+        let wr: bool = blocks? |c|::wait_returned_zero(gate, reader_c);
+        let _clr0: u64 = |kernel|::Kernel::close(gate, rch.sender);
+        let _clr1: u64 = |kernel|::Kernel::close(gate, rch.receiver);
+        // Now that Retained Reader released the 4-page object, `ret_prod_l` AND `reader_l` release cleanly!
+        let rel_prod: u64 = |task|::release(gate, ret_prod_l);
+        let rel_reader: u64 = |task|::release(gate, reader_l);
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        c1 == 0u64 && c2 == 0u64 && e_r && e_n0 && e_n1 && m1.ok && m1.w0 == 1u64 && m1.w1 == 7u64 && r_acc.ok && r_acc.w0 == 0u64 && r_acc.w1 == 4u64
+            && cl_q == 0u64 && m2.ok && m2.w0 == 2u64 && m2.w1 == 4u64 && canc == 0u64 && wn && rel_n == 0u64 && |c|::is_ok(ret_prod_l) && ret_prod_l != reader_l
+            && ret_busy == |kernel|::BUSY && r_rel_rep.ok && r_rel_rep.w0 == 0u64 && wr && rel_prod == 0u64 && rel_reader == 0u64 && |c|::budget_eq(b0, b1)
+            && |c|::phys_eq(p0, p1)
+    }
+}

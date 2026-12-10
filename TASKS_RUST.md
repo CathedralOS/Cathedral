@@ -24,10 +24,10 @@ End-to-end pure-Omega profile/user-ELF/`BUNDLE.BIN`/32 MiB guarded volume stagin
 
 - **Pure-Omega host harness staging (`resource-budgets --plan-entries`, `harness/bundle.omg`, `harness/boot.omg`):** builds deduplicated user ELFs via `omega-user-builder`, packs `CATHBND1` v2 `BUNDLE.BIN` via `bundle-v2`, formats 32 MiB guarded CoW volumes via `volume-cli format-guarded`, trims/size-checks programs via `elf-trim` + `qemu-runner --check-program-size`, seeds and cold-verifies volumes via `storage-lab engines volume install`, attaches ATA IDE `CATHEDRAL-LAB-DATA` disks to QEMU, and dispatches every protocol, QMP, and multi-boot desktop workload plus `storage-lab verify-desktop`.
 - **Matrix wake-hint livelock repair (`source/distribution/matrix/process/connections/scene.omg`, `program/main.omg`):** moved the `peer_idle_on_wake` skip guard from `scene::step` to top-of-turn `main::scene_turn` so synchronous callers (`scene::command_object` for `READ_PIXEL` and `selection::transport`) always poll `context.scene` unconditionally.
-- **Verified live under QEMU/OVMF (`-m 256`/`-m 512`, TCG) via pure-Omega `cathedral-harness --boot` (27/27 suites PASS, against `Omega:main` `ab36a529` post-`CathedralOS/Omega#10775`):**
-  - Core & desktop suites: `smoke`, `minimal`, `ipc-test`, `admission-test`, `matrix-test` (`--verify-matrix matrix`), `matrix-storage-test` (`--verify-matrix matrix-storage`), `compositor-test` (all 786,432 pixels), `pointer-test`, `session-test` (120 drag reports, 0 lost motion), `cursor-test` (nested Display Compositor ← Root Matrix ← Nested Matrix ← Leaf App zero-copy 1-page sealed cursor asset forwarding with hotspot alignment, 20 zero-leaf-redraw pointer moves at `min=15.7ms max=22.3ms avg=17.8ms` under TCG `-smp 1`, drag-capture persistence & release restoration, hide & hover-leave restoration, generation replacement, physical vs synthetic zero-provenance channel equivalence, 7 hostile/malformed child controls + non-control `MATRIX_POINTER_ASSET` refusal, and child-exit custody reclamation & default cursor restoration), `drawing-test` (live Display Compositor ← Root Matrix ← Nested Matrix ← Leaf Apps + Destination-Side Remote Host Proxy exercising caller-funded sealed `CHDRAW1` batches `FILL_RECT`/`STROKE_RECT`/`GLYPH_RUN`/`IMAGE`/`PUSH_CLIP`/`POP_CLIP` and bounded 16-slot registered image resources forwarded with zero per-ancestor pixel materialization, strict clip-stack + viewport clipping, missing-image omission with prior-frame erasure and exact per-submission `(submission_id, missing_count, first_missing_id, first_missing_gen, executed_count)` reporting, stale-generation refusal and reacquire, cross-client namespace isolation + `STOP` incarnation retirement, mutation-race/malformed/over-budget/unattached/capture/non-control refusals, one-shot release vs retained custody across producer handle drop, and destination-side remote upload/reuse/replacement), `audio-test` (7-process shared-buffer playback over leased Intel 82801AA AC'97 PCI hardware DMA + `-audiodev wav`: dual independently funded `CTHAUD1` client rings through 2-level policy-only nested Matrices with `0` per-ancestor sample copies + reserved OS system stream into one final 48 kHz 16-bit stereo `1024`-frame mixer, ancestor attenuation/mute + system-stream immunity + 6/6 unauthorized cross-stream/control/hardware `DENIED`, hostile rollback/overrun/concurrent-mutation/stalled-producer isolation + abrupt producer death custody + subtree revocation, measured policy-only `4504 us` / `0` bus copies vs genuine non-linear soft-clip + LPF DSP `12844 us` / `12` bus copies, halt-before-unpin stale-DMA proof, and host WAV verification `159,744 bytes` / `39,925 frames` / exact `peak_l=20000` / `peak_r=14000`), `update-test` (2 cold boots with `native-v1`/`native-v2` on 32 MiB guarded CoW volume), `matrix-desktop-test` (both cold boots), `omega-desktop`, `desktop` (both cold boots + `storage-lab verify-desktop` on 1,496 records; `type-character` 204.7–208.8 ms, `save-note` 290.9 ms), `desktop-omega-ui` (both cold boots), `desktop-split` (both cold boots on unmodified `Split` with 0 VEX/AVX instructions across all 22 desktop ELFs after `Omega#10775`, `enter-user` 5609.5 ms), `desktop-nested` (depth 3, both cold boots), `desktop-service-imports` (both cold boots with pure-Omega `CTHIMP03` patching), and `desktop-storage-capacity` (default fixture + `volume-cli capacity-fixture` + 2 cold boots + `verify-unchanged` 0 physical bytes differ).
-  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records), `batch-test` (3 cold boots with `FaultGate` crash-before-commit and lost-reply/crash-after-commit + BLAKE3 digest reconciliation + `verify-guards`), `deletion-test` (3 cold boots with policy capabilities, pre-mutation cryptographic-erasure refusal, retained-pin protection, ordinary vs no-history deletion, CoW copy independence, mandatory audit ring, scope isolation, `FaultGate` crash-before-commit and lost-reply/crash-after-commit reconciliation, and `verify-guards`), and `watch-test` (3 cold boots with live direct/recursive watches, before/after `REPARENT` matching & parent scrubbing, root-move invisibility, hostile counter validation, live overflow without writer backpressure + `RESYNC`, scope isolation, atomic `BATCH` commit grouping, durable subscriptions with separate RAM/disk pagination & duplicate delivery, cold-recovered mandatory always-on audit with fail-closed capacity refusal, ACK retention beyond ack + nonrecursive upkeep, policy edits, and `FaultGate` crash-before-commit / crash-after-commit recovery + `verify-guards` — **27/27 live QEMU/OVMF suites PASS**).
-  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `bundle-v2 --self-test`, `resource-budgets --self-test`, `source-layout --self-test`, `volume-cli --self-test` (including batch, deletion, and watch/audit contract & record codec twins), `--self-test-all` (27/27 tools), `--source-layout` (740 Omega package edges), and `--check-boundary`.
+- **Verified live under QEMU/OVMF (`-m 256`/`-m 512`, TCG) via pure-Omega `cathedral-harness --boot` (28/28 suites PASS, against `Omega:main` `ab36a529` post-`CathedralOS/Omega#10775`):**
+  - Core & desktop suites: `smoke`, `minimal`, `ipc-test`, `admission-test`, `budget-test` (5-phase live multi-process memory-budget & allocator-delegation lab: `source/platform/libraries/ordinary-backing/` linear `Extent in OrdinaryBacking` positive byte requests with 4096B rounding/zeroing/recycling/NX `#PF(21)` hardware fault + zero/overflow/misaligned/OOM refusals + conserving local `split_backing`/`merge_backing` + `user-heap` carving with zero kernel/provider IPC; conserved hierarchical delegation across Root Matrix → Nested Matrix → Grandchild A1 + Sibling B with live `resource_grow`, exhaustion-sibling survival, and exact return on cleanup; substituted allocator provider with withheld `private_pages=0` anti-bypass, 8192B policy cap, kernel exclusive writable handoff + immediate sender `BAD_HANDLE` revocation, Client C writable+NX mapping, and exact provider refund on explicit release and ungraceful exit; retained external readers + unread queued grants + immediate IPC escrow retirement via `traps.omg::session_deferred_pending` + `task_release`/`assign_frames == BUSY` + slot re-launch with zero account-reuse escape + subtree cancellation with returned descendant launch; and separate induced-metadata ceilings establishing a **total-memory bound** across physical frames, `MAX_PRIVATE_REGIONS=24` / `MAX_SHARED_REGIONS=48` slots, `MAX_DYNAMIC_HANDLES=48` / `channel_limit` IPC channels, 1-deep pending-grant mailbox, and pre-allocated PT/admission frames), `matrix-test` (`--verify-matrix matrix`), `matrix-storage-test` (`--verify-matrix matrix-storage`), `compositor-test` (all 786,432 pixels), `pointer-test`, `session-test` (120 drag reports, 0 lost motion), `cursor-test` (nested Display Compositor ← Root Matrix ← Nested Matrix ← Leaf App zero-copy 1-page sealed cursor asset forwarding with hotspot alignment, 20 zero-leaf-redraw pointer moves at `min=15.7ms max=22.3ms avg=17.8ms` under TCG `-smp 1`, drag-capture persistence & release restoration, hide & hover-leave restoration, generation replacement, physical vs synthetic zero-provenance channel equivalence, 7 hostile/malformed child controls + non-control `MATRIX_POINTER_ASSET` refusal, and child-exit custody reclamation & default cursor restoration), `drawing-test` (live Display Compositor ← Root Matrix ← Nested Matrix ← Leaf Apps + Destination-Side Remote Host Proxy exercising caller-funded sealed `CHDRAW1` batches `FILL_RECT`/`STROKE_RECT`/`GLYPH_RUN`/`IMAGE`/`PUSH_CLIP`/`POP_CLIP` and bounded 16-slot registered image resources forwarded with zero per-ancestor pixel materialization, strict clip-stack + viewport clipping, missing-image omission with prior-frame erasure and exact per-submission `(submission_id, missing_count, first_missing_id, first_missing_gen, executed_count)` reporting, stale-generation refusal and reacquire, cross-client namespace isolation + `STOP` incarnation retirement, mutation-race/malformed/over-budget/unattached/capture/non-control refusals, one-shot release vs retained custody across producer handle drop, and destination-side remote upload/reuse/replacement), `audio-test` (7-process shared-buffer playback over leased Intel 82801AA AC'97 PCI hardware DMA + `-audiodev wav`: dual independently funded `CTHAUD1` client rings through 2-level policy-only nested Matrices with `0` per-ancestor sample copies + reserved OS system stream into one final 48 kHz 16-bit stereo `1024`-frame mixer, ancestor attenuation/mute + system-stream immunity + 6/6 unauthorized cross-stream/control/hardware `DENIED`, hostile rollback/overrun/concurrent-mutation/stalled-producer isolation + abrupt producer death custody + subtree revocation, measured policy-only `4504 us` / `0` bus copies vs genuine non-linear soft-clip + LPF DSP `12844 us` / `12` bus copies, halt-before-unpin stale-DMA proof, and host WAV verification `159,744 bytes` / `39,925 frames` / exact `peak_l=20000` / `peak_r=14000`), `update-test` (2 cold boots with `native-v1`/`native-v2` on 32 MiB guarded CoW volume), `matrix-desktop-test` (both cold boots), `omega-desktop`, `desktop` (both cold boots + `storage-lab verify-desktop` on 1,496 records; `type-character` 204.7–208.8 ms, `save-note` 290.9 ms), `desktop-omega-ui` (both cold boots), `desktop-split` (both cold boots on unmodified `Split` with 0 VEX/AVX instructions across all 22 desktop ELFs after `Omega#10775`, `enter-user` 5609.5 ms), `desktop-nested` (depth 3, both cold boots), `desktop-service-imports` (both cold boots with pure-Omega `CTHIMP03` patching), and `desktop-storage-capacity` (default fixture + `volume-cli capacity-fixture` + 2 cold boots + `verify-unchanged` 0 physical bytes differ).
+  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records), `batch-test` (3 cold boots with `FaultGate` crash-before-commit and lost-reply/crash-after-commit + BLAKE3 digest reconciliation + `verify-guards`), `deletion-test` (3 cold boots with policy capabilities, pre-mutation cryptographic-erasure refusal, retained-pin protection, ordinary vs no-history deletion, CoW copy independence, mandatory audit ring, scope isolation, `FaultGate` crash-before-commit and lost-reply/crash-after-commit reconciliation, and `verify-guards`), and `watch-test` (3 cold boots with live direct/recursive watches, before/after `REPARENT` matching & parent scrubbing, root-move invisibility, hostile counter validation, live overflow without writer backpressure + `RESYNC`, scope isolation, atomic `BATCH` commit grouping, durable subscriptions with separate RAM/disk pagination & duplicate delivery, cold-recovered mandatory always-on audit with fail-closed capacity refusal, ACK retention beyond ack + nonrecursive upkeep, policy edits, and `FaultGate` crash-before-commit / crash-after-commit recovery + `verify-guards` — **28/28 live QEMU/OVMF suites PASS**).
+  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `bundle-v2 --self-test`, `resource-budgets --self-test`, `source-layout --self-test`, `volume-cli --self-test` (including batch, deletion, and watch/audit contract & record codec twins), `--self-test-all` (27/27 tools), `--source-layout` (747 Omega package edges), and `--check-boundary`.
 
 ### Current Omega verification (2026-12-09)
 
@@ -5089,34 +5089,68 @@ acquisition blocker; the earlier PR and archive identities remain historical.
 
 ## Memory budgets and allocator delegation
 
-**Open; ratified 2026-10-25.** Complete the
-[memory-budget contract](wiki/spec/resources/memory_budgets.md) using the existing
-`source-rs/kernel/core/user_tasks/resources/physical/` funding owner, memory owner
-and platform grant/connection path. Existing conserved-frame and retained-reader
-evidence is a starting point, not missing work to rewrite.
-
-Acceptance: a matrix partitions one envelope between children; nested delegation
-and concurrent allocation cannot duplicate funding, exhaustion leaves its sibling
-usable, and failure/cancellation returns only discharged reservations. Demonstrate
-both direct bounded allocation without per-request ancestor IPC and a substituted
-provider whose client cannot bypass it with a raw syscall. Keep fine-grained
-allocation local; no mandatory allocator process or instrumentation framework.
-
-Exercise retained readers, queued grants, producer/subtree death and final release
-without premature refund or account-reuse escape. Bound mapping/page-table,
-handle/object and pending-grant costs separately; state whether evidence establishes
-a backing ceiling or total-memory bound. Carry the path through the Omega-facing
-boundary and actual guest execution. Do not freeze syscall spellings, offer-queue
-layout or source signatures from illustrative discussion samples. The
+**Closed; verified live under QEMU/OVMF (`budget-test`, 2026-12-10).** Completed the
+[memory-budget contract](wiki/spec/resources/memory_budgets.md) and
 [ordinary backing contract](wiki/spec/resources/memory_budgets.md#ordinary-backing-allocation)
-is now ratified: demonstrate positive minimum-size requests returning qualified
-Omega `Extent` values with actual usable lengths and satisfied alignment, zeroed
-bytes throughout exposed rounding (including reused backing), and non-executable
-ordinary access. Reject zero, overflowing/unsupported requests and insufficient
-budget without partial grants or leaked reservations. Reuse the existing carrier
-and provider evidence, not duplicate backing/size/alignment records. Carry this
-through the Omega boundary and real guest behavior; existing page tests alone
-do not establish the full byte-request contract.
+end-to-end across the pure-Omega kernel (`source/kernel/core/user_tasks/regions.omg`,
+`source/kernel/core/session/{memory_devices,traps}.omg`,
+`source/kernel/boot/uefi/interrupts/session_memory.omg`), the reusable platform
+library (`source/platform/libraries/ordinary-backing/`), and the 5-phase live
+multi-process guest lab (`source/distribution/lab/memory_budgets/`,
+`tools/boot-harness-rs/profiles/memory-budgets.json`, `cathedral-harness --boot ... budget-test`):
+
+- **Phase 1 (Ordinary backing `Extent` contract + hardware NX):** `ordinary-backing::allocate_bytes`
+  accepts positive minimum-size byte requests at 4096-byte standard alignment and
+  returns a linear `BackingClaim` carrying a qualified Omega `Extent in OrdinaryBacking`
+  (authorized through `OrdinaryBackingGrant` / `CathedralOrdinaryBackingProvider`,
+  no duplicate base/size/alignment records) whose usable length covers rounding
+  (`6000 -> 8192`, `1 -> 4096`), verified zeroed throughout including recycled backing;
+  rejects `0`, misaligned, overflowing (`u64::MAX`), oversized (`> 2 MiB`), and over-budget
+  requests cleanly without partial grants or leaked reservations; exercises conserving
+  local `split_backing`/`merge_backing` and `user-heap` carving with zero kernel or
+  provider IPC; and proves non-executable ordinary access via an isolated child jumping
+  into a `0xC3`-filled ordinary backing extent and terminating with hardware Ring-3 NX
+  `#PF(vector 14, error 21)`.
+- **Phase 2 (Conserved hierarchical delegation & sibling isolation):** Root Matrix
+  partitions its envelope between a Nested Matrix and Sibling B; Nested Matrix
+  sub-delegates to Grandchild A1 (`private_pages=6`), proves conservation (`A + B`
+  cannot exceed parent envelope and over-budget sub-reservation fails `NO_MEMORY`),
+  exhausts Grandchild A1 to `NO_MEMORY`, proves Sibling B continues allocating directly
+  without ancestor IPC, grows Sibling B live (`task::grow` +2 private/+2 physical),
+  and returns all budgets and physical frames exactly on teardown.
+- **Phase 3 (Substituted allocator provider & anti-bypass):** Client C is reserved
+  with withheld direct allocation (`private_pages=0`, `shared_pages=16`); both raw
+  `Kernel::memory_allocate(1)` and `ordinary-backing::allocate_bytes` fail with `DENIED`.
+  The substituted provider enforces its 8192-byte policy cap (`16384 -> DENIED`),
+  allocates from its own funding account, unmaps its own mapping, and transfers
+  exclusive writable custody over IPC (`ordinary-backing::transfer_exclusive_writable` /
+  `regions_reserve_view` exclusive writable `ReadGrant`), immediately revoking its own
+  handle (`memory_address == BAD_HANDLE`, `memory_map_object == BAD_HANDLE`). Client C
+  maps the transferred `Extent` writable + NX, verifies zeroing, writes/reads `0x5A`,
+  carves locally with zero provider IPC, and proves exact provider refund on both
+  explicit release and ungraceful Client C exit.
+- **Phase 4 (Retained readers, queued grants, slot re-launch, subtree death):**
+  A producer allocates 4 pages (frozen & sent to an external Retained Reader) + 3 pages
+  (frozen & queued into an unread IPC channel), drops its own handles, and exits
+  abruptly. While dead, `task::release` and `task::assign_frames` below 7 fail `BUSY`;
+  re-launching a new incarnation in the same slot observes `priv_use == 7` (2p fails
+  `NO_MEMORY`, 1p succeeds: zero account-reuse escape). Closing the unread queue
+  receiver immediately triggers kernel escrow retirement (`traps.omg::session_deferred_pending`
+  now includes `ipc_memory_retirement_pending`) dropping `priv_use` from `7 -> 4`
+  (4p succeeds, 5p fails `NO_MEMORY`). Cancelling the Nested Matrix subtree discharges
+  its own unretained 2-page allocation and returns the descendant launch handle to
+  Root Matrix where `release` still returns `BUSY` until the external Retained Reader
+  re-verifies all 16,384 bytes (`0x77`) and releases, after which every budget and
+  physical frame reconciles to `0`.
+- **Phase 5 (Separate induced-metadata ceilings — total-memory bound):** Establishes
+  a **total-memory bound** (not merely a backing ceiling) by independently proving:
+  (1) handle/mapping slot ceiling (`MAX_PRIVATE_REGIONS = 24` refuses 25th allocation
+  with `NO_MEMORY` while `private_pages >= 32` still has 8 spare pages; `MAX_SHARED_REGIONS = 48`),
+  (2) IPC handle-table ceiling (`MAX_DYNAMIC_HANDLES = 48`, 24 local channel pairs)
+  and `channel_limit` reservation ceiling (`spare + 1 -> NO_MEMORY`),
+  (3) 1-deep pending-grant IPC escrow mailbox ceiling (`WOULD_BLOCK` on second send),
+  and (4) pre-allocated page-table & admission frame reservation charged atomically
+  in `physical_budget` on `task::reserve` and refunded cleanly on `task::release`.
 
 ## Shared-memory IPC and notification outcome
 

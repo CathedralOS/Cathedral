@@ -49,6 +49,7 @@ public data ReadGrant [copy] {
     published: bool;
     has_mapping: bool;
     mapping: u64;
+    exclusive_write: bool;
 }
 
 public data Regions {
@@ -92,11 +93,18 @@ public data LimitsPair [copy] {
     shared_pages: u64;
 }
 
-public machine region_live(r: Region) -> bool reaches none {
+public machine region_live(
+    r: Region
+) -> bool
+    reaches none
+{
     r.has_owner || r.has_peer || r.read_refs != 0u64
 }
 
-machine empty_region() -> Region reaches none {
+machine empty_region(
+) -> Region
+    reaches none
+{
     Region {
         retiring: false,
         has_account: false,
@@ -114,11 +122,14 @@ machine empty_region() -> Region reaches none {
         owner_name: 0u64,
         reader_name: 0u64,
         owner_slot: 0u64,
-        reader_slot: 0u64,
+        reader_slot: 0u64
     }
 }
 
-machine empty_read() -> ReadGrant reaches none {
+machine empty_read(
+) -> ReadGrant
+    reaches none
+{
     ReadGrant {
         active: false,
         task: 0u64,
@@ -127,62 +138,112 @@ machine empty_read() -> ReadGrant reaches none {
         published: false,
         has_mapping: false,
         mapping: 0u64,
+        exclusive_write: false
     }
 }
 
-machine task_bit(task: u64) -> u32
-requires task < MAX_TASKS
-reaches none {
+machine task_bit(
+    task: u64
+) -> u32
+    requires task < MAX_TASKS
+    reaches none
+{
     (1u32 << (task as u32))
 }
 
-machine entry_lim(r: @Regions) -> u64
-ensures result <= MAX_REGIONS
-reaches none {
-    transition r.entry_high <= MAX_REGIONS { true -> (r.entry_high), _ -> (MAX_REGIONS) }
+machine entry_lim(
+    r: @Regions
+) -> u64
+    ensures result <= MAX_REGIONS
+    reaches none
+{
+    transition r.entry_high <= MAX_REGIONS {
+        true -> (r.entry_high),
+        _ -> (MAX_REGIONS)
+    }
 }
 
-machine read_lim(r: @Regions) -> u64
-ensures result <= MAX_READ_HANDLES
-reaches none {
-    transition r.read_high <= MAX_READ_HANDLES { true -> (r.read_high), _ -> (MAX_READ_HANDLES) }
+machine read_lim(
+    r: @Regions
+) -> u64
+    ensures result <= MAX_READ_HANDLES
+    reaches none
+{
+    transition r.read_high <= MAX_READ_HANDLES {
+        true -> (r.read_high),
+        _ -> (MAX_READ_HANDLES)
+    }
 }
 
-public machine regions_init(r: @mutable Regions, tasks: u64, grants: @[MemoryGrant]) -> RegionStatus reaches none {
+public machine regions_init(
+    r: @mutable Regions,
+    tasks: u64,
+    grants: @[MemoryGrant]
+) -> RegionStatus
+    reaches none
+{
     transition tasks > MAX_TASKS {
         true -> (RegionStatus::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> validate_grants(r, tasks, grants, 0u64, 0u32)
     }
-    machine validate_grants(r: @mutable Regions, tasks: u64, grants: @[MemoryGrant], i: u64, seen: u32) -> RegionStatus
-    requires tasks <= MAX_TASKS && i <= grants.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(grants.length) {
+    machine validate_grants(
+        r: @mutable Regions,
+        tasks: u64,
+        grants: @[MemoryGrant],
+        i: u64,
+        seen: u32
+    ) -> RegionStatus
+        requires tasks <= MAX_TASKS && i <= grants.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(grants.length)
+    {
         transition i < grants.length {
             true -> check_g(r, tasks, grants, i, seen),
             _ -> commit(r, grants)
         }
     }
-    machine check_g(r: @mutable Regions, tasks: u64, grants: @[MemoryGrant], i: u64, seen: u32) -> RegionStatus
-    requires tasks <= MAX_TASKS && i < grants.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(grants.length) {
+    machine check_g(
+        r: @mutable Regions,
+        tasks: u64,
+        grants: @[MemoryGrant],
+        i: u64,
+        seen: u32
+    ) -> RegionStatus
+        requires tasks <= MAX_TASKS && i < grants.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(grants.length)
+    {
         let g: MemoryGrant = grants[i];
         transition {
-            g.task >= tasks || g.private_pages > MAX_PRIVATE_PAGES || g.shared_pages > MAX_READER_PAGES -> (RegionStatus::Err { code: |user|::INVALID_ARGUMENT }),
+            g.task >= tasks || g.private_pages > MAX_PRIVATE_PAGES || g.shared_pages > MAX_READER_PAGES ->
+                (RegionStatus::Err { code: |user|::INVALID_ARGUMENT }),
             _ -> check_dup(r, tasks, grants, i, seen, g.task)
         }
     }
-    machine check_dup(r: @mutable Regions, tasks: u64, grants: @[MemoryGrant], i: u64, seen: u32, t: u64) -> RegionStatus
-    requires tasks <= MAX_TASKS && i < grants.length && t < MAX_TASKS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(grants.length) {
+    machine check_dup(
+        r: @mutable Regions,
+        tasks: u64,
+        grants: @[MemoryGrant],
+        i: u64,
+        seen: u32,
+        t: u64
+    ) -> RegionStatus
+        requires tasks <= MAX_TASKS && i < grants.length && t < MAX_TASKS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(grants.length)
+    {
         let bit: u32 = task_bit(t);
         transition (seen & bit) != 0u32 {
             true -> (RegionStatus::Err { code: |user|::INVALID_ARGUMENT }),
             _ -> validate_grants(r, tasks, grants, i + 1u64, seen | bit)
         }
     }
-    machine commit(r: @mutable Regions, grants: @[MemoryGrant]) -> RegionStatus reaches none {
+    machine commit(
+        r: @mutable Regions,
+        grants: @[MemoryGrant]
+    ) -> RegionStatus
+        reaches none
+    {
         let el: u64 = entry_lim(r);
         let rl: u64 = read_lim(r);
         r.names = |names|::names_new();
@@ -194,213 +255,379 @@ public machine regions_init(r: @mutable Regions, tasks: u64, grants: @[MemoryGra
         install_grants(r, grants, 0u64);
         RegionStatus::Ok
     }
-    machine clear_entries(r: @mutable Regions, i: u64, lim: u64)
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine clear_entries(
+        r: @mutable Regions,
+        i: u64,
+        lim: u64
+    )
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_e(r, i, lim),
             _ -> done()
         }
     }
-    machine step_e(r: @mutable Regions, i: u64, lim: u64)
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_e(
+        r: @mutable Regions,
+        i: u64,
+        lim: u64
+    )
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         r.entries[i] = empty_region();
         clear_entries(r, i + 1u64, lim)
     }
-    machine clear_reads(r: @mutable Regions, i: u64, lim: u64)
-    requires i <= lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine clear_reads(
+        r: @mutable Regions,
+        i: u64,
+        lim: u64
+    )
+        requires i <= lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_r(r, i, lim),
             _ -> done()
         }
     }
-    machine step_r(r: @mutable Regions, i: u64, lim: u64)
-    requires i < lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_r(
+        r: @mutable Regions,
+        i: u64,
+        lim: u64
+    )
+        requires i < lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         r.reads[i] = empty_read();
         clear_reads(r, i + 1u64, lim)
     }
-    machine clear_lims(r: @mutable Regions, t: u64)
-    requires t <= MAX_TASKS
-    reaches none
-    terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    machine clear_lims(
+        r: @mutable Regions,
+        t: u64
+    )
+        requires t <= MAX_TASKS
+        reaches none
+        terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         transition t < MAX_TASKS {
             true -> step_l(r, t),
             _ -> done()
         }
     }
-    machine step_l(r: @mutable Regions, t: u64)
-    requires t < MAX_TASKS
-    reaches none
-    terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    machine step_l(
+        r: @mutable Regions,
+        t: u64
+    )
+        requires t < MAX_TASKS
+        reaches none
+        terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         r.private_lim[t] = 0u64;
         r.shared_lim[t] = 0u64;
         clear_lims(r, t + 1u64)
     }
-    machine install_grants(r: @mutable Regions, grants: @[MemoryGrant], i: u64)
-    requires i <= grants.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(grants.length) {
+    machine install_grants(
+        r: @mutable Regions,
+        grants: @[MemoryGrant],
+        i: u64
+    )
+        requires i <= grants.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(grants.length)
+    {
         transition i < grants.length {
             true -> step_ig(r, grants, i),
             _ -> done()
         }
     }
-    machine step_ig(r: @mutable Regions, grants: @[MemoryGrant], i: u64)
-    requires i < grants.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(grants.length) {
+    machine step_ig(
+        r: @mutable Regions,
+        grants: @[MemoryGrant],
+        i: u64
+    )
+        requires i < grants.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(grants.length)
+    {
         let g: MemoryGrant = grants[i];
         write_lim(r, g.task, g.private_pages, g.shared_pages);
         install_grants(r, grants, i + 1u64)
     }
-    machine write_lim(r: @mutable Regions, t: u64, priv: u64, sh: u64) reaches none {
+    machine write_lim(
+        r: @mutable Regions,
+        t: u64,
+        priv: u64,
+        sh: u64
+    )
+        reaches none
+    {
         transition t < MAX_TASKS {
             true -> set_l(r, t, priv, sh),
             _ -> done()
         }
     }
-    machine set_l(r: @mutable Regions, t: u64, priv: u64, sh: u64)
-    requires t < MAX_TASKS
-    reaches none {
+    machine set_l(
+        r: @mutable Regions,
+        t: u64,
+        priv: u64,
+        sh: u64
+    )
+        requires t < MAX_TASKS
+        reaches none
+    {
         r.private_lim[t] = priv;
         r.shared_lim[t] = sh;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine regions_enabled(r: @Regions, task: u64) -> bool reaches none {
+public machine regions_enabled(
+    r: @Regions,
+    task: u64
+) -> bool
+    reaches none
+{
     transition task < MAX_TASKS {
         true -> check(r, task),
         _ -> (false)
     }
-    machine check(r: @Regions, task: u64) -> bool
-    requires task < MAX_TASKS
-    reaches none {
+    machine check(
+        r: @Regions,
+        task: u64
+    ) -> bool
+        requires task < MAX_TASKS
+        reaches none
+    {
         (r.private_lim[task] +% r.shared_lim[task]) != 0u64
     }
 }
 
-public machine regions_limits(r: @Regions, task: u64) -> LimitsPair reaches none {
+public machine regions_limits(
+    r: @Regions,
+    task: u64
+) -> LimitsPair
+    reaches none
+{
     transition task < MAX_TASKS {
         true -> read_l(r, task),
         _ -> (LimitsPair { private_pages: 0u64, shared_pages: 0u64 })
     }
-    machine read_l(r: @Regions, task: u64) -> LimitsPair
-    requires task < MAX_TASKS
-    reaches none {
-        LimitsPair { private_pages: r.private_lim[task], shared_pages: r.shared_lim[task] }
+    machine read_l(
+        r: @Regions,
+        task: u64
+    ) -> LimitsPair
+        requires task < MAX_TASKS
+        reaches none
+    {
+        LimitsPair {
+            private_pages: r.private_lim[task],
+            shared_pages: r.shared_lim[task]
+        }
     }
 }
 
-public machine regions_install_limits(r: @mutable Regions, task: u64, priv: u64, sh: u64) reaches none {
+public machine regions_install_limits(
+    r: @mutable Regions,
+    task: u64,
+    priv: u64,
+    sh: u64
+)
+    reaches none
+{
     transition task < MAX_TASKS {
         true -> set_l(r, task, priv, sh),
         _ -> done()
     }
-    machine set_l(r: @mutable Regions, task: u64, priv: u64, sh: u64)
-    requires task < MAX_TASKS
-    reaches none {
+    machine set_l(
+        r: @mutable Regions,
+        task: u64,
+        priv: u64,
+        sh: u64
+    )
+        requires task < MAX_TASKS
+        reaches none
+    {
         r.private_lim[task] = priv;
         r.shared_lim[task] = sh;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine regions_charged(r: @Regions, task: u64) -> LimitsPair reaches none {
+public machine regions_charged(
+    r: @Regions,
+    task: u64
+) -> LimitsPair
+    reaches none
+{
     let el: u64 = entry_lim(r);
     let rl: u64 = read_lim(r);
     let priv: u64 = sum_priv(r, task, 0u64, el, 0u64);
     let leg_sh: u64 = sum_legacy_sh(r, task, 0u64, el, 0u64);
     let read_sh: u64 = sum_read_sh(r, task, 0u64, rl, 0u64);
     LimitsPair { private_pages: priv, shared_pages: leg_sh +% read_sh }
-    machine sum_priv(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine sum_priv(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_p(r, task, i, lim, acc),
             _ -> (acc)
         }
     }
-    machine step_p(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_p(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         transition (region_live(reg) || reg.retiring) && reg.has_account && reg.account == task {
             true -> sum_priv(r, task, i + 1u64, lim, acc +% reg.pages),
             _ -> sum_priv(r, task, i + 1u64, lim, acc)
         }
     }
-    machine sum_legacy_sh(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine sum_legacy_sh(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_ls(r, task, i, lim, acc),
             _ -> (acc)
         }
     }
-    machine step_ls(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_ls(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         transition reg.accepted && reg.has_peer && reg.peer == task {
             true -> sum_legacy_sh(r, task, i + 1u64, lim, acc +% reg.pages),
             _ -> sum_legacy_sh(r, task, i + 1u64, lim, acc)
         }
     }
-    machine sum_read_sh(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i <= lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine sum_read_sh(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_rs(r, task, i, lim, acc),
             _ -> (acc)
         }
     }
-    machine step_rs(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i < lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_rs(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let rg: ReadGrant = r.reads[i];
         transition {
             rg.active && rg.task == task && rg.object < MAX_REGIONS -> add_obj(r, task, i, lim, acc, rg.object),
             _ -> sum_read_sh(r, task, i + 1u64, lim, acc)
         }
     }
-    machine add_obj(r: @Regions, task: u64, i: u64, lim: u64, acc: u64, obj: u64) -> u64
-    requires i < lim && lim <= MAX_READ_HANDLES && obj < MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine add_obj(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64,
+        obj: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_READ_HANDLES && obj < MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         sum_read_sh(r, task, i + 1u64, lim, acc +% r.entries[obj].pages)
     }
 }
 
-public machine regions_read_slot(r: @Regions, task: u64, name: u64) -> RegionIndexOutcome reaches none {
+public machine regions_read_slot(
+    r: @Regions,
+    task: u64,
+    name: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     let rl: u64 = read_lim(r);
     scan(r, task, name, 0u64, rl)
-    machine scan(r: @Regions, task: u64, name: u64, i: u64, lim: u64) -> RegionIndexOutcome
-    requires i <= lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine scan(
+        r: @Regions,
+        task: u64,
+        name: u64,
+        i: u64,
+        lim: u64
+    ) -> RegionIndexOutcome
+        requires i <= lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> check(r, task, name, i, lim),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine check(r: @Regions, task: u64, name: u64, i: u64, lim: u64) -> RegionIndexOutcome
-    requires i < lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine check(
+        r: @Regions,
+        task: u64,
+        name: u64,
+        i: u64,
+        lim: u64
+    ) -> RegionIndexOutcome
+        requires i < lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let rg: ReadGrant = r.reads[i];
         transition rg.active && rg.task == task && rg.name == name && rg.published {
             true -> (RegionIndexOutcome::Ok { index: i }),
@@ -409,22 +636,74 @@ public machine regions_read_slot(r: @Regions, task: u64, name: u64) -> RegionInd
     }
 }
 
-machine read_count(r: @Regions, task: u64) -> u64 reaches none {
+public machine regions_read_is_writable(
+    r: @Regions,
+    task: u64,
+    name: u64
+) -> bool
+    reaches none
+{
+    transition regions_read_slot(r, task, name) {
+        RegionIndexOutcome::Ok { index } -> check_slot(r, index),
+        RegionIndexOutcome::Err { code } -> (false)
+    }
+    machine check_slot(
+        r: @Regions,
+        slot: u64
+    ) -> bool
+        reaches none
+    {
+        transition slot < MAX_READ_HANDLES {
+            true -> read_flag(r, slot),
+            _ -> (false)
+        }
+    }
+    machine read_flag(
+        r: @Regions,
+        slot: u64
+    ) -> bool
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
+        r.reads[slot].exclusive_write
+    }
+}
+
+machine read_count(
+    r: @Regions,
+    task: u64
+) -> u64
+    reaches none
+{
     let rl: u64 = read_lim(r);
     scan(r, task, 0u64, rl, 0u64)
-    machine scan(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i <= lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine scan(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step(r, task, i, lim, acc),
             _ -> (acc)
         }
     }
-    machine step(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i < lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let rg: ReadGrant = r.reads[i];
         transition rg.active && rg.task == task {
             true -> scan(r, task, i + 1u64, lim, acc +% 1u64),
@@ -433,22 +712,41 @@ machine read_count(r: @Regions, task: u64) -> u64 reaches none {
     }
 }
 
-machine legacy_reader_count(r: @Regions, task: u64) -> u64 reaches none {
+machine legacy_reader_count(
+    r: @Regions,
+    task: u64
+) -> u64
+    reaches none
+{
     let el: u64 = entry_lim(r);
     scan(r, task, 0u64, el, 0u64)
-    machine scan(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine scan(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step(r, task, i, lim, acc),
             _ -> (acc)
         }
     }
-    machine step(r: @Regions, task: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         transition reg.has_peer && reg.peer == task && reg.accepted {
             true -> scan(r, task, i + 1u64, lim, acc +% 1u64),
@@ -457,63 +755,106 @@ machine legacy_reader_count(r: @Regions, task: u64) -> u64 reaches none {
     }
 }
 
-machine vacant_mapping(r: @Regions, task: u64) -> RegionIndexOutcome reaches none {
+machine vacant_mapping(
+    r: @Regions,
+    task: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     let el: u64 = entry_lim(r);
     let rl: u64 = read_lim(r);
     let m1: u64 = mark_legacy(r, task, 0u64, el, 0u64);
     let used: u64 = mark_reads(r, task, 0u64, rl, m1);
     find_free(used, 0u64)
-    machine mark_legacy(r: @Regions, task: u64, i: u64, lim: u64, mask: u64) -> u64
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine mark_legacy(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        mask: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_l(r, task, i, lim, mask),
             _ -> (mask)
         }
     }
-    machine step_l(r: @Regions, task: u64, i: u64, lim: u64, mask: u64) -> u64
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_l(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        mask: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         transition {
-            reg.has_peer && reg.peer == task && reg.accepted && reg.reader_slot >= MAX_PRIVATE_REGIONS && reg.reader_slot < MAX_MAPPING_SLOTS -> mark_legacy(r, task, i + 1u64, lim, mask | (1u64 << (reg.reader_slot - MAX_PRIVATE_REGIONS))),
+            reg.has_peer && reg.peer == task && reg.accepted && reg.reader_slot >= MAX_PRIVATE_REGIONS && reg.reader_slot < MAX_MAPPING_SLOTS ->
+                mark_legacy(r, task, i + 1u64, lim, mask | (1u64 << (reg.reader_slot - MAX_PRIVATE_REGIONS))),
             _ -> mark_legacy(r, task, i + 1u64, lim, mask)
         }
     }
-    machine mark_reads(r: @Regions, task: u64, i: u64, lim: u64, mask: u64) -> u64
-    requires i <= lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine mark_reads(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        mask: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_r(r, task, i, lim, mask),
             _ -> (mask)
         }
     }
-    machine step_r(r: @Regions, task: u64, i: u64, lim: u64, mask: u64) -> u64
-    requires i < lim && lim <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_r(
+        r: @Regions,
+        task: u64,
+        i: u64,
+        lim: u64,
+        mask: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let rg: ReadGrant = r.reads[i];
         transition {
-            rg.active && rg.task == task && rg.has_mapping && rg.mapping >= MAX_PRIVATE_REGIONS && rg.mapping < MAX_MAPPING_SLOTS -> mark_reads(r, task, i + 1u64, lim, mask | (1u64 << (rg.mapping - MAX_PRIVATE_REGIONS))),
+            rg.active && rg.task == task && rg.has_mapping && rg.mapping >= MAX_PRIVATE_REGIONS && rg.mapping < MAX_MAPPING_SLOTS ->
+                mark_reads(r, task, i + 1u64, lim, mask | (1u64 << (rg.mapping - MAX_PRIVATE_REGIONS))),
             _ -> mark_reads(r, task, i + 1u64, lim, mask)
         }
     }
-    machine find_free(used: u64, k: u64) -> RegionIndexOutcome
-    requires k <= MAX_SHARED_REGIONS
-    reaches none
-    terminates by k -> |nat|::Nat::IncreasingTo(MAX_SHARED_REGIONS) {
+    machine find_free(
+        used: u64,
+        k: u64
+    ) -> RegionIndexOutcome
+        requires k <= MAX_SHARED_REGIONS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_SHARED_REGIONS)
+    {
         transition k < MAX_SHARED_REGIONS {
             true -> check_k(used, k),
             _ -> (RegionIndexOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
-    machine check_k(used: u64, k: u64) -> RegionIndexOutcome
-    requires k < MAX_SHARED_REGIONS
-    reaches none
-    terminates by k -> |nat|::Nat::IncreasingTo(MAX_SHARED_REGIONS) {
+    machine check_k(
+        used: u64,
+        k: u64
+    ) -> RegionIndexOutcome
+        requires k < MAX_SHARED_REGIONS
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(MAX_SHARED_REGIONS)
+    {
         transition (used & (1u64 << k)) == 0u64 {
             true -> (RegionIndexOutcome::Ok { index: MAX_PRIVATE_REGIONS + k }),
             _ -> find_free(used, k + 1u64)
@@ -521,17 +862,31 @@ machine vacant_mapping(r: @Regions, task: u64) -> RegionIndexOutcome reaches non
     }
 }
 
-public machine regions_allocate(r: @mutable Regions, owner: u64, pages: u64) -> RegionIndexOutcome reaches none {
+public machine regions_allocate(
+    r: @mutable Regions,
+    owner: u64,
+    pages: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     transition {
         owner >= MAX_TASKS || pages == 0u64 || pages > MAX_PAGES -> (RegionStatus_invalid()),
         _ -> check_priv(r, owner, pages)
     }
-    machine RegionStatus_invalid() -> RegionIndexOutcome reaches none {
+    machine RegionStatus_invalid(
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         RegionIndexOutcome::Err { code: |user|::INVALID_ARGUMENT }
     }
-    machine check_priv(r: @mutable Regions, owner: u64, pages: u64) -> RegionIndexOutcome
-    requires owner < MAX_TASKS && pages <= MAX_PAGES
-    reaches none {
+    machine check_priv(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64
+    ) -> RegionIndexOutcome
+        requires owner < MAX_TASKS && pages <= MAX_PAGES
+        reaches none
+    {
         let lim: u64 = r.private_lim[owner];
         let used: u64 = regions_charged(r, owner).private_pages;
         let el: u64 = entry_lim(r);
@@ -542,99 +897,177 @@ public machine regions_allocate(r: @mutable Regions, owner: u64, pages: u64) -> 
             _ -> find_entry(r, owner, pages, 0u64)
         }
     }
-    machine count_owned(r: @Regions, owner: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine count_owned(
+        r: @Regions,
+        owner: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_o(r, owner, i, lim, acc),
             _ -> (acc)
         }
     }
-    machine step_o(r: @Regions, owner: u64, i: u64, lim: u64, acc: u64) -> u64
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_o(
+        r: @Regions,
+        owner: u64,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         transition reg.has_owner && reg.owner == owner {
             true -> count_owned(r, owner, i + 1u64, lim, acc +% 1u64),
             _ -> count_owned(r, owner, i + 1u64, lim, acc)
         }
     }
-    machine find_entry(r: @mutable Regions, owner: u64, pages: u64, i: u64) -> RegionIndexOutcome
-    requires owner < MAX_TASKS && i <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_REGIONS) {
+    machine find_entry(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64,
+        i: u64
+    ) -> RegionIndexOutcome
+        requires owner < MAX_TASKS && i <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_REGIONS)
+    {
         transition i < MAX_REGIONS {
             true -> probe_e(r, owner, pages, i),
             _ -> (RegionIndexOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
-    machine probe_e(r: @mutable Regions, owner: u64, pages: u64, i: u64) -> RegionIndexOutcome
-    requires owner < MAX_TASKS && i < MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_REGIONS) {
+    machine probe_e(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64,
+        i: u64
+    ) -> RegionIndexOutcome
+        requires owner < MAX_TASKS && i < MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_REGIONS)
+    {
         let reg: Region = r.entries[i];
         transition !region_live(reg) && !reg.retiring {
             true -> pick_owner_slot(r, owner, pages, i),
             _ -> find_entry(r, owner, pages, i + 1u64)
         }
     }
-    machine pick_owner_slot(r: @mutable Regions, owner: u64, pages: u64, entry: u64) -> RegionIndexOutcome
-    requires owner < MAX_TASKS && entry < MAX_REGIONS
-    reaches none {
+    machine pick_owner_slot(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64,
+        entry: u64
+    ) -> RegionIndexOutcome
+        requires owner < MAX_TASKS && entry < MAX_REGIONS
+        reaches none
+    {
         let el: u64 = entry_lim(r);
         let used: u32 = mark_owner_slots(r, owner, 0u64, el, 0u32);
         find_free_slot(r, owner, pages, entry, used, 0u64)
     }
-    machine mark_owner_slots(r: @Regions, owner: u64, i: u64, lim: u64, mask: u32) -> u32
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine mark_owner_slots(
+        r: @Regions,
+        owner: u64,
+        i: u64,
+        lim: u64,
+        mask: u32
+    ) -> u32
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> cmp_os(r, owner, i, lim, mask),
             _ -> (mask)
         }
     }
-    machine cmp_os(r: @Regions, owner: u64, i: u64, lim: u64, mask: u32) -> u32
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine cmp_os(
+        r: @Regions,
+        owner: u64,
+        i: u64,
+        lim: u64,
+        mask: u32
+    ) -> u32
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         transition {
-            reg.has_owner && reg.owner == owner && reg.owner_slot < MAX_PRIVATE_REGIONS -> mark_owner_slots(r, owner, i + 1u64, lim, mask | (1u32 << (reg.owner_slot as u32))),
+            reg.has_owner && reg.owner == owner && reg.owner_slot < MAX_PRIVATE_REGIONS ->
+                mark_owner_slots(r, owner, i + 1u64, lim, mask | (1u32 << (reg.owner_slot as u32))),
             _ -> mark_owner_slots(r, owner, i + 1u64, lim, mask)
         }
     }
-    machine find_free_slot(r: @mutable Regions, owner: u64, pages: u64, entry: u64, used: u32, slot: u64) -> RegionIndexOutcome
-    requires owner < MAX_TASKS && entry < MAX_REGIONS && slot <= MAX_PRIVATE_REGIONS
-    reaches none
-    terminates by slot -> |nat|::Nat::IncreasingTo(MAX_PRIVATE_REGIONS) {
+    machine find_free_slot(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64,
+        entry: u64,
+        used: u32,
+        slot: u64
+    ) -> RegionIndexOutcome
+        requires owner < MAX_TASKS && entry < MAX_REGIONS && slot <= MAX_PRIVATE_REGIONS
+        reaches none
+        terminates by slot -> |nat|::Nat::IncreasingTo(MAX_PRIVATE_REGIONS)
+    {
         transition slot < MAX_PRIVATE_REGIONS {
             true -> probe_slot(r, owner, pages, entry, used, slot),
             _ -> (RegionIndexOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
-    machine probe_slot(r: @mutable Regions, owner: u64, pages: u64, entry: u64, used: u32, slot: u64) -> RegionIndexOutcome
-    requires owner < MAX_TASKS && entry < MAX_REGIONS && slot < MAX_PRIVATE_REGIONS
-    reaches none
-    terminates by slot -> |nat|::Nat::IncreasingTo(MAX_PRIVATE_REGIONS) {
+    machine probe_slot(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64,
+        entry: u64,
+        used: u32,
+        slot: u64
+    ) -> RegionIndexOutcome
+        requires owner < MAX_TASKS && entry < MAX_REGIONS && slot < MAX_PRIVATE_REGIONS
+        reaches none
+        terminates by slot -> |nat|::Nat::IncreasingTo(MAX_PRIVATE_REGIONS)
+    {
         transition (used & (1u32 << (slot as u32))) == 0u32 {
             true -> mint_and_commit(r, owner, pages, entry, slot),
             _ -> find_free_slot(r, owner, pages, entry, used, slot + 1u64)
         }
     }
-    machine mint_and_commit(r: @mutable Regions, owner: u64, pages: u64, entry: u64, slot: u64) -> RegionIndexOutcome
-    requires owner < MAX_TASKS && entry < MAX_REGIONS
-    reaches none {
+    machine mint_and_commit(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64,
+        entry: u64,
+        slot: u64
+    ) -> RegionIndexOutcome
+        requires owner < MAX_TASKS && entry < MAX_REGIONS
+        reaches none
+    {
         transition |names|::names_mint(@mutable r.names, owner) {
             |names|::MintOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> commit(r, owner, pages, entry, slot, name)
         }
     }
-    machine commit(r: @mutable Regions, owner: u64, pages: u64, entry: u64, slot: u64, name: u64) -> RegionIndexOutcome
-    requires entry < MAX_REGIONS
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        owner: u64,
+        pages: u64,
+        entry: u64,
+        slot: u64,
+        name: u64
+    ) -> RegionIndexOutcome
+        requires entry < MAX_REGIONS
+        reaches none
+    {
         r.entries[entry] = Region {
             retiring: false,
             has_account: true,
@@ -652,37 +1085,72 @@ public machine regions_allocate(r: @mutable Regions, owner: u64, pages: u64) -> 
             owner_name: name,
             reader_name: 0u64,
             owner_slot: slot,
-            reader_slot: 0u64,
+            reader_slot: 0u64
         };
         bump_entry_high(r, entry + 1u64);
         RegionIndexOutcome::Ok { index: entry }
     }
-    machine bump_entry_high(r: @mutable Regions, next: u64) reaches none {
+    machine bump_entry_high(
+        r: @mutable Regions,
+        next: u64
+    )
+        reaches none
+    {
         transition next > r.entry_high {
             true -> set_eh(r, next),
             _ -> done()
         }
     }
-    machine set_eh(r: @mutable Regions, next: u64) reaches none { r.entry_high = next; }
-    machine done() reaches none {}
+    machine set_eh(
+        r: @mutable Regions,
+        next: u64
+    )
+        reaches none
+    {
+        r.entry_high = next;
+    }
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine regions_access(r: @Regions, caller: u64, handle: u64) -> RegionIndexOutcome reaches none {
+public machine regions_access(
+    r: @Regions,
+    caller: u64,
+    handle: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     let el: u64 = entry_lim(r);
     scan_entries(r, caller, handle, 0u64, el)
-    machine scan_entries(r: @Regions, caller: u64, handle: u64, i: u64, lim: u64) -> RegionIndexOutcome
-    requires i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine scan_entries(
+        r: @Regions,
+        caller: u64,
+        handle: u64,
+        i: u64,
+        lim: u64
+    ) -> RegionIndexOutcome
+        requires i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> check_e(r, caller, handle, i, lim),
             _ -> check_reads(r, caller, handle)
         }
     }
-    machine check_e(r: @Regions, caller: u64, handle: u64, i: u64, lim: u64) -> RegionIndexOutcome
-    requires i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine check_e(
+        r: @Regions,
+        caller: u64,
+        handle: u64,
+        i: u64,
+        lim: u64
+    ) -> RegionIndexOutcome
+        requires i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         let is_own: bool = reg.has_owner && reg.owner == caller && reg.owner_name == handle;
         let is_peer: bool = reg.has_peer && reg.peer == caller && reg.accepted && reg.reader_name == handle;
@@ -691,51 +1159,91 @@ public machine regions_access(r: @Regions, caller: u64, handle: u64) -> RegionIn
             _ -> scan_entries(r, caller, handle, i + 1u64, lim)
         }
     }
-    machine check_reads(r: @Regions, caller: u64, handle: u64) -> RegionIndexOutcome reaches none {
+    machine check_reads(
+        r: @Regions,
+        caller: u64,
+        handle: u64
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition regions_read_slot(r, caller, handle) {
             RegionIndexOutcome::Ok { index } -> read_obj(r, index),
             RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine read_obj(r: @Regions, slot: u64) -> RegionIndexOutcome reaches none {
+    machine read_obj(
+        r: @Regions,
+        slot: u64
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition slot < MAX_READ_HANDLES {
             true -> get_obj(r, slot),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine get_obj(r: @Regions, slot: u64) -> RegionIndexOutcome
-    requires slot < MAX_READ_HANDLES
-    reaches none {
+    machine get_obj(
+        r: @Regions,
+        slot: u64
+    ) -> RegionIndexOutcome
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
         RegionIndexOutcome::Ok { index: r.reads[slot].object }
     }
 }
 
-public machine regions_private_mapping(r: @Regions, caller: u64, handle: u64) -> RegionIndexOutcome reaches none {
+public machine regions_private_mapping(
+    r: @Regions,
+    caller: u64,
+    handle: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     transition regions_access(r, caller, handle) {
         RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
         RegionIndexOutcome::Ok { index } -> check_idx(r, caller, handle, index)
     }
-    machine check_idx(r: @Regions, caller: u64, handle: u64, index: u64) -> RegionIndexOutcome reaches none {
+    machine check_idx(
+        r: @Regions,
+        caller: u64,
+        handle: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition index < MAX_REGIONS {
             true -> check_reg(r, caller, handle, index),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine check_reg(r: @Regions, caller: u64, handle: u64, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine check_reg(
+        r: @Regions,
+        caller: u64,
+        handle: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition {
-            !reg.has_owner || reg.owner != caller || reg.owner_name != handle || reg.sealed || reg.shared_mutable -> (RegionIndexOutcome::Err { code: |user|::DENIED }),
+            !reg.has_owner || reg.owner != caller || reg.owner_name != handle || reg.sealed || reg.shared_mutable ->
+                (RegionIndexOutcome::Err { code: |user|::DENIED }),
             !reg.owner_mapped -> (RegionIndexOutcome::Err { code: |user|::BAD_ADDRESS }),
             _ -> (RegionIndexOutcome::Ok { index: reg.owner_slot })
         }
     }
 }
 
-public machine regions_mapping(r: @Regions, caller: u64, index: u64) -> u64
-requires index < MAX_REGIONS
-reaches none {
+public machine regions_mapping(
+    r: @Regions,
+    caller: u64,
+    index: u64
+) -> u64
+    requires index < MAX_REGIONS
+    reaches none
+{
     let reg: Region = r.entries[index];
     transition reg.has_owner && reg.owner == caller {
         true -> (reg.owner_slot),
@@ -743,9 +1251,14 @@ reaches none {
     }
 }
 
-public machine regions_handle(r: @Regions, caller: u64, index: u64) -> u64
-requires index < MAX_REGIONS
-reaches none {
+public machine regions_handle(
+    r: @Regions,
+    caller: u64,
+    index: u64
+) -> u64
+    requires index < MAX_REGIONS
+    reaches none
+{
     let reg: Region = r.entries[index];
     transition reg.has_owner && reg.owner == caller {
         true -> (reg.owner_name),
@@ -753,20 +1266,40 @@ reaches none {
     }
 }
 
-public machine regions_offer(r: @mutable Regions, caller: u64, handle: u64, peer: u64) -> RegionIndexOutcome reaches none {
+public machine regions_offer(
+    r: @mutable Regions,
+    caller: u64,
+    handle: u64,
+    peer: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     transition regions_access(r, caller, handle) {
         RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
         RegionIndexOutcome::Ok { index } -> check_bounds(r, caller, peer, index)
     }
-    machine check_bounds(r: @mutable Regions, caller: u64, peer: u64, index: u64) -> RegionIndexOutcome reaches none {
+    machine check_bounds(
+        r: @mutable Regions,
+        caller: u64,
+        peer: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition {
             index < MAX_REGIONS && peer < MAX_TASKS -> validate(r, caller, peer, index),
             _ -> (RegionIndexOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine validate(r: @mutable Regions, caller: u64, peer: u64, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS && peer < MAX_TASKS
-    reaches none {
+    machine validate(
+        r: @mutable Regions,
+        caller: u64,
+        peer: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS && peer < MAX_TASKS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition {
             !reg.has_owner || reg.owner != caller || peer == caller || r.shared_lim[peer] == 0u64 -> (RegionIndexOutcome::Err { code: |user|::DENIED }),
@@ -774,9 +1307,14 @@ public machine regions_offer(r: @mutable Regions, caller: u64, handle: u64, peer
             _ -> commit(r, peer, index)
         }
     }
-    machine commit(r: @mutable Regions, peer: u64, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        peer: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].sealed = true;
         r.entries[index].has_peer = true;
         r.entries[index].peer = peer;
@@ -784,34 +1322,63 @@ public machine regions_offer(r: @mutable Regions, caller: u64, handle: u64, peer
     }
 }
 
-public machine regions_accept(r: @mutable Regions, caller: u64, producer: u64, offer: u64) -> RegionIndexOutcome reaches none {
+public machine regions_accept(
+    r: @mutable Regions,
+    caller: u64,
+    producer: u64,
+    offer: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     let el: u64 = entry_lim(r);
     transition caller < MAX_TASKS {
         true -> scan(r, caller, producer, offer, 0u64, el),
         _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
     }
-    machine scan(r: @mutable Regions, caller: u64, producer: u64, offer: u64, i: u64, lim: u64) -> RegionIndexOutcome
-    requires caller < MAX_TASKS && i <= lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine scan(
+        r: @mutable Regions,
+        caller: u64,
+        producer: u64,
+        offer: u64,
+        i: u64,
+        lim: u64
+    ) -> RegionIndexOutcome
+        requires caller < MAX_TASKS && i <= lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> check_e(r, caller, producer, offer, i, lim),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine check_e(r: @mutable Regions, caller: u64, producer: u64, offer: u64, i: u64, lim: u64) -> RegionIndexOutcome
-    requires caller < MAX_TASKS && i < lim && lim <= MAX_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine check_e(
+        r: @mutable Regions,
+        caller: u64,
+        producer: u64,
+        offer: u64,
+        i: u64,
+        lim: u64
+    ) -> RegionIndexOutcome
+        requires caller < MAX_TASKS && i < lim && lim <= MAX_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let reg: Region = r.entries[i];
         transition reg.has_owner && reg.owner == producer && reg.owner_name == offer && reg.has_peer && reg.peer == caller && reg.sealed {
             true -> validate_accept(r, caller, i, reg),
             _ -> scan(r, caller, producer, offer, i + 1u64, lim)
         }
     }
-    machine validate_accept(r: @mutable Regions, caller: u64, index: u64, reg: Region) -> RegionIndexOutcome
-    requires caller < MAX_TASKS && index < MAX_REGIONS
-    reaches none {
+    machine validate_accept(
+        r: @mutable Regions,
+        caller: u64,
+        index: u64,
+        reg: Region
+    ) -> RegionIndexOutcome
+        requires caller < MAX_TASKS && index < MAX_REGIONS
+        reaches none
+    {
         let used: u64 = regions_charged(r, caller).shared_pages;
         let lim: u64 = r.shared_lim[caller];
         let count: u64 = legacy_reader_count(r, caller) +% read_count(r, caller);
@@ -821,25 +1388,42 @@ public machine regions_accept(r: @mutable Regions, caller: u64, producer: u64, o
             _ -> alloc_slot(r, caller, index)
         }
     }
-    machine alloc_slot(r: @mutable Regions, caller: u64, entry: u64) -> RegionIndexOutcome
-    requires caller < MAX_TASKS && entry < MAX_REGIONS
-    reaches none {
+    machine alloc_slot(
+        r: @mutable Regions,
+        caller: u64,
+        entry: u64
+    ) -> RegionIndexOutcome
+        requires caller < MAX_TASKS && entry < MAX_REGIONS
+        reaches none
+    {
         transition vacant_mapping(r, caller) {
             RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
             RegionIndexOutcome::Ok { index } -> mint(r, caller, entry, index)
         }
     }
-    machine mint(r: @mutable Regions, caller: u64, entry: u64, slot: u64) -> RegionIndexOutcome
-    requires caller < MAX_TASKS && entry < MAX_REGIONS
-    reaches none {
+    machine mint(
+        r: @mutable Regions,
+        caller: u64,
+        entry: u64,
+        slot: u64
+    ) -> RegionIndexOutcome
+        requires caller < MAX_TASKS && entry < MAX_REGIONS
+        reaches none
+    {
         transition |names|::names_mint(@mutable r.names, caller) {
             |names|::MintOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
             |names|::MintOutcome::Ok { name } -> commit(r, entry, slot, name)
         }
     }
-    machine commit(r: @mutable Regions, entry: u64, slot: u64, name: u64) -> RegionIndexOutcome
-    requires entry < MAX_REGIONS
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        entry: u64,
+        slot: u64,
+        name: u64
+    ) -> RegionIndexOutcome
+        requires entry < MAX_REGIONS
+        reaches none
+    {
         r.entries[entry].reader_name = name;
         r.entries[entry].reader_slot = slot;
         r.entries[entry].accepted = true;
@@ -847,20 +1431,37 @@ public machine regions_accept(r: @mutable Regions, caller: u64, producer: u64, o
     }
 }
 
-public machine regions_release(r: @mutable Regions, caller: u64, handle: u64) -> RegionIndexOutcome reaches none {
+public machine regions_release(
+    r: @mutable Regions,
+    caller: u64,
+    handle: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     transition regions_access(r, caller, handle) {
         RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
         RegionIndexOutcome::Ok { index } -> check_idx(r, caller, index)
     }
-    machine check_idx(r: @mutable Regions, caller: u64, index: u64) -> RegionIndexOutcome reaches none {
+    machine check_idx(
+        r: @mutable Regions,
+        caller: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition index < MAX_REGIONS {
             true -> do_rel(r, caller, index),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine do_rel(r: @mutable Regions, caller: u64, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine do_rel(
+        r: @mutable Regions,
+        caller: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition {
             reg.has_owner && reg.owner == caller && reg.has_peer -> (RegionIndexOutcome::Err { code: |user|::BUSY }),
@@ -869,91 +1470,155 @@ public machine regions_release(r: @mutable Regions, caller: u64, handle: u64) ->
             _ -> (RegionIndexOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine drop_owner(r: @mutable Regions, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine drop_owner(
+        r: @mutable Regions,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].has_owner = false;
         RegionIndexOutcome::Ok { index: index }
     }
-    machine drop_peer(r: @mutable Regions, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine drop_peer(
+        r: @mutable Regions,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].has_peer = false;
         r.entries[index].accepted = false;
         RegionIndexOutcome::Ok { index: index }
     }
 }
 
-public machine regions_close(r: @mutable Regions, index: u64, task: u64) reaches none {
+public machine regions_close(
+    r: @mutable Regions,
+    index: u64,
+    task: u64
+)
+    reaches none
+{
     transition index < MAX_REGIONS {
         true -> do_close(r, index, task),
         _ -> done()
     }
-    machine do_close(r: @mutable Regions, index: u64, task: u64)
-    requires index < MAX_REGIONS
-    reaches none {
+    machine do_close(
+        r: @mutable Regions,
+        index: u64,
+        task: u64
+    )
+        requires index < MAX_REGIONS
+        reaches none
+    {
         close_owner(r, index, task);
         close_peer(r, index, task);
     }
-    machine close_owner(r: @mutable Regions, index: u64, task: u64)
-    requires index < MAX_REGIONS
-    reaches none {
+    machine close_owner(
+        r: @mutable Regions,
+        index: u64,
+        task: u64
+    )
+        requires index < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition reg.has_owner && reg.owner == task {
             true -> clear_o(r, index, reg.accepted),
             _ -> done()
         }
     }
-    machine clear_o(r: @mutable Regions, index: u64, accepted: bool)
-    requires index < MAX_REGIONS
-    reaches none {
+    machine clear_o(
+        r: @mutable Regions,
+        index: u64,
+        accepted: bool
+    )
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].has_owner = false;
         transition !accepted {
             true -> clear_unacc_peer(r, index),
             _ -> done()
         }
     }
-    machine clear_unacc_peer(r: @mutable Regions, index: u64)
-    requires index < MAX_REGIONS
-    reaches none {
+    machine clear_unacc_peer(
+        r: @mutable Regions,
+        index: u64
+    )
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].has_peer = false;
     }
-    machine close_peer(r: @mutable Regions, index: u64, task: u64)
-    requires index < MAX_REGIONS
-    reaches none {
+    machine close_peer(
+        r: @mutable Regions,
+        index: u64,
+        task: u64
+    )
+        requires index < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition reg.has_peer && reg.peer == task {
             true -> clear_p(r, index),
             _ -> done()
         }
     }
-    machine clear_p(r: @mutable Regions, index: u64)
-    requires index < MAX_REGIONS
-    reaches none {
+    machine clear_p(
+        r: @mutable Regions,
+        index: u64
+    )
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].has_peer = false;
         r.entries[index].accepted = false;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // =========================================================================
 // Readers & Freeze/Share (`readers.rs`)
 // =========================================================================
 
-public machine regions_freeze(r: @mutable Regions, task: u64, name: u64) -> RegionIndexOutcome reaches none {
+public machine regions_freeze(
+    r: @mutable Regions,
+    task: u64,
+    name: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     transition regions_access(r, task, name) {
         RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
         RegionIndexOutcome::Ok { index } -> check(r, task, name, index)
     }
-    machine check(r: @mutable Regions, task: u64, name: u64, index: u64) -> RegionIndexOutcome reaches none {
+    machine check(
+        r: @mutable Regions,
+        task: u64,
+        name: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition index < MAX_REGIONS {
             true -> do_freeze(r, task, name, index),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine do_freeze(r: @mutable Regions, task: u64, name: u64, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine do_freeze(
+        r: @mutable Regions,
+        task: u64,
+        name: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition {
             !reg.has_owner || reg.owner != task || reg.owner_name != name -> (RegionIndexOutcome::Err { code: |user|::DENIED }),
@@ -961,28 +1626,51 @@ public machine regions_freeze(r: @mutable Regions, task: u64, name: u64) -> Regi
             _ -> commit(r, index)
         }
     }
-    machine commit(r: @mutable Regions, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].sealed = true;
         RegionIndexOutcome::Ok { index: index }
     }
 }
 
-public machine regions_share_mutable(r: @mutable Regions, task: u64, name: u64) -> RegionIndexOutcome reaches none {
+public machine regions_share_mutable(
+    r: @mutable Regions,
+    task: u64,
+    name: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     transition regions_access(r, task, name) {
         RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
         RegionIndexOutcome::Ok { index } -> check(r, task, name, index)
     }
-    machine check(r: @mutable Regions, task: u64, name: u64, index: u64) -> RegionIndexOutcome reaches none {
+    machine check(
+        r: @mutable Regions,
+        task: u64,
+        name: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition index < MAX_REGIONS {
             true -> do_share(r, task, name, index),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine do_share(r: @mutable Regions, task: u64, name: u64, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine do_share(
+        r: @mutable Regions,
+        task: u64,
+        name: u64,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition {
             !reg.has_owner || reg.owner != task || reg.owner_name != name -> (RegionIndexOutcome::Err { code: |user|::DENIED }),
@@ -990,15 +1678,26 @@ public machine regions_share_mutable(r: @mutable Regions, task: u64, name: u64) 
             _ -> commit(r, index)
         }
     }
-    machine commit(r: @mutable Regions, index: u64) -> RegionIndexOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        index: u64
+    ) -> RegionIndexOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         r.entries[index].shared_mutable = true;
         RegionIndexOutcome::Ok { index: index }
     }
 }
 
-public machine regions_reserve_read(r: @mutable Regions, task: u64, name: u64, receiver: u64) -> RegionIndexOutcome reaches none {
+public machine regions_reserve_read(
+    r: @mutable Regions,
+    task: u64,
+    name: u64,
+    receiver: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     regions_reserve_view(r, task, name, receiver, false)
 }
 
@@ -1008,63 +1707,121 @@ public machine regions_reserve_view(
     name: u64,
     receiver: u64,
     is_mutable: bool
-) -> RegionIndexOutcome reaches none {
+) -> RegionIndexOutcome
+    reaches none
+{
     transition regions_access(r, task, name) {
         RegionIndexOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
-        RegionIndexOutcome::Ok { index } -> check_bounds(r, index, receiver, is_mutable)
+        RegionIndexOutcome::Ok { index } -> check_bounds(r, task, name, index, receiver, is_mutable)
     }
-    machine check_bounds(r: @mutable Regions, obj: u64, receiver: u64, is_mutable: bool) -> RegionIndexOutcome reaches none {
+    machine check_bounds(
+        r: @mutable Regions,
+        task: u64,
+        name: u64,
+        obj: u64,
+        receiver: u64,
+        is_mutable: bool
+    ) -> RegionIndexOutcome
+        reaches none
+    {
         transition {
-            obj < MAX_REGIONS && receiver < MAX_TASKS -> validate(r, obj, receiver, is_mutable),
+            obj < MAX_REGIONS && receiver < MAX_TASKS -> validate(r, task, name, obj, receiver, is_mutable),
             _ -> (RegionIndexOutcome::Err { code: |user|::DENIED })
         }
     }
-    machine validate(r: @mutable Regions, obj: u64, receiver: u64, is_mutable: bool) -> RegionIndexOutcome
-    requires obj < MAX_REGIONS && receiver < MAX_TASKS
-    reaches none {
+    machine validate(
+        r: @mutable Regions,
+        task: u64,
+        name: u64,
+        obj: u64,
+        receiver: u64,
+        is_mutable: bool
+    ) -> RegionIndexOutcome
+        requires obj < MAX_REGIONS && receiver < MAX_TASKS
+        reaches none
+    {
         let reg: Region = r.entries[obj];
-        let mode_ok: bool = check_mode(reg, is_mutable);
+        let is_exclusive: bool = !is_mutable && reg.has_owner && reg.owner == task && reg.owner_name == name && !reg.sealed && !reg.shared_mutable
+            && !reg.has_peer && reg.read_refs == 0u64 && !reg.owner_mapped;
+        let mode_ok: bool = check_mode(reg, is_mutable) || is_exclusive;
         let lim: u64 = r.shared_lim[receiver];
         let used: u64 = regions_charged(r, receiver).shared_pages;
         let cnt: u64 = read_count(r, receiver) +% legacy_reader_count(r, receiver);
         transition {
             !mode_ok || lim == 0u64 -> (RegionIndexOutcome::Err { code: |user|::DENIED }),
             cnt >= MAX_SHARED_REGIONS || reg.pages > lim || used > lim - reg.pages -> (RegionIndexOutcome::Err { code: |user|::NO_MEMORY }),
-            _ -> find_slot(r, obj, receiver, 0u64)
+            _ -> find_slot(r, obj, receiver, is_exclusive, 0u64)
         }
     }
-    machine check_mode(reg: Region, is_mutable: bool) -> bool reaches none {
-        transition is_mutable { true -> (reg.shared_mutable), _ -> (reg.sealed) }
+    machine check_mode(
+        reg: Region,
+        is_mutable: bool
+    ) -> bool
+        reaches none
+    {
+        transition is_mutable {
+            true -> (reg.shared_mutable),
+            _ -> (reg.sealed)
+        }
     }
-    machine find_slot(r: @mutable Regions, obj: u64, receiver: u64, i: u64) -> RegionIndexOutcome
-    requires obj < MAX_REGIONS && receiver < MAX_TASKS && i <= MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_READ_HANDLES) {
+    machine find_slot(
+        r: @mutable Regions,
+        obj: u64,
+        receiver: u64,
+        is_exclusive: bool,
+        i: u64
+    ) -> RegionIndexOutcome
+        requires obj < MAX_REGIONS && receiver < MAX_TASKS && i <= MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_READ_HANDLES)
+    {
         transition i < MAX_READ_HANDLES {
-            true -> probe(r, obj, receiver, i),
+            true -> probe(r, obj, receiver, is_exclusive, i),
             _ -> (RegionIndexOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
-    machine probe(r: @mutable Regions, obj: u64, receiver: u64, i: u64) -> RegionIndexOutcome
-    requires obj < MAX_REGIONS && receiver < MAX_TASKS && i < MAX_READ_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_READ_HANDLES) {
+    machine probe(
+        r: @mutable Regions,
+        obj: u64,
+        receiver: u64,
+        is_exclusive: bool,
+        i: u64
+    ) -> RegionIndexOutcome
+        requires obj < MAX_REGIONS && receiver < MAX_TASKS && i < MAX_READ_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_READ_HANDLES)
+    {
         transition !r.reads[i].active {
-            true -> mint_and_install(r, obj, receiver, i),
-            _ -> find_slot(r, obj, receiver, i + 1u64)
+            true -> mint_and_install(r, obj, receiver, is_exclusive, i),
+            _ -> find_slot(r, obj, receiver, is_exclusive, i + 1u64)
         }
     }
-    machine mint_and_install(r: @mutable Regions, obj: u64, receiver: u64, slot: u64) -> RegionIndexOutcome
-    requires obj < MAX_REGIONS && receiver < MAX_TASKS && slot < MAX_READ_HANDLES
-    reaches none {
+    machine mint_and_install(
+        r: @mutable Regions,
+        obj: u64,
+        receiver: u64,
+        is_exclusive: bool,
+        slot: u64
+    ) -> RegionIndexOutcome
+        requires obj < MAX_REGIONS && receiver < MAX_TASKS && slot < MAX_READ_HANDLES
+        reaches none
+    {
         transition |names|::names_mint(@mutable r.names, receiver) {
             |names|::MintOutcome::Err { code } -> (RegionIndexOutcome::Err { code: code }),
-            |names|::MintOutcome::Ok { name } -> commit(r, obj, receiver, slot, name)
+            |names|::MintOutcome::Ok { name } -> commit(r, obj, receiver, is_exclusive, slot, name)
         }
     }
-    machine commit(r: @mutable Regions, obj: u64, receiver: u64, slot: u64, name: u64) -> RegionIndexOutcome
-    requires obj < MAX_REGIONS && slot < MAX_READ_HANDLES
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        obj: u64,
+        receiver: u64,
+        is_exclusive: bool,
+        slot: u64,
+        name: u64
+    ) -> RegionIndexOutcome
+        requires obj < MAX_REGIONS && slot < MAX_READ_HANDLES
+        reaches none
+    {
         r.reads[slot] = ReadGrant {
             active: true,
             task: receiver,
@@ -1073,122 +1830,241 @@ public machine regions_reserve_view(
             published: false,
             has_mapping: false,
             mapping: 0u64,
+            exclusive_write: is_exclusive
         };
         r.entries[obj].read_refs = r.entries[obj].read_refs +% 1u64;
+        maybe_revoke_owner(r, obj, is_exclusive);
         bump_read_high(r, slot + 1u64);
         RegionIndexOutcome::Ok { index: slot }
     }
-    machine bump_read_high(r: @mutable Regions, next: u64) reaches none {
+    machine maybe_revoke_owner(
+        r: @mutable Regions,
+        obj: u64,
+        is_exclusive: bool
+    )
+        requires obj < MAX_REGIONS
+        reaches none
+    {
+        transition is_exclusive {
+            true -> revoke(r, obj),
+            _ -> done()
+        }
+    }
+    machine revoke(
+        r: @mutable Regions,
+        obj: u64
+    )
+        requires obj < MAX_REGIONS
+        reaches none
+    {
+        r.entries[obj].has_owner = false;
+        r.entries[obj].owner_name = 0u64;
+    }
+    machine bump_read_high(
+        r: @mutable Regions,
+        next: u64
+    )
+        reaches none
+    {
         transition next > r.read_high {
             true -> set_rh(r, next),
             _ -> done()
         }
     }
-    machine set_rh(r: @mutable Regions, next: u64) reaches none { r.read_high = next; }
-    machine done() reaches none {}
+    machine set_rh(
+        r: @mutable Regions,
+        next: u64
+    )
+        reaches none
+    {
+        r.read_high = next;
+    }
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine regions_publish_read(r: @mutable Regions, task: u64, slot: u64) -> RegionIndexOutcome reaches none {
+public machine regions_publish_read(
+    r: @mutable Regions,
+    task: u64,
+    slot: u64
+) -> RegionIndexOutcome
+    reaches none
+{
     transition slot < MAX_READ_HANDLES {
         true -> do_pub(r, task, slot),
         _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
     }
-    machine do_pub(r: @mutable Regions, task: u64, slot: u64) -> RegionIndexOutcome
-    requires slot < MAX_READ_HANDLES
-    reaches none {
+    machine do_pub(
+        r: @mutable Regions,
+        task: u64,
+        slot: u64
+    ) -> RegionIndexOutcome
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
         let rg: ReadGrant = r.reads[slot];
         transition rg.active && rg.task == task && !rg.published {
             true -> commit(r, slot, rg.name),
             _ -> (RegionIndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine commit(r: @mutable Regions, slot: u64, name: u64) -> RegionIndexOutcome
-    requires slot < MAX_READ_HANDLES
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        slot: u64,
+        name: u64
+    ) -> RegionIndexOutcome
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
         r.reads[slot].published = true;
         RegionIndexOutcome::Ok { index: name }
     }
 }
 
-public machine regions_drop_read(r: @mutable Regions, slot: u64) -> DropReadOutcome reaches none {
+public machine regions_drop_read(
+    r: @mutable Regions,
+    slot: u64
+) -> DropReadOutcome
+    reaches none
+{
     transition slot < MAX_READ_HANDLES {
         true -> do_drop(r, slot),
         _ -> (DropReadOutcome::None)
     }
-    machine do_drop(r: @mutable Regions, slot: u64) -> DropReadOutcome
-    requires slot < MAX_READ_HANDLES
-    reaches none {
+    machine do_drop(
+        r: @mutable Regions,
+        slot: u64
+    ) -> DropReadOutcome
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
         let rg: ReadGrant = r.reads[slot];
         transition rg.active && !rg.has_mapping {
             true -> commit(r, slot, rg.object),
             _ -> (DropReadOutcome::None)
         }
     }
-    machine commit(r: @mutable Regions, slot: u64, obj: u64) -> DropReadOutcome
-    requires slot < MAX_READ_HANDLES
-    reaches none {
+    machine commit(
+        r: @mutable Regions,
+        slot: u64,
+        obj: u64
+    ) -> DropReadOutcome
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
         r.reads[slot] = empty_read();
         dec_ref(r, obj);
         DropReadOutcome::Some { object: obj }
     }
-    machine dec_ref(r: @mutable Regions, obj: u64) reaches none {
+    machine dec_ref(
+        r: @mutable Regions,
+        obj: u64
+    )
+        reaches none
+    {
         transition obj < MAX_REGIONS {
             true -> sub_one(r, obj),
             _ -> done()
         }
     }
-    machine sub_one(r: @mutable Regions, obj: u64)
-    requires obj < MAX_REGIONS
-    reaches none {
+    machine sub_one(
+        r: @mutable Regions,
+        obj: u64
+    )
+        requires obj < MAX_REGIONS
+        reaches none
+    {
         let cur: u64 = r.entries[obj].read_refs;
         transition cur > 0u64 {
             true -> set_ref(r, obj, cur - 1u64),
             _ -> done()
         }
     }
-    machine set_ref(r: @mutable Regions, obj: u64, v: u64)
-    requires obj < MAX_REGIONS
-    reaches none {
+    machine set_ref(
+        r: @mutable Regions,
+        obj: u64,
+        v: u64
+    )
+        requires obj < MAX_REGIONS
+        reaches none
+    {
         r.entries[obj].read_refs = v;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine regions_mapped(r: @Regions, task: u64, name: u64) -> MappedOutcome reaches none {
+public machine regions_mapped(
+    r: @Regions,
+    task: u64,
+    name: u64
+) -> MappedOutcome
+    reaches none
+{
     transition regions_read_slot(r, task, name) {
         RegionIndexOutcome::Ok { index } -> read_map(r, index),
         RegionIndexOutcome::Err { code } -> check_entry(r, task, name)
     }
-    machine read_map(r: @Regions, slot: u64) -> MappedOutcome reaches none {
+    machine read_map(
+        r: @Regions,
+        slot: u64
+    ) -> MappedOutcome
+        reaches none
+    {
         transition slot < MAX_READ_HANDLES {
             true -> get_rm(r, slot),
             _ -> (MappedOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine get_rm(r: @Regions, slot: u64) -> MappedOutcome
-    requires slot < MAX_READ_HANDLES
-    reaches none {
+    machine get_rm(
+        r: @Regions,
+        slot: u64
+    ) -> MappedOutcome
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
         let rg: ReadGrant = r.reads[slot];
         transition rg.has_mapping {
             true -> (MappedOutcome::Some { slot: rg.mapping }),
             _ -> (MappedOutcome::None)
         }
     }
-    machine check_entry(r: @Regions, task: u64, name: u64) -> MappedOutcome reaches none {
+    machine check_entry(
+        r: @Regions,
+        task: u64,
+        name: u64
+    ) -> MappedOutcome
+        reaches none
+    {
         transition regions_access(r, task, name) {
             RegionIndexOutcome::Err { code } -> (MappedOutcome::Err { code: code }),
             RegionIndexOutcome::Ok { index } -> check_eb(r, task, index)
         }
     }
-    machine check_eb(r: @Regions, task: u64, index: u64) -> MappedOutcome reaches none {
+    machine check_eb(
+        r: @Regions,
+        task: u64,
+        index: u64
+    ) -> MappedOutcome
+        reaches none
+    {
         transition index < MAX_REGIONS {
             true -> read_em(r, task, index),
             _ -> (MappedOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine read_em(r: @Regions, task: u64, index: u64) -> MappedOutcome
-    requires index < MAX_REGIONS
-    reaches none {
+    machine read_em(
+        r: @Regions,
+        task: u64,
+        index: u64
+    ) -> MappedOutcome
+        requires index < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[index];
         transition {
             reg.has_owner && reg.owner == task && reg.owner_mapped -> (MappedOutcome::Some { slot: reg.owner_slot }),
@@ -1198,40 +2074,82 @@ public machine regions_mapped(r: @Regions, task: u64, name: u64) -> MappedOutcom
     }
 }
 
-public machine regions_prepare_mapping(r: @Regions, task: u64, name: u64) -> RegionPairOutcome reaches none {
+public machine regions_prepare_mapping(
+    r: @Regions,
+    task: u64,
+    name: u64
+) -> RegionPairOutcome
+    reaches none
+{
     transition regions_access(r, task, name) {
         RegionIndexOutcome::Err { code } -> (RegionPairOutcome::Err { code: code }),
         RegionIndexOutcome::Ok { index } -> check_obj(r, task, name, index)
     }
-    machine check_obj(r: @Regions, task: u64, name: u64, obj: u64) -> RegionPairOutcome reaches none {
+    machine check_obj(
+        r: @Regions,
+        task: u64,
+        name: u64,
+        obj: u64
+    ) -> RegionPairOutcome
+        reaches none
+    {
         transition obj < MAX_REGIONS {
             true -> validate(r, task, name, obj),
             _ -> (RegionPairOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine validate(r: @Regions, task: u64, name: u64, obj: u64) -> RegionPairOutcome
-    requires obj < MAX_REGIONS
-    reaches none {
+    machine validate(
+        r: @Regions,
+        task: u64,
+        name: u64,
+        obj: u64
+    ) -> RegionPairOutcome
+        requires obj < MAX_REGIONS
+        reaches none
+    {
         let reg: Region = r.entries[obj];
-        transition !reg.sealed && !reg.shared_mutable {
+        let excl_write: bool = regions_read_is_writable(r, task, name);
+        transition !reg.sealed && !reg.shared_mutable && !excl_write {
             true -> (RegionPairOutcome::Err { code: |user|::DENIED }),
             _ -> check_unmapped(r, task, name, obj, reg.owner_slot)
         }
     }
-    machine check_unmapped(r: @Regions, task: u64, name: u64, obj: u64, owner_slot: u64) -> RegionPairOutcome reaches none {
+    machine check_unmapped(
+        r: @Regions,
+        task: u64,
+        name: u64,
+        obj: u64,
+        owner_slot: u64
+    ) -> RegionPairOutcome
+        reaches none
+    {
         transition regions_mapped(r, task, name) {
             MappedOutcome::Err { code } -> (RegionPairOutcome::Err { code: code }),
             MappedOutcome::Some { slot } -> (RegionPairOutcome::Err { code: |user|::BUSY }),
             MappedOutcome::None -> pick_slot(r, task, name, obj, owner_slot)
         }
     }
-    machine pick_slot(r: @Regions, task: u64, name: u64, obj: u64, owner_slot: u64) -> RegionPairOutcome reaches none {
+    machine pick_slot(
+        r: @Regions,
+        task: u64,
+        name: u64,
+        obj: u64,
+        owner_slot: u64
+    ) -> RegionPairOutcome
+        reaches none
+    {
         transition regions_read_slot(r, task, name) {
             RegionIndexOutcome::Ok { index } -> alloc_shared(r, task, obj),
             RegionIndexOutcome::Err { code } -> (RegionPairOutcome::Ok { object: obj, slot: owner_slot })
         }
     }
-    machine alloc_shared(r: @Regions, task: u64, obj: u64) -> RegionPairOutcome reaches none {
+    machine alloc_shared(
+        r: @Regions,
+        task: u64,
+        obj: u64
+    ) -> RegionPairOutcome
+        reaches none
+    {
         transition vacant_mapping(r, task) {
             RegionIndexOutcome::Err { code } -> (RegionPairOutcome::Err { code: code }),
             RegionIndexOutcome::Ok { index } -> (RegionPairOutcome::Ok { object: obj, slot: index })
@@ -1245,39 +2163,75 @@ public machine regions_set_mapping(
     name: u64,
     has_mapping: bool,
     mapping: u64
-) reaches none {
+)
+    reaches none
+{
     transition regions_read_slot(r, task, name) {
         RegionIndexOutcome::Ok { index } -> set_read(r, index, has_mapping, mapping),
         RegionIndexOutcome::Err { code } -> set_owner(r, task, name, has_mapping)
     }
-    machine set_read(r: @mutable Regions, slot: u64, has_m: bool, mapping: u64) reaches none {
+    machine set_read(
+        r: @mutable Regions,
+        slot: u64,
+        has_m: bool,
+        mapping: u64
+    )
+        reaches none
+    {
         transition slot < MAX_READ_HANDLES {
             true -> write_r(r, slot, has_m, mapping),
             _ -> done()
         }
     }
-    machine write_r(r: @mutable Regions, slot: u64, has_m: bool, mapping: u64)
-    requires slot < MAX_READ_HANDLES
-    reaches none {
+    machine write_r(
+        r: @mutable Regions,
+        slot: u64,
+        has_m: bool,
+        mapping: u64
+    )
+        requires slot < MAX_READ_HANDLES
+        reaches none
+    {
         r.reads[slot].has_mapping = has_m;
         r.reads[slot].mapping = mapping;
     }
-    machine set_owner(r: @mutable Regions, task: u64, name: u64, has_m: bool) reaches none {
+    machine set_owner(
+        r: @mutable Regions,
+        task: u64,
+        name: u64,
+        has_m: bool
+    )
+        reaches none
+    {
         transition regions_access(r, task, name) {
             RegionIndexOutcome::Ok { index } -> write_o(r, index, has_m),
             _ -> done()
         }
     }
-    machine write_o(r: @mutable Regions, obj: u64, has_m: bool) reaches none {
+    machine write_o(
+        r: @mutable Regions,
+        obj: u64,
+        has_m: bool
+    )
+        reaches none
+    {
         transition obj < MAX_REGIONS {
             true -> commit_o(r, obj, has_m),
             _ -> done()
         }
     }
-    machine commit_o(r: @mutable Regions, obj: u64, has_m: bool)
-    requires obj < MAX_REGIONS
-    reaches none {
+    machine commit_o(
+        r: @mutable Regions,
+        obj: u64,
+        has_m: bool
+    )
+        requires obj < MAX_REGIONS
+        reaches none
+    {
         r.entries[obj].owner_mapped = has_m;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }

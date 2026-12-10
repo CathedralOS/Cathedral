@@ -1,0 +1,439 @@
+// Ordinary backing allocation over Cathedral page grants, returning qualified
+// linear Omega `Extent` values (`Extent in OrdinaryBacking`) without duplicate
+// geometry fields. Supports direct bounded allocation, exclusive writable
+// handoff from a substituted allocator provider, and conserving vacant
+// sub-range split/merge for local fine-grained allocators.
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/memory/content.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/proof/foundation.omg as proof;
+use {omega}/language/core/types/reflect.omg;
+use {runtime}/kernel.omg;
+
+public const STANDARD_ALIGN: u64 = 4096u64;
+public const MAX_BACKING_PAGES: u64 = 512u64;
+public const MAX_BACKING_BYTES: u64 = 2097152u64; // 512 * 4096
+
+// Qualification certifying an `Extent` carries fresh/recycled zeroed, writable,
+// non-executable Cathedral ordinary backing in the caller's address space, with
+// documented 4096-byte standard alignment and checked non-wrapping geometry.
+// Numeric geometry alone cannot mint this domain.
+public domain Extent::OrdinaryBacking requires |extent|::no_wrap(self.base, self.length) access |layout|::IssuedBy<|reflect|::callable(OrdinaryBackingGrant::issue)>;
+
+public machine OrdinaryBacking::content(
+    ext: @|extent|::Extent
+) -> |content|::IntervalSet<|nat|::Nat> satisfies |content|::Content<|extent|::Extent, |content|::IntervalSet<|nat|::Nat>>::project {
+    |content|::IntervalSet {
+        start: embed(ext.base) as |nat|::Nat,
+        end: (embed(ext.base) + embed(ext.length)) as |nat|::Nat
+    }
+}
+
+public boundary trait OrdinaryBackingGrant {
+    machine issue(
+        root: |extent|::Extent
+    ) -> |extent|::Extent
+        requires root.base != 0, |extent|::no_wrap(root.base, root.length)
+        ensures result in OrdinaryBacking, result.base == root.base, result.length == root.length
+        reaches none;
+}
+
+public CathedralOrdinaryBackingProvider satisfies OrdinaryBackingGrant {
+    machine issue(
+        root: |extent|::Extent
+    ) -> |extent|::Extent
+        requires root.base != 0, |extent|::no_wrap(root.base, root.length)
+        ensures result in OrdinaryBacking, result.base == root.base, result.length == root.length
+        reaches none
+    {
+        root
+    }
+}
+
+// Two disjoint sub-extents conserving `OrdinaryBacking` interval ownership.
+public data BackingParts {
+    taken: |extent|::Extent in OrdinaryBacking;
+    rest: |extent|::Extent in OrdinaryBacking;
+}
+
+// Splits a qualified `OrdinaryBacking` extent at `requested` bytes without any
+// kernel syscall or IPC, conserving its exact address interval.
+public machine split_backing(
+    whole: |extent|::Extent in OrdinaryBacking,
+    requested: u64
+) -> BackingParts
+    requires requested <= whole.length
+    ensures result.taken.base == whole.base, result.taken.length == requested, result.taken.length <= whole.length, result.rest.length == whole.length - requested, embed(result.taken.length) + embed(result.rest.length) == embed(whole.length), requested != 0
+        || result.rest.base == whole.base, result.rest.length == 0
+        || embed(result.rest.base) == embed(whole.base) + embed(requested), |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(OrdinaryBacking::content(old(@whole)), separate(OrdinaryBacking::content(@result.taken), OrdinaryBacking::content(@result.rest)))
+    reaches none
+{
+    let { base, length } = whole;
+    match requested == 0 {
+        true ->
+            BackingParts {
+                taken: |extent|::Extent { base: base, length: requested } as + OrdinaryBacking,
+                rest: |extent|::Extent { base: base, length: length - requested } as + OrdinaryBacking
+            },
+        false ->
+            match requested == length {
+                true ->
+                    BackingParts {
+                        taken: |extent|::Extent { base: base, length: requested } as + OrdinaryBacking,
+                        rest: |extent|::Extent { base: base, length: length - requested } as + OrdinaryBacking
+                    },
+                false ->
+                    BackingParts {
+                        taken: |extent|::Extent { base: base, length: requested } as + OrdinaryBacking,
+                        rest: |extent|::Extent { base: base + requested, length: length - requested } as + OrdinaryBacking
+                    }
+            }
+    }
+}
+
+// Merges two adjacent qualified `OrdinaryBacking` extents back into one.
+public machine merge_backing(
+    left: |extent|::Extent in OrdinaryBacking,
+    right: |extent|::Extent in OrdinaryBacking
+) -> |extent|::Extent in OrdinaryBacking
+    requires embed(left.length) + embed(right.length) <= 18446744073709551615, left.length == 0
+        || right.length == 0
+        || embed(right.base) == embed(left.base) + embed(left.length)
+    ensures embed(result.length) == embed(left.length) + embed(right.length), left.length == 0
+        || result.base == left.base, left.length != 0
+        || result.base == right.base, |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(separate(OrdinaryBacking::content(old(@left)), OrdinaryBacking::content(old(@right))), OrdinaryBacking::content(@result))
+    reaches none
+{
+    let { base as l_base, length as l_len } = left;
+    let { base as r_base, length as r_len } = right;
+    match l_len == 0 {
+        true -> |extent|::Extent { base: r_base, length: l_len + r_len } as + OrdinaryBacking,
+        false -> |extent|::Extent { base: l_base, length: l_len + r_len } as + OrdinaryBacking
+    }
+}
+
+// Linear ordinary-backing claim: `extent` is the sole carrier of base address,
+// usable byte length, and `OrdinaryBacking` qualification; `handle` is the
+// kernel capability required to release or transfer that backing.
+public data BackingClaim [linear] {
+    extent: |extent|::Extent in OrdinaryBacking;
+    handle: u64;
+}
+
+public data BackingResult {
+    case Granted(claim: BackingClaim);
+    case Refused(code: u64);
+}
+
+// Rounds a positive byte request up to 4096-byte pages for the documented
+// standard alignment. Returns 0 on zero-byte, overflowing, or unsupported
+// requests so callers refuse cleanly before touching kernel resources.
+public machine pages_for_bytes(
+    min_bytes: u64,
+    align: u64
+) -> u64
+    ensures result <= MAX_BACKING_PAGES
+    reaches none
+{
+    transition {
+        min_bytes == 0u64 -> (0u64),
+        align != STANDARD_ALIGN -> (0u64),
+        min_bytes > MAX_BACKING_BYTES -> (0u64),
+        _ -> compute(min_bytes)
+    }
+
+    machine compute(
+        n: u64
+    ) -> u64
+        requires n >= 1u64 && n <= MAX_BACKING_BYTES
+        ensures result >= 1u64 && result <= MAX_BACKING_PAGES
+        reaches none
+    {
+        (n + 4095u64) / 4096u64
+    }
+}
+
+// Requests at least `min_bytes` of fresh, zeroed, writable, non-executable
+// ordinary backing at `align` (4096-byte standard alignment) using the caller's
+// direct bounded allocation grant.
+public machine allocate_bytes(
+    gate: @|kernel|::Gate,
+    min_bytes: u64,
+    align: u64
+) -> BackingResult
+    reaches none
+    blocks?
+{
+    let pages: u64 = pages_for_bytes(min_bytes, align);
+    transition pages >= 1u64 && pages <= MAX_BACKING_PAGES && pages * STANDARD_ALIGN >= min_bytes {
+        true -> blocks? do_alloc(gate, min_bytes, pages),
+        _ -> (BackingResult::Refused { code: |kernel|::INVALID_ARGUMENT })
+    }
+
+    machine do_alloc(
+        gate: @|kernel|::Gate,
+        min_bytes: u64,
+        pages: u64
+    ) -> BackingResult
+        requires pages >= 1u64 && pages <= MAX_BACKING_PAGES && pages * STANDARD_ALIGN >= min_bytes
+        reaches none
+        blocks?
+    {
+        let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
+        transition handle != 0u64 && handle < |kernel|::ERROR_BASE {
+            true -> blocks? verify_and_wrap(gate, handle, min_bytes, pages),
+            _ -> (BackingResult::Refused { code: handle })
+        }
+    }
+
+    machine verify_and_wrap(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        min_bytes: u64,
+        expected_pages: u64
+    ) -> BackingResult
+        requires expected_pages >= 1u64 && expected_pages <= MAX_BACKING_PAGES && expected_pages * STANDARD_ALIGN >= min_bytes
+        reaches none
+        blocks?
+    {
+        let base: u64 = |kernel|::Kernel::memory_address(gate, handle);
+        let actual_pages: u64 = |kernel|::Kernel::memory_pages(gate, handle);
+        let usable_bytes: u64 = expected_pages * STANDARD_ALIGN;
+        let base_ok: bool = base != 0u64 && base < |kernel|::ERROR_BASE && (base & 4095u64) == 0u64 && actual_pages == expected_pages && base <= 0xffffffffffffffffu64 - usable_bytes;
+        transition base_ok {
+            true -> grant_extent(handle, base, usable_bytes),
+            _ -> blocks? rollback(gate, handle)
+        }
+    }
+
+    machine grant_extent(
+        handle: u64,
+        base: u64,
+        usable_bytes: u64
+    ) -> BackingResult
+        requires base != 0u64 && base <= 0xffffffffffffffffu64 - usable_bytes
+        reaches none
+    {
+        let ext: |extent|::Extent in OrdinaryBacking = OrdinaryBackingGrant::issue(|extent|::Extent { base: base as address, length: usable_bytes }) as + OrdinaryBacking;
+        BackingResult::Granted { claim: BackingClaim { extent: ext, handle: handle } }
+    }
+
+    machine rollback(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> BackingResult
+        reaches none
+        blocks?
+    {
+        let _rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        BackingResult::Refused { code: |kernel|::BAD_ADDRESS }
+    }
+}
+
+// Consumes a linear `BackingClaim` and releases its kernel backing object.
+public machine release_backing(
+    gate: @|kernel|::Gate,
+    claim: BackingClaim
+) -> u64
+    reaches none
+    blocks?
+{
+    let { extent, handle } = claim;
+    let raw: |extent|::Extent = extent as - OrdinaryBacking;
+    let { base, length } = raw;
+    let _b: address = base;
+    let _l: u64 = length;
+    blocks? |kernel|::Kernel::memory_release(gate, handle)
+}
+
+// Provider-side exclusive writable handoff: consumes the provider's linear
+// `BackingClaim`, unmaps the provider's own virtual pages so the provider
+// retains no access, and transfers exclusive writable custody over `endpoint`
+// while keeping backing charged to the provider's funding account.
+// On failure, releases the backing cleanly so no reservation leaks.
+public machine transfer_exclusive_writable(
+    gate: @|kernel|::Gate,
+    endpoint: u64,
+    claim: BackingClaim
+) -> u64
+    reaches none
+    blocks?
+{
+    let { extent, handle } = claim;
+    let raw: |extent|::Extent = extent as - OrdinaryBacking;
+    let { base, length } = raw;
+    let _b: address = base;
+    let _l: u64 = length;
+    let unmap_rc: u64 = blocks? |kernel|::Kernel::memory_unmap_object(gate, handle);
+    transition unmap_rc == 0u64 {
+        true -> blocks? send_exclusive(gate, endpoint, handle),
+        _ -> blocks? rollback(gate, handle, unmap_rc)
+    }
+
+    machine send_exclusive(
+        gate: @|kernel|::Gate,
+        endpoint: u64,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable packet: [u64; 10];
+        packet[1] = handle;
+        let rc: u64 = |kernel|::Kernel::object_send(gate, endpoint, @packet);
+        transition rc == 0u64 {
+            true -> (0u64),
+            _ -> blocks? rollback(gate, handle, rc)
+        }
+    }
+
+    machine rollback(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        err: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let _rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        err
+    }
+}
+
+// Client-side acceptance of exclusive writable backing sent by a substituted
+// allocator provider: receives the transferred handle, maps it writable + NX,
+// verifies its actual usable byte length covers `min_bytes` at `align`, and
+// wraps it as a linear `BackingClaim` (`Extent in OrdinaryBacking`).
+public machine accept_provider_backing(
+    gate: @|kernel|::Gate,
+    endpoint: u64,
+    min_bytes: u64,
+    align: u64
+) -> BackingResult
+    reaches none
+    blocks?
+{
+    mutable packet: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::object_receive(gate, endpoint, @mutable packet);
+    transition rc < |kernel|::ERROR_BASE {
+        true -> blocks? check_handle(gate, packet[1], min_bytes, align),
+        _ -> (BackingResult::Refused { code: rc })
+    }
+
+    machine check_handle(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        min_bytes: u64,
+        align: u64
+    ) -> BackingResult
+        reaches none
+        blocks?
+    {
+        transition handle != 0u64 && handle < |kernel|::ERROR_BASE && min_bytes >= 1u64 && align == STANDARD_ALIGN {
+            true -> blocks? check_pages(gate, handle, min_bytes),
+            _ -> blocks? drop_invalid(gate, handle)
+        }
+    }
+
+    machine check_pages(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        min_bytes: u64
+    ) -> BackingResult
+        reaches none
+        blocks?
+    {
+        let pages: u64 = |kernel|::Kernel::memory_pages(gate, handle);
+        transition pages >= 1u64 && pages <= MAX_BACKING_PAGES {
+            true -> blocks? check_size_and_map(gate, handle, min_bytes, pages),
+            _ -> blocks? drop_invalid(gate, handle)
+        }
+    }
+
+    machine check_size_and_map(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        min_bytes: u64,
+        pages: u64
+    ) -> BackingResult
+        requires pages >= 1u64 && pages <= MAX_BACKING_PAGES
+        reaches none
+        blocks?
+    {
+        let usable_bytes: u64 = pages * STANDARD_ALIGN;
+        transition usable_bytes >= min_bytes {
+            true -> blocks? map_backing(gate, handle, usable_bytes),
+            _ -> blocks? drop_invalid(gate, handle)
+        }
+    }
+
+    machine map_backing(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        usable_bytes: u64
+    ) -> BackingResult
+        requires usable_bytes >= STANDARD_ALIGN && usable_bytes <= MAX_BACKING_BYTES
+        reaches none
+        blocks?
+    {
+        let map_rc: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, handle);
+        transition map_rc == 0u64 {
+            true -> blocks? verify_mapped_base(gate, handle, usable_bytes),
+            _ -> blocks? drop_invalid(gate, handle)
+        }
+    }
+
+    machine verify_mapped_base(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        usable_bytes: u64
+    ) -> BackingResult
+        requires usable_bytes >= STANDARD_ALIGN && usable_bytes <= MAX_BACKING_BYTES
+        reaches none
+        blocks?
+    {
+        let base: u64 = |kernel|::Kernel::memory_address(gate, handle);
+        let base_ok: bool = base != 0u64 && base < |kernel|::ERROR_BASE && (base & 4095u64) == 0u64 && base <= 0xffffffffffffffffu64 - usable_bytes;
+        transition base_ok {
+            true -> grant_extent(handle, base, usable_bytes),
+            _ -> blocks? drop_invalid(gate, handle)
+        }
+    }
+
+    machine grant_extent(
+        handle: u64,
+        base: u64,
+        usable_bytes: u64
+    ) -> BackingResult
+        requires base != 0u64 && base <= 0xffffffffffffffffu64 - usable_bytes
+        reaches none
+    {
+        let ext: |extent|::Extent in OrdinaryBacking = OrdinaryBackingGrant::issue(|extent|::Extent { base: base as address, length: usable_bytes }) as + OrdinaryBacking;
+        BackingResult::Granted { claim: BackingClaim { extent: ext, handle: handle } }
+    }
+
+    machine drop_invalid(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> BackingResult
+        reaches none
+        blocks?
+    {
+        transition handle != 0u64 && handle < |kernel|::ERROR_BASE {
+            true -> blocks? do_release(gate, handle),
+            _ -> (BackingResult::Refused { code: |kernel|::INVALID_ARGUMENT })
+        }
+    }
+
+    machine do_release(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> BackingResult
+        reaches none
+        blocks?
+    {
+        let _rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        BackingResult::Refused { code: |kernel|::INVALID_ARGUMENT }
+    }
+}

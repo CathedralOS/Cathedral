@@ -1,0 +1,383 @@
+// Phase 5: Separate induced-metadata accounting verification.
+// Explicitly tests and proves independent ceilings for:
+//   1. Handle/mapping slot ceiling (`MAX_PRIVATE_REGIONS = 24`) refused with
+//      `NO_MEMORY` even when `private_pages` (32) still has 8 spare pages.
+//   2. IPC channel ceiling (`channel_limit`) refused with `NO_MEMORY`.
+//   3. Pending-grant mailbox ceiling (1-deep IPC escrow slot refused with
+//      `WOULD_BLOCK` on second send without draining).
+//   4. Pre-allocated page-table / admission frame accounting via `physical_budget`
+//      charged atomically on task reservation & refunded on release.
+// Together with backing-page budgets, this establishes a **total-memory bound**
+// with zero unbounded kernel allocations hidden behind payload grants.
+use {omega}/language/core/math/nat.omg;
+use {kernel_contracts}/memory.omg as kmem;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+// 1. Allocate 24 single-page private objects (hitting MAX_PRIVATE_REGIONS = 24)
+//    while `private_limit >= 32` still has >= 8 spare pages, then prove the 25th
+//    fails with `NO_MEMORY` purely from the handle/mapping-slot ceiling, and release all 24.
+machine test_region_slot_ceiling(
+    gate: @|kernel|::Gate
+) -> bool
+    reaches none
+    blocks?
+{
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    transition b0.ok && p0.ok && b0.priv_lim >= 32u64 && b0.priv_use == 0u64 {
+        true -> blocks? fill_24(gate, b0, p0),
+        _ -> (false)
+    }
+
+    machine fill_24(
+        gate: @|kernel|::Gate,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable handles: [u64; 24];
+        let allocated: u64 = blocks? alloc_loop(gate, @mutable handles, 0u64);
+        let b_full: |c|::BudgetSnap = |c|::read_budget(gate);
+        // 25th allocation MUST fail with NO_MEMORY even though 8 private pages remain!
+        let over_slot: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        let rel_ok: bool = blocks? release_loop(gate, @handles, 0u64, allocated, true);
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        allocated == |kmem|::MAX_PRIVATE_REGIONS && b_full.ok && b_full.priv_use == 24u64 && b_full.priv_lim >= 32u64 && over_slot == |kernel|::NO_MEMORY
+            && rel_ok && |c|::budget_eq(b0, b1) && |c|::phys_eq(p0, p1)
+    }
+
+    machine alloc_loop(
+        gate: @|kernel|::Gate,
+        handles: @mutable [u64; 24],
+        i: u64
+    ) -> u64
+        requires i <= 24u64
+        ensures result <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        transition i < 24u64 {
+            true -> blocks? alloc_one(gate, handles, i),
+            _ -> (24u64)
+        }
+    }
+
+    machine alloc_one(
+        gate: @|kernel|::Gate,
+        handles: @mutable [u64; 24],
+        i: u64
+    ) -> u64
+        requires i < 24u64
+        ensures result <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition |c|::is_ok(h) && h != 0u64 {
+            true -> blocks? store_and_next(gate, handles, i, h),
+            _ -> (i)
+        }
+    }
+
+    machine store_and_next(
+        gate: @|kernel|::Gate,
+        handles: @mutable [u64; 24],
+        i: u64,
+        h: u64
+    ) -> u64
+        requires i < 24u64
+        ensures result <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+    {
+        handles[i] = h;
+        blocks? alloc_loop(gate, handles, i + 1u64)
+    }
+
+    machine release_loop(
+        gate: @|kernel|::Gate,
+        handles: @[u64; 24],
+        i: u64,
+        count: u64,
+        acc: bool
+    ) -> bool
+        requires i <= count && count <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition i < count {
+            true -> blocks? rel_one(gate, handles, i, count, acc),
+            _ -> (acc)
+        }
+    }
+
+    machine rel_one(
+        gate: @|kernel|::Gate,
+        handles: @[u64; 24],
+        i: u64,
+        count: u64,
+        acc: bool
+    ) -> bool
+        requires i < count && count <= 24u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        let rc: u64 = blocks? |kernel|::Kernel::memory_release(gate, handles[i]);
+        blocks? release_loop(gate, handles, i + 1u64, count, acc && rc == 0u64)
+    }
+}
+
+// 2. Test IPC channel ceiling (`channel_limit` -> NO_MEMORY) and 1-deep pending
+//    memory-grant escrow mailbox (`WOULD_BLOCK` on second queued grant), using a
+//    child reserved with `channels = 2` or directly checking coordinator's own
+//    channel ceiling + pending grant escrow.
+machine test_channel_and_escrow_ceilings(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    // 2a. Pending-grant escrow ceiling: create a local channel pair, freeze a 1-page
+    //     object, queue 1 memory grant (succeeds), attempt a 2nd queued grant on the
+    //     same channel (MUST fail with WOULD_BLOCK!), close both endpoints, release object.
+    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
+    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    mutable pair: [u64; 8];
+    let ch_st: u64 = |kernel|::Kernel::channel(gate, @mutable pair);
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    let frz: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+    let ok_setup: bool = ch_st == 0u64 && |c|::is_ok(h) && frz == 0u64;
+    transition ok_setup {
+        true -> blocks? probe_escrow(gate, image, pair[0u64], pair[1u64], h, b0, p0),
+        _ -> (false)
+    }
+
+    machine probe_escrow(
+        gate: @|kernel|::Gate,
+        image: u64,
+        tx: u64,
+        rx: u64,
+        h: u64,
+        b0: |c|::BudgetSnap,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable pkt: [u64; 10];
+        pkt[1u64] = h;
+        // First pending grant fills the 1-deep escrow slot.
+        let s1: u64 = |kernel|::Kernel::object_send(gate, tx, @pkt);
+        // Second pending grant on the same full channel MUST fail with WOULD_BLOCK!
+        let s2: u64 = |kernel|::Kernel::object_send(gate, tx, @pkt);
+        // Closing endpoints discards the escrowed grant cleanly without leaking.
+        let c0: u64 = |kernel|::Kernel::close(gate, tx);
+        let c1: u64 = |kernel|::Kernel::close(gate, rx);
+        let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        // Yield once so kernel escrow retirement settles completely.
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
+        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let escrow_ok: bool = s1 == 0u64 && s2 == |kernel|::WOULD_BLOCK && c0 == 0u64 && c1 == 0u64 && rel == 0u64 && |c|::budget_eq(b0, b1) && |c|::phys_eq(
+            p0,
+            p1
+        );
+        // 2b. Induced IPC handle-table ceiling (MAX_DYNAMIC_HANDLES = 48 -> 24 local pairs)
+        //     + channel_limit reservation ceiling + admission PT frame reservation check.
+        let chan_ok: bool = test_channel_limit(gate, image, b0);
+        let pt_ok: bool = test_pt_admission_charge(gate, image, p0);
+        escrow_ok && chan_ok && pt_ok
+    }
+
+    // Prove both independent induced IPC ceilings:
+    //   1. Per-task dynamic handle table (`MAX_DYNAMIC_HANDLES = 48` -> 24 local
+    //      channel pairs) fails the 25th `Kernel::channel` with `NO_MEMORY` even
+    //      while `chan_lim = 48` still has 24 spare channels.
+    //   2. Channel budget ceiling (`chan_lim`) refuses reserving `spare + 1`
+    //      channels with `NO_MEMORY` without changing budgets.
+    machine test_channel_limit(
+        gate: @|kernel|::Gate,
+        image: u64,
+        b0: |c|::BudgetSnap
+    ) -> bool
+        reaches none
+    {
+        let spare: u64 = match b0.chan_lim >= b0.chan_use {
+            true -> b0.chan_lim - b0.chan_use,
+            _ -> 0u64
+        };
+        let local_cap: u64 = match spare > 24u64 {
+            true -> 24u64,
+            _ -> spare
+        };
+        let over_res: u64 = |task|::reserve(gate, image, 0u64, 0u64, spare +% 1u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES);
+        transition local_cap >= 1u64 && local_cap <= 24u64 && over_res == |kernel|::NO_MEMORY {
+            true -> fill_channels(gate, local_cap),
+            _ -> (false)
+        }
+    }
+
+    machine fill_channels(
+        gate: @|kernel|::Gate,
+        cap: u64
+    ) -> bool
+        requires cap >= 1u64 && cap <= 24u64
+        reaches none
+    {
+        mutable txs: [u64; 64];
+        mutable rxs: [u64; 64];
+        let created: u64 = open_loop(gate, @mutable txs, @mutable rxs, 0u64, cap);
+        mutable extra: [u64; 8];
+        let over: u64 = |kernel|::Kernel::channel(gate, @mutable extra);
+        let closed_ok: bool = close_loop(gate, @txs, @rxs, 0u64, created, true);
+        created == cap && over == |kernel|::NO_MEMORY && closed_ok
+    }
+
+    machine open_loop(
+        gate: @|kernel|::Gate,
+        txs: @mutable [u64; 64],
+        rxs: @mutable [u64; 64],
+        i: u64,
+        lim: u64
+    ) -> u64
+        requires i <= lim && lim <= 64u64
+        ensures result <= lim
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
+        transition i < lim {
+            true -> open_one(gate, txs, rxs, i, lim),
+            _ -> (lim)
+        }
+    }
+
+    machine open_one(
+        gate: @|kernel|::Gate,
+        txs: @mutable [u64; 64],
+        rxs: @mutable [u64; 64],
+        i: u64,
+        lim: u64
+    ) -> u64
+        requires i < lim && lim <= 64u64
+        ensures result <= lim
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
+        mutable pair: [u64; 8];
+        let rc: u64 = |kernel|::Kernel::channel(gate, @mutable pair);
+        transition rc == 0u64 {
+            true -> store_ch(gate, txs, rxs, i, lim, pair[0u64], pair[1u64]),
+            _ -> (i)
+        }
+    }
+
+    machine store_ch(
+        gate: @|kernel|::Gate,
+        txs: @mutable [u64; 64],
+        rxs: @mutable [u64; 64],
+        i: u64,
+        lim: u64,
+        tx: u64,
+        rx: u64
+    ) -> u64
+        requires i < lim && lim <= 64u64
+        ensures result <= lim
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
+        txs[i] = tx;
+        rxs[i] = rx;
+        open_loop(gate, txs, rxs, i + 1u64, lim)
+    }
+
+    machine close_loop(
+        gate: @|kernel|::Gate,
+        txs: @[u64; 64],
+        rxs: @[u64; 64],
+        i: u64,
+        count: u64,
+        acc: bool
+    ) -> bool
+        requires i <= count && count <= 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition i < count {
+            true -> close_one(gate, txs, rxs, i, count, acc),
+            _ -> (acc)
+        }
+    }
+
+    machine close_one(
+        gate: @|kernel|::Gate,
+        txs: @[u64; 64],
+        rxs: @[u64; 64],
+        i: u64,
+        count: u64,
+        acc: bool
+    ) -> bool
+        requires i < count && count <= 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        let c0: u64 = |kernel|::Kernel::close(gate, txs[i]);
+        let c1: u64 = |kernel|::Kernel::close(gate, rxs[i]);
+        close_loop(gate, txs, rxs, i + 1u64, count, acc && c0 == 0u64 && c1 == 0u64)
+    }
+
+    // 2c. Pre-allocated PT & admission frame reservation: reserving a child deducts
+    //     its physical frame funding (covering pre-allocated PT frames for all 72
+    //     mapping slots + stack + ELF) from parent's `physical_budget.limit` atomically,
+    //     and releasing the idle launch refunds every frame cleanly.
+    machine test_pt_admission_charge(
+        gate: @|kernel|::Gate,
+        image: u64,
+        p0: |c|::PhysSnap
+    ) -> bool
+        reaches none
+    {
+        let grant_frames: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES;
+        let l: u64 = |task|::reserve(gate, image, 2u64, 2u64, 2u64, 0u64, 256u64, grant_frames);
+        transition |c|::is_ok(l) {
+            true -> verify_and_release(gate, l, p0, grant_frames),
+            _ -> (false)
+        }
+    }
+
+    machine verify_and_release(
+        gate: @|kernel|::Gate,
+        l: u64,
+        p0: |c|::PhysSnap,
+        grant_frames: u64
+    ) -> bool
+        reaches none
+    {
+        let p_mid: |c|::PhysSnap = |c|::read_phys(gate);
+        let rel: u64 = |task|::release(gate, l);
+        let p_end: |c|::PhysSnap = |c|::read_phys(gate);
+        p_mid.ok && p_mid.limit <= p0.limit && p0.limit - p_mid.limit == grant_frames && p_mid.used == p0.used && rel == 0u64 && |c|::phys_eq(p0, p_end)
+    }
+}
+
+public machine run_phase5(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let slot_ok: bool = blocks? test_region_slot_ceiling(gate);
+    let ch_esc_ok: bool = blocks? test_channel_and_escrow_ceilings(gate, image);
+    slot_ok && ch_esc_ok
+}
