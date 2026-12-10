@@ -6,6 +6,7 @@ use {display}/composition.omg as disp_comp;
 use {display}/display.omg as disp;
 use {display}/pointer.omg as disp_ptr;
 use {input}/input.omg as inp;
+use {service_imports}/types.omg as imports;
 use {matrix}/matrix.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/ipc/main.omg as ipc;
@@ -142,7 +143,8 @@ public machine interactive(
         blocks?
         terminates?
     {
-        let cfg: u64 = blocks? root_configure(gate, clock, @mutable admitted.root_peer, admitted.width, admitted.height);
+        let playback: bool = admitted.audio_setup != 0u64;
+        let cfg: u64 = blocks? root_configure(gate, clock, @mutable admitted.root_peer, admitted.width, admitted.height, playback);
         transition cfg == 0u64 {
             true -> blocks? try_input(gate, clock, admitted, probe, baseline, number),
             _ -> blocks? abort_admitted(gate, clock, admitted, probe, baseline, number, |protocol|::STAGE_ROOT, cfg)
@@ -1154,7 +1156,8 @@ machine root_configure(
     clock: u64,
     root_peer: @mutable |conn|::Peer,
     width: u64,
-    height: u64
+    height: u64,
+    playback: bool
 ) -> u64
     reaches none
     blocks?
@@ -1170,7 +1173,25 @@ machine root_configure(
         0u64,
         0u64
     ];
-    let s0: u64 = blocks? root_ok(gate, clock, root_peer, @bind);
+    let bound: u64 = blocks? root_ok(gate, clock, root_peer, @bind);
+    // The selected user's Matrix brokers playback for applications in its realm.
+    let s0: u64 = match bound == 0u64 && playback {
+        true -> {
+            let mask: u64 = |imports|::INTERACTION | |imports|::STORAGE | |imports|::AUDIO_PLAYBACK;
+            let offer: [u64; 8] = [
+                |matrix|::LAUNCH_IMPORTS,
+                1u64,
+                mask,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ];
+            blocks? root_ok(gate, clock, root_peer, @offer)
+        },
+        _ -> bound
+    };
     transition s0 == 0u64 {
         true -> blocks? step1(gate, clock, root_peer, width, height),
         _ -> (s0)
