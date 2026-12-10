@@ -654,8 +654,8 @@ public machine store_filter(
 ) -> |ops|::U64Outcome
     reaches none
 {
-    let pf: |metadata|::FieldOutcome = |metadata|::parse_field(media_type);
-    transition pf {
+    let media_type_parse_result: |metadata|::FieldOutcome = |metadata|::parse_field(media_type);
+    transition media_type_parse_result {
         |metadata|::FieldOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
         |metadata|::FieldOutcome::Valid { value } -> check_nonempty(engine, backing, root, parent, value, after, out)
     }
@@ -664,32 +664,32 @@ public machine store_filter(
         backing: @[u8],
         root: u8,
         parent: u64,
-        kind: [u8; 32],
+        media_type_field: [u8; 32],
         after: u64,
-        out: @mutable [u64]
+        child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
         reaches none
     {
-        transition |metadata|::field_is_empty(@kind) || after == 0xffffffffffffffffu64 {
+        transition |metadata|::field_is_empty(@media_type_field) || after == 0xffffffffffffffffu64 {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
-            _ -> check_p(engine, backing, root, parent, kind, after + 1u64, out)
+            _ -> check_parent_exists(engine, backing, root, parent, media_type_field, after + 1u64, child_ids)
         }
     }
-    machine check_p(
+    machine check_parent_exists(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
         parent: u64,
-        kind: [u8; 32],
-        first_id: u64,
-        out: @mutable [u64]
+        media_type_field: [u8; 32],
+        first_child_id: u64,
+        child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
         reaches none
     {
-        let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
-        transition chk {
+        let parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
+        transition parent_check_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> start_scan(engine, backing, root, parent, kind, first_id, out)
+            |ops|::UnitOutcome::Ok -> start_scan(engine, backing, root, parent, media_type_field, first_child_id, child_ids)
         }
     }
     machine start_scan(
@@ -697,105 +697,107 @@ public machine store_filter(
         backing: @[u8],
         root: u8,
         parent: u64,
-        kind: [u8; 32],
-        first_id: u64,
-        out: @mutable [u64]
+        media_type_field: [u8; 32],
+        first_child_id: u64,
+        child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
         reaches none
     {
-        let start_arr: [u8; 50] = |records|::type_key(root, parent, @kind, first_id);
-        let sk: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_arr[..]);
-        let limit: u64 = out.length;
-        scan_loop(engine, backing, start_arr, sk, 0u64, limit, out)
+        let first_type_key_bytes: [u8; 50] = |records|::type_key(root, parent, @media_type_field, first_child_id);
+        let first_type_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@first_type_key_bytes[..]);
+        let output_capacity: u64 = child_ids.length;
+        scan_matching_children(engine, backing, first_type_key_bytes, first_type_key, 0u64, output_capacity, child_ids)
     }
-    machine scan_one(
+    machine read_next_type_key(
         engine: @|eng|::Engine,
         backing: @[u8],
-        cur_key: |eng_page|::KeyBuf
+        search_key: |eng_page|::KeyBuf
     ) -> |eng|::ScanOutcome
         reaches none
     {
-        transition cur_key.len <= |eng_page|::MAX_KEY_BYTES {
-            true -> (|eng|::engine_next_key_gte(engine, backing, @cur_key.bytes[0..cur_key.len])),
+        transition search_key.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> (|eng|::engine_next_key_gte(engine, backing, @search_key.bytes[0..search_key.len])),
             _ -> (|eng|::ScanOutcome::Exhausted)
         }
     }
-    machine scan_loop(
+    machine scan_matching_children(
         engine: @|eng|::Engine,
         backing: @[u8],
-        prefix_arr: [u8; 50],
-        cur_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        type_prefix_key_bytes: [u8; 50],
+        search_key: |eng_page|::KeyBuf,
+        matching_child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
-        requires count <= limit && limit == out.length
+        requires matching_child_count <= output_capacity && output_capacity == child_ids.length
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        transition count < limit {
-            true -> step(engine, backing, prefix_arr, cur_key, count, limit, out),
-            _ -> (|ops|::U64Outcome::Ok { value: count })
+        transition matching_child_count < output_capacity {
+            true -> scan_next_type_key(engine, backing, type_prefix_key_bytes, search_key, matching_child_count, output_capacity, child_ids),
+            _ -> (|ops|::U64Outcome::Ok { value: matching_child_count })
         }
     }
-    machine step(
+    machine scan_next_type_key(
         engine: @|eng|::Engine,
         backing: @[u8],
-        prefix_arr: [u8; 50],
-        cur_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        type_prefix_key_bytes: [u8; 50],
+        search_key: |eng_page|::KeyBuf,
+        matching_child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
-        requires count < limit && limit == out.length
+        requires matching_child_count < output_capacity && output_capacity == child_ids.length
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        let s: |eng|::ScanOutcome = scan_one(engine, backing, cur_key);
-        transition s {
-            |eng|::ScanOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: count }),
+        let scan_result: |eng|::ScanOutcome = read_next_type_key(engine, backing, search_key);
+        transition scan_result {
+            |eng|::ScanOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: matching_child_count }),
             |eng|::ScanOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len } -> check_prefix(engine, backing, prefix_arr, key, count, limit, out)
+            |eng|::ScanOutcome::Entry { key, len as _ } ->
+                check_prefix(engine, backing, type_prefix_key_bytes, key, matching_child_count, output_capacity, child_ids)
         }
     }
     machine check_prefix(
         engine: @|eng|::Engine,
         backing: @[u8],
-        prefix_arr: [u8; 50],
+        type_prefix_key_bytes: [u8; 50],
         found_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        matching_child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
-        requires count < limit && limit == out.length
+        requires matching_child_count < output_capacity && output_capacity == child_ids.length
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        transition found_key.len == 50u64 && |ops|::slices_equal(@found_key.bytes[0..42], @prefix_arr[0..42]) {
-            true -> take_id(engine, backing, prefix_arr, found_key, count, limit, out),
-            _ -> (|ops|::U64Outcome::Ok { value: count })
+        transition found_key.len == 50u64 && |ops|::slices_equal(@found_key.bytes[0..42], @type_prefix_key_bytes[0..42]) {
+            true -> store_matching_child_id(engine, backing, type_prefix_key_bytes, found_key, matching_child_count, output_capacity, child_ids),
+            _ -> (|ops|::U64Outcome::Ok { value: matching_child_count })
         }
     }
-    machine take_id(
+    machine store_matching_child_id(
         engine: @|eng|::Engine,
         backing: @[u8],
-        prefix_arr: [u8; 50],
+        type_prefix_key_bytes: [u8; 50],
         found_key: |eng_page|::KeyBuf,
-        count: u64,
-        limit: u64,
-        out: @mutable [u64]
+        matching_child_count: u64,
+        output_capacity: u64,
+        child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
-        requires count < limit && limit == out.length && found_key.len == 50u64
+        requires matching_child_count < output_capacity && output_capacity == child_ids.length && found_key.len == 50u64
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(limit)
+        terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        let id: u64 = |ops|::get_u64_be_slice(@found_key.bytes[0..50], 42u64);
-        out[count] = id;
-        let next_count: u64 = count + 1u64;
-        let nk: |ops|::NextKeyOutcome = |ops|::next_key_after(@found_key);
-        transition nk {
-            |ops|::NextKeyOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: next_count }),
-            |ops|::NextKeyOutcome::Ok { key } -> scan_loop(engine, backing, prefix_arr, key, next_count, limit, out)
+        let child_id: u64 = |ops|::get_u64_be_slice(@found_key.bytes[0..50], 42u64);
+        child_ids[matching_child_count] = child_id;
+        let next_child_count: u64 = matching_child_count + 1u64;
+        let successor_result: |ops|::NextKeyOutcome = |ops|::next_key_after(@found_key);
+        transition successor_result {
+            |ops|::NextKeyOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: next_child_count }),
+            |ops|::NextKeyOutcome::Ok { key } ->
+                scan_matching_children(engine, backing, type_prefix_key_bytes, key, next_child_count, output_capacity, child_ids)
         }
     }
 }
