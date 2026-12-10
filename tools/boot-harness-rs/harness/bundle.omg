@@ -469,8 +469,35 @@ reaches |fs_auth|::FilesystemMetadataQuery {
     }
 }
 
+machine resolve_llvm(target: @[u8], dir: @[u8], tp: @mutable ToolPaths) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition dir.length > 0 {
+        true -> {
+            let windows: bool = |u|::is_windows_target(target);
+            let clang: @[u8] = match windows { true -> "clang.exe", false -> "clang" };
+            let linker: @[u8] = match windows { true -> "ld.lld.exe", false -> "ld.lld" };
+            |u|::p_join(dir, clang, @mutable tp.clang)
+                && |u|::p_join(dir, linker, @mutable tp.ld_lld)
+                && (blocks? |u|::is_regular_file(|u|::pslice(@tp.clang)))
+                && (blocks? |u|::is_regular_file(|u|::pslice(@tp.ld_lld)))
+        },
+        false -> {
+            let ok_clang: bool = blocks? resolve_host_bin(
+                "/usr/bin/clang", "/usr/local/bin/clang", "/opt/homebrew/opt/llvm/bin/clang",
+                "C:/Program Files/LLVM/bin/clang.exe", @mutable tp.clang
+            );
+            let ok_lld: bool = blocks? resolve_host_bin(
+                "/usr/bin/ld.lld", "/usr/local/bin/ld.lld", "/opt/homebrew/opt/llvm/bin/ld.lld",
+                "C:/Program Files/LLVM/bin/ld.lld.exe", @mutable tp.ld_lld
+            );
+            ok_clang && ok_lld
+        }
+    }
+}
+
 machine ensure_staging_tools(
-    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], tp: @mutable ToolPaths
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], llvm_dir: @[u8], tp: @mutable ToolPaths
 ) -> bool
 blocks? terminates?
 reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
@@ -480,15 +507,7 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
         true -> |u|::p_set(@mutable tp.lib_dir, lib_root),
         false -> |u|::p_join(repo, "../Omega/source/library", @mutable tp.lib_dir)
     };
-    let ok_clang: bool = blocks? resolve_host_bin(
-        "/usr/bin/clang", "/usr/local/bin/clang", "/opt/homebrew/opt/llvm/bin/clang",
-        "C:/Program Files/LLVM/bin/clang.exe", @mutable tp.clang
-    );
-    let ok_lld: bool = blocks? resolve_host_bin(
-        "/usr/bin/ld.lld", "/usr/local/bin/ld.lld", "/opt/homebrew/opt/llvm/bin/ld.lld",
-        "C:/Program Files/LLVM/bin/ld.lld.exe", @mutable tp.ld_lld
-    );
-    ok_lib && ok_clang && ok_lld
+    ok_lib && (blocks? resolve_llvm(target, llvm_dir, tp))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 2, @mutable tp.bundle_v2))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 12, @mutable tp.qemu_runner))
         && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 13, @mutable tp.res_budgets))
@@ -956,6 +975,7 @@ public machine stage_profile(
     compiler: @[u8],
     target: @[u8],
     lib_root: @[u8],
+    llvm_dir: @[u8],
     profile_path: @[u8],
     out_dir: @[u8],
     mode: @[u8],
@@ -972,7 +992,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     res.has_verify = false;
     res.verify_args_path.len = 0;
     mutable tp: ToolPaths;
-    let ok_t: bool = blocks? ensure_staging_tools(repo, compiler, target, lib_root, @mutable tp);
+    let ok_t: bool = blocks? ensure_staging_tools(repo, compiler, target, lib_root, llvm_dir, @mutable tp);
     transition ok_t {
         true -> blocks? plan_and_build(repo, compiler, profile_path, out_dir, mode, persistent_disk, @tp, res),
         false -> { _ = |u|::fail("bundle: failed to ensure staging tools or host clang/ld.lld"); false }
