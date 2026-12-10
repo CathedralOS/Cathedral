@@ -1788,7 +1788,7 @@ machine visit_windows(
                     traversal_measure
                 ),
             MarkResult::Fit ->
-                run_visit(
+                process_marked_window(
                     engine,
                     backing,
                     root_id,
@@ -1837,7 +1837,7 @@ machine visit_windows(
         transition window_count > 128u64 || buckets_per_window < 2u64 {
             true -> (SweepOutcome::Err { error: |error|::StoreError::Workspace }),
             _ ->
-                check_split(
+                check_subdivided_window_bounds(
                     engine,
                     backing,
                     root_id,
@@ -1855,7 +1855,7 @@ machine visit_windows(
                 )
         }
     }
-    machine check_split(
+    machine check_subdivided_window_bounds(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1878,7 +1878,7 @@ machine visit_windows(
         transition next_window_count >= 1u64 && next_window_count <= 256u64 && next_buckets_per_window >= 1u64 && next_buckets_per_window <= 256u64
                 && next_window_index <= next_window_count {
             true ->
-                finish_split(
+                visit_subdivided_window(
                     engine,
                     backing,
                     root_id,
@@ -1897,7 +1897,7 @@ machine visit_windows(
             _ -> (SweepOutcome::Err { error: |error|::StoreError::Workspace })
         }
     }
-    machine finish_split(
+    machine visit_subdivided_window(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1950,10 +1950,10 @@ machine visit_windows(
         reaches none
     {
         transition collection.windows < 0xffffffffffffffffu64 {
-            true -> do_inc(collection),
-            _ -> done()
+            true -> increment_visited_window_count(collection),
+            _ -> finish_window_count_update()
         }
-        machine do_inc(
+        machine increment_visited_window_count(
             collection: @mutable Collection
         )
             requires collection.windows < 0xffffffffffffffffu64
@@ -1961,12 +1961,12 @@ machine visit_windows(
         {
             collection.windows = collection.windows + 1u64;
         }
-        machine done()
+        machine finish_window_count_update()
             reaches none
         {
         }
     }
-    machine run_visit(
+    machine process_marked_window(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1998,7 +1998,7 @@ machine visit_windows(
         collection.marked = max_u64(collection.marked, marks.len);
         transition validate_chunk_indexes {
             true ->
-                do_validate(
+                validate_marked_chunk_indexes(
                     engine,
                     backing,
                     root_id,
@@ -2015,7 +2015,7 @@ machine visit_windows(
                     traversal_measure
                 ),
             _ ->
-                do_sweep(
+                sweep_marked_window(
                     engine,
                     backing,
                     root_id,
@@ -2033,7 +2033,7 @@ machine visit_windows(
                 )
         }
     }
-    machine do_validate(
+    machine validate_marked_chunk_indexes(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -2082,7 +2082,7 @@ machine visit_windows(
                 )
         }
     }
-    machine do_sweep(
+    machine sweep_marked_window(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -2112,8 +2112,8 @@ machine visit_windows(
         let sweep_result: SweepOutcome = sweep_window(engine, backing, root_id, collection_window, marks, retired);
         transition sweep_result {
             SweepOutcome::Err { error } -> (SweepOutcome::Err { error: error }),
-            SweepOutcome::Done { spent } ->
-                after_sweep(
+            SweepOutcome::Done { spent as retirement_limit_reached } ->
+                continue_after_window_sweep(
                     engine,
                     backing,
                     root_id,
@@ -2127,11 +2127,11 @@ machine visit_windows(
                     buckets_per_window,
                     remaining_buckets,
                     traversal_measure,
-                    spent
+                    retirement_limit_reached
                 )
         }
     }
-    machine after_sweep(
+    machine continue_after_window_sweep(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -2145,7 +2145,7 @@ machine visit_windows(
         buckets_per_window: u64,
         remaining_buckets: u64,
         traversal_measure: u64,
-        spent: bool
+        retirement_limit_reached: bool
     ) -> SweepOutcome
         requires window_count >= 1u64
             && window_count <= 256u64
@@ -2158,7 +2158,7 @@ machine visit_windows(
         reaches none
         terminates by traversal_measure -> |nat|::Nat::Descending
     {
-        transition spent {
+        transition retirement_limit_reached {
             true -> (SweepOutcome::Done { spent: true }),
             _ ->
                 visit_remaining_windows(
