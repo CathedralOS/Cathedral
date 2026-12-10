@@ -2479,12 +2479,12 @@ public machine store_collect_within(
 ) -> CollectionOutcome
     reaches none
 {
-    let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-    transition tx {
+    let begin_write_result: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+    transition begin_write_result {
         |eng|::TxOutcome::Err { error } -> (CollectionOutcome::Err { error: |ops|::map_engine_err(error) }),
-        |eng|::TxOutcome::Ok -> in_tx(engine, backing, root, workspace)
+        |eng|::TxOutcome::Ok -> collect_in_transaction(engine, backing, root, workspace)
     }
-    machine in_tx(
+    machine collect_in_transaction(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
@@ -2492,13 +2492,13 @@ public machine store_collect_within(
     ) -> CollectionOutcome
         reaches none
     {
-        let res: CollectionOutcome = collect_records_within(engine, backing, root, workspace);
-        transition res {
-            CollectionOutcome::Err { error } -> abort_c(engine, error),
-            CollectionOutcome::Ok { collection } -> finish_tx(engine, backing, collection)
+        let collection_result: CollectionOutcome = collect_records_within(engine, backing, root, workspace);
+        transition collection_result {
+            CollectionOutcome::Err { error } -> abort_failed_collection(engine, error),
+            CollectionOutcome::Ok { collection } -> finish_collection_transaction(engine, backing, collection)
         }
     }
-    machine finish_tx(
+    machine finish_collection_transaction(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         collection: Collection
@@ -2506,24 +2506,24 @@ public machine store_collect_within(
         reaches none
     {
         transition collection.removed != 0u64 {
-            true -> commit_c(engine, backing, collection),
-            _ -> abort_clean(engine, collection)
+            true -> commit_collection(engine, backing, collection),
+            _ -> abort_empty_collection(engine, collection)
         }
     }
-    machine commit_c(
+    machine commit_collection(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         collection: Collection
     ) -> CollectionOutcome
         reaches none
     {
-        let r: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
-        transition r {
+        let transaction_result: |eng|::TxOutcome = |eng|::engine_commit(engine, backing);
+        transition transaction_result {
             |eng|::TxOutcome::Ok -> (CollectionOutcome::Ok { collection: collection }),
             |eng|::TxOutcome::Err { error } -> (CollectionOutcome::Err { error: |error|::StoreError::Engine })
         }
     }
-    machine abort_clean(
+    machine abort_empty_collection(
         engine: @mutable |eng|::Engine,
         collection: Collection
     ) -> CollectionOutcome
@@ -2532,7 +2532,7 @@ public machine store_collect_within(
         _ = |eng|::engine_abort(engine);
         CollectionOutcome::Ok { collection: collection }
     }
-    machine abort_c(
+    machine abort_failed_collection(
         engine: @mutable |eng|::Engine,
         error: |error|::StoreError
     ) -> CollectionOutcome
@@ -2560,8 +2560,8 @@ public machine store_collect_under_pressure(
 ) -> PressureOutcome
     reaches none
 {
-    let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
-    transition qr {
+    let quota_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
+    transition quota_result {
         |ops|::U64Outcome::Err { error } -> (PressureOutcome::Err { error: error }),
         |ops|::U64Outcome::Ok { value } -> check_watermark(engine, backing, root, value)
     }
@@ -2569,13 +2569,13 @@ public machine store_collect_under_pressure(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        charged: u64
+        charged_bytes: u64
     ) -> PressureOutcome
         reaches none
     {
         transition {
-            charged > |records|::ROOT_QUOTA -> (PressureOutcome::Err { error: |error|::StoreError::Corrupt }),
-            !|window|::should_collect_under_pressure(charged) -> (PressureOutcome::Skipped),
+            charged_bytes > |records|::ROOT_QUOTA -> (PressureOutcome::Err { error: |error|::StoreError::Corrupt }),
+            !|window|::should_collect_under_pressure(charged_bytes) -> (PressureOutcome::Skipped),
             _ -> run_collect(engine, backing, root)
         }
     }
@@ -2586,8 +2586,8 @@ public machine store_collect_under_pressure(
     ) -> PressureOutcome
         reaches none
     {
-        let r: CollectionOutcome = store_collect(engine, backing, root);
-        transition r {
+        let collection_result: CollectionOutcome = store_collect(engine, backing, root);
+        transition collection_result {
             CollectionOutcome::Err { error } -> (PressureOutcome::Err { error: error }),
             CollectionOutcome::Ok { collection } -> (PressureOutcome::Collected { collection: collection })
         }
