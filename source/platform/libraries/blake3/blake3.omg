@@ -528,100 +528,100 @@ public machine update_byte(
 
 public machine update_slice(
     hasher: @mutable Hasher,
-    data: @[u8]
+    input_bytes: @[u8]
 )
     requires hasher.block_len <= BLOCK_LEN && hasher.blocks_compressed < CHUNK_BLOCKS && hasher.stack_len < STACK_CAP && hasher.chunk_counter < 0xffffffffu64
     reaches none
 {
-    let total: u64 = data.length;
-    loop_bytes(hasher, data, 0u64, total)
-    machine loop_bytes(
+    let input_length: u64 = input_bytes.length;
+    process_remaining_input(hasher, input_bytes, 0u64, input_length)
+    machine process_remaining_input(
         hasher: @mutable Hasher,
-        data: @[u8],
-        idx: u64,
-        total: u64
+        input_bytes: @[u8],
+        input_offset: u64,
+        input_length: u64
     )
-        requires idx <= total
-            && total == data.length
+        requires input_offset <= input_length
+            && input_length == input_bytes.length
             && hasher.block_len <= BLOCK_LEN
             && hasher.blocks_compressed < CHUNK_BLOCKS
             && hasher.stack_len < STACK_CAP
             && hasher.chunk_counter < 0xffffffffu64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by input_offset -> |nat|::Nat::IncreasingTo(input_length)
     {
         transition {
-            idx == total -> done(),
-            hasher.block_len == 0u64 && total - idx > BLOCK_LEN -> fast_block(hasher, data, idx, total),
-            hasher.block_len == BLOCK_LEN -> flush_and_continue(hasher, data, idx, total),
-            _ -> fill_partial(hasher, data, idx, total)
+            input_offset == input_length -> done(),
+            hasher.block_len == 0u64 && input_length - input_offset > BLOCK_LEN -> compress_direct_input_block(hasher, input_bytes, input_offset, input_length),
+            hasher.block_len == BLOCK_LEN -> flush_buffered_block(hasher, input_bytes, input_offset, input_length),
+            _ -> append_buffered_byte(hasher, input_bytes, input_offset, input_length)
         }
     }
-    machine fast_block(
+    machine compress_direct_input_block(
         hasher: @mutable Hasher,
-        data: @[u8],
-        idx: u64,
-        total: u64
+        input_bytes: @[u8],
+        input_offset: u64,
+        input_length: u64
     )
-        requires idx < total
-            && total == data.length
-            && total - idx > BLOCK_LEN
+        requires input_offset < input_length
+            && input_length == input_bytes.length
+            && input_length - input_offset > BLOCK_LEN
             && hasher.block_len == 0u64
             && hasher.blocks_compressed < CHUNK_BLOCKS
             && hasher.stack_len < STACK_CAP
             && hasher.chunk_counter < 0xffffffffu64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by input_offset -> |nat|::Nat::IncreasingTo(input_length)
     {
-        mutable words: [u32; 16];
-        let next_idx: u64 = idx + BLOCK_LEN;
-        load_words_from_slice(@data [idx..next_idx], @mutable words);
-        compress_block_words(hasher, @mutable words);
+        mutable message_words: [u32; 16];
+        let next_input_offset: u64 = input_offset + BLOCK_LEN;
+        load_words_from_slice(@input_bytes[input_offset..next_input_offset], @mutable message_words);
+        compress_block_words(hasher, @mutable message_words);
         transition hasher.block_len <= BLOCK_LEN && hasher.blocks_compressed < CHUNK_BLOCKS && hasher.stack_len < STACK_CAP && hasher.chunk_counter < 0xffffffffu64 {
-            true -> loop_bytes(hasher, data, next_idx, total),
+            true -> process_remaining_input(hasher, input_bytes, next_input_offset, input_length),
             _ -> done()
         }
     }
-    machine flush_and_continue(
+    machine flush_buffered_block(
         hasher: @mutable Hasher,
-        data: @[u8],
-        idx: u64,
-        total: u64
+        input_bytes: @[u8],
+        input_offset: u64,
+        input_length: u64
     )
-        requires idx < total
-            && total == data.length
+        requires input_offset < input_length
+            && input_length == input_bytes.length
             && hasher.block_len == BLOCK_LEN
             && hasher.blocks_compressed < CHUNK_BLOCKS
             && hasher.stack_len < STACK_CAP
             && hasher.chunk_counter < 0xffffffffu64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by input_offset -> |nat|::Nat::IncreasingTo(input_length)
     {
         flush_full_block(hasher);
         transition hasher.block_len < BLOCK_LEN && hasher.blocks_compressed < CHUNK_BLOCKS && hasher.stack_len < STACK_CAP && hasher.chunk_counter < 0xffffffffu64 {
-            true -> fill_partial(hasher, data, idx, total),
+            true -> append_buffered_byte(hasher, input_bytes, input_offset, input_length),
             _ -> done()
         }
     }
-    machine fill_partial(
+    machine append_buffered_byte(
         hasher: @mutable Hasher,
-        data: @[u8],
-        idx: u64,
-        total: u64
+        input_bytes: @[u8],
+        input_offset: u64,
+        input_length: u64
     )
-        requires idx < total
-            && total == data.length
+        requires input_offset < input_length
+            && input_length == input_bytes.length
             && hasher.block_len < BLOCK_LEN
             && hasher.blocks_compressed < CHUNK_BLOCKS
             && hasher.stack_len < STACK_CAP
             && hasher.chunk_counter < 0xffffffffu64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by input_offset -> |nat|::Nat::IncreasingTo(input_length)
     {
-        let pos: u64 = hasher.block_len;
-        hasher.block[pos] = data [idx];
-        hasher.block_len = pos + 1u64;
-        loop_bytes(hasher, data, idx + 1u64, total)
+        let block_offset: u64 = hasher.block_len;
+        hasher.block[block_offset] = input_bytes[input_offset];
+        hasher.block_len = block_offset + 1u64;
+        process_remaining_input(hasher, input_bytes, input_offset + 1u64, input_length)
     }
     machine done()
         reaches none
