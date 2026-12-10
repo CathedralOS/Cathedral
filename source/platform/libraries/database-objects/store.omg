@@ -2119,14 +2119,14 @@ machine publish_impl(
     machine write_manifest_and_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         new_revision: u64,
         is_new_object: bool,
         parent_id: u64,
         payload_length: u64,
-        has_metadata: bool,
-        requested_metadata: |metadata|::Metadata,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         manifest_buffer: @[u8; 16689],
         manifest_length: u64,
         manifest_digest: [u8; 32],
@@ -2135,15 +2135,15 @@ machine publish_impl(
         requires manifest_length <= |records|::MAX_MANIFEST_BYTES
         reaches none
     {
-        let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @manifest_digest);
+        let manifest_key: [u8; 34] = |records|::digest_key(root_namespace, |records|::KIND_MANIFEST, @manifest_digest);
         let manifest_retention_result: |ops|::UnitOutcome = retain_manifest(engine, backing, @manifest_key[..], @manifest_buffer[0..manifest_length], charged);
         transition manifest_retention_result {
             |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok ->
-                write_event_head_edge(
+                write_publication_revision_event(
                     engine,
                     backing,
-                    root,
+                    root_namespace,
                     object_id,
                     |records|::Head {
                         revision: new_revision,
@@ -2152,149 +2152,162 @@ machine publish_impl(
                         parent: parent_id
                     },
                     is_new_object,
-                    has_metadata,
-                    requested_metadata,
+                    has_explicit_metadata,
+                    publication_metadata,
                     charged
                 )
         }
     }
-    machine write_event_head_edge(
+    machine write_publication_revision_event(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
         is_new_object: bool,
-        has_metadata: bool,
-        requested_metadata: |metadata|::Metadata,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
         let encoded_head: [u8; 56] = |records|::encode_head(@head);
-        let event_key: [u8; 18] = |records|::event_key(root, object_id, head.revision);
-        let event_write_result: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @event_key[..], @encoded_head[..], charged);
-        transition event_write_result {
+        let revision_event_key: [u8; 18] = |records|::event_key(root_namespace, object_id, head.revision);
+        let revision_event_write_result: |ops|::UnitOutcome = |ops|::retain_small(engine, backing, @revision_event_key[..], @encoded_head[..], charged);
+        transition revision_event_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok ->
-                write_publication_head(engine, backing, root, object_id, head, @encoded_head, is_new_object, has_metadata, requested_metadata, charged)
+                write_publication_head(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    head,
+                    @encoded_head,
+                    is_new_object,
+                    has_explicit_metadata,
+                    publication_metadata,
+                    charged
+                )
         }
     }
     machine write_publication_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
         encoded_head: @[u8; 56],
         is_new_object: bool,
-        has_metadata: bool,
-        requested_metadata: |metadata|::Metadata,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let head_key: [u8; 10] = |records|::head_key(root, object_id);
+        let head_key: [u8; 10] = |records|::head_key(root_namespace, object_id);
         let head_write_result: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @head_key[..], @encoded_head[..], charged);
         transition head_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |ops|::UnitOutcome::Ok -> write_parent_edge_if_new(engine, backing, root, object_id, head, is_new_object, has_metadata, requested_metadata, charged)
+            |ops|::UnitOutcome::Ok ->
+                write_parent_edge_if_new(engine, backing, root_namespace, object_id, head, is_new_object, has_explicit_metadata, publication_metadata, charged)
         }
     }
     machine write_parent_edge_if_new(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
         is_new_object: bool,
-        has_metadata: bool,
-        requested_metadata: |metadata|::Metadata,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
         transition is_new_object {
-            true -> write_publication_parent_edge(engine, backing, root, object_id, head, has_metadata, requested_metadata, charged),
-            _ -> write_metadata_if_requested(engine, backing, root, object_id, head, has_metadata, requested_metadata, charged)
+            true -> write_publication_parent_edge(engine, backing, root_namespace, object_id, head, has_explicit_metadata, publication_metadata, charged),
+            _ -> write_metadata_if_requested(engine, backing, root_namespace, object_id, head, has_explicit_metadata, publication_metadata, charged)
         }
     }
     machine write_publication_parent_edge(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
-        has_metadata: bool,
-        requested_metadata: |metadata|::Metadata,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let parent_edge_key: [u8; 18] = |records|::edge_key(root, head.parent, object_id);
+        let parent_edge_key: [u8; 18] = |records|::edge_key(root_namespace, head.parent, object_id);
         let empty_edge_value: [u8; 0] = [];
         let edge_write_result: |ops|::UnitOutcome = |ops|::ensure_record(engine, backing, @parent_edge_key[..], @empty_edge_value[..], charged);
         transition edge_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |ops|::UnitOutcome::Ok -> write_metadata_if_requested(engine, backing, root, object_id, head, has_metadata, requested_metadata, charged)
+            |ops|::UnitOutcome::Ok ->
+                write_metadata_if_requested(engine, backing, root_namespace, object_id, head, has_explicit_metadata, publication_metadata, charged)
         }
     }
     machine write_metadata_if_requested(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
-        has_metadata: bool,
-        requested_metadata: |metadata|::Metadata,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        transition has_metadata {
-            true -> write_publication_metadata(engine, backing, root, object_id, head, requested_metadata, charged),
-            _ -> check_publication_quota_record(engine, backing, root, object_id, head, charged)
+        transition has_explicit_metadata {
+            true -> write_publication_metadata(engine, backing, root_namespace, object_id, head, publication_metadata, charged),
+            _ -> check_publication_quota_record(engine, backing, root_namespace, object_id, head, charged)
         }
     }
     machine write_publication_metadata(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
-        requested_metadata: |metadata|::Metadata,
+        publication_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let metadata_write_result: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, object_id, head, requested_metadata, charged);
+        let metadata_write_result: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root_namespace, object_id, head, publication_metadata, charged);
         transition metadata_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |ops|::UnitOutcome::Ok -> check_publication_quota_record(engine, backing, root, object_id, head, charged)
+            |ops|::UnitOutcome::Ok -> check_publication_quota_record(engine, backing, root_namespace, object_id, head, charged)
         }
     }
     machine check_publication_quota_record(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let quota_key: [u8; 2] = |records|::quota_key(root);
+        let quota_key: [u8; 2] = |records|::quota_key(root_namespace);
         let quota_lookup_result: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @quota_key[..]);
         transition quota_lookup_result {
             |eng|::GetOutcome::Err { error } -> abort_with_object_error(engine, |ops|::map_engine_err(error)),
-            |eng|::GetOutcome::Found { len as _ } -> write_publication_quota_and_commit(engine, backing, root, object_id, head, charged.bytes),
-            |eng|::GetOutcome::NotFound -> charge_new_quota_record(engine, backing, root, object_id, head, charged.bytes)
+            |eng|::GetOutcome::Found { len as _ } -> write_publication_quota_and_commit(engine, backing, root_namespace, object_id, head, charged.bytes),
+            |eng|::GetOutcome::NotFound -> charge_new_quota_record(engine, backing, root_namespace, object_id, head, charged.bytes)
         }
     }
     machine charge_new_quota_record(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
         current_charge: u64
@@ -2304,20 +2317,20 @@ machine publish_impl(
         let quota_charge_result: |records|::QuotaOutcome = |records|::charge_quota(current_charge, 10u64);
         transition quota_charge_result {
             |records|::QuotaOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |records|::QuotaOutcome::Updated { charged } -> write_publication_quota_and_commit(engine, backing, root, object_id, head, charged)
+            |records|::QuotaOutcome::Updated { charged } -> write_publication_quota_and_commit(engine, backing, root_namespace, object_id, head, charged)
         }
     }
     machine write_publication_quota_and_commit(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         head: |records|::Head,
         final_quota_charge: u64
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_quota_charge);
+        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_quota_charge);
         transition quota_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
             |ops|::UnitOutcome::Ok -> commit_with_object_result(engine, backing, |records|::Object { id: object_id, head: head })
