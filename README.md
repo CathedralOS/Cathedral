@@ -92,7 +92,7 @@ linker tools when they are installed outside the harness defaults.
 
 ```sh
 omega --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
-build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-stage 120000 512 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
+build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
 (cd build/boot-harness-rs/interactive-stage && xargs -0 qemu-system-x86_64 < qemu.args)
 ```
 
