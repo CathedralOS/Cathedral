@@ -330,20 +330,21 @@ machine find_last_fx_ready(
     reaches none
     ensures !result.found || (result.start <= result.end && result.end <= data.length)
 {
-    walk(data, 0, Span { found: false, start: 0, end: 0 })
-    machine walk(
+    scan_fx_ready_markers(data, 0, Span { found: false, start: 0, end: 0 })
+    machine scan_fx_ready_markers(
         data: @[u8],
-        from: u64,
-        last: Span
+        search_offset: u64,
+        previous_marker: Span
     ) -> Span
-        requires from <= data.length && (!last.found || (last.start <= last.end && last.end <= data.length))
-        terminates by data.length - from
+        requires search_offset <= data.length
+            && (!previous_marker.found || (previous_marker.start <= previous_marker.end && previous_marker.end <= data.length))
+        terminates by data.length - search_offset
         ensures !result.found || (result.start <= result.end && result.end <= data.length)
     {
-        let m: Span = find_line_marker(data, from, "FX ready");
-        transition m.found && m.end > from && m.end <= data.length && (data.length - m.end) < (data.length - from) {
-            true -> walk(data, m.end, m),
-            false -> last
+        let next_marker: Span = find_line_marker(data, search_offset, "FX ready");
+        transition next_marker.found && next_marker.end > search_offset && next_marker.end <= data.length && (data.length - next_marker.end) < (data.length - search_offset) {
+            true -> scan_fx_ready_markers(data, next_marker.end, next_marker),
+            false -> previous_marker
         }
     }
 }
@@ -631,18 +632,18 @@ public machine check_boot_output(
 ) -> u8
     reaches none
 {
-    let base: u8 = check_boot_milestones(data);
-    transition base == ERR_OK {
+    let milestone_status: u8 = check_boot_milestones(data);
+    transition milestone_status == ERR_OK {
         true -> {
-            let tf: Span = find_sub(data, 0, "Timer failed");
-            match tf.found {
+            let timer_failure: Span = find_sub(data, 0, "Timer failed");
+            match timer_failure.found {
                 true -> ERR_TIMER_FAILED,
                 false -> {
-                    let fx: Span = find_last_fx_ready(data);
-                    match fx.found {
+                    let last_fx_ready: Span = find_last_fx_ready(data);
+                    match last_fx_ready.found {
                         true -> {
-                            let wk: Span = find_line_marker(data, fx.end, "........Timer wakes 8");
-                            match wk.found {
+                            let timer_wake_line: Span = find_line_marker(data, last_fx_ready.end, "........Timer wakes 8");
+                            match timer_wake_line.found {
                                 true -> ERR_OK,
                                 false -> ERR_TIMER_WAKES
                             }
@@ -652,7 +653,7 @@ public machine check_boot_output(
                 }
             }
         },
-        false -> base
+        false -> milestone_status
     }
 }
 
