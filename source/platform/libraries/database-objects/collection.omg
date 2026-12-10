@@ -1115,37 +1115,37 @@ machine mark_window(
     machine scan_pins(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        slot: u64,
+        root_id: u8,
+        collection_window: |window|::Window,
+        pin_slot: u64,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
-        requires slot <= 2u64
+        requires pin_slot <= 2u64
         reaches none
-        terminates by slot -> |nat|::Nat::IncreasingTo(2u64)
+        terminates by pin_slot -> |nat|::Nat::IncreasingTo(2u64)
     {
-        transition slot < 2u64 {
-            true -> step_pin(engine, backing, root, win, slot, marks, expanded),
+        transition pin_slot < 2u64 {
+            true -> mark_pin_and_advance(engine, backing, root_id, collection_window, pin_slot, marks, expanded),
             _ -> (MarkResult::Fit)
         }
     }
-    machine step_pin(
+    machine mark_pin_and_advance(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        slot: u64,
+        root_id: u8,
+        collection_window: |window|::Window,
+        pin_slot: u64,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
-        requires slot < 2u64
+        requires pin_slot < 2u64
         reaches none
-        terminates by slot -> |nat|::Nat::IncreasingTo(2u64)
+        terminates by pin_slot -> |nat|::Nat::IncreasingTo(2u64)
     {
-        let r: MarkResult = mark_one_pin(engine, backing, root, win, slot as u8, marks, expanded);
-        transition r {
-            MarkResult::Fit -> scan_pins(engine, backing, root, win, slot + 1u64, marks, expanded),
+        let pin_mark_result: MarkResult = mark_one_pin(engine, backing, root_id, collection_window, pin_slot as u8, marks, expanded);
+        transition pin_mark_result {
+            MarkResult::Fit -> scan_pins(engine, backing, root_id, collection_window, pin_slot + 1u64, marks, expanded),
             MarkResult::Overflow -> (MarkResult::Overflow),
             MarkResult::Err { error } -> (MarkResult::Err { error: error })
         }
@@ -1153,54 +1153,54 @@ machine mark_window(
     machine mark_one_pin(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        slot: u8,
+        root_id: u8,
+        collection_window: |window|::Window,
+        pin_slot: u8,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        let pk: [u8; 3] = |records|::pin_key(root, slot);
-        mutable pbuf: [u8; 64];
-        let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @pk[..], @mutable pbuf[..]);
-        transition g {
+        let pin_key: [u8; 3] = |records|::pin_key(root_id, pin_slot);
+        mutable pin_bytes: [u8; 64];
+        let pin_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @pin_key[..], @mutable pin_bytes[..]);
+        transition pin_lookup_result {
             |eng|::GetOutcome::NotFound -> (MarkResult::Fit),
             |eng|::GetOutcome::Err { error } -> (MarkResult::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> decode_one_pin(engine, backing, root, win, @pbuf, len, marks, expanded)
+            |eng|::GetOutcome::Found { len } -> decode_pin_value(engine, backing, root_id, collection_window, @pin_bytes, len, marks, expanded)
         }
     }
-    machine decode_one_pin(
+    machine decode_pin_value(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        pbuf: @[u8; 64],
-        len: u64,
+        root_id: u8,
+        collection_window: |window|::Window,
+        pin_bytes: @[u8; 64],
+        pin_value_length: u64,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        transition len <= 64u64 {
-            true -> apply_pin(engine, backing, root, win, |records|::decode_pin(@pbuf[0..len]), marks, expanded),
+        transition pin_value_length <= 64u64 {
+            true -> mark_decoded_pin(engine, backing, root_id, collection_window, |records|::decode_pin(@pin_bytes[0..pin_value_length]), marks, expanded),
             _ -> (MarkResult::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine apply_pin(
+    machine mark_decoded_pin(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        pr: |records|::PinOutcome,
+        root_id: u8,
+        collection_window: |window|::Window,
+        decoded_pin_result: |records|::PinOutcome,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        transition pr {
+        transition decoded_pin_result {
             |records|::PinOutcome::Err { error } -> (MarkResult::Err { error: error }),
-            |records|::PinOutcome::Valid { object } -> mark_revision(engine, backing, root, object.id, object.head, win, marks, expanded)
+            |records|::PinOutcome::Valid { object } -> mark_revision(engine, backing, root_id, object.id, object.head, collection_window, marks, expanded)
         }
     }
 }
