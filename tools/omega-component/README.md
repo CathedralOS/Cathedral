@@ -17,6 +17,13 @@ omega build tools/omega-component/packager/build.omg
 omega build tools/omega-user/builder/build.omg
 ```
 
+Standalone component wrappers contain `build.omg`, usually `main.omg`, and
+may carry `link.json`, `process.json`, or a local `.gitignore`. For this
+layout the builder passes the complete root inventory to Omega, so a nested
+wrapper and its enclosing package agree on the captured files. The component
+receipt records this capture mode and hashes the files that exist. Packages
+with additional sources keep Omega’s default import-based discovery.
+
 Cargo invokes this through build scripts that still wrap an Omega component
 (`cathedral-stock-matrix`'s `bridge/native` policy consumer); F5 needs no extra preparation
 after the compiler has been built. Output is under `build/omega-component/`,
