@@ -37,6 +37,7 @@ data RootSet {
 }
 
 data FileSet {
+    custom_entry_layout: bool;
     bytes: [u8; 131072];
     len: u64;
     starts: [u64; 512];
@@ -436,9 +437,15 @@ reaches none {
     }
 }
 
+// The standalone deployable wrapper has two Omega entry files and optional
+// package metadata. Other layouts keep the compiler's import-scoped behavior.
+machine wrapper_metadata(name: @[u8]) -> bool reaches none {
+    |d|::bytes_eq(name, "link.json") || |d|::bytes_eq(name, "process.json") || |d|::bytes_eq(name, ".gitignore")
+}
+
 // Scan one directory, enqueuing subdirectories (skipping `build`) into `dirs`
 // and collecting `*.omg` files into `fs_set`.
-machine scan_one_dir(dir: @[u8], dirs: @mutable RootSet, fs_set: @mutable FileSet) -> bool
+machine scan_one_dir(dir: @[u8], dirs: @mutable RootSet, fs_set: @mutable FileSet, entry_root: bool) -> bool
 blocks?
 terminates?
 reaches |fs_auth|::DirectoryEnumeration
@@ -448,10 +455,10 @@ reaches |fs_auth|::DirectoryEnumeration
       + |fs_auth|::FilesystemMetadataMutation
       + |fs_auth|::FilesystemNamespaceMutation {
     transition |byte_obs|::no_nul(dir) {
-        true -> blocks? do_open(dir, dirs, fs_set),
+        true -> blocks? do_open(dir, dirs, fs_set, entry_root),
         false -> false
     }
-    machine do_open(dir: @[u8], dirs: @mutable RootSet, fs_set: @mutable FileSet) -> bool
+    machine do_open(dir: @[u8], dirs: @mutable RootSet, fs_set: @mutable FileSet, entry_root: bool) -> bool
     requires |byte_obs|::no_nul(dir)
     blocks?
     terminates?
@@ -465,14 +472,14 @@ reaches |fs_auth|::DirectoryEnumeration
         transition od {
             |fs|::OpenDirResult::Ok { directory } -> {
                 mutable rd: |fs|::ReadDir = directory;
-                let ok: bool = blocks? walk_dir(dir, @mutable rd, dirs, fs_set);
+                let ok: bool = blocks? walk_dir(dir, @mutable rd, dirs, fs_set, entry_root);
                 _ = blocks? |fs|::Filesystem::close_dir(rd);
                 ok
             },
             _ -> false
         }
     }
-    machine walk_dir(dir: @[u8], rd: @mutable |fs|::ReadDir, dirs: @mutable RootSet, fs_set: @mutable FileSet) -> bool
+    machine walk_dir(dir: @[u8], rd: @mutable |fs|::ReadDir, dirs: @mutable RootSet, fs_set: @mutable FileSet, entry_root: bool) -> bool
     blocks?
     terminates?
     reaches |fs_auth|::DirectoryEnumeration
@@ -489,6 +496,11 @@ reaches |fs_auth|::DirectoryEnumeration
                 let name: @[u8] = @entry.name[0..nlen];
                 let skip: bool = |d|::bytes_eq(name, ".") || |d|::bytes_eq(name, "..")
                     || (entry.is_dir && |d|::bytes_eq(name, "build"));
+                let metadata: bool = entry_root && entry.is_file && wrapper_metadata(name);
+                let entry_source: bool = entry.is_file && (|d|::bytes_eq(name, "build.omg") || |d|::bytes_eq(name, "main.omg"));
+                match entry_root && !skip && !metadata && !entry_source {
+                    true -> { fs_set.custom_entry_layout = true; }, false -> {}
+                };
                 let ok_one: bool = match skip {
                     true -> true,
                     false -> {
@@ -496,7 +508,7 @@ reaches |fs_auth|::DirectoryEnumeration
                         match |d|::p_join(@mutable child, dir, name) {
                             true -> match entry.is_dir {
                                 true -> root_add(dirs, pslice(@child)),
-                                false -> match entry.is_file && |d|::ends_with(name, ".omg") {
+                                false -> match metadata || (entry.is_file && |d|::ends_with(name, ".omg")) {
                                     true -> file_add(fs_set, pslice(@child)),
                                     false -> true
                                 }
@@ -506,7 +518,7 @@ reaches |fs_auth|::DirectoryEnumeration
                     }
                 };
                 match ok_one {
-                    true -> blocks? walk_dir(dir, rd, dirs, fs_set),
+                    true -> blocks? walk_dir(dir, rd, dirs, fs_set, entry_root),
                     false -> false
                 }
             },
@@ -689,6 +701,7 @@ reaches |proc_auth|::ProcessArguments
         transition ok_extra {
             true -> {
                 sort_files(@mutable files);
+                match !files.custom_entry_layout { true -> { |console|::Console::write_line("WRAPPER_INPUTS"); }, false -> {} };
                 emit_roots(dirs, 0, rc);
                 let fc: u64 = |d|::clamp_u64(files.count, MAX_FILES);
                 blocks? emit_files(@files, 0, fc)
@@ -718,7 +731,7 @@ reaches |proc_auth|::ProcessArguments
                     false -> false
                 };
                 let ok: bool = match ok_c {
-                    true -> blocks? scan_one_dir(pslice(@cur), dirs, files),
+                    true -> blocks? scan_one_dir(pslice(@cur), dirs, files, i == 0),
                     false -> false
                 };
                 match ok {
@@ -813,8 +826,14 @@ reaches |proc_auth|::ProcessArguments
 machine build_inputs_prefix(dst: @mutable |d|::TextBuf, tsv: @[u8], target: @[u8]) -> bool
 reaches none {
     dst.len = 0;
-    let o0: bool = |d|::text_append(dst, "{\n  \"inputs\": {\n");
-    let o1: bool = match o0 { true -> walk(dst, tsv, 0, true, tsv.length), false -> false };
+    let marker: @[u8] = "WRAPPER_INPUTS\n";
+    let wrapper: bool = |d|::starts_with(tsv, marker);
+    let o0: bool = match wrapper {
+        true -> |d|::text_append(dst, "{\n  \"source_capture\": \"component-wrapper-v1\",\n  \"inputs\": {\n"),
+        false -> |d|::text_append(dst, "{\n  \"inputs\": {\n")
+    };
+    let start: u64 = match wrapper && marker.length <= tsv.length { true -> marker.length, false -> 0 };
+    let o1: bool = match o0 { true -> walk(dst, tsv, start, true, tsv.length), false -> false };
     let o2: bool = match o1 { true -> |d|::text_append(dst, "\n  },\n  \"target\": "), false -> false };
     let o3: bool = match o2 { true -> |d|::text_append_json_str(dst, target), false -> false };
     match o3 { true -> |d|::text_append(dst, ",\n"), false -> false }
@@ -1505,7 +1524,7 @@ reaches |proc_auth|::StandardOutput
                         false -> false
                     };
                     let ok_one: bool = match ok_c {
-                        true -> blocks? scan_one_dir(pslice(@cur), dirs, files),
+                        true -> blocks? scan_one_dir(pslice(@cur), dirs, files, false),
                         false -> false
                     };
                     match ok_one {
