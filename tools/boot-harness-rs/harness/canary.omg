@@ -1,0 +1,142 @@
+// Pure-Omega canary runner replacing all 18 `tools/*-canary/run.sh` shell scripts.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use tools.omg as reg;
+use util.omg as u;
+
+public const CANARY_COUNT: u64 = 18;
+
+public machine canary_name_by_index(idx: u64) -> @[u8]
+reaches none {
+    match idx {
+        0 -> "extent-root-canary",
+        1 -> "fatal-exception-work-canary",
+        2 -> "legacy-timer-root-canary",
+        3 -> "local-apic-register-map-canary",
+        4 -> "owned-machine-handoff-contract-canary",
+        5 -> "pic-8259-initialization-contract-canary",
+        6 -> "pit-8254-programming-contract-canary",
+        7 -> "timer-root-work-canary",
+        8 -> "uart-16550-facts-canary",
+        9 -> "uefi-calling-policy-canary",
+        10 -> "x2apic-provider-contract-canary",
+        11 -> "x86-empty-page-table-canary",
+        12 -> "x86-exception-vectors-canary",
+        13 -> "x86-idt-gate-layout-canary",
+        14 -> "x86-interrupt-profile-canary",
+        15 -> "x86-legacy-bootstrap-composition-canary",
+        16 -> "x86-page-table-layout-canary",
+        17 -> "x86-stack-class-set-canary",
+        _ -> ""
+    }
+}
+
+public machine find_canary_index(name: @[u8]) -> u64
+ensures result <= CANARY_COUNT
+reaches none {
+    scan(name, 0, CANARY_COUNT)
+    machine scan(name: @[u8], i: u64, fuel: u64) -> u64
+    requires i <= CANARY_COUNT
+    ensures result <= CANARY_COUNT
+    terminates by fuel {
+        transition fuel > 0 && i < CANARY_COUNT {
+            true -> match |u|::bytes_eq(canary_name_by_index(i), name) {
+                true -> i,
+                false -> scan(name, i + 1, fuel - 1)
+            },
+            false -> CANARY_COUNT
+        }
+    }
+}
+
+public machine cmd_canary_check(
+    repo: @[u8], compiler: @[u8], name: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    let idx: u64 = find_canary_index(name);
+    transition idx < CANARY_COUNT {
+        true -> {
+            mutable build_omg: |u|::PathBuf;
+            mutable lib_env: |u|::PathBuf;
+            let ok_p: bool = |u|::p_join4(repo, "tools", canary_name_by_index(idx), "build.omg", @mutable build_omg)
+                && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
+            transition ok_p {
+                true -> blocks? run_check(repo, compiler, |u|::pslice(@build_omg), |u|::pslice(@lib_env)),
+                false -> |u|::fail("canary-check: path too long")
+            }
+        },
+        false -> |u|::fail("canary-check: unknown canary name")
+    }
+    machine run_check<'a>(repo: @[u8], compiler: @[u8], build_omg: @'a [u8], lib_env: @'a [u8]) -> i32
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 1] = [lib_env];
+        let av: [@'a [u8]; 2] = ["--check", build_omg];
+        blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..])
+    }
+}
+
+public machine cmd_canary_run(
+    repo: @[u8], compiler: @[u8], target: @[u8], name: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    let idx: u64 = find_canary_index(name);
+    transition idx < CANARY_COUNT {
+        true -> {
+            mutable build_omg: |u|::PathBuf;
+            mutable out_dir: |u|::PathBuf;
+            mutable bin_path: |u|::PathBuf;
+            mutable lib_env: |u|::PathBuf;
+            let cname: @[u8] = canary_name_by_index(idx);
+            let ok_p: bool = |u|::p_join4(repo, "tools", cname, "build.omg", @mutable build_omg)
+                && |u|::p_join3(repo, "build/canary", cname, @mutable out_dir)
+                && |u|::p_join(|u|::pslice(@out_dir), |reg|::binary_name_for_target(target), @mutable bin_path)
+                && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
+            transition ok_p {
+                true -> blocks? build_and_run(
+                    repo, compiler, target, |u|::pslice(@build_omg),
+                    |u|::pslice(@out_dir), |u|::pslice(@bin_path), |u|::pslice(@lib_env)
+                ),
+                false -> |u|::fail("canary-run: path too long")
+            }
+        },
+        false -> |u|::fail("canary-run: unknown canary name")
+    }
+    machine build_and_run<'a>(
+        repo: @[u8], compiler: @[u8], target: @'a [u8],
+        build_omg: @'a [u8], out_dir: @'a [u8], bin_path: @[u8], lib_env: @'a [u8]
+    ) -> i32
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        transition blocks? |u|::ensure_dir(out_dir) {
+            true -> {
+                let env: [@'a [u8]; 1] = [lib_env];
+                let av: [@'a [u8]; 5] = ["--target", target, "--build-dir", out_dir, build_omg];
+                let rc_b: i32 = blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..]);
+                transition rc_b == 0 && (blocks? |u|::is_regular_file(bin_path)) {
+                    true -> {
+                        let e0: [@[u8]; 0] = [];
+                        let a0: [@[u8]; 0] = [];
+                        blocks? |u|::spawn_inherit(bin_path, @a0[..], repo, @e0[..])
+                    },
+                    false -> |u|::fail("canary-run: build failed")
+                }
+            },
+            false -> |u|::fail("canary-run: failed to create build dir")
+        }
+    }
+}
+
+public machine self_test() -> bool
+reaches none {
+    find_canary_index("extent-root-canary") == 0
+        && find_canary_index("uefi-calling-policy-canary") == 9
+        && find_canary_index("x86-stack-class-set-canary") == 17
+        && find_canary_index("unknown-canary") == CANARY_COUNT
+}
