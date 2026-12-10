@@ -3487,45 +3487,45 @@ public machine store_copy_tree_named(
     }
 
     machine find_copy_parent(
-        src_ids: @[u64; 64],
-        copy_ids: @[u64; 64],
-        target_parent: u64,
-        filled: u64
+        source_node_ids: @[u64; 64],
+        copied_node_ids: @[u64; 64],
+        source_parent_id: u64,
+        processed_node_count: u64
     ) -> |ops|::U64Outcome
-        requires filled <= 64u64
+        requires processed_node_count <= 64u64
         reaches none
     {
-        scan(src_ids, copy_ids, target_parent, 0u64, filled)
-        machine scan(
-            src_ids: @[u64; 64],
-            copy_ids: @[u64; 64],
-            target: u64,
-            i: u64,
-            filled: u64
+        scan_parent_mappings(source_node_ids, copied_node_ids, source_parent_id, 0u64, processed_node_count)
+        machine scan_parent_mappings(
+            source_node_ids: @[u64; 64],
+            copied_node_ids: @[u64; 64],
+            source_parent_id: u64,
+            mapping_index: u64,
+            processed_node_count: u64
         ) -> |ops|::U64Outcome
-            requires i <= filled && filled <= 64u64
+            requires mapping_index <= processed_node_count && processed_node_count <= 64u64
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(filled)
+            terminates by mapping_index -> |nat|::Nat::IncreasingTo(processed_node_count)
         {
-            transition i < filled {
-                true -> check(src_ids, copy_ids, target, i, filled),
+            transition mapping_index < processed_node_count {
+                true -> check_parent_mapping(source_node_ids, copied_node_ids, source_parent_id, mapping_index, processed_node_count),
                 _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
             }
         }
-        machine check(
-            src_ids: @[u64; 64],
-            copy_ids: @[u64; 64],
-            target: u64,
-            i: u64,
-            filled: u64
+        machine check_parent_mapping(
+            source_node_ids: @[u64; 64],
+            copied_node_ids: @[u64; 64],
+            source_parent_id: u64,
+            mapping_index: u64,
+            processed_node_count: u64
         ) -> |ops|::U64Outcome
-            requires i < filled && filled <= 64u64
+            requires mapping_index < processed_node_count && processed_node_count <= 64u64
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(filled)
+            terminates by mapping_index -> |nat|::Nat::IncreasingTo(processed_node_count)
         {
-            transition src_ids[i] == target {
-                true -> (|ops|::U64Outcome::Ok { value: copy_ids[i] }),
-                _ -> scan(src_ids, copy_ids, target, i + 1u64, filled)
+            transition source_node_ids[mapping_index] == source_parent_id {
+                true -> (|ops|::U64Outcome::Ok { value: copied_node_ids[mapping_index] }),
+                _ -> scan_parent_mappings(source_node_ids, copied_node_ids, source_parent_id, mapping_index + 1u64, processed_node_count)
             }
         }
     }
@@ -3537,41 +3537,55 @@ public machine store_copy_tree_named(
         source: u64,
         parent: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        copy_ids: @[u64; 64],
-        idx: u64,
-        node_id: u64,
-        node_head: |records|::Head,
+        source_node_ids: @[u64; 64],
+        copied_node_ids: @[u64; 64],
+        copy_node_index: u64,
+        source_node_id: u64,
+        source_node_head: |records|::Head,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-        requires idx < 64u64
+        requires copy_node_index < 64u64
         reaches none
     {
-        transition node_id == source {
-            true -> check_manifest_and_place(engine, backing, root, source, copy_name, node_id, node_head, parent, charged),
-            _ -> lookup_parent(engine, backing, root, source, copy_name, src_ids, copy_ids, idx, node_id, node_head, charged)
+        transition source_node_id == source {
+            true -> check_manifest_and_place(engine, backing, root, source, copy_name, source_node_id, source_node_head, parent, charged),
+            _ ->
+                lookup_copied_parent(
+                    engine,
+                    backing,
+                    root,
+                    source,
+                    copy_name,
+                    source_node_ids,
+                    copied_node_ids,
+                    copy_node_index,
+                    source_node_id,
+                    source_node_head,
+                    charged
+                )
         }
     }
-    machine lookup_parent(
+    machine lookup_copied_parent(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
         source: u64,
         copy_name: [u8; 32],
-        src_ids: @[u64; 64],
-        copy_ids: @[u64; 64],
-        idx: u64,
-        node_id: u64,
-        node_head: |records|::Head,
+        source_node_ids: @[u64; 64],
+        copied_node_ids: @[u64; 64],
+        copy_node_index: u64,
+        source_node_id: u64,
+        source_node_head: |records|::Head,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
-        requires idx < 64u64
+        requires copy_node_index < 64u64
         reaches none
     {
-        let p: |ops|::U64Outcome = find_copy_parent(src_ids, copy_ids, node_head.parent, idx);
-        transition p {
+        let parent_lookup: |ops|::U64Outcome = find_copy_parent(source_node_ids, copied_node_ids, source_node_head.parent, copy_node_index);
+        transition parent_lookup {
             |ops|::U64Outcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> check_manifest_and_place(engine, backing, root, source, copy_name, node_id, node_head, value, charged)
+            |ops|::U64Outcome::Ok { value: copied_parent_id } ->
+                check_manifest_and_place(engine, backing, root, source, copy_name, source_node_id, source_node_head, copied_parent_id, charged)
         }
     }
     machine check_manifest_and_place(
