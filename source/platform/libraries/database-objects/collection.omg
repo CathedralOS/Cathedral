@@ -1234,9 +1234,9 @@ machine validate_chunks_in_window(
 {
     transition marks.len == 0u64 {
         true -> (|ops|::UnitOutcome::Ok),
-        _ -> start_scan(engine, backing, root_id, collection_window, marks)
+        _ -> start_chunk_index_scan(engine, backing, root_id, collection_window, marks)
     }
-    machine start_scan(
+    machine start_chunk_index_scan(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1245,11 +1245,11 @@ machine validate_chunks_in_window(
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let start_key_bytes: [u8; 3] = [root_id, |records|::KIND_CHUNK_INDEX, collection_window.first];
-        let start_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_key_bytes[..]);
-        scan_loop(engine, backing, root_id, collection_window, marks, start_key, 0u64, 0u64)
+        let first_chunk_index_key_bytes: [u8; 3] = [root_id, |records|::KIND_CHUNK_INDEX, collection_window.first];
+        let first_chunk_index_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@first_chunk_index_key_bytes[..]);
+        scan_chunk_indexes_in_window(engine, backing, root_id, collection_window, marks, first_chunk_index_key, 0u64, 0u64)
     }
-    machine scan_one(
+    machine scan_next_chunk_index(
         engine: @|eng|::Engine,
         backing: @[u8],
         scan_key: |eng_page|::KeyBuf
@@ -1261,7 +1261,7 @@ machine validate_chunks_in_window(
             _ -> (|eng|::ScanOutcome::Exhausted)
         }
     }
-    machine scan_loop(
+    machine scan_chunk_indexes_in_window(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1275,12 +1275,12 @@ machine validate_chunks_in_window(
         reaches none
         terminates by inspected_key_bytes -> |nat|::Nat::IncreasingTo(|records|::ROOT_QUOTA)
     {
-        let scan_result: |eng|::ScanOutcome = scan_one(engine, backing, scan_key);
-        transition scan_result {
+        let chunk_index_scan_result: |eng|::ScanOutcome = scan_next_chunk_index(engine, backing, scan_key);
+        transition chunk_index_scan_result {
             |eng|::ScanOutcome::Exhausted -> check_all_chunks_matched(matched_chunk_count, marks.len),
             |eng|::ScanOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::ScanOutcome::Entry { key, len } ->
-                check_entry(engine, backing, root_id, collection_window, marks, key, len, matched_chunk_count, inspected_key_bytes)
+                check_chunk_index_window_membership(engine, backing, root_id, collection_window, marks, key, len, matched_chunk_count, inspected_key_bytes)
         }
     }
     machine check_all_chunks_matched(
@@ -1294,7 +1294,7 @@ machine validate_chunks_in_window(
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine check_entry(
+    machine check_chunk_index_window_membership(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1343,10 +1343,20 @@ machine validate_chunks_in_window(
     {
         transition chunk_index_key.len != 34u64 || index_value_length != 0u64 || inspected_key_bytes > |records|::ROOT_QUOTA - 34u64 {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
-            _ -> count_match_and_advance(engine, backing, root_id, collection_window, marks, chunk_index_key, matched_chunk_count, inspected_key_bytes + 34u64)
+            _ ->
+                count_marked_chunk_and_advance(
+                    engine,
+                    backing,
+                    root_id,
+                    collection_window,
+                    marks,
+                    chunk_index_key,
+                    matched_chunk_count,
+                    inspected_key_bytes + 34u64
+                )
         }
     }
-    machine count_match_and_advance(
+    machine count_marked_chunk_and_advance(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_id: u8,
@@ -1369,7 +1379,7 @@ machine validate_chunks_in_window(
         transition next_key_result {
             |ops|::NextKeyOutcome::Exhausted -> check_all_chunks_matched(next_matched_chunk_count, marks.len),
             |ops|::NextKeyOutcome::Ok { key } ->
-                scan_loop(engine, backing, root_id, collection_window, marks, key, next_matched_chunk_count, next_inspected_key_bytes)
+                scan_chunk_indexes_in_window(engine, backing, root_id, collection_window, marks, key, next_matched_chunk_count, next_inspected_key_bytes)
         }
     }
     machine bool_to_u64(
