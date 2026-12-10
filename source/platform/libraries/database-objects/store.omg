@@ -3238,76 +3238,94 @@ public machine store_copy_tree_named(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        mutable src_ids: [u64; 64];
-        mutable src_heads: [|records|::Head; 64];
-        src_ids[0] = source;
-        src_heads[0] = src;
-        let count_res: |ops|::U64Outcome = bfs_loop(engine, backing, root, @mutable src_ids, @mutable src_heads, 0u64, 1u64);
-        transition count_res {
+        mutable source_object_ids: [u64; 64];
+        mutable source_object_heads: [|records|::Head; 64];
+        source_object_ids[0] = source_object_id;
+        source_object_heads[0] = source_head;
+        let enumeration_result: |ops|::U64Outcome = enumerate_remaining_nodes(
+            engine,
+            backing,
+            root,
+            @mutable source_object_ids,
+            @mutable source_object_heads,
+            0u64,
+            1u64
+        );
+        transition enumeration_result {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
-            |ops|::U64Outcome::Ok { value } -> copy_all(engine, backing, root, source, parent, copy_name, @src_ids, @src_heads, value)
+            |ops|::U64Outcome::Ok { value } ->
+                copy_all(engine, backing, root, source_object_id, destination_parent_id, copy_name, @source_object_ids, @source_object_heads, value)
         }
     }
-    machine bfs_loop(
+    machine enumerate_remaining_nodes(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        idx: u64,
-        len: u64
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        node_index: u64,
+        discovered_node_count: u64
     ) -> |ops|::U64Outcome
-        requires idx <= len && len >= 1u64 && len <= 64u64
+        requires node_index <= discovered_node_count && discovered_node_count >= 1u64 && discovered_node_count <= 64u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by node_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition idx < len {
-            true -> bfs_expand(engine, backing, root, src_ids, src_heads, idx, len),
-            _ -> (|ops|::U64Outcome::Ok { value: len })
+        transition node_index < discovered_node_count {
+            true -> expand_current_node(engine, backing, root, source_object_ids, source_object_heads, node_index, discovered_node_count),
+            _ -> (|ops|::U64Outcome::Ok { value: discovered_node_count })
         }
     }
-    machine bfs_expand(
+    machine expand_current_node(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        idx: u64,
-        len: u64
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        node_index: u64,
+        discovered_node_count: u64
     ) -> |ops|::U64Outcome
-        requires idx < len && len <= 64u64
+        requires node_index < discovered_node_count && discovered_node_count <= 64u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by node_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        let node_id: u64 = src_ids[idx];
-        let next_len: |ops|::U64Outcome = expand_one_node(engine, backing, root, src_ids, src_heads, node_id, len);
-        transition next_len {
+        let node_id: u64 = source_object_ids[node_index];
+        let node_expansion_result: |ops|::U64Outcome = expand_one_node(
+            engine,
+            backing,
+            root,
+            source_object_ids,
+            source_object_heads,
+            node_id,
+            discovered_node_count
+        );
+        transition node_expansion_result {
             |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> continue_bfs(engine, backing, root, src_ids, src_heads, idx + 1u64, value)
+            |ops|::U64Outcome::Ok { value } ->
+                continue_tree_enumeration(engine, backing, root, source_object_ids, source_object_heads, node_index + 1u64, value)
         }
     }
-    machine continue_bfs(
+    machine continue_tree_enumeration(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        next_idx: u64,
-        next_len: u64
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        next_node_index: u64,
+        updated_node_count: u64
     ) -> |ops|::U64Outcome
-        requires next_idx <= 64u64
+        requires next_node_index <= 64u64
         reaches none
-        terminates by next_idx -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by next_node_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition next_idx <= next_len && next_len >= 1u64 && next_len <= 64u64 {
-            true -> bfs_loop(engine, backing, root, src_ids, src_heads, next_idx, next_len),
+        transition next_node_index <= updated_node_count && updated_node_count >= 1u64 && updated_node_count <= 64u64 {
+            true -> enumerate_remaining_nodes(engine, backing, root, source_object_ids, source_object_heads, next_node_index, updated_node_count),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -3315,121 +3333,157 @@ public machine store_copy_tree_named(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
         node_id: u64,
-        len: u64
+        discovered_node_count: u64
     ) -> |ops|::U64Outcome
-        requires len <= 64u64
+        requires discovered_node_count <= 64u64
         reaches none
     {
-        mutable found: [u64; 64];
-        let listed: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, node_id, 0u64, @mutable found[..]);
-        transition listed {
+        mutable child_ids: [u64; 64];
+        let child_listing_result: |ops|::U64Outcome = |ops|::list_children(engine, backing, root, node_id, 0u64, @mutable child_ids[..]);
+        transition child_listing_result {
             |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> start_push(engine, backing, root, src_ids, src_heads, len, @found, value)
+            |ops|::U64Outcome::Ok { value } ->
+                check_child_count(engine, backing, root, source_object_ids, source_object_heads, discovered_node_count, @child_ids, value)
         }
     }
-    machine start_push(
+    machine check_child_count(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        len: u64,
-        found: @[u64; 64],
-        c: u64
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        discovered_node_count: u64,
+        child_ids: @[u64; 64],
+        child_count: u64
     ) -> |ops|::U64Outcome
-        requires len <= 64u64
+        requires discovered_node_count <= 64u64
         reaches none
     {
-        transition c <= 64u64 {
-            true -> push_children(engine, backing, root, src_ids, src_heads, len, found, 0u64, c),
+        transition child_count <= 64u64 {
+            true ->
+                append_remaining_children(engine, backing, root, source_object_ids, source_object_heads, discovered_node_count, child_ids, 0u64, child_count),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine push_children(
+    machine append_remaining_children(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        len: u64,
-        found: @[u64; 64],
-        ci: u64,
-        c: u64
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        discovered_node_count: u64,
+        child_ids: @[u64; 64],
+        child_index: u64,
+        child_count: u64
     ) -> |ops|::U64Outcome
-        requires len <= 64u64 && ci <= c && c <= 64u64
+        requires discovered_node_count <= 64u64 && child_index <= child_count && child_count <= 64u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+        terminates by child_index -> |nat|::Nat::IncreasingTo(child_count)
     {
-        transition ci < c {
-            true -> push_one(engine, backing, root, src_ids, src_heads, len, found, ci, c),
-            _ -> (|ops|::U64Outcome::Ok { value: len })
+        transition child_index < child_count {
+            true ->
+                check_capacity_for_child(
+                    engine,
+                    backing,
+                    root,
+                    source_object_ids,
+                    source_object_heads,
+                    discovered_node_count,
+                    child_ids,
+                    child_index,
+                    child_count
+                ),
+            _ -> (|ops|::U64Outcome::Ok { value: discovered_node_count })
         }
     }
-    machine push_one(
+    machine check_capacity_for_child(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        len: u64,
-        found: @[u64; 64],
-        ci: u64,
-        c: u64
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        discovered_node_count: u64,
+        child_ids: @[u64; 64],
+        child_index: u64,
+        child_count: u64
     ) -> |ops|::U64Outcome
-        requires len <= 64u64 && ci < c && c <= 64u64
+        requires discovered_node_count <= 64u64 && child_index < child_count && child_count <= 64u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+        terminates by child_index -> |nat|::Nat::IncreasingTo(child_count)
     {
-        transition len == 64u64 {
+        transition discovered_node_count == 64u64 {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> fetch_child_head(engine, backing, root, src_ids, src_heads, len, found, ci, c)
+            _ -> fetch_child_head(engine, backing, root, source_object_ids, source_object_heads, discovered_node_count, child_ids, child_index, child_count)
         }
     }
     machine fetch_child_head(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        len: u64,
-        found: @[u64; 64],
-        ci: u64,
-        c: u64
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        discovered_node_count: u64,
+        child_ids: @[u64; 64],
+        child_index: u64,
+        child_count: u64
     ) -> |ops|::U64Outcome
-        requires len < 64u64 && ci < c && c <= 64u64
+        requires discovered_node_count < 64u64 && child_index < child_count && child_count <= 64u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+        terminates by child_index -> |nat|::Nat::IncreasingTo(child_count)
     {
-        let child_id: u64 = found[ci];
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, child_id);
-        transition hr {
+        let child_id: u64 = child_ids[child_index];
+        let child_head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, child_id);
+        transition child_head_lookup_result {
             |records|::HeadOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |records|::HeadOutcome::Valid { head } -> store_child(engine, backing, root, src_ids, src_heads, len, found, ci, c, child_id, head)
+            |records|::HeadOutcome::Valid { head } ->
+                append_child_to_tree(
+                    engine,
+                    backing,
+                    root,
+                    source_object_ids,
+                    source_object_heads,
+                    discovered_node_count,
+                    child_ids,
+                    child_index,
+                    child_count,
+                    child_id,
+                    head
+                )
         }
     }
-    machine store_child(
+    machine append_child_to_tree(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        src_ids: @mutable [u64; 64],
-        src_heads: @mutable [|records|::Head; 64],
-        len: u64,
-        found: @[u64; 64],
-        ci: u64,
-        c: u64,
+        source_object_ids: @mutable [u64; 64],
+        source_object_heads: @mutable [|records|::Head; 64],
+        discovered_node_count: u64,
+        child_ids: @[u64; 64],
+        child_index: u64,
+        child_count: u64,
         child_id: u64,
         head: |records|::Head
     ) -> |ops|::U64Outcome
-        requires len < 64u64 && ci < c && c <= 64u64
+        requires discovered_node_count < 64u64 && child_index < child_count && child_count <= 64u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(c)
+        terminates by child_index -> |nat|::Nat::IncreasingTo(child_count)
     {
-        src_ids[len] = child_id;
-        src_heads[len] = head;
-        push_children(engine, backing, root, src_ids, src_heads, len + 1u64, found, ci + 1u64, c)
+        source_object_ids[discovered_node_count] = child_id;
+        source_object_heads[discovered_node_count] = head;
+        append_remaining_children(
+            engine,
+            backing,
+            root,
+            source_object_ids,
+            source_object_heads,
+            discovered_node_count + 1u64,
+            child_ids,
+            child_index + 1u64,
+            child_count
+        )
     }
 
     machine find_copy_parent(
