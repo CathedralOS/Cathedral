@@ -1,0 +1,410 @@
+// Pure-Omega host tool registry, cached native builder, and self-test sweep.
+// Replaces `tools/boot-harness-rs/omega_tool.py` and the Python `test_*.py`
+// wrapper suite under `tools/boot-harness-rs/`.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use util.omg as u;
+
+public const SELF_TEST_TOOL_COUNT: u64 = 27;
+public const TOTAL_TOOL_COUNT: u64 = 28;
+
+public machine tool_name_by_index(idx: u64) -> @[u8]
+reaches none {
+    match idx {
+        0 -> "harness-cli",
+        1 -> "artifact-capture",
+        2 -> "bundle-v2",
+        3 -> "control-timing",
+        4 -> "desktop-composition",
+        5 -> "desktop-runner",
+        6 -> "desktop-soak",
+        7 -> "desktop-timing",
+        8 -> "disk-image",
+        9 -> "elf-limits",
+        10 -> "omega-kernel",
+        11 -> "probe-programs",
+        12 -> "qemu-runner",
+        13 -> "resource-budgets",
+        14 -> "timing-report",
+        15 -> "trace-timing",
+        16 -> "elf-trim",
+        17 -> "omega-component-elf",
+        18 -> "omega-component-packager",
+        19 -> "omega-ui-check-outline-snapshots",
+        20 -> "omega-ui-verify-bmp",
+        21 -> "omega-user-builder",
+        22 -> "omega-user-check-boundary",
+        23 -> "omega-user-linker",
+        24 -> "omega-user-manifest",
+        25 -> "source-layout",
+        26 -> "volume-cli",
+        27 -> "storage-lab",
+        _ -> ""
+    }
+}
+
+public machine tool_dir_by_index(idx: u64) -> @[u8]
+reaches none {
+    match idx {
+        0 -> "tools/boot-harness/harness-cli",
+        1 -> "tools/boot-harness-rs/artifact-capture",
+        2 -> "tools/boot-harness-rs/bundle-v2",
+        3 -> "tools/boot-harness-rs/control-timing",
+        4 -> "tools/boot-harness-rs/desktop-composition",
+        5 -> "tools/boot-harness-rs/desktop-runner",
+        6 -> "tools/boot-harness-rs/desktop-soak",
+        7 -> "tools/boot-harness-rs/desktop-timing",
+        8 -> "tools/boot-harness-rs/disk-image",
+        9 -> "tools/boot-harness-rs/elf-limits",
+        10 -> "tools/boot-harness-rs/omega-kernel",
+        11 -> "tools/boot-harness-rs/probe-programs",
+        12 -> "tools/boot-harness-rs/qemu-runner",
+        13 -> "tools/boot-harness-rs/resource-budgets",
+        14 -> "tools/boot-harness-rs/timing-report",
+        15 -> "tools/boot-harness-rs/trace-timing",
+        16 -> "tools/elf-trim",
+        17 -> "tools/omega-component/elf",
+        18 -> "tools/omega-component/packager",
+        19 -> "tools/omega-ui/check-outline-snapshots",
+        20 -> "tools/omega-ui/verify-bmp",
+        21 -> "tools/omega-user/builder",
+        22 -> "tools/omega-user/check-boundary",
+        23 -> "tools/omega-user/linker",
+        24 -> "tools/omega-user/manifest",
+        25 -> "tools/source-layout",
+        26 -> "tools/volume-cli",
+        27 -> "tools/storage-lab",
+        _ -> ""
+    }
+}
+
+public machine find_tool_index(name: @[u8]) -> u64
+ensures result <= TOTAL_TOOL_COUNT
+reaches none {
+    scan(name, 0, TOTAL_TOOL_COUNT)
+    machine scan(name: @[u8], i: u64, fuel: u64) -> u64
+    requires i <= TOTAL_TOOL_COUNT
+    ensures result <= TOTAL_TOOL_COUNT
+    terminates by fuel {
+        transition fuel > 0 && i < TOTAL_TOOL_COUNT {
+            true -> match |u|::bytes_eq(tool_name_by_index(i), name) {
+                true -> i,
+                false -> scan(name, i + 1, fuel - 1)
+            },
+            false -> TOTAL_TOOL_COUNT
+        }
+    }
+}
+
+public machine binary_name_for_target(target: @[u8]) -> @[u8]
+reaches none {
+    match |u|::is_windows_target(target) {
+        true -> "omega-program.exe",
+        false -> "omega-program"
+    }
+}
+
+// Build `tool_idx` into `<repo>/build/tools/<name>` if missing or if its source
+// digest changed; write the resulting executable path into `out_bin`.
+public machine ensure_tool(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    lib_root: @[u8],
+    tool_idx: u64,
+    out_bin: @mutable |u|::PathBuf
+) -> bool
+requires tool_idx < TOTAL_TOOL_COUNT
+blocks? terminates?
+reaches |proc_auth|::StandardError
+      + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead
+      + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery
+      + |fs_auth|::FilesystemMetadataMutation
+      + |fs_auth|::FilesystemNamespaceMutation {
+    let name: @[u8] = tool_name_by_index(tool_idx);
+    let rel_dir: @[u8] = tool_dir_by_index(tool_idx);
+    mutable pkg_dir: |u|::PathBuf;
+    mutable build_omg: |u|::PathBuf;
+    mutable out_dir: |u|::PathBuf;
+    mutable stamp: |u|::PathBuf;
+    mutable lib_env: |u|::PathBuf;
+    let bin_name: @[u8] = binary_name_for_target(target);
+    let ok_p: bool = |u|::p_join(repo, rel_dir, @mutable pkg_dir)
+        && |u|::p_join(|u|::pslice(@pkg_dir), "build.omg", @mutable build_omg)
+        && |u|::p_join3(repo, "build/tools", name, @mutable out_dir)
+        && |u|::p_join(|u|::pslice(@out_dir), bin_name, out_bin)
+        && |u|::p_join(|u|::pslice(@out_dir), "source.sha256", @mutable stamp)
+        && |u|::build_lib_env(repo, lib_root, @mutable lib_env);
+    transition ok_p {
+        true -> blocks? check_or_build(
+            repo, compiler, target, tool_idx,
+            |u|::pslice(@pkg_dir), |u|::pslice(@build_omg),
+            |u|::pslice(@out_dir), @out_bin.bytes[0..|u|::clamp_u64(out_bin.len, |u|::PATH_CAP)],
+            |u|::pslice(@stamp), |u|::pslice(@lib_env)
+        ),
+        false -> false
+    }
+
+    machine check_or_build(
+        repo: @[u8], compiler: @[u8], target: @[u8], tool_idx: u64,
+        pkg_dir: @[u8], build_omg: @[u8], out_dir: @[u8], bin_path: @[u8],
+        stamp_path: @[u8], lib_env: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        // Compute expected digest via `omega-kernel --digest-tree` if `omega-kernel` binary already exists.
+        mutable ok_bin_path: |u|::PathBuf;
+        let has_ok_p: bool = |u|::p_join4(repo, "build/tools", "omega-kernel", binary_name_for_target(target), @mutable ok_bin_path);
+        let ok_exists: bool = has_ok_p && (blocks? |u|::is_regular_file(|u|::pslice(@ok_bin_path)));
+        mutable expected: |u|::PathBuf;
+        expected.len = 0;
+        let got_digest: bool = match ok_exists {
+            true -> blocks? digest_tree(|u|::pslice(@ok_bin_path), repo, pkg_dir, target, @mutable expected),
+            false -> false
+        };
+        let bin_exists: bool = blocks? |u|::is_regular_file(bin_path);
+        mutable saved: |u|::PathBuf;
+        let cache_hit: bool = match bin_exists && got_digest {
+            true -> match blocks? |u|::read_file_small(stamp_path, @mutable saved) {
+                true -> {
+                    let s_raw: @[u8] = |u|::pslice(@saved);
+                    |u|::bytes_eq(@s_raw[0..|u|::trim_right(s_raw)], |u|::pslice(@expected))
+                },
+                false -> false
+            },
+            false -> false
+        };
+        transition cache_hit {
+            true -> true,
+            false -> blocks? do_build(
+                repo, compiler, target, tool_idx,
+                pkg_dir, build_omg, out_dir, bin_path, stamp_path, lib_env,
+                got_digest, |u|::pslice(@expected)
+            )
+        }
+    }
+
+    machine digest_tree<'a>(
+        ok_exe: @[u8], repo: @'a [u8], pkg_dir: @'a [u8], target: @[u8], out: @mutable |u|::PathBuf
+    ) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 3] = ["--digest-tree", repo, pkg_dir];
+        mutable cap: |u|::OutBuf;
+        let rc: i32 = blocks? |u|::spawn_capture(ok_exe, @av[..], repo, @env[..], @mutable cap);
+        transition rc == 0 {
+            true -> {
+                let raw: @[u8] = |u|::oslice(@cap);
+                let trimmed: @[u8] = @raw[0..|u|::trim_right(raw)];
+                |u|::p_set(out, target) && |u|::p_append(out, ":") && |u|::p_append(out, trimmed)
+            },
+            false -> false
+        }
+    }
+
+    machine do_build<'a>(
+        repo: @[u8], compiler: @[u8], target: @'a [u8], tool_idx: u64,
+        pkg_dir: @[u8], build_omg: @'a [u8], out_dir: @'a [u8], bin_path: @[u8],
+        stamp_path: @[u8], lib_env: @'a [u8], have_digest: bool, digest_val: @[u8]
+    ) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardError
+          + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        transition blocks? |u|::ensure_dir(out_dir) {
+            true -> {
+                let env: [@'a [u8]; 1] = [lib_env];
+                let av: [@'a [u8]; 5] = ["--target", target, "--build-dir", out_dir, build_omg];
+                let rc: i32 = blocks? |u|::spawn_inherit(compiler, @av[..], repo, @env[..]);
+                let ok_built: bool = rc == 0 && (blocks? |u|::is_regular_file(bin_path));
+                transition ok_built {
+                    true -> {
+                        // Record digest stamp if available (or recompute via newly-built omega-kernel).
+                        mutable d2: |u|::PathBuf;
+                        let wrote: bool = match have_digest {
+                            true -> blocks? |u|::write_file(stamp_path, digest_val),
+                            false -> match tool_idx == 10 {
+                                true -> match blocks? digest_tree(bin_path, repo, pkg_dir, target, @mutable d2) {
+                                    true -> blocks? |u|::write_file(stamp_path, |u|::pslice(@d2)),
+                                    false -> true
+                                },
+                                false -> true
+                            }
+                        };
+                        wrote || true
+                    },
+                    false -> false
+                }
+            },
+            false -> false
+        }
+    }
+}
+
+public machine cmd_build_tool(
+    repo: @[u8], compiler: @[u8], target: @[u8], name: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    let idx: u64 = find_tool_index(name);
+    transition idx < TOTAL_TOOL_COUNT {
+        true -> {
+            mutable bin: |u|::PathBuf;
+            match blocks? ensure_tool(repo, compiler, target, lib_root, idx, @mutable bin) {
+                true -> { |u|::info(|u|::pslice(@bin)); 0 },
+                false -> |u|::fail("build-tool: failed to build native tool")
+            }
+        },
+        false -> |u|::fail("build-tool: unknown tool name")
+    }
+}
+
+public machine cmd_self_test_tool(
+    repo: @[u8], compiler: @[u8], target: @[u8], name: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    let idx: u64 = find_tool_index(name);
+    transition idx < SELF_TEST_TOOL_COUNT {
+        true -> blocks? run_one(repo, compiler, target, lib_root, idx),
+        false -> |u|::fail("self-test-tool: unknown or non-self-test tool name")
+    }
+}
+
+machine run_one(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], idx: u64
+) -> i32
+requires idx < SELF_TEST_TOOL_COUNT
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable bin: |u|::PathBuf;
+    transition blocks? ensure_tool(repo, compiler, target, lib_root, idx, @mutable bin) {
+        true -> {
+            let env: [@[u8]; 0] = [];
+            let av: [@[u8]; 1] = ["--self-test"];
+            let rc: i32 = blocks? |u|::spawn_inherit(|u|::pslice(@bin), @av[..], repo, @env[..]);
+            match rc == 0 {
+                true -> {
+                    mutable msg: |u|::PathBuf;
+                    _ = |u|::p_set(@mutable msg, "[PASS] ");
+                    _ = |u|::p_append(@mutable msg, tool_name_by_index(idx));
+                    |u|::info(|u|::pslice(@msg));
+                    0
+                },
+                false -> {
+                    mutable msg: |u|::PathBuf;
+                    _ = |u|::p_set(@mutable msg, "[FAIL] ");
+                    _ = |u|::p_append(@mutable msg, tool_name_by_index(idx));
+                    |u|::fail(|u|::pslice(@msg))
+                }
+            }
+        },
+        false -> {
+            mutable msg: |u|::PathBuf;
+            _ = |u|::p_set(@mutable msg, "[BUILD FAIL] ");
+            _ = |u|::p_append(@mutable msg, tool_name_by_index(idx));
+            |u|::fail(|u|::pslice(@msg))
+        }
+    }
+}
+
+public machine cmd_self_test_all(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    // Warm `omega-kernel` first (idx 10) so digest-tree caching is active for all 27 tools.
+    mutable ok_bin: |u|::PathBuf;
+    _ = blocks? ensure_tool(repo, compiler, target, lib_root, 10, @mutable ok_bin);
+    blocks? walk(repo, compiler, target, lib_root, 0, SELF_TEST_TOOL_COUNT)
+    machine walk(repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], i: u64, fuel: u64) -> i32
+    requires i <= SELF_TEST_TOOL_COUNT
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        transition fuel > 0 && i < SELF_TEST_TOOL_COUNT {
+            true -> {
+                let rc: i32 = blocks? run_one(repo, compiler, target, lib_root, i);
+                match rc == 0 {
+                    true -> blocks? walk(repo, compiler, target, lib_root, i + 1, fuel - 1),
+                    false -> rc
+                }
+            },
+            false -> {
+                |u|::info("all 27 pure-Omega host tool self-tests passed");
+                0
+            }
+        }
+    }
+}
+
+public machine cmd_source_layout(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable bin: |u|::PathBuf;
+    transition blocks? ensure_tool(repo, compiler, target, lib_root, 25, @mutable bin) {
+        true -> {
+            let env: [@[u8]; 0] = [];
+            let av: [@[u8]; 2] = ["--root", repo];
+            blocks? |u|::spawn_inherit(|u|::pslice(@bin), @av[..], repo, @env[..])
+        },
+        false -> |u|::fail("source-layout: failed to build tool")
+    }
+}
+
+public machine cmd_check_boundary(
+    repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8]
+) -> i32
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable bin: |u|::PathBuf;
+    transition blocks? ensure_tool(repo, compiler, target, lib_root, 22, @mutable bin) {
+        true -> {
+            let env: [@[u8]; 0] = [];
+            let av: [@[u8]; 2] = ["--root", repo];
+            blocks? |u|::spawn_inherit(|u|::pslice(@bin), @av[..], repo, @env[..])
+        },
+        false -> |u|::fail("check-boundary: failed to build tool")
+    }
+}
+
+public machine self_test() -> bool
+reaches none {
+    find_tool_index("qemu-runner") == 12
+        && find_tool_index("desktop-runner") == 5
+        && find_tool_index("omega-user-builder") == 21
+        && find_tool_index("storage-lab") == 27
+        && find_tool_index("nonexistent") == TOTAL_TOOL_COUNT
+        && |u|::bytes_eq(binary_name_for_target("windows_x86_64"), "omega-program.exe")
+        && |u|::bytes_eq(binary_name_for_target("linux_x86_64"), "omega-program")
+}

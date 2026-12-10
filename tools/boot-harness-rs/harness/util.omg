@@ -1,0 +1,381 @@
+// Shared bounded buffers, path helpers, filesystem I/O, and subprocess launch
+// wrappers for `tools/boot-harness-rs/harness/`.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/arguments.omg as args;
+use {system}/console.omg as console;
+use {system}/console_process.omg as cp;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+
+public const PATH_CAP: u64 = 1024;
+public const OUT_CAP: u64 = 131072;
+
+public data PathBuf [copy] {
+    bytes: [u8; 1024];
+    len: u64;
+}
+
+public data OutBuf {
+    bytes: [u8; 131072];
+    len: u64;
+}
+
+public machine clamp_u64(v: u64, cap: u64) -> u64
+ensures result <= cap
+reaches none {
+    match v <= cap { true -> v, false -> cap }
+}
+
+public machine pslice(p: @PathBuf) -> @[u8]
+reaches none {
+    @p.bytes[0..clamp_u64(p.len, PATH_CAP)]
+}
+
+public machine oslice(o: @OutBuf) -> @[u8]
+reaches none {
+    @o.bytes[0..clamp_u64(o.len, OUT_CAP)]
+}
+
+public machine bytes_eq(a: @[u8], b: @[u8]) -> bool
+reaches none {
+    transition a.length == b.length {
+        true -> walk(a, b, 0, a.length),
+        false -> false
+    }
+    machine walk(a: @[u8], b: @[u8], i: u64, fuel: u64) -> bool
+    requires i <= a.length && a.length == b.length
+    terminates by fuel {
+        transition fuel > 0 && i < a.length {
+            true -> match a[i] == b[i] {
+                true -> walk(a, b, i + 1, fuel - 1),
+                false -> false
+            },
+            false -> true
+        }
+    }
+}
+
+public machine starts_with(s: @[u8], pre: @[u8]) -> bool
+reaches none {
+    transition pre.length <= s.length {
+        true -> bytes_eq(@s[0..pre.length], pre),
+        false -> false
+    }
+}
+
+public machine ends_with(s: @[u8], suf: @[u8]) -> bool
+reaches none {
+    transition suf.length <= s.length {
+        true -> bytes_eq(@s[(s.length - suf.length)..s.length], suf),
+        false -> false
+    }
+}
+
+public machine contains(hay: @[u8], needle: @[u8]) -> bool
+reaches none {
+    transition needle.length == 0 {
+        true -> true,
+        false -> match needle.length <= hay.length {
+            true -> scan(hay, needle, 0, hay.length),
+            false -> false
+        }
+    }
+    machine scan(hay: @[u8], needle: @[u8], i: u64, fuel: u64) -> bool
+    requires needle.length > 0 && needle.length <= hay.length && i <= hay.length
+    terminates by fuel {
+        transition fuel > 0 && i <= hay.length - needle.length {
+            true -> match bytes_eq(@hay[i..(i + needle.length)], needle) {
+                true -> true,
+                false -> scan(hay, needle, i + 1, fuel - 1)
+            },
+            false -> false
+        }
+    }
+}
+
+public machine find_byte(s: @[u8], start: u64, needle: u8) -> u64
+requires start <= s.length
+ensures result >= start && result <= s.length
+reaches none {
+    scan(s, start, s.length - start, needle)
+    machine scan(s: @[u8], i: u64, fuel: u64, needle: u8) -> u64
+    requires i <= s.length
+    ensures result >= i && result <= s.length
+    terminates by fuel {
+        transition fuel > 0 && i < s.length {
+            true -> match s[i] == needle {
+                true -> i,
+                false -> scan(s, i + 1, fuel - 1, needle)
+            },
+            false -> s.length
+        }
+    }
+}
+
+public machine trim_right(s: @[u8]) -> u64
+ensures result <= s.length
+reaches none {
+    walk(s, s.length)
+    machine walk(s: @[u8], n: u64) -> u64
+    requires n <= s.length
+    ensures result <= s.length
+    terminates by n {
+        transition n > 0 {
+            true -> {
+                let c: u8 = s[n - 1];
+                match c == 10 || c == 13 || c == 32 || c == 9 {
+                    true -> walk(s, n - 1),
+                    false -> n
+                }
+            },
+            false -> 0
+        }
+    }
+}
+
+public machine p_append(dst: @mutable PathBuf, src: @[u8]) -> bool
+reaches none {
+    let cur: u64 = clamp_u64(dst.len, PATH_CAP);
+    transition src.length <= PATH_CAP - cur {
+        true -> {
+            copy_p(dst, cur, src, 0, src.length);
+            dst.len = cur + src.length;
+            true
+        },
+        false -> false
+    }
+    machine copy_p(dst: @mutable PathBuf, base: u64, src: @[u8], i: u64, fuel: u64)
+    requires base <= PATH_CAP && src.length <= PATH_CAP - base && i <= src.length
+    terminates by fuel {
+        transition fuel > 0 && i < src.length {
+            true -> {
+                dst.bytes[base + i] = src[i];
+                copy_p(dst, base, src, i + 1, fuel - 1)
+            },
+            false -> {}
+        }
+    }
+}
+
+public machine p_set(dst: @mutable PathBuf, src: @[u8]) -> bool
+reaches none {
+    dst.len = 0;
+    p_append(dst, src)
+}
+
+public machine p_join(a: @[u8], b: @[u8], dst: @mutable PathBuf) -> bool
+reaches none {
+    dst.len = 0;
+    let ok1: bool = p_append(dst, a);
+    let need_sep: bool = a.length > 0 && a[a.length - 1] != 47 && a[a.length - 1] != 92;
+    let ok2: bool = match ok1 && need_sep { true -> p_append(dst, "/"), false -> ok1 };
+    match ok2 { true -> p_append(dst, b), false -> false }
+}
+
+public machine p_join3(a: @[u8], b: @[u8], c: @[u8], dst: @mutable PathBuf) -> bool
+reaches none {
+    mutable tmp: PathBuf;
+    match p_join(a, b, @mutable tmp) {
+        true -> p_join(pslice(@tmp), c, dst),
+        false -> false
+    }
+}
+
+public machine p_join4(a: @[u8], b: @[u8], c: @[u8], d: @[u8], dst: @mutable PathBuf) -> bool
+reaches none {
+    mutable tmp: PathBuf;
+    match p_join3(a, b, c, @mutable tmp) {
+        true -> p_join(pslice(@tmp), d, dst),
+        false -> false
+    }
+}
+
+public machine is_windows_target(target: @[u8]) -> bool
+reaches none {
+    starts_with(target, "windows_")
+}
+
+public machine read_arg(index: u64, out: @mutable PathBuf) -> u8
+reaches |proc_auth|::ProcessArguments {
+    out.len = 0;
+    match |args|::ProcessArgumentReader::read_argument(index, @mutable out.bytes[..]) {
+        |args|::ArgumentRead::Ok { length } -> { out.len = clamp_u64(length, PATH_CAP); 1 },
+        |args|::ArgumentRead::End -> 0,
+        _ -> 2
+    }
+}
+
+public machine fail(msg: @[u8]) -> i32
+reaches |proc_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+public machine info(msg: @[u8])
+reaches |proc_auth|::StandardOutput {
+    |console|::Console::write_line(msg);
+}
+
+public machine ensure_dir(path: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? check_mk(path),
+        false -> false
+    }
+    machine check_mk(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path) {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_dir(@meta),
+            _ -> match blocks? |fs|::Filesystem::create_dir_all(path as + |paths|::Path) {
+                |fs|::UnitResult::Ok -> true,
+                _ -> false
+            }
+        }
+    }
+}
+
+public machine is_regular_file(path: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemMetadataQuery {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? check_f(path),
+        false -> false
+    }
+    machine check_f(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemMetadataQuery {
+        match blocks? |fs|::Filesystem::metadata_path(path as + |paths|::Path) {
+            |fs|::MetadataResult::Ok { meta } -> |fs|::metadata_is_file(@meta),
+            _ -> false
+        }
+    }
+}
+
+public machine read_file_small(path: @[u8], dst: @mutable PathBuf) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    dst.len = 0;
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? do_r(path, dst),
+        false -> false
+    }
+    machine do_r(path: @[u8], dst: @mutable PathBuf) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable dst.bytes[..], PATH_CAP) {
+            |fs|::IoResult::Ok { count } -> { dst.len = clamp_u64(count, PATH_CAP); true },
+            _ -> false
+        }
+    }
+}
+
+public machine write_file(path: @[u8], data: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? do_w(path, data),
+        false -> false
+    }
+    machine do_w(path: @[u8], data: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::write_all(path as + |paths|::Path, data) {
+            |fs|::UnitResult::Ok -> true,
+            _ -> false
+        }
+    }
+}
+
+public machine spawn_capture<'a>(exe: @[u8], argv: @[@'a [u8]], cwd: @[u8], env: @[@'a [u8]], out: @mutable OutBuf) -> i32
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    out.len = 0;
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Pipe,
+        stderr: |cp|::StreamMode::Null,
+    };
+    match blocks? |cp|::ConsoleProcessService::spawn(exe, argv, cwd, env, stdio) {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+            out.len = blocks? read_all(@child.stdout, @mutable out.bytes, 0);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+            match blocks? |cp|::ConsoleProcessService::wait(child.process) {
+                |cp|::WaitOutcome::Ok { status } -> match status {
+                    |cp|::ExitStatus::Exited { code } -> match code == 0 { true -> 0, false -> 1 },
+                    _ -> -1
+                },
+                _ -> -1
+            }
+        },
+        _ -> -1
+    }
+    machine read_all(pipe: @|cp|::PipeReader, buf: @mutable [u8; 131072], off: u64) -> u64
+    requires off <= OUT_CAP
+    blocks? terminates? {
+        transition off < OUT_CAP {
+            true -> match blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable buf[off..OUT_CAP], OUT_CAP - off) {
+                |cp|::PipeTransferOutcome::Ok { count } -> match count > 0 && count <= OUT_CAP - off {
+                    true -> blocks? read_all(pipe, buf, off + count),
+                    false -> off
+                },
+                _ -> off
+            },
+            false -> off
+        }
+    }
+}
+
+public machine spawn_inherit<'a>(exe: @[u8], argv: @[@'a [u8]], cwd: @[u8], env: @[@'a [u8]]) -> i32
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let stdio: |cp|::StdioConfig = |cp|::StdioConfig {
+        stdin: |cp|::StreamMode::Null,
+        stdout: |cp|::StreamMode::Inherit,
+        stderr: |cp|::StreamMode::Inherit,
+    };
+    match blocks? |cp|::ConsoleProcessService::spawn(exe, argv, cwd, env, stdio) {
+        |cp|::SpawnOutcome::Ok { child } -> {
+            _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
+            _ = |cp|::ConsoleProcessService::close_reader(child.stderr);
+            match blocks? |cp|::ConsoleProcessService::wait(child.process) {
+                |cp|::WaitOutcome::Ok { status } -> match status {
+                    |cp|::ExitStatus::Exited { code } -> match code == 0 { true -> 0, false -> 1 },
+                    _ -> -1
+                },
+                _ -> -1
+            }
+        },
+        _ -> -1
+    }
+}
+
+public machine build_lib_env(repo: @[u8], explicit_lib: @[u8], out: @mutable PathBuf) -> bool
+reaches none {
+    mutable lib_path: PathBuf;
+    let ok_p: bool = match explicit_lib.length > 0 && !bytes_eq(explicit_lib, "-") {
+        true -> p_set(@mutable lib_path, explicit_lib),
+        false -> p_join(repo, "../Omega/source/library", @mutable lib_path)
+    };
+    out.len = 0;
+    let ok_k: bool = ok_p && p_append(out, "OMEGA_LIBRARY_ROOT=");
+    match ok_k {
+        true -> p_append(out, pslice(@lib_path)),
+        false -> false
+    }
+}
