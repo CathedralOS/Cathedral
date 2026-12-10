@@ -424,7 +424,7 @@ machine push_chunk_cv(
 
 machine compress_block_words(
     hasher: @mutable Hasher,
-    words: @mutable [u32; 16]
+    block_words: @mutable [u32; 16]
 )
     requires hasher.blocks_compressed < CHUNK_BLOCKS && hasher.stack_len < STACK_CAP && hasher.chunk_counter < 0xffffffffu64
     reaches none
@@ -432,15 +432,15 @@ machine compress_block_words(
     let start_flag: u32 = choose_start_flag(hasher.blocks_compressed);
     let current_cv: [u32; 8] = hasher.cv;
     transition hasher.blocks_compressed + 1u64 == CHUNK_BLOCKS {
-        true -> finish_chunk(hasher, @current_cv, words, start_flag),
-        _ -> advance_block(hasher, @current_cv, words, start_flag)
+        true -> finish_chunk(hasher, @current_cv, block_words, start_flag),
+        _ -> advance_block(hasher, @current_cv, block_words, start_flag)
     }
     machine choose_start_flag(
-        compressed: u64
+        compressed_block_count: u64
     ) -> u32
         reaches none
     {
-        transition compressed == 0u64 {
+        transition compressed_block_count == 0u64 {
             true -> (CHUNK_START),
             _ -> (0u32)
         }
@@ -448,33 +448,33 @@ machine compress_block_words(
     machine advance_block(
         hasher: @mutable Hasher,
         current_cv: @[u32; 8],
-        words: @mutable [u32; 16],
+        block_words: @mutable [u32; 16],
         start_flag: u32
     )
         requires hasher.blocks_compressed < 15u64
         reaches none
     {
         mutable next_cv: [u32; 8];
-        compress_into(current_cv, words, hasher.chunk_counter, 64u32, start_flag, @mutable next_cv);
+        compress_into(current_cv, block_words, hasher.chunk_counter, 64u32, start_flag, @mutable next_cv);
         hasher.cv = next_cv;
         hasher.blocks_compressed = hasher.blocks_compressed + 1u64;
     }
     machine finish_chunk(
         hasher: @mutable Hasher,
         current_cv: @[u32; 8],
-        words: @mutable [u32; 16],
+        block_words: @mutable [u32; 16],
         start_flag: u32
     )
         requires hasher.stack_len < STACK_CAP && hasher.chunk_counter < 0xffffffffu64
         reaches none
     {
         mutable chunk_cv: [u32; 8];
-        compress_into(current_cv, words, hasher.chunk_counter, 64u32, start_flag | CHUNK_END, @mutable chunk_cv);
-        let next_total: u64 = hasher.chunk_counter + 1u64;
-        hasher.chunk_counter = next_total;
+        compress_into(current_cv, block_words, hasher.chunk_counter, 64u32, start_flag | CHUNK_END, @mutable chunk_cv);
+        let completed_chunk_count: u64 = hasher.chunk_counter + 1u64;
+        hasher.chunk_counter = completed_chunk_count;
         hasher.cv = IV;
         hasher.blocks_compressed = 0u64;
-        push_chunk_cv(hasher, @chunk_cv, next_total);
+        push_chunk_cv(hasher, @chunk_cv, completed_chunk_count);
     }
 }
 
@@ -484,11 +484,11 @@ machine flush_full_block(
     requires hasher.block_len == BLOCK_LEN && hasher.blocks_compressed < CHUNK_BLOCKS && hasher.stack_len < STACK_CAP && hasher.chunk_counter < 0xffffffffu64
     reaches none
 {
-    mutable words: [u32; 16];
-    load_words_from_slice(@hasher.block[..], @mutable words);
+    mutable block_words: [u32; 16];
+    load_words_from_slice(@hasher.block[..], @mutable block_words);
     hasher.block_len = 0u64;
     zero_block(@mutable hasher.block);
-    compress_block_words(hasher, @mutable words);
+    compress_block_words(hasher, @mutable block_words);
 }
 
 public machine update_byte(
@@ -499,10 +499,10 @@ public machine update_byte(
     reaches none
 {
     transition hasher.block_len == BLOCK_LEN {
-        true -> flush_then_append(hasher, byte),
-        _ -> append_only(hasher, byte)
+        true -> flush_block_and_append_byte(hasher, byte),
+        _ -> append_to_block(hasher, byte)
     }
-    machine flush_then_append(
+    machine flush_block_and_append_byte(
         hasher: @mutable Hasher,
         byte: u8
     )
@@ -514,20 +514,20 @@ public machine update_byte(
     {
         flush_full_block(hasher);
         transition hasher.block_len < BLOCK_LEN {
-            true -> append_only(hasher, byte),
+            true -> append_to_block(hasher, byte),
             _ -> done()
         }
     }
-    machine append_only(
+    machine append_to_block(
         hasher: @mutable Hasher,
         byte: u8
     )
         requires hasher.block_len < BLOCK_LEN
         reaches none
     {
-        let pos: u64 = hasher.block_len;
-        hasher.block[pos] = byte;
-        hasher.block_len = pos + 1u64;
+        let block_byte_index: u64 = hasher.block_len;
+        hasher.block[block_byte_index] = byte;
+        hasher.block_len = block_byte_index + 1u64;
     }
     machine done()
         reaches none
