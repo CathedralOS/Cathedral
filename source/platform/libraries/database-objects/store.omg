@@ -2900,139 +2900,141 @@ public machine store_copy_named(
 ) -> |ops|::ObjectOutcome
     reaches none
 {
-    let empty_media: [u8; 0] = [];
-    let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media[..]);
-    transition parsed {
+    let empty_media_type: [u8; 0] = [];
+    let copy_metadata_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media_type[..]);
+    transition copy_metadata_result {
         |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
-        |metadata|::MetadataOutcome::Valid { value } -> begin_copy(engine, backing, root, source, expected, parent, value.name)
+        |metadata|::MetadataOutcome::Valid { value } -> begin_copy_transaction(engine, backing, root, source, expected, parent, value.name)
     }
-    machine begin_copy(
+    machine begin_copy_transaction(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        expected: u64,
-        parent: u64,
+        source_object_id: u64,
+        expected_revision: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32]
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition tx {
+        let transaction_begin_result: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition transaction_begin_result {
             |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::TxOutcome::Ok -> check_src(engine, backing, root, source, expected, parent, copy_name)
+            |eng|::TxOutcome::Ok -> fetch_source_head(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name)
         }
     }
-    machine check_src(
+    machine fetch_source_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        expected: u64,
-        parent: u64,
+        source_object_id: u64,
+        expected_revision: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32]
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source);
-        transition hr {
+        let source_head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source_object_id);
+        transition source_head_lookup {
             |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
-            |records|::HeadOutcome::Valid { head } -> verify_src(engine, backing, root, source, expected, parent, copy_name, head)
+            |records|::HeadOutcome::Valid { head } ->
+                verify_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, head)
         }
     }
-    machine verify_src(
+    machine verify_source_revision(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        expected: u64,
-        parent: u64,
+        source_object_id: u64,
+        expected_revision: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        transition src.revision != expected {
+        transition source_head.revision != expected_revision {
             true -> abort_obj(engine, |error|::StoreError::Conflict),
-            _ -> check_p(engine, backing, root, source, parent, copy_name, src)
+            _ -> check_destination_parent(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
-    machine check_p(
+    machine check_destination_parent(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
-        transition chk {
+        let parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, destination_parent_id);
+        transition parent_check_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> check_manifest_exists(engine, backing, root, source, parent, copy_name, src)
+            |ops|::UnitOutcome::Ok -> check_manifest_exists(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
     machine check_manifest_exists(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @src.manifest);
-        let gm: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @mk[..]);
-        transition gm {
+        let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @source_head.manifest);
+        let manifest_lookup_result: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @manifest_key[..]);
+        transition manifest_lookup_result {
             |eng|::GetOutcome::NotFound -> abort_obj(engine, |error|::StoreError::Corrupt),
             |eng|::GetOutcome::Err { error } -> abort_obj(engine, |ops|::map_engine_err(error)),
-            |eng|::GetOutcome::Found { len } -> load_q(engine, backing, root, source, parent, copy_name, src)
+            |eng|::GetOutcome::Found { len as _ } -> read_copy_quota(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
-    machine load_q(
+    machine read_copy_quota(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
-        transition qr {
+        let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
+        transition quota_read_result {
             |ops|::U64Outcome::Err { error } -> abort_obj(engine, error),
-            |ops|::U64Outcome::Ok { value } -> do_place(engine, backing, root, source, parent, copy_name, src, value)
+            |ops|::U64Outcome::Ok { value } ->
+                place_copied_object(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head, value)
         }
     }
-    machine do_place(
+    machine place_copied_object(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head,
-        q: u64
+        source_head: |records|::Head,
+        current_quota_charge: u64
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: current_quota_charge };
         let new_head: |records|::Head = |records|::Head {
             revision: 1u64,
-            manifest: src.manifest,
-            len: src.len,
-            parent: parent
+            manifest: source_head.manifest,
+            len: source_head.len,
+            parent: destination_parent_id
         };
-        let pr: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, @mutable charged);
-        transition pr {
+        let placement_result: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, @mutable charged);
+        transition placement_result {
             |ops|::ObjectOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::ObjectOutcome::Ok { object } -> copy_meta(engine, backing, root, source, src, object, copy_name, @mutable charged)
+            |ops|::ObjectOutcome::Ok { object } -> copy_meta(engine, backing, root, source_object_id, source_head, object, copy_name, @mutable charged)
         }
     }
     machine copy_meta(
