@@ -12,6 +12,7 @@ data Pattern {
     tone_frames: u64;
     sign: u64;
     width: u64;
+    crossing: bool;
     halves: u64;
     longest: u64;
 }
@@ -26,15 +27,21 @@ machine observe(s: @mutable Pattern, left: u64, right: u64) {
     s.frames = s.frames +| 1;
     s.loud_frames = s.loud_frames +| match a != 0 || b != 0 { true -> 1, false -> 0 };
     let current: u64 = match a == b { true -> a, false -> 0 };
-    transition current != 0 && current == s.sign {
-        true -> { s.width = s.width +| 1; },
-        false -> {
-            let valid: bool = current != 0 && s.sign != 0 && s.width >= 63 && s.width <= 65;
+    transition {
+        // Resampling can put one stereo sample at zero between opposite signs.
+        a == 0 && b == 0 && s.sign != 0 && !s.crossing -> {
+            s.crossing = true;
+            s.width = s.width +| 1;
+        },
+        current != 0 && current == s.sign && !s.crossing -> { s.width = s.width +| 1; },
+        _ -> {
+            let valid: bool = current != 0 && s.sign != 0 && current != s.sign && s.width >= 63 && s.width <= 65;
             s.halves = match valid { true -> s.halves +| 1, false -> 0 };
             s.longest = match s.longest < s.halves { true -> s.halves, false -> s.longest };
             s.tone_frames = s.tone_frames +| match s.halves >= 16 { true -> s.width, false -> 0 };
             s.width = 1;
             s.sign = current;
+            s.crossing = false;
         }
     }
 }
@@ -52,23 +59,29 @@ public machine self_test() -> bool {
     mutable other: Pattern;
     mutable quiet: Pattern;
     mutable burst: Pattern;
-    generate(@mutable tone, 64, 8192, 0);
-    generate(@mutable other, 48, 8192, 0);
-    generate(@mutable quiet, 64, 0, 0);
-    generate(@mutable burst, 64, 1152, 0);
+    mutable resampled: Pattern;
+    mutable interrupted: Pattern;
+    generate(@mutable tone, 64, 8192, 0, 0);
+    generate(@mutable other, 48, 8192, 0, 0);
+    generate(@mutable quiet, 64, 0, 0, 0);
+    generate(@mutable burst, 64, 1152, 0, 0);
+    generate(@mutable resampled, 64, 8192, 1, 0);
+    generate(@mutable interrupted, 64, 8192, 2, 0);
     verdict(@tone, 8192, true) && !verdict(@tone, 8192, false)
+        && verdict(@resampled, 8192, true) && !verdict(@resampled, 8192, false)
+        && !verdict(@interrupted, 8192, true)
         && !verdict(@other, 8192, true) && !verdict(@other, 8192, false)
         && verdict(@quiet, 8192, false) && !verdict(@burst, 8192, true)
         && !verdict(@tone, 8193, true) && !verdict(@quiet, 8193, false)
 
-    machine generate(s: @mutable Pattern, half: u64, active: u64, i: u64)
+    machine generate(s: @mutable Pattern, half: u64, active: u64, gap: u64, i: u64)
     requires half > 0 && i <= 8192
     terminates by 8192 - i {
         transition i < 8192 {
             true -> {
-                let value: u64 = match i < active { true -> match (i / half) % 2 == 0 { true -> 2048, false -> 63488 }, false -> 0 };
+                let value: u64 = match i < active && i % half >= gap { true -> match (i / half) % 2 == 0 { true -> 2048, false -> 63488 }, false -> 0 };
                 observe(s, value, value);
-                transition { _ -> generate(s, half, active, i + 1) }
+                transition { _ -> generate(s, half, active, gap, i + 1) }
             },
             false -> {}
         }
