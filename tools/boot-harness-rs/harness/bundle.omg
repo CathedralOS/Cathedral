@@ -5,6 +5,7 @@
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/stderr.omg;
 use tools.omg as reg;
 use util.omg as u;
 
@@ -543,7 +544,7 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::F
         repo: @'b [u8], compiler: @'b [u8], src_dir: @'b [u8], elf_p: @[u8], tp: @'b ToolPaths
     ) -> bool
     blocks? terminates?
-    reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery {
         let env: [@'b [u8]; 0] = [];
         let av: [@'b [u8]; 12] = [
             "build-user",
@@ -559,9 +560,12 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::F
             |u|::pslice(@tp.user_linker),
             |u|::pslice(@tp.lib_dir)
         ];
-        mutable cap: |u|::OutBuf;
-        let rc: i32 = blocks? |u|::spawn_capture(|u|::pslice(@tp.user_builder), @av[..], repo, @env[..], @mutable cap);
-        rc == 0 && (blocks? |u|::is_regular_file(elf_p))
+        let rc: i32 = blocks? |u|::spawn_inherit_stderr(|u|::pslice(@tp.user_builder), @av[..], repo, @env[..]);
+        transition {
+            rc != 0 -> { |stderr|::ErrorConsole::write("bundle: user build failed for "); |stderr|::ErrorConsole::write_line(src_dir); false },
+            blocks? |u|::is_regular_file(elf_p) -> true,
+            _ -> { |stderr|::ErrorConsole::write("bundle: builder did not produce "); |stderr|::ErrorConsole::write_line(elf_p); false }
+        }
     }
 }
 
