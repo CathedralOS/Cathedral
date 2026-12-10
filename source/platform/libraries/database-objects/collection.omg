@@ -923,26 +923,26 @@ machine mark_revision(
     }
 }
 
-// Mark every live identity in `win` from all current heads and all pin slots.
+// Mark every live identity in `collection_window` from all current heads and all pin slots.
 machine mark_window(
     engine: @|eng|::Engine,
     backing: @[u8],
-    root: u8,
-    win: |window|::Window,
-    workspace: u64,
+    root_id: u8,
+    collection_window: |window|::Window,
+    workspace_bytes: u64,
     marks: @mutable MarkSet
 ) -> MarkResult
     reaches none
 {
-    let qtr: u64 = workspace / 4u64;
-    let mark_limit: u64 = (workspace - qtr) / |window|::MARK_BYTES;
-    let exp_limit: u64 = qtr / |window|::MARK_BYTES;
+    let expanded_workspace_bytes: u64 = workspace_bytes / 4u64;
+    let mark_entry_limit: u64 = (workspace_bytes - expanded_workspace_bytes) / |window|::MARK_BYTES;
+    let expanded_entry_limit: u64 = expanded_workspace_bytes / |window|::MARK_BYTES;
     marks.len = 0u64;
-    marks.limit = min_u64(mark_limit, MAX_MARKS_CAP);
-    mutable expanded: ExpandedSet = expanded_set_new(exp_limit);
-    let r_heads: MarkResult = scan_heads(engine, backing, root, win, 0u64, marks, @mutable expanded);
-    transition r_heads {
-        MarkResult::Fit -> scan_pins(engine, backing, root, win, 0u64, marks, @mutable expanded),
+    marks.limit = min_u64(mark_entry_limit, MAX_MARKS_CAP);
+    mutable expanded: ExpandedSet = expanded_set_new(expanded_entry_limit);
+    let head_scan_result: MarkResult = scan_heads(engine, backing, root_id, collection_window, 0u64, marks, @mutable expanded);
+    transition head_scan_result {
+        MarkResult::Fit -> scan_pins(engine, backing, root_id, collection_window, 0u64, marks, @mutable expanded),
         MarkResult::Overflow -> (MarkResult::Overflow),
         MarkResult::Err { error } -> (MarkResult::Err { error: error })
     }
@@ -950,165 +950,165 @@ machine mark_window(
     machine next_head(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        from_id: u64
+        root_id: u8,
+        first_object_id: u64
     ) -> HeadScanStep
         reaches none
     {
-        let hk: [u8; 10] = |records|::head_key(root, from_id);
-        mutable hbuf: [u8; 56];
-        let s: |eng|::ScanOutcome = |eng|::engine_next_key_gte(engine, backing, @hk[..]);
-        transition s {
+        let head_key: [u8; 10] = |records|::head_key(root_id, first_object_id);
+        mutable head_bytes: [u8; 56];
+        let scan_result: |eng|::ScanOutcome = |eng|::engine_next_key_gte(engine, backing, @head_key[..]);
+        transition scan_result {
             |eng|::ScanOutcome::Exhausted -> (HeadScanStep::Done),
             |eng|::ScanOutcome::Err { error } -> (HeadScanStep::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len } -> check_head_entry(engine, backing, root, key, len, @mutable hbuf)
+            |eng|::ScanOutcome::Entry { key, len } -> check_head_entry(engine, backing, root_id, key, len, @mutable head_bytes)
         }
     }
     machine check_head_entry(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
+        root_id: u8,
         key: |eng_page|::KeyBuf,
         len: u64,
-        hbuf: @mutable [u8; 56]
+        head_bytes: @mutable [u8; 56]
     ) -> HeadScanStep
         reaches none
     {
-        transition key.len == 10u64 && key.bytes[0] == root && key.bytes[1] == |records|::KIND_HEAD {
-            true -> read_head_val(engine, backing, key, len, hbuf),
+        transition key.len == 10u64 && key.bytes[0] == root_id && key.bytes[1] == |records|::KIND_HEAD {
+            true -> check_head_value_length(engine, backing, key, len, head_bytes),
             _ -> (HeadScanStep::Done)
         }
     }
-    machine read_head_val(
+    machine check_head_value_length(
         engine: @|eng|::Engine,
         backing: @[u8],
         key: |eng_page|::KeyBuf,
-        val_len: u64,
-        hbuf: @mutable [u8; 56]
+        value_length: u64,
+        head_bytes: @mutable [u8; 56]
     ) -> HeadScanStep
         requires key.len == 10u64
         reaches none
     {
-        transition val_len == 56u64 {
-            true -> fetch_h(engine, backing, key, hbuf),
+        transition value_length == 56u64 {
+            true -> fetch_head_value(engine, backing, key, head_bytes),
             _ -> (HeadScanStep::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine fetch_h(
+    machine fetch_head_value(
         engine: @|eng|::Engine,
         backing: @[u8],
         key: |eng_page|::KeyBuf,
-        hbuf: @mutable [u8; 56]
+        head_bytes: @mutable [u8; 56]
     ) -> HeadScanStep
         requires key.len == 10u64
         reaches none
     {
-        let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @key.bytes[0..10], @mutable hbuf[..]);
-        transition g {
-            |eng|::GetOutcome::Found { len } -> decode_h(key, hbuf, len),
+        let head_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @key.bytes[0..10], @mutable head_bytes[..]);
+        transition head_lookup_result {
+            |eng|::GetOutcome::Found { len } -> decode_head_value(key, head_bytes, len),
             |eng|::GetOutcome::NotFound -> (HeadScanStep::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (HeadScanStep::Err { error: |ops|::map_engine_err(error) })
         }
     }
-    machine decode_h(
+    machine decode_head_value(
         key: |eng_page|::KeyBuf,
-        hbuf: @[u8; 56],
+        head_bytes: @[u8; 56],
         len: u64
     ) -> HeadScanStep
         requires key.len == 10u64
         reaches none
     {
         transition len == 56u64 {
-            true -> parse_h(key, |records|::decode_head(@hbuf[..])),
+            true -> read_decoded_head(key, |records|::decode_head(@head_bytes[..])),
             _ -> (HeadScanStep::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine parse_h(
+    machine read_decoded_head(
         key: |eng_page|::KeyBuf,
-        hr: |records|::HeadOutcome
+        decoded_head_result: |records|::HeadOutcome
     ) -> HeadScanStep
         requires key.len == 10u64
         reaches none
     {
-        let id: u64 = |ops|::get_u64_be_slice(@key.bytes[0..10], 2u64);
-        transition hr {
+        let object_id: u64 = |ops|::get_u64_be_slice(@key.bytes[0..10], 2u64);
+        transition decoded_head_result {
             |records|::HeadOutcome::Err { error } -> (HeadScanStep::Err { error: error }),
-            |records|::HeadOutcome::Valid { head } -> (HeadScanStep::Found { id: id, head: head })
+            |records|::HeadOutcome::Valid { head } -> (HeadScanStep::Found { id: object_id, head: head })
         }
     }
     machine scan_heads(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        next_id: u64,
+        root_id: u8,
+        collection_window: |window|::Window,
+        next_object_id: u64,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
-        terminates by next_id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
+        terminates by next_object_id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
     {
-        let step: HeadScanStep = next_head(engine, backing, root, next_id);
-        transition step {
+        let head_scan_step: HeadScanStep = next_head(engine, backing, root_id, next_object_id);
+        transition head_scan_step {
             HeadScanStep::Done -> (MarkResult::Fit),
             HeadScanStep::Err { error } -> (MarkResult::Err { error: error }),
-            HeadScanStep::Found { id, head } -> handle_head(engine, backing, root, win, next_id, id, head, marks, expanded)
+            HeadScanStep::Found { id, head } -> handle_head(engine, backing, root_id, collection_window, next_object_id, id, head, marks, expanded)
         }
     }
     machine handle_head(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        next_id: u64,
-        id: u64,
+        root_id: u8,
+        collection_window: |window|::Window,
+        next_object_id: u64,
+        object_id: u64,
         head: |records|::Head,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
-        terminates by next_id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
+        terminates by next_object_id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
     {
-        transition id < next_id {
+        transition object_id < next_object_id {
             true -> (MarkResult::Err { error: |error|::StoreError::Corrupt }),
-            _ -> mark_and_advance(engine, backing, root, win, id, head, marks, expanded)
+            _ -> mark_and_advance(engine, backing, root_id, collection_window, object_id, head, marks, expanded)
         }
     }
     machine mark_and_advance(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        id: u64,
+        root_id: u8,
+        collection_window: |window|::Window,
+        object_id: u64,
         head: |records|::Head,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
-        terminates by id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
+        terminates by object_id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
     {
-        let mr: MarkResult = mark_revision(engine, backing, root, id, head, win, marks, expanded);
-        transition mr {
+        let revision_mark_result: MarkResult = mark_revision(engine, backing, root_id, object_id, head, collection_window, marks, expanded);
+        transition revision_mark_result {
             MarkResult::Overflow -> (MarkResult::Overflow),
             MarkResult::Err { error } -> (MarkResult::Err { error: error }),
-            MarkResult::Fit -> advance_head(engine, backing, root, win, id, marks, expanded)
+            MarkResult::Fit -> advance_head(engine, backing, root_id, collection_window, object_id, marks, expanded)
         }
     }
     machine advance_head(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        win: |window|::Window,
-        id: u64,
+        root_id: u8,
+        collection_window: |window|::Window,
+        object_id: u64,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
-        terminates by id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
+        terminates by object_id -> |nat|::Nat::IncreasingTo(0xffffffffffffffffu64)
     {
-        transition id == 0xffffffffffffffffu64 {
+        transition object_id == 0xffffffffffffffffu64 {
             true -> (MarkResult::Err { error: |error|::StoreError::Corrupt }),
-            _ -> scan_heads(engine, backing, root, win, id + 1u64, marks, expanded)
+            _ -> scan_heads(engine, backing, root_id, collection_window, object_id + 1u64, marks, expanded)
         }
     }
 
