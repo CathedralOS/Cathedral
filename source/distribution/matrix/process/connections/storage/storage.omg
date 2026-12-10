@@ -223,10 +223,16 @@ public machine retire(gate: @|kernel|::Gate, context: @mutable |shared_state|::S
     let ignored: u64 = |scopes|::revoke(@mutable context.store.scopes, slot);
 }
 public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
-    let tick: |time|::Tick = |time|::read(gate, context.clock);
-    transition tick {
-        |time|::Tick::Read { value } -> blocks? current(gate, context, value),
-        |time|::Tick::Failed { code } -> (code)
+    transition storage_idle_on_wake(context) {
+        true -> (0u64),
+        _ -> blocks? read_clock(gate, context)
+    }
+    machine read_clock(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) -> u64 reaches none blocks? terminates? {
+        let tick: |time|::Tick = |time|::read(gate, context.clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? current(gate, context, value),
+            |time|::Tick::Failed { code } -> (code)
+        }
     }
     machine current(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64) -> u64 reaches none blocks? terminates? {
         // Accept into free slots first, then advance queued requests so new
@@ -241,6 +247,25 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         blocks? |children|::advance(gate, context, now);
         blocks? |reads|::step(gate, context, now);
         0u64
+    }
+}
+machine storage_idle_on_wake(context: @|shared_state|::State) -> bool {
+    context.wake_handle != 0u64
+        && context.store.read.phase == 0u64
+        && context.store.exchanges[0].phase == 0u64
+        && context.store.exchanges[1].phase == 0u64
+        && context.store.exchanges[2].phase == 0u64
+        && slot_storage_idle(context, 0u64)
+        && slot_storage_idle(context, 1u64)
+        && slot_storage_idle(context, 2u64)
+        && slot_storage_idle(context, 3u64)
+        && slot_storage_idle(context, 4u64)
+    machine slot_storage_idle(context: @|shared_state|::State, slot: u64) -> bool requires slot <= 4u64 {
+        let inactive: bool = context.store.listeners[slot].peer.receiver == 0u64
+            || context.store.listeners[slot].peer.fault != 0u64;
+        context.store.relays[slot].phase == 0u64
+            && (inactive || (context.store.listeners[slot].pending == 0u64
+                && |shared_state|::server_idle_on_wake(context, @context.store.listeners[slot])))
     }
 }
 public machine watch(context: @|shared_state|::State, set: @mutable |waiting|::Set) {

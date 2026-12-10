@@ -258,9 +258,8 @@ reaches none blocks? {
     requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
         && y < surf.height && x <= surf.width && len >= 1u64 && len <= ROW_CHUNK && len <= surf.width - x
     reaches none blocks? {
-        fill_bg(row_buf, comp.background, 0u64, len);
-        |labels|::labels_paint_row(@comp.labels, x, y, @mutable row_buf[0u64..len]);
-        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, 0u64);
+        let top: u64 = find_top_solid(@comp.tiles, x, y, len, |tiles|::MAX_TILES);
+        blocks? paint_base_and_tiles(gate, comp, x, y, len, row_buf, img_buf, top);
         |scene|::client_paint_row(@comp.clients[0u64], x, y, @mutable row_buf[0u64..len]);
         |scene|::client_paint_row(@comp.clients[1u64], x, y, @mutable row_buf[0u64..len]);
         |scene|::client_paint_row(@comp.clients[2u64], x, y, @mutable row_buf[0u64..len]);
@@ -268,6 +267,97 @@ reaches none blocks? {
         paint_cursor(@comp.pointers, @comp.clients, bounds[0u64], x, y, @mutable row_buf[0u64..len]);
         paint_cursor(@comp.pointers, @comp.clients, bounds[1u64], x, y, @mutable row_buf[0u64..len]);
         |fb|::write_rgb_row(gate, surf, x, y, row_buf, len)
+    }
+
+    machine find_top_solid(
+        tiles: @|tiles|::Tiles,
+        x: u64,
+        y: u64,
+        len: u64,
+        rem: u64
+    ) -> u64
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && rem <= |tiles|::MAX_TILES
+    ensures result <= |tiles|::MAX_TILES
+    reaches none
+    terminates by rem -> |nat|::Nat::Descending {
+        transition rem > 0u64 {
+            true -> check_solid(tiles, x, y, len, rem - 1u64),
+            _ -> (|tiles|::MAX_TILES)
+        }
+    }
+
+    machine check_solid(
+        tiles: @|tiles|::Tiles,
+        x: u64,
+        y: u64,
+        len: u64,
+        idx: u64
+    ) -> u64
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && idx < |tiles|::MAX_TILES
+    ensures result <= |tiles|::MAX_TILES
+    reaches none
+    terminates by idx -> |nat|::Nat::Descending {
+        let t: |tiles|::Tile = tiles.entries[idx];
+        let covers: bool = t.kind == |tiles|::PAINT_SOLID
+            && t.rect.w > 0u64 && t.rect.h > 0u64
+            && t.rect.x <= MAX_DIM && t.rect.w <= MAX_DIM
+            && t.rect.y <= MAX_DIM && t.rect.h <= MAX_DIM
+            && y >= t.rect.y && y - t.rect.y < t.rect.h
+            && x >= t.rect.x && x + len <= t.rect.x + t.rect.w;
+        transition covers {
+            true -> (idx),
+            _ -> find_top_solid(tiles, x, y, len, idx)
+        }
+    }
+
+    machine paint_base_and_tiles(
+        gate: @|kernel|::Gate,
+        comp: @|compositor|::CompositorState,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        top: u64
+    )
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && top <= |tiles|::MAX_TILES
+    reaches none blocks? {
+        transition top < |tiles|::MAX_TILES {
+            true -> blocks? paint_from_solid(gate, comp, x, y, len, row_buf, img_buf, top),
+            _ -> blocks? paint_from_bg(gate, comp, x, y, len, row_buf, img_buf)
+        }
+    }
+
+    machine paint_from_solid(
+        gate: @|kernel|::Gate,
+        comp: @|compositor|::CompositorState,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512],
+        top: u64
+    )
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK && top < |tiles|::MAX_TILES
+    reaches none blocks? {
+        fill_bg(row_buf, comp.tiles.entries[top].color, 0u64, len);
+        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, top + 1u64)
+    }
+
+    machine paint_from_bg(
+        gate: @|kernel|::Gate,
+        comp: @|compositor|::CompositorState,
+        x: u64,
+        y: u64,
+        len: u64,
+        row_buf: @mutable [u32; 512],
+        img_buf: @mutable [u32; 512]
+    )
+    requires x <= MAX_DIM && y < MAX_DIM && len >= 1u64 && len <= ROW_CHUNK
+    reaches none blocks? {
+        fill_bg(row_buf, comp.background, 0u64, len);
+        |labels|::labels_paint_row(@comp.labels, x, y, @mutable row_buf[0u64..len]);
+        blocks? paint_tiles(gate, comp, x, y, len, row_buf, img_buf, 0u64)
     }
 
     machine fill_bg(buf: @mutable [u32; 512], color: u32, i: u64, len: u64)

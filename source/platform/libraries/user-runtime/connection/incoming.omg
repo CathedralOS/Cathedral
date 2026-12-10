@@ -15,11 +15,38 @@ public machine poll(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, now: u64
     }
 }
 machine drain(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, now: u64) -> |main|::Reply reaches none blocks? {
-    let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, peer.bell.wait, now, 1u64);
-    let transfer: u64 = blocks? grant(gate, peer, now);
-    transition transfer == 0u64 || transfer == |kernel|::TIMED_OUT || transfer == |kernel|::PEER_CLOSED {
-        true -> blocks? frame(gate, peer, now, hint, transfer),
-        _ -> (|main|::Reply::Failed { code: transfer })
+    mutable interests: [u64; 8];
+    interests[0] = 0u64;
+    interests[1] = peer.receiver;
+    interests[2] = 2u64;
+    interests[3] = peer.bell.wait;
+    let ready: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 2u64, now);
+    transition {
+        ready == |kernel|::TIMED_OUT -> blocks? frame(gate, peer, now, 0u64, |kernel|::TIMED_OUT),
+        ready == 1u64 -> blocks? bell_only(gate, peer, now),
+        ready == 0u64 -> blocks? ipc_ready(gate, peer, now),
+        ready == |kernel|::PEER_CLOSED -> blocks? frame(gate, peer, now, 0u64, |kernel|::PEER_CLOSED),
+        _ -> blocks? fallback(gate, peer, now)
+    }
+    machine bell_only(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, now: u64) -> |main|::Reply reaches none blocks? {
+        let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, peer.bell.wait, now, 1u64);
+        blocks? frame(gate, peer, now, hint, |kernel|::TIMED_OUT)
+    }
+    machine ipc_ready(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, now: u64) -> |main|::Reply reaches none blocks? {
+        let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, peer.bell.wait, now, 1u64);
+        let transfer: u64 = blocks? grant_ready(gate, peer);
+        transition transfer == 0u64 || transfer == |kernel|::TIMED_OUT || transfer == |kernel|::PEER_CLOSED {
+            true -> blocks? frame(gate, peer, now, hint, transfer),
+            _ -> (|main|::Reply::Failed { code: transfer })
+        }
+    }
+    machine fallback(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, now: u64) -> |main|::Reply reaches none blocks? {
+        let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, peer.bell.wait, now, 1u64);
+        let transfer: u64 = blocks? grant(gate, peer, now);
+        transition transfer == 0u64 || transfer == |kernel|::TIMED_OUT || transfer == |kernel|::PEER_CLOSED {
+            true -> blocks? frame(gate, peer, now, hint, transfer),
+            _ -> (|main|::Reply::Failed { code: transfer })
+        }
     }
 }
 machine grant(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, now: u64) -> u64 reaches none blocks? {
@@ -27,9 +54,12 @@ machine grant(gate: @|kernel|::Gate, peer: @mutable |main|::Peer, now: u64) -> u
     interests[1] = peer.receiver;
     let ready: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
     transition ready == 0u64 {
-        true -> blocks? receive(gate, peer),
+        true -> blocks? grant_ready(gate, peer),
         _ -> (ready)
     }
+}
+machine grant_ready(gate: @|kernel|::Gate, peer: @mutable |main|::Peer) -> u64 reaches none blocks? {
+    blocks? receive(gate, peer)
     machine receive(gate: @|kernel|::Gate, peer: @mutable |main|::Peer) -> u64 reaches none blocks? {
         mutable packet: [u64; 10];
         let status: u64 = blocks? |kernel|::Kernel::notify_receive(gate, peer.receiver, @mutable packet);

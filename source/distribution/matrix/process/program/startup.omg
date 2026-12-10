@@ -60,27 +60,38 @@ machine headless(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
 machine nested(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, environment: |main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
     let status: u64 = blocks? |owner|::open(gate, @mutable context.owner, |time|::after(now, 300u64));
     transition status == 0u64 {
-        true -> blocks? controlled(gate, context, environment, now),
+        true -> blocks? controlled(gate, context, environment),
         _ -> (status)
     }
 }
-machine controlled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, environment: |main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
+machine controlled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, environment: |main|::Environment) -> u64 reaches none blocks? terminates? {
     |report|::owner_control_ready(gate);
-    blocks? |upstream|::open(gate, context, environment, now)
+    let tick: |time|::Tick = |time|::read(gate, context.clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? |upstream|::open(gate, context, environment, value),
+        |time|::Tick::Failed { code } -> (code)
+    }
 }
 machine control(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, environment: |main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
     let status: u64 = blocks? |owner|::open(gate, @mutable context.owner, |time|::after(now, 300u64));
     transition status == 0u64 {
-        true -> blocks? presented(gate, context, environment, now),
+        true -> blocks? presented(gate, context, environment),
         _ -> (status)
     }
 }
-machine presented(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, environment: |main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
-    let status: u64 = blocks? |scene|::connect(gate, context, environment.endpoints[0], environment.endpoints[1],
-        |time|::after(now, 300u64));
-    transition status == 0u64 {
-        true -> sourced(gate, context, environment, now),
-        _ -> (status)
+machine presented(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, environment: |main|::Environment) -> u64 reaches none blocks? terminates? {
+    let tick: |time|::Tick = |time|::read(gate, context.clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? connecting(gate, context, environment, value),
+        |time|::Tick::Failed { code } -> (code)
+    }
+    machine connecting(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, environment: |main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
+        let status: u64 = blocks? |scene|::connect(gate, context, environment.endpoints[0], environment.endpoints[1],
+            |time|::after(now, 300u64));
+        transition status == 0u64 {
+            true -> sourced(gate, context, environment, now),
+            _ -> (status)
+        }
     }
 }
 // The supervisor supplies the source pair as this task's receive end then its
