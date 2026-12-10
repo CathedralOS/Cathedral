@@ -1888,125 +1888,143 @@ machine publish_impl(
     machine retain_one_chunk(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         chunk_bytes: @[u8],
         chunk_digest: @[u8; 32],
         charged: @mutable |ops|::Charged,
-        chunk_scratch: @mutable [u8; 4032]
+        chunk_record_buffer: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
         reaches none
     {
         transition chunk_bytes.length <= |records|::CHUNK_BYTES {
-            true -> retain_chunk_record(engine, backing, root, chunk_bytes, chunk_digest, charged, chunk_scratch),
+            true -> retain_chunk_record(engine, backing, root_namespace, chunk_bytes, chunk_digest, charged, chunk_record_buffer),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine retain_chunk_record(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         chunk_bytes: @[u8],
         chunk_digest: @[u8; 32],
         charged: @mutable |ops|::Charged,
-        chunk_scratch: @mutable [u8; 4032]
+        chunk_record_buffer: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
         requires chunk_bytes.length <= |records|::CHUNK_BYTES
         reaches none
     {
-        let chunk_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK, chunk_digest);
-        let chunk_retention_result: |ops|::UnitOutcome = |ops|::retain_record(engine, backing, @chunk_key[..], chunk_bytes, charged, @mutable chunk_scratch[..]);
+        let chunk_key: [u8; 34] = |records|::digest_key(root_namespace, |records|::KIND_CHUNK, chunk_digest);
+        let chunk_retention_result: |ops|::UnitOutcome = |ops|::retain_record(
+            engine,
+            backing,
+            @chunk_key[..],
+            chunk_bytes,
+            charged,
+            @mutable chunk_record_buffer[..]
+        );
         transition chunk_retention_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> retain_chunk_index(engine, backing, root, chunk_digest, charged)
+            |ops|::UnitOutcome::Ok -> retain_chunk_index(engine, backing, root_namespace, chunk_digest, charged)
         }
     }
     machine retain_chunk_index(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         chunk_digest: @[u8; 32],
         charged: @mutable |ops|::Charged
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let chunk_index_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_CHUNK_INDEX, chunk_digest);
-        let empty_index_value: [u8; 0] = [];
-        |ops|::retain_small(engine, backing, @chunk_index_key[..], @empty_index_value[..], charged)
+        let chunk_index_key: [u8; 34] = |records|::digest_key(root_namespace, |records|::KIND_CHUNK_INDEX, chunk_digest);
+        let empty_chunk_index_value: [u8; 0] = [];
+        |ops|::retain_small(engine, backing, @chunk_index_key[..], @empty_chunk_index_value[..], charged)
     }
-    machine retain_remaining_chunks(
+    machine retain_remaining_payload_chunks(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        bytes: @[u8],
+        root_namespace: u8,
+        payload_bytes: @[u8],
         payload_length: u64,
         manifest_buffer: @[u8; 16689],
         chunk_index: u64,
         chunk_count: u64,
         charged: @mutable |ops|::Charged,
-        chunk_scratch: @mutable [u8; 4032]
+        chunk_record_buffer: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
-        requires chunk_index <= chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == bytes.length
+        requires chunk_index <= chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length
         reaches none
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
         transition chunk_index < chunk_count {
             true ->
-                check_chunk_retention_offset(engine, backing, root, bytes, payload_length, manifest_buffer, chunk_index, chunk_count, charged, chunk_scratch),
+                check_payload_chunk_offset(
+                    engine,
+                    backing,
+                    root_namespace,
+                    payload_bytes,
+                    payload_length,
+                    manifest_buffer,
+                    chunk_index,
+                    chunk_count,
+                    charged,
+                    chunk_record_buffer
+                ),
             _ -> (|ops|::UnitOutcome::Ok)
         }
     }
-    machine check_chunk_retention_offset(
+    machine check_payload_chunk_offset(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        bytes: @[u8],
+        root_namespace: u8,
+        payload_bytes: @[u8],
         payload_length: u64,
         manifest_buffer: @[u8; 16689],
         chunk_index: u64,
         chunk_count: u64,
         charged: @mutable |ops|::Charged,
-        chunk_scratch: @mutable [u8; 4032]
+        chunk_record_buffer: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
-        requires chunk_index < chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == bytes.length
+        requires chunk_index < chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length
         reaches none
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
         let chunk_start_offset: u64 = chunk_index * |records|::CHUNK_BYTES;
         transition chunk_start_offset < payload_length {
             true ->
-                retain_chunk_at_offset(
+                retain_payload_chunk_at_offset(
                     engine,
                     backing,
-                    root,
-                    bytes,
+                    root_namespace,
+                    payload_bytes,
                     payload_length,
                     manifest_buffer,
                     chunk_index,
                     chunk_count,
                     chunk_start_offset,
                     charged,
-                    chunk_scratch
+                    chunk_record_buffer
                 ),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine retain_chunk_at_offset(
+    machine retain_payload_chunk_at_offset(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        bytes: @[u8],
+        root_namespace: u8,
+        payload_bytes: @[u8],
         payload_length: u64,
         manifest_buffer: @[u8; 16689],
         chunk_index: u64,
         chunk_count: u64,
         chunk_start_offset: u64,
         charged: @mutable |ops|::Charged,
-        chunk_scratch: @mutable [u8; 4032]
+        chunk_record_buffer: @mutable [u8; 4032]
     ) -> |ops|::UnitOutcome
         requires chunk_index < chunk_count
             && chunk_count <= 521u64
             && payload_length <= |records|::MAX_BYTES
-            && payload_length == bytes.length
+            && payload_length == payload_bytes.length
             && chunk_start_offset < payload_length
         reaches none
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
@@ -2016,27 +2034,38 @@ machine publish_impl(
         let chunk_retention_result: |ops|::UnitOutcome = retain_one_chunk(
             engine,
             backing,
-            root,
-            @bytes[chunk_start_offset..(chunk_start_offset + chunk_length)],
+            root_namespace,
+            @payload_bytes[chunk_start_offset..(chunk_start_offset + chunk_length)],
             @chunk_digest,
             charged,
-            chunk_scratch
+            chunk_record_buffer
         );
         transition chunk_retention_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok ->
-                retain_remaining_chunks(engine, backing, root, bytes, payload_length, manifest_buffer, chunk_index + 1u64, chunk_count, charged, chunk_scratch)
+                retain_remaining_payload_chunks(
+                    engine,
+                    backing,
+                    root_namespace,
+                    payload_bytes,
+                    payload_length,
+                    manifest_buffer,
+                    chunk_index + 1u64,
+                    chunk_count,
+                    charged,
+                    chunk_record_buffer
+                )
         }
     }
     machine retain_chunks_and_write_publication(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
         expected_revision: u64,
         is_new_object: bool,
         parent_id: u64,
-        bytes: @[u8],
+        payload_bytes: @[u8],
         payload_length: u64,
         has_metadata: bool,
         requested_metadata: |metadata|::Metadata,
@@ -2047,24 +2076,24 @@ machine publish_impl(
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         requires payload_length <= |records|::MAX_BYTES
-            && payload_length == bytes.length
+            && payload_length == payload_bytes.length
             && expected_revision < 0xffffffffffffffffu64
             && manifest_length <= |records|::MAX_MANIFEST_BYTES
             && chunk_count <= 521u64
         reaches none
     {
-        mutable chunk_scratch: [u8; 4032];
-        let chunk_retention_result: |ops|::UnitOutcome = retain_remaining_chunks(
+        mutable chunk_record_buffer: [u8; 4032];
+        let chunk_retention_result: |ops|::UnitOutcome = retain_remaining_payload_chunks(
             engine,
             backing,
-            root,
-            bytes,
+            root_namespace,
+            payload_bytes,
             payload_length,
             manifest_buffer,
             0u64,
             chunk_count,
             charged,
-            @mutable chunk_scratch
+            @mutable chunk_record_buffer
         );
         transition chunk_retention_result {
             |ops|::UnitOutcome::Err { error } -> abort_with_object_error(engine, error),
@@ -2072,7 +2101,7 @@ machine publish_impl(
                 write_manifest_and_head(
                     engine,
                     backing,
-                    root,
+                    root_namespace,
                     object_id,
                     expected_revision + 1u64,
                     is_new_object,
