@@ -3,6 +3,7 @@
 use {shared}/state.omg as shared_state;
 use {shared}/presentation.omg;
 use {runtime}/kernel.omg;
+use {protocol}/main.omg;
 use {protocol}/display.omg;
 use scene.omg;
 use transfers/backing.omg;
@@ -10,86 +11,244 @@ use presentation.omg as presentation_file;
 use {world}/level.omg;
 use {world}/geometry.omg;
 
-public machine pointer(context: @mutable |shared_state|::State) {
+public machine pointer(
+    context: @mutable |shared_state|::State
+) {
     transition !context.has_parent && context.has_scene && !context.presentation_work.active && context.display_work.pointer {
         true -> started(context),
         _ -> done()
     }
-    machine started(context: @mutable |shared_state|::State) {
-        let packet: [u64; 8] = [|display|::MATRIX_POINTER,context.display_work.x,context.display_work.y,0u64,0u64,0u64,0u64,0u64];
-        begin(context, |presentation|::Maintenance::Pointer, packet);
+    machine started(
+        context: @mutable |shared_state|::State
+    ) {
+        let packet: [u64; 8] = [
+            |display|::MATRIX_POINTER,
+            context.display_work.x,
+            context.display_work.y,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        begin(context, |presentation|::Maintenance::Pointer, packet, 0u64);
         context.display_work.pointer = false;
     }
 }
-public machine style(context: @mutable |shared_state|::State, mode: u64) {
-    begin(context, |presentation|::Maintenance::Style, [|display|::MATRIX_POINTER_STYLE,mode,0u64,0u64,0u64,0u64,0u64,0u64]);
+public machine style(
+    context: @mutable |shared_state|::State,
+    mode: u64
+) {
+    begin(context, |presentation|::Maintenance::Style, [|display|::MATRIX_POINTER_STYLE, mode, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64);
 }
-public machine erase(context: @mutable |shared_state|::State, words: [u64; 8]) { begin(context, |presentation|::Maintenance::Erase, words); }
-machine begin(context: @mutable |shared_state|::State, kind: |presentation|::Maintenance, packet: [u64; 8]) {
+public machine asset(
+    context: @mutable |shared_state|::State,
+    width: u64,
+    height: u64,
+    hotspot_x: u64,
+    hotspot_y: u64,
+    generation: u64,
+    object: u64
+) {
+    begin(context, |presentation|::Maintenance::Asset, [|display|::MATRIX_POINTER_ASSET, width, height, hotspot_x, hotspot_y, generation, 0u64, 0u64], object);
+}
+public machine erase(
+    context: @mutable |shared_state|::State,
+    words: [u64; 8]
+) {
+    begin(context, |presentation|::Maintenance::Erase, words, 0u64);
+}
+machine begin(
+    context: @mutable |shared_state|::State,
+    kind: |presentation|::Maintenance,
+    packet: [u64; 8],
+    asset_object: u64
+) {
     mutable work: |presentation|::Transfer;
     work.active = true;
     work.maintenance = kind;
     work.packet = packet;
+    work.asset_object = asset_object;
     context.presentation_work = work;
 }
-public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
-    transition context.presentation_work.submitted { true -> blocks? receiving(gate, context), _ -> blocks? sending(gate, context) }
-    machine receiving(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
-        transition |backing|::ready(context) { true -> blocks? received(gate, context), _ -> done() }
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition context.presentation_work.submitted {
+        true -> blocks? receiving(gate, context),
+        _ -> blocks? sending(gate, context)
     }
-    machine received(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    machine receiving(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |backing|::ready(context) {
+            true -> blocks? received(gate, context),
+            _ -> done()
+        }
+    }
+    machine received(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = |backing|::take(context);
         blocks? finish(gate, context, status);
     }
-    machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    machine sending(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let work: |presentation|::Transfer = context.presentation_work;
-        transition work.maintenance == |presentation|::Maintenance::Erase {
-            true -> blocks? erased(gate, context, work.packet),
+        transition {
+            work.maintenance == |presentation|::Maintenance::Erase -> blocks? erased(gate, context, work.packet),
+            work.maintenance == |presentation|::Maintenance::Asset -> blocks? asset_sent(gate, context, work.packet, work.asset_object),
             _ -> blocks? pointed(gate, context, work.packet)
         }
     }
-    machine erased(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) reaches none blocks? terminates? {
+    machine erased(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        words: [u64; 8]
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? |backing|::submit(gate, context, words, 0u64);
         blocks? submitted(gate, context, status);
     }
-    machine pointed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, words: [u64; 8]) reaches none blocks? terminates? {
-        let status: u64 = blocks? |scene|::submit(gate, context, [words[0],words[1],words[2],0u64,0u64,0u64], 0u64);
+    machine asset_sent(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        words: [u64; 8],
+        obj: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |scene|::submit(gate, context, [words[0], words[1], words[2], words[3], words[4], words[5]], obj);
         blocks? submitted(gate, context, status);
     }
-    machine submitted(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
+    machine pointed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        words: [u64; 8]
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |scene|::submit(gate, context, [words[0], words[1], words[2], 0u64, 0u64, 0u64], 0u64);
+        blocks? submitted(gate, context, status);
+    }
+    machine submitted(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        status: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
             status == 0u64 -> accepted(context),
             status == |kernel|::WOULD_BLOCK -> done(),
             _ -> blocks? finish(gate, context, status)
         }
     }
-    machine accepted(context: @mutable |shared_state|::State) { context.presentation_work.submitted = true; }
+    machine accepted(
+        context: @mutable |shared_state|::State
+    ) {
+        context.presentation_work.submitted = true;
+    }
 }
-machine finish(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, status: u64) reaches none blocks? terminates? {
+machine finish(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    status: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let work: |presentation|::Transfer = context.presentation_work;
-    transition status == 0u64 || (work.maintenance == |presentation|::Maintenance::Erase && (status == |kernel|::DENIED || status == |kernel|::BAD_HANDLE || status == |kernel|::INVALID_ARGUMENT)) {
+    transition status == 0u64 || (work.maintenance == |presentation|::Maintenance::Erase && (status == |kernel|::DENIED || status == |kernel|::BAD_HANDLE
+            || status == |kernel|::INVALID_ARGUMENT)) {
         true -> blocks? settled(gate, context, work, status),
         _ -> blocks? lost(gate, context, work)
     }
-    machine lost(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, work: |presentation|::Transfer) reaches none blocks? terminates? {
+    machine lost(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        work: |presentation|::Transfer
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |backing|::close(gate, context);
         |level|::inherit(@mutable context.world, |geometry|::no_grant());
         blocks? settled(gate, context, work, |kernel|::IO_ERROR);
     }
-    machine settled(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, work: |presentation|::Transfer, status: u64) reaches none blocks? terminates? {
+    machine settled(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        work: |presentation|::Transfer,
+        status: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         let empty: |presentation|::Transfer;
         context.presentation_work = empty;
         transition {
             work.maintenance == |presentation|::Maintenance::Erase -> blocks? erased(gate, context, work.packet[2]),
-            work.maintenance == |presentation|::Maintenance::Style && status == 0u64 -> styled(context, work.packet[1]),
+            work.maintenance == |presentation|::Maintenance::Style && status == 0u64 -> styled(context, work.packet[1], 0u64),
+            work.maintenance == |presentation|::Maintenance::Asset && status == 0u64 -> styled(context, |main|::CURSOR_ASSET, work.packet[5]),
             _ -> done()
         }
     }
-    machine erased(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, key: u64) reaches none blocks? terminates? {
+    machine erased(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        key: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |presentation_file|::drop_image(gate, context, key);
         // Drain the entire retirement fence before admission can reuse ranks.
         let status: u64 = blocks? |presentation_file|::flush_turn(gate, context);
     }
-    machine styled(context: @mutable |shared_state|::State, mode: u64) { context.styled = true; context.style = mode; }
+    machine styled(
+        context: @mutable |shared_state|::State,
+        mode: u64,
+        gen: u64
+    ) {
+        context.styled = true;
+        context.style = mode;
+        context.style_gen = gen;
+    }
 }
-machine done() {}
+machine done() {
+}

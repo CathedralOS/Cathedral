@@ -1,0 +1,828 @@
+// Nested cursor leaf app (argument == 1): opens its owner control and parent
+// Matrix interaction broker, paints its view, polls pointer streams, inspects
+// directory/descriptions, and submits bounded sealed cursor assets or modes.
+use {omega}/language/core/math/nat.omg;
+use {matrix}/matrix.omg;
+use {runtime}/connection/call.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rt;
+use {runtime}/server/main.omg as server;
+use {runtime}/server/owner.omg;
+use {runtime}/services/main.omg as services;
+use {runtime}/time.omg;
+use {runtime}/waiting.omg;
+use wire.omg;
+
+data LeafState {
+    clock: u64;
+    control: |server|::Server;
+    parent: |services|::Services;
+}
+
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let startup: |rt|::Startup = |rt|::start(gate);
+    transition startup {
+        |rt|::Startup::Ready { environment } -> blocks? open_clock(gate, @environment),
+        _ -> (1u64)
+    }
+
+    machine open_clock(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        transition clock < |kernel|::ERROR_BASE {
+            true -> blocks? init_deadline(gate, env, clock),
+            _ -> (2u64)
+        }
+    }
+
+    machine init_deadline(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? open_ctrl(gate, env, clock, |time|::after(value, |wire|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> (3u64)
+        }
+    }
+
+    machine open_ctrl(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment,
+        clock: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: LeafState;
+        st.clock = clock;
+        let cs: u64 = blocks? |owner|::open(gate, @mutable st.control, deadline);
+        transition cs == 0u64 {
+            true -> blocks? open_parent(gate, env, @mutable st, deadline),
+            _ -> (4u64)
+        }
+    }
+
+    machine open_parent(
+        gate: @|kernel|::Gate,
+        env: @|rt|::Environment,
+        st: @mutable LeafState,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ps: u64 = blocks? |services|::open(gate, @mutable st.parent, env, deadline);
+        transition ps == 0u64 {
+            true -> blocks? acquire_interaction(gate, st),
+            _ -> (5u64)
+        }
+    }
+
+    machine acquire_interaction(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let is_st: u64 = blocks? |services|::interaction(gate, @mutable st.parent, st.clock, 1u64, 1u64);
+        transition is_st == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> (6u64)
+        }
+    }
+}
+
+machine serve(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let tick: |time|::Tick = |time|::read(gate, st.clock);
+    transition tick {
+        |time|::Tick::Read { value } -> blocks? poll_ctrl(gate, st, value),
+        |time|::Tick::Failed { code } -> (10u64)
+    }
+
+    machine poll_ctrl(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ev: |server|::Event = blocks? |server|::poll(gate, @mutable st.control, now);
+        transition ev {
+            |server|::Event::Failed { code } -> blocks? finish_exit(gate, st),
+            |server|::Event::Pending -> blocks? wait_ctrl(gate, st, now),
+            |server|::Event::Request { frame } -> blocks? handle(gate, st, frame)
+        }
+    }
+
+    machine wait_ctrl(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable set: |waiting|::Set;
+        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
+        |server|::watch(@st.control, @mutable set);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
+        blocks? serve(gate, st)
+    }
+
+    machine handle(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let op: u64 = frame.payload[0];
+        transition {
+            frame.bytes != 64u64 -> blocks? reply_next(gate, st, err_words(|kernel|::DENIED)),
+            op == |wire|::OP_EXIT -> blocks? do_exit(gate, st),
+            op == |wire|::OP_PAINT -> blocks? do_paint(gate, st),
+            op == |wire|::OP_POLL_POINTER -> blocks? do_poll_pointer(gate, st, 0u64),
+            op == |wire|::OP_DIR_DESC -> blocks? do_dir_desc(gate, st, frame.payload[1], frame.payload[2]),
+            op == |wire|::OP_SET_ASSET -> blocks? do_set_asset(gate, st, frame.payload),
+            op == |wire|::OP_SET_MODE -> blocks? do_set_mode(gate, st, frame.payload),
+            _ -> blocks? reply_next(gate, st, err_words(|kernel|::DENIED))
+        }
+    }
+
+    machine do_exit(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let ignored: u64 = blocks? |server|::reply(gate, @mutable st.control, @ok);
+        blocks? finish_exit(gate, st)
+    }
+
+    machine finish_exit(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? |server|::close(gate, @mutable st.control);
+        blocks? |services|::close(gate, @mutable st.parent);
+        0u64
+    }
+
+    machine reply_next(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rs: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+        transition rs == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> blocks? finish_exit(gate, st)
+        }
+    }
+}
+
+machine err_words(
+    code: u64
+) -> [u64; 8]
+    reaches none
+{
+    [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+}
+
+machine exchange_parent(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState,
+    req: [u64; 8]
+) -> [u64; 8]
+    reaches none
+    blocks?
+    terminates?
+{
+    let r: |services|::Reply = blocks? |services|::exchange(gate, @mutable st.parent, st.clock, @req);
+    transition r {
+        |services|::Reply::Received { words } -> (words),
+        |services|::Reply::Failed { code } -> (err_words(code))
+    }
+}
+
+machine do_paint(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let v: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition v[0] == 0u64 && v[2] > 0u64 && v[3] > 0u64 {
+        true -> blocks? create_surf(gate, st, v[1], v[2], v[3]),
+        _ -> blocks? reply_done(gate, st, v)
+    }
+
+    machine create_surf(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        epoch: u64,
+        w: u64,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cr: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::SURFACE_CREATE, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition cr[0] == 0u64 {
+            true -> blocks? paint_surf(gate, st, epoch, cr[1], w, h),
+            _ -> blocks? reply_done(gate, st, cr)
+        }
+    }
+
+    machine paint_surf(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        epoch: u64,
+        surf: u64,
+        w: u64,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pr: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::PAINT, epoch, surf, 0u64, 0u64, w, h, |wire|::LEAF_GREEN]);
+        blocks? reply_done(gate, st, pr)
+    }
+
+    machine reply_done(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rs: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+        transition rs == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> (11u64)
+        }
+    }
+}
+
+// Poll MATRIX_POLL until a POINTER event arrives (skipping DESCRIBED or NONE), up to 120 tries.
+machine do_poll_pointer(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState,
+    tries: u64
+) -> u64
+    requires tries <= 120u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition tries < 120u64 {
+        true -> blocks? step_poll(gate, st, tries),
+        _ -> blocks? reply_out(gate, st, err_words(|kernel|::TIMED_OUT))
+    }
+
+    machine step_poll(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        tries: u64
+    ) -> u64
+        requires tries < 120u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let kind: u64 = p[5] & 255u64;
+        transition {
+            p[0] != 0u64 -> blocks? reply_out(gate, st, p),
+            kind == |matrix|::POINTER -> blocks? found_ptr(gate, st, p),
+            kind == |matrix|::NONE -> blocks? wait_and_retry(gate, st, tries),
+            _ -> blocks? do_poll_pointer(gate, st, tries + 1u64)
+        }
+    }
+
+    machine found_ptr(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        p: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let epoch: u64 = p[1];
+        let buttons: u64 = (p[5] >> 8u64) & 255u64;
+        let group: u64 = (p[5] >> 17u64) & 0x7fffu64;
+        let channel: u64 = (p[5] >> 32u64) & 0xffffffffu64;
+        let ans: [u64; 8] = [0u64, epoch, channel, p[6], p[7], buttons, group, 0u64];
+        blocks? reply_out(gate, st, ans)
+    }
+
+    machine wait_and_retry(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        tries: u64
+    ) -> u64
+        requires tries < 120u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |rt|::yield_now(gate);
+        blocks? do_poll_pointer(gate, st, tries + 1u64)
+    }
+
+    machine reply_out(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rs: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+        transition rs == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> (12u64)
+        }
+    }
+}
+
+machine do_dir_desc(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState,
+    epoch: u64,
+    channel: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let dir: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::INPUT_DIRECTORY, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition dir[0] == 0u64 {
+        true -> blocks? read_desc(gate, st, epoch, dir[2], channel),
+        _ -> blocks? reply_out(gate, st, dir)
+    }
+
+    machine read_desc(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        epoch: u64,
+        rev: u64,
+        channel: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let d: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::INPUT_DESCRIPTION, epoch, rev, channel, 0u64, 0u64, 0u64, 0u64]);
+        let out: [u64; 8] = [d[0], d[4], d[5], d[6], rev, 0u64, 0u64, 0u64];
+        blocks? reply_out(gate, st, out)
+    }
+
+    machine reply_out(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rs: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+        transition rs == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> (13u64)
+        }
+    }
+}
+
+machine do_set_mode(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [
+        |matrix|::CURSOR_PREFERENCE,
+        words[1],
+        words[2],
+        words[3],
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let rep: [u64; 8] = blocks? exchange_parent(gate, st, req);
+    let rs: u64 = blocks? |server|::reply(gate, @mutable st.control, @rep);
+    transition rs == 0u64 {
+        true -> blocks? serve(gate, st),
+        _ -> (14u64)
+    }
+}
+
+machine do_set_asset(
+    gate: @|kernel|::Gate,
+    st: @mutable LeafState,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let epoch: u64 = words[1];
+    let channel: u64 = words[2];
+    let w: u64 = words[3];
+    let h: u64 = words[4];
+    let hx: u64 = words[5];
+    let hy: u64 = words[6];
+    let style_id: u64 = words[7];
+    let pages: u64 = pages_for(style_id);
+    let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
+    transition handle > 0u64 && handle < |kernel|::ERROR_BASE {
+        true -> blocks? fill_and_send(gate, st, epoch, channel, w, h, hx, hy, style_id, handle),
+        _ -> blocks? reply_out(gate, st, err_words(handle))
+    }
+
+    machine pages_for(
+        style_id: u64
+    ) -> u64
+        ensures result >= 1u64 && result <= 512u64
+        reaches none
+    {
+        transition style_id == 3u64 {
+            true -> (2u64),
+            _ -> (1u64)
+        }
+    }
+
+    machine fill_and_send(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        epoch: u64,
+        channel: u64,
+        w: u64,
+        h: u64,
+        hx: u64,
+        hy: u64,
+        style_id: u64,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable buf: [u8; 4096];
+        fill_pattern(@mutable buf, w, h, hx, hy, style_id);
+        let wst: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, 0u64, @buf, 4096u64);
+        let fst: u64 = blocks? |kernel|::Kernel::object_freeze(gate, handle);
+        transition wst == 0u64 && fst == 0u64 {
+            true -> blocks? send_asset(gate, st, epoch, channel, w, h, hx, hy, handle),
+            _ -> blocks? release_and_reply(gate, st, handle, err_words(|kernel|::IO_ERROR))
+        }
+    }
+
+    machine send_asset(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        epoch: u64,
+        channel: u64,
+        w: u64,
+        h: u64,
+        hx: u64,
+        hy: u64,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [
+            |matrix|::CURSOR_PREFERENCE,
+            epoch,
+            channel,
+            |matrix|::CURSOR_ASSET,
+            w,
+            h,
+            hx,
+            hy
+        ];
+        let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable st.parent.broker, st.clock, @req, handle);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        transition rep {
+            |call|::CallReply::Received { frame, notification } -> blocks? accept_reply(gate, st, frame, notification),
+            |call|::CallReply::Object { frame, object } -> blocks? drop_reply_obj(gate, st, object),
+            |call|::CallReply::Endpoint { frame, endpoint } -> blocks? drop_reply_ep(gate, st, endpoint),
+            |call|::CallReply::Failed { code } -> blocks? reply_out(gate, st, err_words(code))
+        }
+    }
+
+    machine accept_reply(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        frame: |conn|::Frame,
+        notification: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition notification == 0u64 {
+            true -> blocks? reply_out(gate, st, frame.payload),
+            _ -> blocks? drop_notify(gate, st, notification)
+        }
+    }
+
+    machine drop_notify(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        n: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = |kernel|::Kernel::notify_drop(gate, n);
+        blocks? reply_out(gate, st, err_words(|kernel|::IO_ERROR))
+    }
+
+    machine drop_reply_obj(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        obj: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
+        blocks? reply_out(gate, st, err_words(|kernel|::IO_ERROR))
+    }
+
+    machine drop_reply_ep(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        ep: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = |kernel|::Kernel::close(gate, ep);
+        blocks? reply_out(gate, st, err_words(|kernel|::IO_ERROR))
+    }
+
+    machine release_and_reply(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        handle: u64,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        blocks? reply_out(gate, st, words)
+    }
+
+    machine reply_out(
+        gate: @|kernel|::Gate,
+        st: @mutable LeafState,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rs: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+        transition rs == 0u64 {
+            true -> blocks? serve(gate, st),
+            _ -> (15u64)
+        }
+    }
+}
+
+machine fill_pattern(
+    buf: @mutable [u8; 4096],
+    w: u64,
+    h: u64,
+    hx: u64,
+    hy: u64,
+    style_id: u64
+)
+    reaches none
+{
+    transition w >= 1u64 && w <= 32u64 && h >= 1u64 && h <= 32u64 {
+        true -> rows(buf, w, h, hx, hy, style_id, 0u64),
+        _ -> done()
+    }
+
+    machine rows(
+        buf: @mutable [u8; 4096],
+        w: u64,
+        h: u64,
+        hx: u64,
+        hy: u64,
+        style_id: u64,
+        r: u64
+    )
+        requires w <= 32u64 && h <= 32u64 && r <= 32u64
+        reaches none
+        terminates by r -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition r < h && r < 32u64 {
+            true -> row_step(buf, w, h, hx, hy, style_id, r),
+            _ -> done()
+        }
+    }
+
+    machine row_step(
+        buf: @mutable [u8; 4096],
+        w: u64,
+        h: u64,
+        hx: u64,
+        hy: u64,
+        style_id: u64,
+        r: u64
+    )
+        requires w <= 32u64 && h <= 32u64 && r < 32u64
+        reaches none
+        terminates by r -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        cols(buf, w, hx, hy, style_id, r, 0u64);
+        rows(buf, w, h, hx, hy, style_id, r + 1u64)
+    }
+
+    machine cols(
+        buf: @mutable [u8; 4096],
+        w: u64,
+        hx: u64,
+        hy: u64,
+        style_id: u64,
+        r: u64,
+        c: u64
+    )
+        requires w <= 32u64 && r < 32u64 && c <= 32u64
+        reaches none
+        terminates by c -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition c < w && c < 32u64 {
+            true -> col_step(buf, w, hx, hy, style_id, r, c),
+            _ -> done()
+        }
+    }
+
+    machine col_step(
+        buf: @mutable [u8; 4096],
+        w: u64,
+        hx: u64,
+        hy: u64,
+        style_id: u64,
+        r: u64,
+        c: u64
+    )
+        requires w <= 32u64 && r < 32u64 && c < 32u64
+        reaches none
+        terminates by c -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        let px: u32 = pixel_for(c, r, hx, hy, style_id);
+        let off: u64 = (r * w + c) * 4u64;
+        write_px(buf, off, px);
+        cols(buf, w, hx, hy, style_id, r, c + 1u64)
+    }
+
+    machine pixel_for(
+        c: u64,
+        r: u64,
+        hx: u64,
+        hy: u64,
+        style_id: u64
+    ) -> u32
+        reaches none
+    {
+        transition style_id == 2u64 {
+            true -> style2_px(c, r, hx, hy),
+            _ -> style1_px(c, r, hx, hy)
+        }
+    }
+
+    machine style1_px(
+        c: u64,
+        r: u64,
+        hx: u64,
+        hy: u64
+    ) -> u32
+        reaches none
+    {
+        transition {
+            c == hx && r == hy -> (0xffff00ffu32),
+            c == hx || r == hy -> (0xff00ffffu32),
+            _ -> (0u32)
+        }
+    }
+
+    machine style2_px(
+        c: u64,
+        r: u64,
+        hx: u64,
+        hy: u64
+    ) -> u32
+        reaches none
+    {
+        let near_x: bool = (c >= hx && c - hx <= 1u64) || (hx >= c && hx - c <= 1u64);
+        let near_y: bool = (r >= hy && r - hy <= 1u64) || (hy >= r && hy - r <= 1u64);
+        transition {
+            c == hx && r == hy -> (0xffffff00u32),
+            near_x && near_y -> (0xffff8800u32),
+            _ -> (0u32)
+        }
+    }
+
+    machine write_px(
+        buf: @mutable [u8; 4096],
+        off: u64,
+        px: u32
+    )
+        reaches none
+    {
+        transition off <= 4092u64 {
+            true -> do_write(buf, off, px),
+            _ -> done()
+        }
+        machine do_write(
+            buf: @mutable [u8; 4096],
+            off: u64,
+            px: u32
+        )
+            requires off <= 4092u64
+            reaches none
+        {
+            buf[off] = (px & 255u32) as u8;
+            buf[off + 1u64] = ((px >> 8u32) & 255u32) as u8;
+            buf[off + 2u64] = ((px >> 16u32) & 255u32) as u8;
+            buf[off + 3u64] = ((px >> 24u32) & 255u32) as u8;
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
