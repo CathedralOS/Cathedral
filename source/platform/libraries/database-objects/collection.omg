@@ -2172,8 +2172,18 @@ public machine collect_records_within(
     mutable retired: RetiredList = RetiredList { keys: empty_keys, len: 0u64 };
     mutable marks: MarkSet = mark_set_new(0u64);
 
-    let v: SweepOutcome = visit_windows(engine, backing, root, |records|::KIND_CHUNK_INDEX, workspace, true, @mutable result, @mutable retired, @mutable marks);
-    transition v {
+    let validation_result: SweepOutcome = visit_windows(
+        engine,
+        backing,
+        root,
+        |records|::KIND_CHUNK_INDEX,
+        workspace,
+        true,
+        @mutable result,
+        @mutable retired,
+        @mutable marks
+    );
+    transition validation_result {
         SweepOutcome::Err { error } -> (CollectionOutcome::Err { error: error }),
         SweepOutcome::Done { spent } -> sweep_kinds(engine, backing, root, workspace, 0u64, @mutable result, @mutable retired, @mutable marks)
     }
@@ -2183,17 +2193,17 @@ public machine collect_records_within(
         backing: @mutable [u8],
         root: u8,
         workspace: u64,
-        ki: u64,
+        record_kind_index: u64,
         result: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet
     ) -> CollectionOutcome
-        requires ki <= 3u64
+        requires record_kind_index <= 3u64
         reaches none
-        terminates by ki -> |nat|::Nat::IncreasingTo(3u64)
+        terminates by record_kind_index -> |nat|::Nat::IncreasingTo(3u64)
     {
-        transition ki < 3u64 {
-            true -> sweep_one_kind(engine, backing, root, workspace, ki, result, retired, marks),
+        transition record_kind_index < 3u64 {
+            true -> sweep_one_kind(engine, backing, root, workspace, record_kind_index, result, retired, marks),
             _ -> apply_retirements(engine, backing, root, result, retired)
         }
     }
@@ -2202,20 +2212,20 @@ public machine collect_records_within(
         backing: @mutable [u8],
         root: u8,
         workspace: u64,
-        ki: u64,
+        record_kind_index: u64,
         result: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet
     ) -> CollectionOutcome
-        requires ki < 3u64
+        requires record_kind_index < 3u64
         reaches none
-        terminates by ki -> |nat|::Nat::IncreasingTo(3u64)
+        terminates by record_kind_index -> |nat|::Nat::IncreasingTo(3u64)
     {
-        let kind: u8 = |window|::RETIREMENT_ORDER[ki];
-        let sw: SweepOutcome = visit_windows(engine, backing, root, kind, workspace, false, result, retired, marks);
-        transition sw {
+        let kind: u8 = |window|::RETIREMENT_ORDER[record_kind_index];
+        let sweep_result: SweepOutcome = visit_windows(engine, backing, root, kind, workspace, false, result, retired, marks);
+        transition sweep_result {
             SweepOutcome::Err { error } -> (CollectionOutcome::Err { error: error }),
-            SweepOutcome::Done { spent } -> after_kind(engine, backing, root, workspace, ki, result, retired, marks, spent)
+            SweepOutcome::Done { spent } -> after_kind(engine, backing, root, workspace, record_kind_index, result, retired, marks, spent)
         }
     }
     machine after_kind(
@@ -2223,19 +2233,19 @@ public machine collect_records_within(
         backing: @mutable [u8],
         root: u8,
         workspace: u64,
-        ki: u64,
+        record_kind_index: u64,
         result: @mutable Collection,
         retired: @mutable RetiredList,
         marks: @mutable MarkSet,
         spent: bool
     ) -> CollectionOutcome
-        requires ki < 3u64
+        requires record_kind_index < 3u64
         reaches none
-        terminates by ki -> |nat|::Nat::IncreasingTo(3u64)
+        terminates by record_kind_index -> |nat|::Nat::IncreasingTo(3u64)
     {
         transition spent {
             true -> mark_more_and_apply(engine, backing, root, result, retired),
-            _ -> sweep_kinds(engine, backing, root, workspace, ki + 1u64, result, retired, marks)
+            _ -> sweep_kinds(engine, backing, root, workspace, record_kind_index + 1u64, result, retired, marks)
         }
     }
     machine mark_more_and_apply(
@@ -2259,8 +2269,8 @@ public machine collect_records_within(
     ) -> CollectionOutcome
         reaches none
     {
-        let qr: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
-        transition qr {
+        let quota_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
+        transition quota_result {
             |ops|::U64Outcome::Err { error } -> (CollectionOutcome::Err { error: error }),
             |ops|::U64Outcome::Ok { value } -> remove_all(engine, backing, root, result, retired, value)
         }
@@ -2271,11 +2281,11 @@ public machine collect_records_within(
         root: u8,
         result: @mutable Collection,
         retired: @RetiredList,
-        q: u64
+        initial_charge_bytes: u64
     ) -> CollectionOutcome
         reaches none
     {
-        mutable charged: |ops|::Charged = |ops|::Charged { bytes: q };
+        mutable charged: |ops|::Charged = |ops|::Charged { bytes: initial_charge_bytes };
         transition retired.len <= 8u64 {
             true -> do_remove_loop(engine, backing, root, result, retired, 0u64, retired.len, @mutable charged),
             _ -> (CollectionOutcome::Err { error: |error|::StoreError::Corrupt })
@@ -2289,8 +2299,8 @@ public machine collect_records_within(
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let gl: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, key);
-        transition gl {
+        let value_length_result: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, key);
+        transition value_length_result {
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } -> (|ops|::remove_if_present(engine, backing, key, charged))
@@ -2300,13 +2310,13 @@ public machine collect_records_within(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        k: |eng_page|::KeyBuf,
+        retired_key: |eng_page|::KeyBuf,
         charged: @mutable |ops|::Charged
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES {
-            true -> remove_primary(engine, backing, root, k, charged),
+        transition retired_key.len >= 3u64 && retired_key.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> remove_primary(engine, backing, root, retired_key, charged),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -2314,30 +2324,30 @@ public machine collect_records_within(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        k: |eng_page|::KeyBuf,
+        retired_key: |eng_page|::KeyBuf,
         charged: @mutable |ops|::Charged
     ) -> |ops|::UnitOutcome
-        requires k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires retired_key.len >= 3u64 && retired_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
     {
-        let r1: |ops|::UnitOutcome = remove_exact(engine, backing, @k.bytes[0..k.len], charged);
-        transition r1 {
+        let primary_removal_result: |ops|::UnitOutcome = remove_exact(engine, backing, @retired_key.bytes[0..retired_key.len], charged);
+        transition primary_removal_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> maybe_remove_chunk(engine, backing, root, k, charged)
+            |ops|::UnitOutcome::Ok -> maybe_remove_chunk(engine, backing, root, retired_key, charged)
         }
     }
     machine maybe_remove_chunk(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        k: |eng_page|::KeyBuf,
+        retired_key: |eng_page|::KeyBuf,
         charged: @mutable |ops|::Charged
     ) -> |ops|::UnitOutcome
-        requires k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires retired_key.len >= 3u64 && retired_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
     {
-        transition k.bytes[1] == |records|::KIND_CHUNK_INDEX {
-            true -> remove_chunk(engine, backing, root, k, charged),
+        transition retired_key.bytes[1] == |records|::KIND_CHUNK_INDEX {
+            true -> remove_chunk(engine, backing, root, retired_key, charged),
             _ -> (|ops|::UnitOutcome::Ok)
         }
     }
@@ -2345,14 +2355,14 @@ public machine collect_records_within(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        k: |eng_page|::KeyBuf,
+        retired_key: |eng_page|::KeyBuf,
         charged: @mutable |ops|::Charged
     ) -> |ops|::UnitOutcome
-        requires k.len >= 3u64 && k.len <= |eng_page|::MAX_KEY_BYTES
+        requires retired_key.len >= 3u64 && retired_key.len <= |eng_page|::MAX_KEY_BYTES
         reaches none
     {
-        transition k.len == 34u64 {
-            true -> do_remove_chunk(engine, backing, root, k, charged),
+        transition retired_key.len == 34u64 {
+            true -> do_remove_chunk(engine, backing, root, retired_key, charged),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -2360,17 +2370,17 @@ public machine collect_records_within(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        k: |eng_page|::KeyBuf,
+        retired_key: |eng_page|::KeyBuf,
         charged: @mutable |ops|::Charged
     ) -> |ops|::UnitOutcome
-        requires k.len == 34u64
+        requires retired_key.len == 34u64
         reaches none
     {
-        mutable ck: [u8; 34];
-        ck[0] = root;
-        ck[1] = |records|::KIND_CHUNK;
-        |ops|::copy_bytes(@mutable ck[..], 2u64, @k.bytes[0..34], 2u64, 32u64);
-        remove_exact(engine, backing, @ck[..], charged)
+        mutable chunk_key: [u8; 34];
+        chunk_key[0] = root;
+        chunk_key[1] = |records|::KIND_CHUNK;
+        |ops|::copy_bytes(@mutable chunk_key[..], 2u64, @retired_key.bytes[0..34], 2u64, 32u64);
+        remove_exact(engine, backing, @chunk_key[..], charged)
     }
     machine do_remove_loop(
         engine: @mutable |eng|::Engine,
@@ -2378,17 +2388,17 @@ public machine collect_records_within(
         root: u8,
         result: @mutable Collection,
         retired: @RetiredList,
-        idx: u64,
-        total: u64,
+        retired_index: u64,
+        retired_count: u64,
         charged: @mutable |ops|::Charged
     ) -> CollectionOutcome
-        requires idx <= total && total <= 8u64
+        requires retired_index <= retired_count && retired_count <= 8u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by retired_index -> |nat|::Nat::IncreasingTo(retired_count)
     {
-        transition idx < total {
-            true -> step_remove(engine, backing, root, result, retired, idx, total, charged),
-            _ -> finalize_quota(engine, backing, root, result, total, charged.bytes)
+        transition retired_index < retired_count {
+            true -> step_remove(engine, backing, root, result, retired, retired_index, retired_count, charged),
+            _ -> finalize_quota(engine, backing, root, result, retired_count, charged.bytes)
         }
     }
     machine step_remove(
@@ -2397,18 +2407,18 @@ public machine collect_records_within(
         root: u8,
         result: @mutable Collection,
         retired: @RetiredList,
-        idx: u64,
-        total: u64,
+        retired_index: u64,
+        retired_count: u64,
         charged: @mutable |ops|::Charged
     ) -> CollectionOutcome
-        requires idx < total && total <= 8u64
+        requires retired_index < retired_count && retired_count <= 8u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by retired_index -> |nat|::Nat::IncreasingTo(retired_count)
     {
-        let r: |ops|::UnitOutcome = remove_one_retired(engine, backing, root, retired.keys[idx], charged);
-        transition r {
+        let removal_result: |ops|::UnitOutcome = remove_one_retired(engine, backing, root, retired.keys[retired_index], charged);
+        transition removal_result {
             |ops|::UnitOutcome::Err { error } -> (CollectionOutcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> do_remove_loop(engine, backing, root, result, retired, idx + 1u64, total, charged)
+            |ops|::UnitOutcome::Ok -> do_remove_loop(engine, backing, root, result, retired, retired_index + 1u64, retired_count, charged)
         }
     }
     machine finalize_quota(
@@ -2416,43 +2426,43 @@ public machine collect_records_within(
         backing: @mutable [u8],
         root: u8,
         result: @mutable Collection,
-        total: u64,
-        final_q: u64
+        retired_count: u64,
+        final_charge_bytes: u64
     ) -> CollectionOutcome
         reaches none
     {
-        transition total > 0u64 {
-            true -> write_q_and_done(engine, backing, root, result, total, final_q),
-            _ -> finish(result, total, final_q)
+        transition retired_count > 0u64 {
+            true -> write_quota_and_finish(engine, backing, root, result, retired_count, final_charge_bytes),
+            _ -> finish(result, retired_count, final_charge_bytes)
         }
     }
-    machine write_q_and_done(
+    machine write_quota_and_finish(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
         result: @mutable Collection,
-        total: u64,
-        final_q: u64
+        retired_count: u64,
+        final_charge_bytes: u64
     ) -> CollectionOutcome
         reaches none
     {
-        let rw: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_q);
-        transition rw {
+        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_charge_bytes);
+        transition quota_write_result {
             |ops|::UnitOutcome::Err { error } -> (CollectionOutcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> finish(result, total, final_q)
+            |ops|::UnitOutcome::Ok -> finish(result, retired_count, final_charge_bytes)
         }
     }
     machine finish(
         result: @Collection,
-        total: u64,
-        final_q: u64
+        retired_count: u64,
+        final_charge_bytes: u64
     ) -> CollectionOutcome
         reaches none
     {
         CollectionOutcome::Ok {
             collection: Collection {
-                removed: total,
-                charged: final_q,
+                removed: retired_count,
+                charged: final_charge_bytes,
                 more: result.more,
                 windows: result.windows,
                 marked: result.marked
