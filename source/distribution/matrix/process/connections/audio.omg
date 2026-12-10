@@ -6,7 +6,7 @@ use {policy}/children/launch/resources/funding.omg;
 use audio_policy.omg;
 use {runtime}/ipc/main.omg as ipc;
 use {runtime}/kernel.omg;
-use {runtime}/link.omg;
+use audio_setup.omg;
 use {runtime}/time.omg;
 use {shared}/state.omg as shared_state;
 use upstream.omg;
@@ -238,45 +238,11 @@ machine root_exchange(
         reaches none
         blocks?
     {
-        let handle: u64 = |link|::at(gate, 2u64 + lane);
-        transition handle < |kernel|::ERROR_BASE {
-            true -> blocks? connect_valid(gate, context, lane, words, reader, handle),
-            _ -> (error(handle))
+        let status: u64 = blocks? |audio_setup|::open(gate, context);
+        transition status == 0u64 {
+            true -> blocks? transmit(gate, context, lane, words, reader),
+            _ -> (error(status))
         }
-    }
-    machine connect_valid(
-        gate: @|kernel|::Gate,
-        context: @mutable |shared_state|::State,
-        lane: u64,
-        words: @[u64; 8],
-        reader: u64,
-        handle: u64
-    ) -> [u64; 8]
-        requires lane < 3u64
-        reaches none
-        blocks?
-    {
-        let opened: |ipc|::Opened = |link|::connect(gate, handle);
-        transition opened {
-            |ipc|::Opened::Ready { channel } -> blocks? opened_link(gate, context, lane, words, reader, channel),
-            |ipc|::Opened::Failed { code } -> (error(code))
-        }
-    }
-    machine opened_link(
-        gate: @|kernel|::Gate,
-        context: @mutable |shared_state|::State,
-        lane: u64,
-        words: @[u64; 8],
-        reader: u64,
-        channel: |ipc|::Channel
-    ) -> [u64; 8]
-        requires lane < 3u64
-        reaches none
-        blocks?
-    {
-        context.audio_senders[lane] = channel.sender;
-        context.audio_receivers[lane] = channel.receiver;
-        blocks? transmit(gate, context, lane, words, reader)
     }
     machine transmit(
         gate: @|kernel|::Gate,
