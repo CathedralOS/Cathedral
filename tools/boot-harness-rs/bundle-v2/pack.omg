@@ -16,6 +16,7 @@ public const SPEC_FLAG_CLOCK: u64 = 1;
 public const SPEC_FLAG_FRAMEBUFFER: u64 = 2;
 public const SPEC_FLAG_KEYBOARD: u64 = 4;
 public const SPEC_FLAG_DISK: u64 = 8;
+public const SPEC_FLAG_DEVICE: u64 = 16;
 
 public data PathStr [copy] {
     bytes: [u8; 512];
@@ -30,6 +31,8 @@ public data TaskInput [copy] {
     framebuffer: bool;
     keyboard: bool;
     disk: bool;
+    has_device: bool;
+    device_id: u64;
     private_pages: u64;
     shared_pages: u64;
     ipc_channels: u64;
@@ -397,6 +400,8 @@ terminates? {
         bytes_eq(field, "FRAMEBUFFER") -> set_fb(spec, idx, val),
         bytes_eq(field, "KEYBOARD") -> set_kbd(spec, idx, val),
         bytes_eq(field, "DISK") -> set_disk(spec, idx, val),
+        bytes_eq(field, "DEVICE") -> set_dev(spec, idx, val),
+        bytes_eq(field, "DEVICE_ID") -> set_dev_id(spec, idx, val),
         bytes_eq(field, "PRIVATE_PAGES") -> set_priv(spec, idx, val),
         bytes_eq(field, "SHARED_PAGES") -> set_shr(spec, idx, val),
         _ -> true
@@ -438,6 +443,22 @@ terminates? {
         let p: BoolParse = parse_flag(val);
         transition p.ok {
             true -> { spec.launches[idx].disk = p.value; true },
+            false -> false
+        }
+    }
+    machine set_dev(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: BoolParse = parse_flag(val);
+        transition p.ok {
+            true -> { spec.launches[idx].has_device = p.value; true },
+            false -> false
+        }
+    }
+    machine set_dev_id(spec: @mutable BundleSpec, idx: u64, val: @[u8]) -> bool
+    requires idx < MAX_LAUNCHES terminates? {
+        let p: U64Parse = parse_u64(val);
+        transition p.ok {
+            true -> { spec.launches[idx].device_id = p.value; true },
             false -> false
         }
     }
@@ -810,7 +831,8 @@ reaches none {
     let f1: u64 = match t.framebuffer { true -> SPEC_FLAG_FRAMEBUFFER, false -> 0 };
     let f2: u64 = match t.keyboard { true -> SPEC_FLAG_KEYBOARD, false -> 0 };
     let f3: u64 = match t.disk { true -> SPEC_FLAG_DISK, false -> 0 };
-    f0 | f1 | f2 | f3
+    let f4: u64 = match t.has_device { true -> SPEC_FLAG_DEVICE, false -> 0 };
+    f0 | f1 | f2 | f3 | f4
 }
 
 machine append_u64(buf: @mutable CompRecordBuf, v: u64) -> bool
@@ -839,7 +861,7 @@ reaches none {
     let ok6: bool = ok5 && append_u64(buf, t.cpu_budget_us);
     let ok7: bool = ok6 && append_u64(buf, 0);
     let ok8: bool = ok7 && append_u64(buf, 0);
-    ok8 && append_u64(buf, 0)
+    ok8 && append_u64(buf, t.device_id)
 }
 
 public machine encode_composition_record(spec: @BundleSpec, out: @mutable CompRecordBuf) -> bool

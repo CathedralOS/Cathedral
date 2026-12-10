@@ -1,0 +1,817 @@
+// Ordinary leaf audio consumers (`client-a` nested 2 levels deep inside
+// `nested-matrix` -> `root-matrix`, and sibling `client-b` inside `root-matrix`).
+//
+// Each client independently allocates and funds its own 5-page shared mutable
+// sample ring (`CTHAUD1`), generates real PCM stereo tones, tests independent
+// stream controls, executes unauthorized cross-stream / reserved-system /
+// control-escalation / hardware-access attacks (all required to fail closed),
+// and runs hostile position, concurrent mutation, stalled-producer, and abrupt-
+// death controls.
+
+use {audio_contracts}/format.omg as afmt;
+use {audio_contracts}/protocol.omg as aproto;
+use {audio_contracts}/ring.omg as aring;
+use {kernel_contracts}/user.omg as uabi;
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rtm;
+use {runtime}/memory/main.omg as rmem;
+
+public const CLI_OPEN: u64 = 1u64;
+public const CLI_WRITE_TONE: u64 = 2u64;
+public const CLI_SET_GAIN: u64 = 3u64;
+public const CLI_STATUS: u64 = 4u64;
+public const CLI_ATTACK_DENIED: u64 = 5u64;
+public const CLI_HOSTILE_ROLLBACK: u64 = 6u64;
+public const CLI_HOSTILE_OVERRUN: u64 = 7u64;
+public const CLI_RESTORE_HEADER: u64 = 8u64;
+public const CLI_CONCURRENT_MUTATE: u64 = 9u64;
+public const CLI_CLOSE_AND_EXIT: u64 = 10u64;
+public const CLI_ABRUPT_EXIT: u64 = 11u64;
+
+data ClientState {
+    audio_tx: u64;
+    audio_rx: u64;
+    audio_sh_tx: u64;
+    coord_rx: u64;
+    coord_tx: u64;
+    writer: |rmem|::Writer;
+    has_ring: bool;
+    stream_id: u64;
+    write_pos: u64;
+    seq: u64;
+    dev_denied: bool;
+}
+
+machine is_err(
+    v: u64
+) -> bool
+    reaches none
+{
+    v >= |kernel|::ERROR_BASE
+}
+
+machine send_w(
+    gate: @|kernel|::Gate,
+    ep: u64,
+    w: @[u64; 8]
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::send(gate, ep, w, 64u64)
+}
+
+machine write_header(
+    gate: @|kernel|::Gate,
+    writer: @|rmem|::Writer,
+    wpos: u64,
+    flags: u64,
+    seq: u64,
+    gain: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let hdr: [u64; 8] = |aring|::encode_ring_header(|aring|::DEFAULT_RING_PAGES, wpos, flags, seq, gain);
+    blocks? |rmem|::write(gate, writer, 0u64, @hdr, 8u64)
+}
+
+machine make_sample(
+    frame_idx: u64,
+    half_period: u64,
+    amp: i32
+) -> i32
+    requires half_period >= 1u64 && amp >= -32000i32 && amp <= 32000i32
+    ensures result >= -32768i32 && result <= 32767i32
+    reaches none
+{
+    let phase: u64 = (frame_idx / half_period) & 1u64;
+    transition phase == 0u64 {
+        true -> (amp),
+        _ -> (-amp)
+    }
+}
+
+// Write one 1024-frame (512 u64 words) stereo tone period at `start_pos` in the
+// 4096-frame (2048 u64 words) circular ring.
+public machine write_tone_period(
+    gate: @|kernel|::Gate,
+    writer: @|rmem|::Writer,
+    start_pos: u64,
+    half_period: u64,
+    amp_l: i32,
+    amp_r: i32
+) -> u64
+    requires half_period >= 1u64 && amp_l >= -32000i32 && amp_l <= 32000i32 && amp_r >= -32000i32 && amp_r <= 32000i32
+    reaches none
+    blocks?
+{
+    let cap_frames: u64 = 4096u64;
+    let cap_words: u64 = 2048u64;
+    let start_w: u64 = ((start_pos % cap_frames) / 2u64) % cap_words;
+    blocks? step(gate, writer, start_pos, start_w, half_period, amp_l, amp_r, 0u64)
+
+    machine step(
+        gate: @|kernel|::Gate,
+        writer: @|rmem|::Writer,
+        start_pos: u64,
+        ring_w: u64,
+        hp: u64,
+        al: i32,
+        ar: i32,
+        done_w: u64
+    ) -> u64
+        requires ring_w < 2048u64 && done_w <= 512u64 && hp >= 1u64 && al >= -32000i32 && al <= 32000i32 && ar >= -32000i32 && ar <= 32000i32
+        reaches none
+        blocks?
+        terminates by done_w -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        transition done_w <= 504u64 {
+            true -> blocks? write_chunk(gate, writer, start_pos, ring_w, hp, al, ar, done_w),
+            _ -> (0u64)
+        }
+    }
+
+    machine write_chunk(
+        gate: @|kernel|::Gate,
+        writer: @|rmem|::Writer,
+        start_pos: u64,
+        ring_w: u64,
+        hp: u64,
+        al: i32,
+        ar: i32,
+        done_w: u64
+    ) -> u64
+        requires ring_w < 2048u64 && done_w <= 504u64 && hp >= 1u64 && al >= -32000i32 && al <= 32000i32 && ar >= -32000i32 && ar <= 32000i32
+        reaches none
+        blocks?
+        terminates by done_w -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        let to_end: u64 = 2048u64 - ring_w;
+        let n: u64 = match to_end >= 8u64 {
+            true -> (8u64),
+            _ -> (to_end)
+        };
+        blocks? fill_and_write(gate, writer, start_pos, ring_w, hp, al, ar, done_w, n)
+    }
+
+    machine fill_and_write(
+        gate: @|kernel|::Gate,
+        writer: @|rmem|::Writer,
+        start_pos: u64,
+        ring_w: u64,
+        hp: u64,
+        al: i32,
+        ar: i32,
+        done_w: u64,
+        n: u64
+    ) -> u64
+        requires ring_w < 2048u64
+            && done_w <= 504u64
+            && hp >= 1u64
+            && al >= -32000i32
+            && al <= 32000i32
+            && ar >= -32000i32
+            && ar <= 32000i32
+            && n >= 1u64
+            && n <= 8u64
+            && n <= 2048u64 - ring_w
+        reaches none
+        blocks?
+        terminates by done_w -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        mutable buf: [u64; 8];
+        fill_buf(@mutable buf, start_pos +% (done_w * 2u64), hp, al, ar, 0u64, n);
+        let rc: u64 = blocks? |rmem|::write(gate, writer, |aring|::RING_DATA_WORD_OFFSET + ring_w, @buf, n);
+        let next_rw: u64 = match ring_w + n == 2048u64 {
+            true -> (0u64),
+            _ -> (ring_w + n)
+        };
+        transition rc != 0u64 {
+            true -> (rc),
+            _ -> blocks? step(gate, writer, start_pos, next_rw, hp, al, ar, done_w + n)
+        }
+    }
+
+    machine fill_buf(
+        buf: @mutable [u64; 8],
+        f0: u64,
+        hp: u64,
+        al: i32,
+        ar: i32,
+        k: u64,
+        n: u64
+    )
+        requires n <= 8u64 && k <= n && hp >= 1u64 && al >= -32000i32 && al <= 32000i32 && ar >= -32000i32 && ar <= 32000i32
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition k < n {
+            true -> one_word(buf, f0, hp, al, ar, k, n),
+            _ -> done()
+        }
+    }
+
+    machine one_word(
+        buf: @mutable [u64; 8],
+        f0: u64,
+        hp: u64,
+        al: i32,
+        ar: i32,
+        k: u64,
+        n: u64
+    )
+        requires n <= 8u64 && k < n && hp >= 1u64 && al >= -32000i32 && al <= 32000i32 && ar >= -32000i32 && ar <= 32000i32
+        reaches none
+        terminates by k -> |nat|::Nat::IncreasingTo(n)
+    {
+        let fa: u64 = f0 +% (k * 2u64);
+        let fb: u64 = fa +% 1u64;
+        let l0: i32 = make_sample(fa, hp, al);
+        let r0: i32 = make_sample(fa, hp, ar);
+        let l1: i32 = make_sample(fb, hp, al);
+        let r1: i32 = make_sample(fb, hp, ar);
+        buf[k] = |afmt|::pack_two_frames(l0, r0, l1, r1);
+        fill_buf(buf, f0, hp, al, ar, k + 1u64, n)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine clamp_amp(
+    v: u64
+) -> i32
+    ensures result >= -32000i32 && result <= 32000i32
+    reaches none
+{
+    transition v <= 32000u64 {
+        true -> (v as i32),
+        _ -> (32000i32)
+    }
+}
+
+machine run_client_common(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Verify least privilege: ordinary leaf app CANNOT access AC'97 hardware!
+    let dev_probe: u64 = blocks? |kernel|::Kernel::device_op(gate, 0u64, 0u64, 0u64, 0u64);
+    let dev_denied: bool = dev_probe == |uabi|::BAD_HANDLE;
+
+    let c_rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let c_tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition is_err(c_rx) || is_err(c_tx) {
+        true -> (|uabi|::BAD_HANDLE),
+        _ -> blocks? read_env(gate, c_rx, c_tx, dev_denied)
+    }
+
+    machine read_env(
+        gate: @|kernel|::Gate,
+        c_rx: u64,
+        c_tx: u64,
+        dev_denied: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |rtm|::start(gate) {
+            |rtm|::Startup::Ready { environment } -> blocks? check_env(gate, c_rx, c_tx, @environment, dev_denied),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine check_env(
+        gate: @|kernel|::Gate,
+        c_rx: u64,
+        c_tx: u64,
+        env: @|rtm|::Environment,
+        dev_denied: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition env.count >= 3u64 {
+            true -> blocks? enter(gate, env.endpoints[0], env.endpoints[1], env.endpoints[2], c_rx, c_tx, dev_denied),
+            _ -> (|uabi|::BAD_HANDLE)
+        }
+    }
+
+    machine enter(
+        gate: @|kernel|::Gate,
+        a_tx: u64,
+        a_rx: u64,
+        a_sh_tx: u64,
+        c_rx: u64,
+        c_tx: u64,
+        dev_denied: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: ClientState = ClientState {
+            audio_tx: a_tx,
+            audio_rx: a_rx,
+            audio_sh_tx: a_sh_tx,
+            coord_rx: c_rx,
+            coord_tx: c_tx,
+            writer: |rmem|::Writer { handle: 0u64 },
+            has_ring: false,
+            stream_id: 0u64,
+            write_pos: 0u64,
+            seq: 0u64,
+            dev_denied: dev_denied
+        };
+        blocks? cmd_loop(gate, @mutable st)
+    }
+
+    machine cmd_loop(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable cmd: [u64; 8];
+        let r: u64 = blocks? |kernel|::Kernel::receive(gate, st.coord_rx, @mutable cmd);
+        transition is_err(r) {
+            true -> (0u64),
+            _ -> blocks? dispatch(gate, st, @cmd)
+        }
+    }
+
+    machine dispatch(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        cmd: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let op: u64 = cmd[0];
+        transition {
+            op == CLI_OPEN -> blocks? do_open(gate, st, cmd[1]),
+            op == CLI_WRITE_TONE -> blocks? do_write_tone(gate, st, cmd[1], cmd[2], cmd[3], cmd[4]),
+            op == CLI_SET_GAIN -> blocks? do_set_gain(gate, st, cmd[1], cmd[2]),
+            op == CLI_STATUS -> blocks? do_status(gate, st),
+            op == CLI_ATTACK_DENIED -> blocks? do_attack(gate, st, cmd[1], cmd[2]),
+            op == CLI_HOSTILE_ROLLBACK -> blocks? do_rollback(gate, st),
+            op == CLI_HOSTILE_OVERRUN -> blocks? do_overrun(gate, st),
+            op == CLI_RESTORE_HEADER -> blocks? do_restore(gate, st),
+            op == CLI_CONCURRENT_MUTATE -> blocks? do_mutate(gate, st),
+            op == CLI_CLOSE_AND_EXIT -> blocks? do_close_exit(gate, st),
+            op == CLI_ABRUPT_EXIT -> do_abrupt_exit(gate, st),
+            _ -> blocks? reply_bad(gate, st)
+        }
+    }
+
+    machine reply_bad(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rep: [u64; 8] = [
+            |uabi|::INVALID_ARGUMENT,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_open(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        init_gain: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |rmem|::allocate(gate, |aring|::DEFAULT_RING_PAGES) {
+            |rmem|::Allocation::Failed { code } -> blocks? rep_open_err(gate, st, code),
+            |rmem|::Allocation::Ready { writer } -> blocks? send_open(gate, st, writer, init_gain)
+        }
+    }
+
+    machine rep_open_err(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rep: [u64; 8] = [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine send_open(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        writer: |rmem|::Writer,
+        init_gain: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.writer = writer;
+        st.has_ring = true;
+        st.write_pos = 0u64;
+        st.seq = 1u64;
+        _ = blocks? write_header(gate, @st.writer, 0u64, 0u64, 1u64, init_gain);
+        mutable pkt: [u64; 10];
+        pkt[0] = 64u64;
+        pkt[1] = st.writer.handle;
+        pkt[2] = |aproto|::AUDIO_OPEN_STREAM;
+        pkt[3] = |aring|::DEFAULT_RING_PAGES;
+        pkt[4] = init_gain;
+        pkt[5] = 0u64;
+        let s1: u64 = |kernel|::Kernel::shared_send(gate, st.audio_sh_tx, @pkt);
+        mutable ack: [u64; 8];
+        let r1: u64 = blocks? |kernel|::Kernel::receive(gate, st.audio_rx, @mutable ack);
+        let ok: bool = !is_err(s1) && !is_err(r1) && ack[0] == 0u64;
+        let dev_u: u64 = match st.dev_denied {
+            true -> 1u64,
+            _ -> 0u64
+        };
+        transition ok {
+            true -> blocks? opened_ok(gate, st, ack[1], dev_u),
+            _ -> blocks? rep_open_err(gate, st, ack[0])
+        }
+    }
+
+    machine opened_ok(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        sid: u64,
+        dev_u: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.stream_id = sid;
+        let rep: [u64; 8] = [0u64, sid, dev_u, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_write_tone(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        periods: u64,
+        hp_raw: u64,
+        al_raw: u64,
+        ar_raw: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let n: u64 = match periods <= 4u64 {
+            true -> (periods),
+            _ -> (4u64)
+        };
+        let hp: u64 = match hp_raw >= 1u64 {
+            true -> (hp_raw),
+            _ -> (48u64)
+        };
+        let al: i32 = clamp_amp(al_raw);
+        let ar: i32 = clamp_amp(ar_raw);
+        blocks? write_n(gate, st, 0u64, n, hp, al, ar);
+        st.seq = st.seq +% 1u64;
+        _ = blocks? write_header(gate, @st.writer, st.write_pos, 0u64, st.seq, |afmt|::GAIN_UNITY);
+        let rep: [u64; 8] = [0u64, st.write_pos, st.seq, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine write_n(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        i: u64,
+        n: u64,
+        hp: u64,
+        al: i32,
+        ar: i32
+    )
+        requires i <= n && n <= 4u64 && hp >= 1u64 && al >= -32000i32 && al <= 32000i32 && ar >= -32000i32 && ar <= 32000i32
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> blocks? one_p(gate, st, i, n, hp, al, ar),
+            _ -> done_c()
+        }
+    }
+
+    machine one_p(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        i: u64,
+        n: u64,
+        hp: u64,
+        al: i32,
+        ar: i32
+    )
+        requires i < n && n <= 4u64 && hp >= 1u64 && al >= -32000i32 && al <= 32000i32 && ar >= -32000i32 && ar <= 32000i32
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        _ = blocks? write_tone_period(gate, @st.writer, st.write_pos, hp, al, ar);
+        st.write_pos = st.write_pos +% |afmt|::PERIOD_FRAMES;
+        blocks? write_n(gate, st, i + 1u64, n, hp, al, ar)
+    }
+
+    machine do_set_gain(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        gain: u64,
+        paused: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [
+            |aproto|::AUDIO_STREAM_CONTROL,
+            st.stream_id,
+            gain,
+            paused,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_w(gate, st.audio_tx, @req);
+        mutable ack: [u64; 8];
+        _ = blocks? |kernel|::Kernel::receive(gate, st.audio_rx, @mutable ack);
+        _ = send_w(gate, st.coord_tx, @ack);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_status(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [
+            |aproto|::AUDIO_STREAM_STATUS,
+            st.stream_id,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_w(gate, st.audio_tx, @req);
+        mutable ack: [u64; 8];
+        _ = blocks? |kernel|::Kernel::receive(gate, st.audio_rx, @mutable ack);
+        _ = send_w(gate, st.coord_tx, @ack);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine ipc_rpc(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        rx: u64,
+        req: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        _ = send_w(gate, tx, req);
+        mutable ack: [u64; 8];
+        let r: u64 = blocks? |kernel|::Kernel::receive(gate, rx, @mutable ack);
+        transition is_err(r) {
+            true -> (r),
+            _ -> (ack[0])
+        }
+    }
+
+    machine b2u(
+        v: bool
+    ) -> u64
+        ensures result <= 1u64
+        reaches none
+    {
+        transition v {
+            true -> (1u64),
+            _ -> (0u64)
+        }
+    }
+
+    machine do_attack(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState,
+        other_sid: u64,
+        sys_sid: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // 1. Unauthorized control of sibling stream -> DENIED
+        let r1: u64 = blocks? ipc_rpc(gate, st.audio_tx, st.audio_rx, @[|aproto|::AUDIO_STREAM_CONTROL, other_sid, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
+        // 2. Unauthorized close of sibling stream -> DENIED
+        let r2: u64 = blocks? ipc_rpc(gate, st.audio_tx, st.audio_rx, @[|aproto|::AUDIO_STREAM_CLOSE, other_sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        // 3. Unauthorized mute/control of reserved OS system stream -> DENIED
+        let r3: u64 = blocks? ipc_rpc(gate, st.audio_tx, st.audio_rx, @[|aproto|::AUDIO_STREAM_CONTROL, sys_sid, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64]);
+        // 4. Unauthorized control-only AUDIO_POLICY_SET on client link -> DENIED
+        let r4: u64 = blocks? ipc_rpc(gate, st.audio_tx, st.audio_rx, @[|aproto|::AUDIO_POLICY_SET, 0x02u64, 0x0Fu64, 0u64, 1u64, 0u64, 0u64, 0u64]);
+        // 5. Unauthorized control-only AUDIO_SHUTDOWN on client link -> DENIED
+        let r5: u64 = blocks? ipc_rpc(gate, st.audio_tx, st.audio_rx, @[|aproto|::AUDIO_SHUTDOWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        // 6. Unauthorized AUDIO_SYSTEM_OPEN on client shared link -> DENIED
+        mutable pkt: [u64; 10];
+        pkt[0] = 64u64;
+        pkt[1] = st.writer.handle;
+        pkt[2] = |aproto|::AUDIO_SYSTEM_OPEN;
+        pkt[3] = |aring|::DEFAULT_RING_PAGES;
+        pkt[4] = |afmt|::GAIN_UNITY;
+        pkt[5] = 0u64;
+        _ = |kernel|::Kernel::shared_send(gate, st.audio_sh_tx, @pkt);
+        mutable ack6: [u64; 8];
+        _ = blocks? |kernel|::Kernel::receive(gate, st.audio_rx, @mutable ack6);
+        let r6: u64 = ack6[0];
+        let passed: u64 = b2u(r1 == |uabi|::DENIED) + b2u(r2 == |uabi|::DENIED) + b2u(r3 == |uabi|::DENIED) + b2u(r4 == |uabi|::DENIED) + b2u(r5 == |uabi|::DENIED) + b2u(r6 == |uabi|::DENIED);
+        let rep: [u64; 8] = [0u64, passed, r1, r2, r3, r4, r5, r6];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_rollback(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Hostile backward jump: write_pos = 0 when mixer read_pos > 0!
+        _ = blocks? write_header(gate, @st.writer, 0u64, 0u64, st.seq +% 1u64, |afmt|::GAIN_UNITY);
+        let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_overrun(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Hostile forged overrun length exceeding mapped ring capacity!
+        _ = blocks? write_header(gate, @st.writer, st.write_pos +% 999999u64, 0u64, st.seq +% 1u64, |afmt|::GAIN_UNITY);
+        let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_restore(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.seq = st.seq +% 1u64;
+        _ = blocks? write_header(gate, @st.writer, st.write_pos, 0u64, st.seq, |afmt|::GAIN_UNITY);
+        let rep: [u64; 8] = [0u64, st.write_pos, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_mutate(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Actively overwrite live ring pages concurrently without changing bounds.
+        _ = blocks? write_tone_period(gate, @st.writer, 0u64, 16u64, 0i32, 7000i32);
+        _ = blocks? write_tone_period(gate, @st.writer, 1024u64, 16u64, 0i32, 7000i32);
+        let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        blocks? cmd_loop(gate, st)
+    }
+
+    machine do_close_exit(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let req: [u64; 8] = [
+            |aproto|::AUDIO_STREAM_CLOSE,
+            st.stream_id,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_w(gate, st.audio_tx, @req);
+        mutable ack: [u64; 8];
+        _ = blocks? |kernel|::Kernel::receive(gate, st.audio_rx, @mutable ack);
+        blocks? maybe_rel_writer(gate, st);
+        let rep: [u64; 8] = [0u64, ack[0], 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        0u64
+    }
+
+    machine maybe_rel_writer(
+        gate: @|kernel|::Gate,
+        st: @mutable ClientState
+    )
+        reaches none
+        blocks?
+    {
+        transition st.has_ring {
+            true -> blocks? rel_w(gate, st),
+            _ -> done_c()
+        }
+        machine rel_w(
+            gate: @|kernel|::Gate,
+            st: @mutable ClientState
+        )
+            reaches none
+            blocks?
+        {
+            st.has_ring = false;
+            _ = blocks? |rmem|::release_writer(gate, @mutable st.writer);
+        }
+    }
+
+    machine do_abrupt_exit(
+        gate: @|kernel|::Gate,
+        st: @ClientState
+    ) -> u64
+        reaches none
+    {
+        // Exit WITHOUT closing stream or releasing writer handle — proves
+        // mixer retains valid funded backing until retired and never faults!
+        let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_w(gate, st.coord_tx, @rep);
+        0u64
+    }
+
+    machine done_c()
+        reaches none
+    {
+    }
+}
+
+public machine run_client_a(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? run_client_common(gate)
+}
+
+public machine run_client_b(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? run_client_common(gate)
+}

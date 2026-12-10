@@ -6,6 +6,7 @@
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
+use audio_wav.omg as awav;
 use bundle.omg as bnd;
 use tools.omg as reg;
 use util.omg as u;
@@ -56,7 +57,10 @@ reaches none {
                             true -> "Cathedral cursor: verified\nCathedral kernel: initial program stopped: Returned(0)",
                             false -> match |u|::bytes_eq(mode, "drawing-test") {
                                 true -> "Cathedral drawing: verified\nCathedral kernel: initial program stopped: Returned(0)",
-                                false -> ""
+                                false -> match |u|::bytes_eq(mode, "audio-test") {
+                                    true -> "Cathedral audio: verified\nCathedral kernel: initial program stopped: Returned(0)",
+                                    false -> ""
+                                }
                             }
                         }
                     }
@@ -86,25 +90,28 @@ reaches none {
                                     true -> "tools/boot-harness-rs/profiles/cursor.json",
                                     false -> match |u|::bytes_eq(mode, "drawing-test") {
                                         true -> "tools/boot-harness-rs/profiles/drawing.json",
-                                        false -> match |u|::bytes_eq(mode, "update-test") {
-                                            true -> "tools/boot-harness-rs/profiles/update.json",
-                                            false -> match |u|::bytes_eq(mode, "ipc-test") {
-                                                true -> "tools/boot-harness-rs/profiles/channels.json",
-                                                false -> match |u|::bytes_eq(mode, "admission-test") {
-                                                    true -> "tools/boot-harness-rs/profiles/admission.json",
-                                                    false -> match |u|::bytes_eq(mode, "matrix-test") {
-                                                        true -> "tools/boot-harness-rs/profiles/matrix.json",
-                                                        false -> match |u|::bytes_eq(mode, "matrix-storage-test") {
-                                                            true -> "tools/boot-harness-rs/profiles/matrix-storage.json",
-                                                            false -> match |u|::bytes_eq(mode, "compositor-test") {
-                                                                true -> "tools/boot-harness-rs/profiles/compositor.json",
-                                                                false -> match |u|::bytes_eq(mode, "pointer-test") {
-                                                                    true -> "tools/boot-harness-rs/profiles/pointer.json",
-                                                                    false -> match |u|::bytes_eq(mode, "session-test") {
-                                                                        true -> "tools/boot-harness-rs/profiles/session.json",
-                                                                        false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
-                                                                            true -> "tools/boot-harness-rs/profiles/matrix-desktop.json",
-                                                                            false -> "source/distribution/profile.json"
+                                        false -> match |u|::bytes_eq(mode, "audio-test") {
+                                            true -> "tools/boot-harness-rs/profiles/audio.json",
+                                            false -> match |u|::bytes_eq(mode, "update-test") {
+                                                true -> "tools/boot-harness-rs/profiles/update.json",
+                                                false -> match |u|::bytes_eq(mode, "ipc-test") {
+                                                    true -> "tools/boot-harness-rs/profiles/channels.json",
+                                                    false -> match |u|::bytes_eq(mode, "admission-test") {
+                                                        true -> "tools/boot-harness-rs/profiles/admission.json",
+                                                        false -> match |u|::bytes_eq(mode, "matrix-test") {
+                                                            true -> "tools/boot-harness-rs/profiles/matrix.json",
+                                                            false -> match |u|::bytes_eq(mode, "matrix-storage-test") {
+                                                                true -> "tools/boot-harness-rs/profiles/matrix-storage.json",
+                                                                false -> match |u|::bytes_eq(mode, "compositor-test") {
+                                                                    true -> "tools/boot-harness-rs/profiles/compositor.json",
+                                                                    false -> match |u|::bytes_eq(mode, "pointer-test") {
+                                                                        true -> "tools/boot-harness-rs/profiles/pointer.json",
+                                                                        false -> match |u|::bytes_eq(mode, "session-test") {
+                                                                            true -> "tools/boot-harness-rs/profiles/session.json",
+                                                                            false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
+                                                                                true -> "tools/boot-harness-rs/profiles/matrix-desktop.json",
+                                                                                false -> "source/distribution/profile.json"
+                                                                            }
                                                                         }
                                                                     }
                                                                 }
@@ -418,6 +425,99 @@ reaches |launch_auth|::ProgramLaunch {
     }
 }
 
+// Format QEMU `-audiodev wav,id=snd0,out.frequency=48000,out.channels=2,out.format=s16,path=<escaped>` value.
+machine format_audio_dev_arg(wav_path: @[u8], dst: @mutable |u|::PathBuf) -> bool
+reaches none {
+    let ok0: bool = |u|::p_set(dst, "wav,id=snd0,out.frequency=48000,out.channels=2,out.format=s16,path=");
+    match ok0 {
+        true -> append_escaped(dst, wav_path, 0),
+        false -> false
+    }
+    machine append_escaped(dst: @mutable |u|::PathBuf, s: @[u8], i: u64) -> bool
+    requires i <= s.length
+    terminates by s.length - i {
+        transition i < s.length {
+            true -> {
+                let ok: bool = match s[i] == 44 {
+                    true -> |u|::p_append(dst, ",,"),
+                    false -> |u|::p_append(dst, @s[i..(i + 1)])
+                };
+                match ok { true -> append_escaped(dst, s, i + 1), false -> false }
+            },
+            false -> true
+        }
+    }
+}
+
+// Assemble `<prefix...> -- <qemu ...> [ovmf] [esp] -audiodev <audio_arg> -device ac97,audiodev=snd0 -nographic`
+// and spawn `exe` for the live AC'97 audio suite.
+machine spawn_with_qemu_audio<'a>(
+    exe: @[u8],
+    prefix: @[@'a [u8]],
+    memory_mib: @'a [u8],
+    qemu_exe: @'a [u8],
+    oa: @'a OvmfArgs,
+    audio_arg: @'a [u8],
+    repo: @[u8]
+) -> i32
+requires prefix.length <= 7 && (oa.count == 2 || oa.count == 4)
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch {
+    let env: [@'a [u8]; 0] = [];
+    let start: u64 = 7 - prefix.length;
+    let p0: @'a [u8] = p_at(prefix, start, 0);
+    let p1: @'a [u8] = p_at(prefix, start, 1);
+    let p2: @'a [u8] = p_at(prefix, start, 2);
+    let p3: @'a [u8] = p_at(prefix, start, 3);
+    let p4: @'a [u8] = p_at(prefix, start, 4);
+    let p5: @'a [u8] = p_at(prefix, start, 5);
+    let p6: @'a [u8] = p_at(prefix, start, 6);
+    let o0: @'a [u8] = |u|::pslice(@oa.toks[0]);
+    let o1: @'a [u8] = |u|::pslice(@oa.toks[1]);
+    let o2: @'a [u8] = |u|::pslice(@oa.toks[2]);
+    let o3: @'a [u8] = |u|::pslice(@oa.toks[3]);
+    match oa.count == 4 {
+        true -> {
+            let av: [@'a [u8]; 39] = [
+                p0, p1, p2, p3, p4, p5, p6, "--",
+                qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
+                "-m", memory_mib, "-device", "virtio-tablet-pci",
+                o0, o1, o2, o3,
+                "-drive", "format=raw,snapshot=on,file=fat:esp",
+                "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                "-audiodev", audio_arg, "-device", "ac97,audiodev=snd0",
+                "-nographic"
+            ];
+            blocks? |u|::spawn_inherit(exe, @av[start..39], repo, @env[..])
+        },
+        false -> {
+            let av: [@'a [u8]; 37] = [
+                p0, p1, p2, p3, p4, p5, p6, "--",
+                qemu_exe, "-machine", "q35", "-cpu", "Haswell", "-accel", "tcg", "-smp", "1",
+                "-m", memory_mib, "-device", "virtio-tablet-pci",
+                o0, o1,
+                "-drive", "format=raw,snapshot=on,file=fat:esp",
+                "-nic", "none", "-monitor", "none", "-no-reboot", "-display", "none",
+                "-audiodev", audio_arg, "-device", "ac97,audiodev=snd0",
+                "-nographic"
+            ];
+            blocks? |u|::spawn_inherit(exe, @av[start..37], repo, @env[..])
+        }
+    }
+
+    machine p_at<'b>(src: @[@'b [u8]], start: u64, slot: u64) -> @'b [u8]
+    requires start <= 7 && slot < 7
+    reaches none {
+        match slot >= start {
+            true -> match slot - start < src.length {
+                true -> src[slot - start],
+                false -> ""
+            },
+            false -> ""
+        }
+    }
+}
+
 public machine cmd_boot(
     repo: @[u8],
     compiler: @[u8],
@@ -608,9 +708,11 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                     let pre: [@'a [u8]; 2] = ["--interactive", out_dir];
                     blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo)
                 },
-                false -> match protocol_marker(mode).length > 0 {
-                    true -> blocks? run_protocol_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                    false -> match |u|::bytes_eq(mode, "database-test") || |u|::bytes_eq(mode, "objects-test") || |u|::bytes_eq(mode, "objects-retention-test") || |u|::bytes_eq(mode, "batch-test") || |u|::bytes_eq(mode, "deletion-test") || |u|::bytes_eq(mode, "watch-test") || |u|::bytes_eq(mode, "update-test") {
+                false -> match |u|::bytes_eq(mode, "audio-test") {
+                    true -> blocks? run_audio_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa),
+                    false -> match protocol_marker(mode).length > 0 {
+                        true -> blocks? run_protocol_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                        false -> match |u|::bytes_eq(mode, "database-test") || |u|::bytes_eq(mode, "objects-test") || |u|::bytes_eq(mode, "objects-retention-test") || |u|::bytes_eq(mode, "batch-test") || |u|::bytes_eq(mode, "deletion-test") || |u|::bytes_eq(mode, "watch-test") || |u|::bytes_eq(mode, "update-test") {
                         true -> blocks? run_lab_storage_suite(
                             repo, compiler, target, qr_bin, mode, out_dir, timeout_ms,
                             memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
@@ -625,6 +727,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                 )
                             }
                         }
+                    }
                     }
                 }
             }
@@ -966,6 +1069,52 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         }
     }
 
+    machine run_audio_mode<'a>(
+        repo: @[u8], qr_bin: @[u8], mode: @'a [u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
+        memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable wav_p: |u|::PathBuf;
+        mutable audio_arg: |u|::PathBuf;
+        let ok_p: bool = |u|::p_join(out_dir, "audio.wav", @mutable wav_p)
+            && (blocks? |u|::remove_file_if_exists(|u|::pslice(@wav_p)))
+            && format_audio_dev_arg(|u|::pslice(@wav_p), @mutable audio_arg);
+        transition ok_p {
+            true -> blocks? launch_audio(
+                repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                |u|::pslice(@audio_arg), |u|::pslice(@wav_p)
+            ),
+            false -> |u|::fail("boot: failed preparing audio.wav path")
+        }
+
+        machine launch_audio<'b>(
+            repo: @[u8], qr_bin: @[u8], mode: @'b [u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            audio_arg: @'b [u8], wav_p: @[u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let marker: @'b [u8] = protocol_marker(mode);
+            let pre: [@'b [u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", marker];
+            let rc: i32 = blocks? spawn_with_qemu_audio(qr_bin, @pre[..], memory_mib, qemu_exe, oa, audio_arg, repo);
+            transition rc == 0 {
+                true -> match blocks? |awav|::verify_wav_file(wav_p) {
+                    true -> 0,
+                    false -> 1
+                },
+                false -> rc
+            }
+        }
+    }
+
     machine run_matrix_desktop<'a>(
         repo: @[u8], qr_bin: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
         memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
@@ -1195,7 +1344,11 @@ reaches none {
     mutable darg: |u|::PathBuf;
     let ok_d: bool = format_disk_drive_arg("/tmp/a,b/guest.raw", @mutable darg)
         && |u|::bytes_eq(|u|::pslice(@darg), "if=none,id=cathedral-data,format=raw,cache=writeback,file=/tmp/a,,b/guest.raw");
+    mutable aarg: |u|::PathBuf;
+    let ok_a: bool = format_audio_dev_arg("/tmp/a,b/audio.wav", @mutable aarg)
+        && |u|::bytes_eq(|u|::pslice(@aarg), "wav,id=snd0,out.frequency=48000,out.channels=2,out.format=s16,path=/tmp/a,,b/audio.wav");
     ok_d
+        && ok_a
         && is_valid_boot_mode("build-only")
         && is_valid_boot_mode("smoke")
         && is_valid_boot_mode("minimal")
@@ -1208,6 +1361,7 @@ reaches none {
         && is_valid_boot_mode("watch-test")
         && is_valid_boot_mode("cursor-test")
         && is_valid_boot_mode("drawing-test")
+        && is_valid_boot_mode("audio-test")
         && is_valid_boot_mode("update-test")
         && is_valid_boot_mode("ipc-test")
         && is_valid_boot_mode("admission-test")
@@ -1234,6 +1388,7 @@ reaches none {
         && |u|::bytes_eq(profile_rel_for_mode("watch-test"), "tools/boot-harness-rs/profiles/watch.json")
         && |u|::bytes_eq(profile_rel_for_mode("cursor-test"), "tools/boot-harness-rs/profiles/cursor.json")
         && |u|::bytes_eq(profile_rel_for_mode("drawing-test"), "tools/boot-harness-rs/profiles/drawing.json")
+        && |u|::bytes_eq(profile_rel_for_mode("audio-test"), "tools/boot-harness-rs/profiles/audio.json")
         && |u|::bytes_eq(profile_rel_for_mode("update-test"), "tools/boot-harness-rs/profiles/update.json")
         && |u|::bytes_eq(profile_rel_for_mode("ipc-test"), "tools/boot-harness-rs/profiles/channels.json")
 }

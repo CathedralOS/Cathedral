@@ -2,6 +2,7 @@
 // and dead-task reclamation (`Work::Cancel`, `Work::Retire`, `Work::Collect`,
 // `Work::Return`) over `ram_pool` and `source/kernel/core/session/`.
 
+use ac97_hw.omg as ac97;
 use address_space.omg as aspace;
 use bundle_v2.omg as bv2;
 use hw_io.omg as hw;
@@ -16,17 +17,17 @@ use {core_session}/composition.omg as comp;
 use {core_session}/ipc_ops.omg as iops;
 use {core_session}/lifecycle.omg as life;
 use {core_session}/session.omg as sess;
-use {core_user_tasks}/funding.omg as funding;
+use {core_user_tasks}/funding.omg;
 use {core_user_tasks}/pending.omg as pend;
 use {core_user_tasks}/pool.omg as pool_mod;
-use {core_user_tasks}/queue.omg as queue;
-use {core_user_tasks}/regions.omg as regions;
+use {core_user_tasks}/queue.omg;
+use {core_user_tasks}/regions.omg;
 use {core_user_tasks}/retirement.omg as ret;
 use {core_user_tasks}/supervision.omg as sup;
 use {kernel_contracts}/framebuffer.omg as kfb;
 use {kernel_contracts}/memory.omg as kmem;
-use {kernel_contracts}/user.omg as user;
-use {omega}/language/core/hardware/assembly.omg as assembly;
+use {kernel_contracts}/user.omg;
+use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/math/nat.omg;
 
 machine copy_fx_template(
@@ -34,43 +35,59 @@ machine copy_fx_template(
     fx_base_frame: u64,
     slot: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    && slot < 31u64
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES && slot < 31u64
+    reaches none
+{
     let src_off: u64 = |rstate|::fx_slot_offset(fx_base_frame, |rstate|::FX_TEMPLATE_SLOT);
     let dst_off: u64 = |rstate|::fx_slot_offset(fx_base_frame, slot);
     copy_bytes(pool, src_off, dst_off, 0u64);
 
-    machine copy_bytes(pool: @mutable [u8], src: u64, dst: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && src <= |aspace|::RAM_POOL_BYTES - 512u64
-        && dst <= |aspace|::RAM_POOL_BYTES - 512u64
-        && i <= 512u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+    machine copy_bytes(
+        pool: @mutable [u8],
+        src: u64,
+        dst: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && src <= |aspace|::RAM_POOL_BYTES - 512u64 && dst <= |aspace|::RAM_POOL_BYTES - 512u64 && i <= 512u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
         transition i < 512u64 {
             true -> step(pool, src, dst, i),
             _ -> done()
         }
     }
 
-    machine step(pool: @mutable [u8], src: u64, dst: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && src <= |aspace|::RAM_POOL_BYTES - 512u64
-        && dst <= |aspace|::RAM_POOL_BYTES - 512u64
-        && i < 512u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+    machine step(
+        pool: @mutable [u8],
+        src: u64,
+        dst: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && src <= |aspace|::RAM_POOL_BYTES - 512u64 && dst <= |aspace|::RAM_POOL_BYTES - 512u64 && i < 512u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
         pool[dst + i] = pool[src + i];
         copy_bytes(pool, src, dst, i + 1u64)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine sat_diff(a: u64, b: u64) -> u64 reaches none {
-    transition a >= b { true -> (a - b), _ -> (0u64) }
+machine sat_diff(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+{
+    transition a >= b {
+        true -> (a - b),
+        _ -> (0u64)
+    }
 }
 
 // =========================================================================
@@ -85,37 +102,66 @@ public machine session_init_from_bundle(
     kernel_pml4_entry0: u64,
     has_fb: bool,
     fb: |kfb|::Framebuffer,
+    has_ac97_hw: bool,
     bundle: @|bv2|::ParsedBundle,
     task_exec: @mutable [|rstate|::TaskExecState; 31],
     fx_base_frame: u64
 ) -> bool
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+    reaches none
+{
     let launch_count: u64 = clamp_30(bundle.launch_count);
     let link_count: u64 = clamp_32(bundle.link_count);
     let exec_count: u64 = clamp_30(bundle.exec_count);
     let dyn_tasks: u64 = clamp_30(bundle.dynamic_tasks);
     let total: u64 = 1u64 + launch_count + dyn_tasks;
     transition bundle.valid && total <= |sess|::MAX_TASKS {
-        true -> prepare_all(
-            s, pool, bitmap, pool_base, kernel_pml4_entry0, has_fb, fb, bundle,
-            task_exec, fx_base_frame, launch_count, link_count, exec_count, dyn_tasks, total
-        ),
+        true ->
+            prepare_all(
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                has_fb,
+                fb,
+                has_ac97_hw,
+                bundle,
+                task_exec,
+                fx_base_frame,
+                launch_count,
+                link_count,
+                exec_count,
+                dyn_tasks,
+                total
+            ),
         _ -> (false)
     }
 
-    machine clamp_30(v: u64) -> u64
-    ensures result <= 30u64
-    reaches none {
-        transition v <= 30u64 { true -> (v), _ -> (30u64) }
+    machine clamp_30(
+        v: u64
+    ) -> u64
+        ensures result <= 30u64
+        reaches none
+    {
+        transition v <= 30u64 {
+            true -> (v),
+            _ -> (30u64)
+        }
     }
 
-    machine clamp_32(v: u64) -> u64
-    ensures result <= 32u64
-    reaches none {
-        transition v <= 32u64 { true -> (v), _ -> (32u64) }
+    machine clamp_32(
+        v: u64
+    ) -> u64
+        ensures result <= 32u64
+        reaches none
+    {
+        transition v <= 32u64 {
+            true -> (v),
+            _ -> (32u64)
+        }
     }
 
     machine prepare_all(
@@ -126,6 +172,7 @@ reaches none {
         kernel_pml4_entry0: u64,
         has_fb: bool,
         fb: |kfb|::Framebuffer,
+        has_ac97_hw: bool,
         bundle: @|bv2|::ParsedBundle,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         fx_base_frame: u64,
@@ -135,16 +182,17 @@ reaches none {
         dyn_tasks: u64,
         total: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && launch_count <= 30u64
-        && link_count <= 32u64
-        && exec_count <= 30u64
-        && total >= 1u64
-        && total <= |sess|::MAX_TASKS
-        && 1u64 + launch_count <= total
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && launch_count <= 30u64
+            && link_count <= 32u64
+            && exec_count <= 30u64
+            && total >= 1u64
+            && total <= |sess|::MAX_TASKS
+            && 1u64 + launch_count <= total
+        reaches none
+    {
         let fb_ok: bool = has_fb && |kfb|::is_valid(@fb);
         mutable sups: [|comp|::SupervisionSpec; 30];
         mutable links: [|ilink|::LinkSpec; 32];
@@ -160,7 +208,7 @@ reaches none {
         mem_grants[0] = |regions|::MemoryGrant {
             task: 0u64,
             private_pages: bundle.initial.private_pages,
-            shared_pages: bundle.initial.shared_pages,
+            shared_pages: bundle.initial.shared_pages
         };
         mutable clk_n: u64 = 0u64;
         mutable any_cpu: bool = bundle.initial.cpu_budget_us != 0u64;
@@ -168,56 +216,86 @@ reaches none {
 
         // Static launches `0..launch_count` -> task slots `1..1+launch_count`
         fill_launches(
-            bundle, fb_ok, @mutable sups, @mutable chan_lims, @mutable cpu_lims,
-            @mutable mem_grants, @mutable clk_readers, @mutable clk_n, @mutable any_cpu,
-            0u64, launch_count
+            bundle,
+            fb_ok,
+            has_ac97_hw,
+            @mutable sups,
+            @mutable chan_lims,
+            @mutable cpu_lims,
+            @mutable mem_grants,
+            @mutable clk_readers,
+            @mutable clk_n,
+            @mutable any_cpu,
+            0u64,
+            launch_count
         );
         fill_links(bundle, @mutable links, 0u64, link_count);
 
         let used_frames: u64 = |aspace|::bitmap_allocated_frames(bitmap);
         let free_frames: u64 = sat_diff(|aspace|::RAM_POOL_FRAMES, used_frames);
-        let cpu_len: u64 = match any_cpu { true -> (total), _ -> (0u64) };
+        let cpu_len: u64 = match any_cpu {
+            true -> (total),
+            _ -> (0u64)
+        };
         let final_clk: u64 = clamp_31(clk_n);
 
         transition |comp|::composition_prepare(
-            s, 1u64, dyn_tasks, exec_count,
-            @sups[0u64..launch_count],
-            @empty_eps[0u64..0u64],
-            @links[0u64..link_count],
-            @chan_lims[0u64..total],
-            @cpu_lims[0u64..cpu_len],
-            @mem_grants[0u64..1u64 + launch_count],
-            @clk_readers[0u64..final_clk],
-            free_frames,
-            true,
-            true
-        ) {
+                s,
+                1u64,
+                dyn_tasks,
+                exec_count,
+                @sups[0u64..launch_count],
+                @empty_eps[0u64..0u64],
+                @links[0u64..link_count],
+                @chan_lims[0u64..total],
+                @cpu_lims[0u64..cpu_len],
+                @mem_grants[0u64..1u64 + launch_count],
+                @clk_readers[0u64..final_clk],
+                free_frames,
+                true,
+                true
+            ) {
             |comp|::PrepareOutcome::Err { err } -> (false),
-            |comp|::PrepareOutcome::Ok { count } -> finish_initial_task(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, has_fb, fb, fb_ok,
-                bundle, task_exec, fx_base_frame, launch_count
-            )
+            |comp|::PrepareOutcome::Ok { count } ->
+                finish_initial_task(s, pool, bitmap, pool_base, kernel_pml4_entry0, has_fb, fb, fb_ok, bundle, task_exec, fx_base_frame, launch_count)
         }
     }
 
-    machine clamp_31(v: u64) -> u64
-    ensures result <= 31u64
-    reaches none {
-        transition v <= 31u64 { true -> (v), _ -> (31u64) }
+    machine clamp_31(
+        v: u64
+    ) -> u64
+        ensures result <= 31u64
+        reaches none
+    {
+        transition v <= 31u64 {
+            true -> (v),
+            _ -> (31u64)
+        }
     }
 
-    machine maybe_add_clk(arr: @mutable [u64; 31], n: u64, slot: u64, enabled: bool) -> u64
-    requires n <= 31u64
-    ensures result <= 31u64
-    reaches none {
+    machine maybe_add_clk(
+        arr: @mutable [u64; 31],
+        n: u64,
+        slot: u64,
+        enabled: bool
+    ) -> u64
+        requires n <= 31u64
+        ensures result <= 31u64
+        reaches none
+    {
         transition enabled && n < 31u64 {
             true -> push_clk(arr, n, slot),
             _ -> (n)
         }
-        machine push_clk(arr: @mutable [u64; 31], n: u64, slot: u64) -> u64
-        requires n < 31u64
-        ensures result <= 31u64
-        reaches none {
+        machine push_clk(
+            arr: @mutable [u64; 31],
+            n: u64,
+            slot: u64
+        ) -> u64
+            requires n < 31u64
+            ensures result <= 31u64
+            reaches none
+        {
             arr[n] = slot;
             n + 1u64
         }
@@ -226,6 +304,7 @@ reaches none {
     machine fill_launches(
         bundle: @|bv2|::ParsedBundle,
         fb_ok: bool,
+        has_ac97_hw: bool,
         sups: @mutable [|comp|::SupervisionSpec; 30],
         chan_lims: @mutable [u64; 31],
         cpu_lims: @mutable [u64; 31],
@@ -236,16 +315,18 @@ reaches none {
         i: u64,
         n: u64
     )
-    requires i <= n && n <= 30u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        requires i <= n && n <= 30u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
         transition i < n {
-            true -> step_l(bundle, fb_ok, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
+            true -> step_l(bundle, fb_ok, has_ac97_hw, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
             _ -> done()
         }
         machine step_l(
             bundle: @|bv2|::ParsedBundle,
             fb_ok: bool,
+            has_ac97_hw: bool,
             sups: @mutable [|comp|::SupervisionSpec; 30],
             chan_lims: @mutable [u64; 31],
             cpu_lims: @mutable [u64; 31],
@@ -256,39 +337,59 @@ reaches none {
             i: u64,
             n: u64
         )
-        requires i < n && n <= 30u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            requires i < n && n <= 30u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
             let sp: |bv2|::TaskSpec = bundle.launches[i];
             let slot: u64 = i + 1u64;
+            let reg_bytes: u64 = match sp.device_id == |ac97|::DEVICE_ID_AC97 {
+                true -> (|ac97|::AC97_REGISTER_BYTES),
+                _ -> (8u64)
+            };
+            let dev_avail: bool = sp.device_id == 0u64 || (sp.device_id == |ac97|::DEVICE_ID_AC97 && has_ac97_hw);
             sups[i] = |comp|::SupervisionSpec {
                 owner: sp.owner,
                 peer: sp.peer,
                 frame_limit: |user|::MAX_ADMISSION_FRAMES,
                 has_device: sp.has_device,
                 device_id: sp.device_id,
-                device_register_bytes: 8u64,
-                device_available: sp.device_id == 0u64,
+                device_register_bytes: reg_bytes,
+                device_available: dev_avail,
                 disk: sp.disk,
                 keyboard: sp.keyboard,
                 has_framebuffer: sp.framebuffer,
-                framebuffer_valid: fb_ok,
+                framebuffer_valid: fb_ok
             };
             chan_lims[slot] = sp.ipc_channels;
             cpu_lims[slot] = sp.cpu_budget_us;
             mem_grants[slot] = |regions|::MemoryGrant {
                 task: slot,
                 private_pages: sp.private_pages,
-                shared_pages: sp.shared_pages,
+                shared_pages: sp.shared_pages
             };
             if_cpu(any_cpu, sp.cpu_budget_us != 0u64);
             let cur_clk: u64 = clamp_31($clk_n);
             $clk_n = maybe_add_clk(clk_readers, cur_clk, slot, sp.clock);
-            fill_launches(bundle, fb_ok, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i + 1u64, n)
+            fill_launches(bundle, fb_ok, has_ac97_hw, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i + 1u64, n)
         }
-        machine if_cpu(flag: @mutable bool, cond: bool) reaches none {
-            transition cond { true -> set_true(flag), _ -> done() }
-            machine set_true(flag: @mutable bool) reaches none { $flag = true; }
+        machine if_cpu(
+            flag: @mutable bool,
+            cond: bool
+        )
+            reaches none
+        {
+            transition cond {
+                true -> set_true(flag),
+                _ -> done()
+            }
+            machine set_true(
+                flag: @mutable bool
+            )
+                reaches none
+            {
+                $flag = true;
+            }
         }
     }
 
@@ -298,9 +399,10 @@ reaches none {
         i: u64,
         n: u64
     )
-    requires i <= n && n <= 32u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        requires i <= n && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
         transition i < n {
             true -> step_lk(bundle, links, i, n),
             _ -> done()
@@ -311,9 +413,10 @@ reaches none {
             i: u64,
             n: u64
         )
-        requires i < n && n <= 32u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+            requires i < n && n <= 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
             let lp: |bv2|::LinkPair = bundle.links[i];
             links[i] = |ilink|::LinkSpec { client: lp.client, service: lp.service };
             fill_links(bundle, links, i + 1u64, n)
@@ -334,48 +437,72 @@ reaches none {
         fx_base_frame: u64,
         launch_count: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && launch_count <= 30u64
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && launch_count <= 30u64
+        reaches none
+    {
         // Populate 48-byte DISPLAY_INFO for any launch with framebuffer grant.
         let fb_info: [u8; 48] = |kfb|::user_info(@fb);
         set_launch_fb_info(s, fb_info, 0u64, launch_count);
 
         let eidx: u64 = bundle.initial.elf_entry;
         transition eidx < bundle.entry_count && eidx < |bv2|::MAX_ENTRIES {
-            true -> load_init_elf(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, fb_ok, fb,
-                bundle, task_exec, fx_base_frame, eidx
-            ),
+            true -> load_init_elf(s, pool, bitmap, pool_base, kernel_pml4_entry0, fb_ok, fb, bundle, task_exec, fx_base_frame, eidx),
             _ -> (false)
         }
     }
 
-    machine set_launch_fb_info(s: @mutable |sess|::Session, info: [u8; 48], i: u64, n: u64)
-    requires i <= n && n <= 30u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    machine set_launch_fb_info(
+        s: @mutable |sess|::Session,
+        info: [u8; 48],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n <= 30u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
         transition i < n {
             true -> step_fb(s, info, i, n),
             _ -> done()
         }
-        machine step_fb(s: @mutable |sess|::Session, info: [u8; 48], i: u64, n: u64)
-        requires i < n && n <= 30u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+        machine step_fb(
+            s: @mutable |sess|::Session,
+            info: [u8; 48],
+            i: u64,
+            n: u64
+        )
+            requires i < n && n <= 30u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
             let has_fb_l: bool = s.launches[i].has_framebuffer;
             set_one(s, info, i, has_fb_l);
             set_launch_fb_info(s, info, i + 1u64, n)
         }
-        machine set_one(s: @mutable |sess|::Session, info: [u8; 48], i: u64, has_it: bool)
-        requires i < 30u64
-        reaches none {
-            transition has_it { true -> write_it(s, info, i), _ -> done() }
-            machine write_it(s: @mutable |sess|::Session, info: [u8; 48], i: u64)
+        machine set_one(
+            s: @mutable |sess|::Session,
+            info: [u8; 48],
+            i: u64,
+            has_it: bool
+        )
             requires i < 30u64
-            reaches none {
+            reaches none
+        {
+            transition has_it {
+                true -> write_it(s, info, i),
+                _ -> done()
+            }
+            machine write_it(
+                s: @mutable |sess|::Session,
+                info: [u8; 48],
+                i: u64
+            )
+                requires i < 30u64
+                reaches none
+            {
                 s.launches[i].framebuffer_info = info;
             }
         }
@@ -394,19 +521,18 @@ reaches none {
         fx_base_frame: u64,
         eidx: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && eidx < |bv2|::MAX_ENTRIES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && eidx < |bv2|::MAX_ENTRIES
+        reaches none
+    {
         let blob: |bv2|::ElfBlob = bundle.entries[eidx];
         let before: u64 = |aspace|::bitmap_allocated_frames(bitmap);
         transition |aspace|::space_load_elf(pool, bitmap, pool_base, kernel_pml4_entry0, blob.offset, blob.length) {
             |aspace|::ElfLoad::Failed -> (false),
-            |aspace|::ElfLoad::Ok { pml4_frame, cr3, entry_rip, stack_rsp } -> commit_init_task(
-                s, pool, bitmap, pool_base, fb_ok, fb, bundle.initial,
-                task_exec, fx_base_frame, before, pml4_frame, cr3, entry_rip, stack_rsp
-            )
+            |aspace|::ElfLoad::Ok { pml4_frame, cr3, entry_rip, stack_rsp } ->
+                commit_init_task(s, pool, bitmap, pool_base, fb_ok, fb, bundle.initial, task_exec, fx_base_frame, before, pml4_frame, cr3, entry_rip, stack_rsp)
         }
     }
 
@@ -426,15 +552,13 @@ reaches none {
         entry_rip: u64,
         stack_rsp: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+        reaches none
+    {
         transition pml4_frame < |aspace|::RAM_POOL_FRAMES {
-            true -> finish_slot0(
-                s, pool, bitmap, pool_base, fb_ok, fb, spec,
-                task_exec, fx_base_frame, before_frames, pml4_frame, cr3, entry_rip, stack_rsp
-            ),
+            true -> finish_slot0(s, pool, bitmap, pool_base, fb_ok, fb, spec, task_exec, fx_base_frame, before_frames, pml4_frame, cr3, entry_rip, stack_rsp),
             _ -> (false)
         }
     }
@@ -455,11 +579,12 @@ reaches none {
         entry_rip: u64,
         stack_rsp: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         let reg_ok: bool = maybe_prep_regions(pool, bitmap, pool_base, pml4_frame, |regions|::regions_enabled(@s.regions, 0u64));
         let fb_mapped: bool = match reg_ok {
             true -> maybe_map_fb(pool, bitmap, pool_base, pml4_frame, spec.framebuffer && fb_ok, fb),
@@ -478,10 +603,9 @@ reaches none {
         pml4_frame: u64,
         do_prep: bool
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         transition do_prep {
             true -> |aspace|::space_prepare_regions(pool, bitmap, pool_base, pml4_frame),
             _ -> (true)
@@ -496,10 +620,9 @@ reaches none {
         do_map: bool,
         fb: |kfb|::Framebuffer
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         transition do_map {
             true -> |aspace|::space_map_framebuffer(pool, bitmap, pool_base, pml4_frame, @fb),
             _ -> (true)
@@ -512,10 +635,9 @@ reaches none {
         pool_base: u64,
         pml4_frame: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         |aspace|::space_destroy(pool, bitmap, pool_base, pml4_frame);
         false
     }
@@ -533,15 +655,15 @@ reaches none {
         entry_rip: u64,
         stack_rsp: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+        reaches none
+    {
         let after: u64 = |aspace|::bitmap_allocated_frames(bitmap);
         let delta: u64 = sat_diff(after, before_frames);
         _ = |funding|::funding_charge(@mutable s.funding, 0u64, delta);
         mutable gprs: [u64; 15];
         gprs[5] = spec.argument; // rdi = arg0
-        gprs[4] = 0u64;          // rsi = arg1
+        gprs[4] = 0u64; // rsi = arg1
         task_exec[0] = |rstate|::TaskExecState {
             active: true,
             pml4_frame: pml4_frame,
@@ -549,7 +671,7 @@ reaches none {
             rip: entry_rip,
             rflags: |rstate|::USER_INITIAL_RFLAGS,
             rsp: stack_rsp,
-            gprs: gprs,
+            gprs: gprs
         };
         copy_fx_template(pool, fx_base_frame, 0u64);
         s.tasks[0].active_space = true;
@@ -557,7 +679,10 @@ reaches none {
         true
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // =========================================================================
@@ -571,21 +696,29 @@ public machine session_reap_step(
     pool_base: u64,
     region_table_frame: u64,
     task_exec: @mutable [|rstate|::TaskExecState; 31],
+    ac97_drv: @mutable |ac97|::Ac97Driver,
     now: u64,
     now_us: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+    reaches |assembly|::PortIo
+{
     let canceled: bool = |life|::lifecycle_withdraw_canceled(s);
     maybe_wake(s, now, canceled);
-    step_retire(s, pool, bitmap, pool_base, region_table_frame, task_exec, now_us);
+    step_retire(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, now_us);
     step_abandon(s);
     |smem|::sweep_unbacked_regions(s, pool, bitmap, region_table_frame);
     maybe_collect(s, now, now_us);
 
-    machine maybe_wake(s: @mutable |sess|::Session, now: u64, changed: bool) reaches none {
+    machine maybe_wake(
+        s: @mutable |sess|::Session,
+        now: u64,
+        changed: bool
+    )
+        reaches none
+    {
         transition changed {
             true -> |iops|::session_wake_waits(s, now, 0xffffffffu32),
             _ -> done()
@@ -599,15 +732,17 @@ reaches none {
         pool_base: u64,
         region_table_frame: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         now_us: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition |pend|::pending_next(@mutable s.deferred, |pend|::Work::Retire) {
             |pend|::SlotOutcome::None -> done(),
-            |pend|::SlotOutcome::Some { slot } -> check_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, now_us, slot)
+            |pend|::SlotOutcome::Some { slot } -> check_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, now_us, slot)
         }
     }
 
@@ -618,15 +753,17 @@ reaches none {
         pool_base: u64,
         region_table_frame: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         now_us: u64,
         slot: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition slot < |sess|::MAX_TASKS {
-            true -> run_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, now_us, slot),
+            true -> run_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, now_us, slot),
             _ -> done()
         }
     }
@@ -638,23 +775,46 @@ reaches none {
         pool_base: u64,
         region_table_frame: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         now_us: u64,
         slot: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && slot < |sess|::MAX_TASKS
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && slot < |sess|::MAX_TASKS
+        reaches |assembly|::PortIo
+    {
+        maybe_stop_ac97(ac97_drv, s, pool, slot);
         _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, now_us);
         mutable cursor: |ret|::ClosingCursor = s.tasks[slot].closing;
         let step: |ret|::ClosingStep = |ret|::retirement_closing_step(
-            @mutable s.retirement, @mutable s.regions, @s.ipc, @mutable s.funding, slot, @mutable cursor
+            @mutable s.retirement,
+            @mutable s.regions,
+            @s.ipc,
+            @mutable s.funding,
+            slot,
+            @mutable cursor
         );
         s.tasks[slot].closing = cursor;
         transition step.done {
             true -> finish_space(s, pool, bitmap, pool_base, task_exec, now_us, slot),
             _ -> requeue_retire(s, now_us, slot)
+        }
+    }
+
+    machine maybe_stop_ac97(
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        slot: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+        reaches |assembly|::PortIo
+    {
+        transition ac97_drv.dma_attached && ac97_drv.dma_owner_slot == slot {
+            true -> |ac97|::ac97_reset_and_unpin(ac97_drv, s, pool),
+            _ -> done()
         }
     }
 
@@ -667,10 +827,9 @@ reaches none {
         now_us: u64,
         slot: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && slot < |sess|::MAX_TASKS
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let ex: |rstate|::TaskExecState = task_exec[slot];
         destroy_if_active(s, pool, bitmap, pool_base, slot, ex.active, ex.pml4_frame);
         task_exec[slot] = |rstate|::empty_task_exec();
@@ -688,10 +847,9 @@ reaches none {
         active: bool,
         pml4_frame: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && slot < |sess|::MAX_TASKS
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition active && pml4_frame < |aspace|::RAM_POOL_FRAMES {
             true -> do_destroy(s, pool, bitmap, pool_base, slot, pml4_frame),
             _ -> done()
@@ -704,11 +862,12 @@ reaches none {
             slot: u64,
             pml4_frame: u64
         )
-        requires pool.length == |aspace|::RAM_POOL_BYTES
-            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-            && slot < |sess|::MAX_TASKS
-            && pml4_frame < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && slot < |sess|::MAX_TASKS
+                && pml4_frame < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             let before: u64 = |aspace|::bitmap_allocated_frames(bitmap);
             |aspace|::space_destroy(pool, bitmap, pool_base, pml4_frame);
             let after: u64 = |aspace|::bitmap_allocated_frames(bitmap);
@@ -717,49 +876,81 @@ reaches none {
         }
     }
 
-    machine requeue_retire(s: @mutable |sess|::Session, now_us: u64, slot: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine requeue_retire(
+        s: @mutable |sess|::Session,
+        now_us: u64,
+        slot: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Retire, slot);
         _ = |sch|::scheduler_charge_cpu(@mutable s.scheduler, slot, now_us);
     }
 
-    machine step_abandon(s: @mutable |sess|::Session) reaches none {
+    machine step_abandon(
+        s: @mutable |sess|::Session
+    )
+        reaches none
+    {
         transition |pend|::pending_next(@mutable s.deferred, |pend|::Work::Abandon) {
             |pend|::SlotOutcome::None -> done(),
             |pend|::SlotOutcome::Some { slot } -> clear_ab(s, slot)
         }
-        machine clear_ab(s: @mutable |sess|::Session, idx: u64) reaches none {
+        machine clear_ab(
+            s: @mutable |sess|::Session,
+            idx: u64
+        )
+            reaches none
+        {
             transition idx < |sess|::MAX_LAUNCHES {
                 true -> do_clear(s, idx),
                 _ -> done()
             }
-            machine do_clear(s: @mutable |sess|::Session, idx: u64)
-            requires idx < |sess|::MAX_LAUNCHES
-            reaches none {
+            machine do_clear(
+                s: @mutable |sess|::Session,
+                idx: u64
+            )
+                requires idx < |sess|::MAX_LAUNCHES
+                reaches none
+            {
                 s.launches[idx].has_draft = false;
                 s.launches[idx].has_refusal = false;
             }
         }
     }
 
-    machine maybe_collect(s: @mutable |sess|::Session, now: u64, now_us: u64) reaches none {
-        let can: bool = !|pend|::pending_has(@s.deferred, |pend|::Work::Retire)
-            && !|pend|::pending_has(@s.deferred, |pend|::Work::Abandon)
-            && (|pend|::pending_has(@s.deferred, |pend|::Work::Collect)
-                || |pend|::pending_has(@s.deferred, |pend|::Work::Return)
-                || s.cancel_waiters != 0u32);
+    machine maybe_collect(
+        s: @mutable |sess|::Session,
+        now: u64,
+        now_us: u64
+    )
+        reaches none
+    {
+        let can: bool = !|pend|::pending_has(@s.deferred, |pend|::Work::Retire) && !|pend|::pending_has(@s.deferred, |pend|::Work::Abandon) && (|pend|::pending_has(
+            @s.deferred,
+            |pend|::Work::Collect
+        ) || |pend|::pending_has(@s.deferred, |pend|::Work::Return) || s.cancel_waiters != 0u32);
         transition can {
             true -> do_collect(s, now, now_us),
             _ -> done()
         }
-        machine do_collect(s: @mutable |sess|::Session, now: u64, now_us: u64) reaches none {
+        machine do_collect(
+            s: @mutable |sess|::Session,
+            now: u64,
+            now_us: u64
+        )
+            reaches none
+        {
             _ = |life|::lifecycle_collect(s, now_us);
             |iops|::session_wake_waits(s, now, 0xffffffffu32);
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // =========================================================================
@@ -787,21 +978,33 @@ public machine session_spawn_step(
     com2_irq_armed: @mutable bool,
     now_us: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-    && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-reaches |assembly|::PortIo {
-    let blocked: bool = |pend|::pending_reclaiming(@s.deferred)
-        || |ret|::retirement_pending(@s.retirement)
-        || |imem|::ipc_memory_retirement_pending(@s.ipc);
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+    reaches |assembly|::PortIo
+{
+    let blocked: bool = |pend|::pending_reclaiming(@s.deferred) || |ret|::retirement_pending(@s.retirement) || |imem|::ipc_memory_retirement_pending(@s.ipc);
     transition blocked {
         true -> done(),
-        _ -> try_pop(
-            s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-            elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed, now_us
-        )
+        _ ->
+            try_pop(
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                region_table_frame,
+                elf_stage_frame,
+                fx_base_frame,
+                has_fb,
+                fb,
+                bundle,
+                task_exec,
+                com2_irq_armed,
+                now_us
+            )
     }
 
     machine try_pop(
@@ -820,18 +1023,33 @@ reaches |assembly|::PortIo {
         com2_irq_armed: @mutable bool,
         now_us: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition |pend|::pending_next(@mutable s.deferred, |pend|::Work::Admission) {
             |pend|::SlotOutcome::None -> done(),
-            |pend|::SlotOutcome::Some { slot } -> check_idx(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed, now_us, slot
-            )
+            |pend|::SlotOutcome::Some { slot } ->
+                check_idx(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    com2_irq_armed,
+                    now_us,
+                    slot
+                )
         }
     }
 
@@ -852,17 +1070,32 @@ reaches |assembly|::PortIo {
         now_us: u64,
         idx: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition idx < |sess|::MAX_LAUNCHES {
-            true -> check_pending(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed, now_us, idx
-            ),
+            true ->
+                check_pending(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    com2_irq_armed,
+                    now_us,
+                    idx
+                ),
             _ -> done()
         }
     }
@@ -884,20 +1117,35 @@ reaches |assembly|::PortIo {
         now_us: u64,
         idx: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+        reaches |assembly|::PortIo
+    {
         transition |sup|::supervisor_pending(@s.launches[idx].model) {
             |sup|::PendingOutcome::None -> done(),
-            |sup|::PendingOutcome::Some { argument } -> run_spawn(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed,
-                now_us, idx, argument
-            )
+            |sup|::PendingOutcome::Some { argument } ->
+                run_spawn(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    com2_irq_armed,
+                    now_us,
+                    idx,
+                    argument
+                )
         }
     }
 
@@ -919,19 +1167,32 @@ reaches |assembly|::PortIo {
         idx: u64,
         argument: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+        reaches |assembly|::PortIo
+    {
         let owner: u64 = s.launches[idx].model.owner;
         _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, now_us);
         let outcome: |sess|::ValueOutcome = try_admit(
-            s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-            elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed,
-            idx, argument
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            region_table_frame,
+            elf_stage_frame,
+            fx_base_frame,
+            has_fb,
+            fb,
+            bundle,
+            task_exec,
+            com2_irq_armed,
+            idx,
+            argument
         );
         finish_spawn(s, idx, owner, outcome);
         _ = |sch|::scheduler_charge_cpu(@mutable s.scheduler, owner, now_us);
@@ -943,8 +1204,9 @@ reaches |assembly|::PortIo {
         owner: u64,
         outcome: |sess|::ValueOutcome
     )
-    requires idx < |sess|::MAX_LAUNCHES
-    reaches none {
+        requires idx < |sess|::MAX_LAUNCHES
+        reaches none
+    {
         clear_initial(s, idx, 0u64);
         s.launches[idx].initial_count = 0u64;
         clear_delegated(s, idx, 0u64);
@@ -953,58 +1215,97 @@ reaches |assembly|::PortIo {
             |sess|::ValueOutcome::Ok { value } -> complete_ok(s, idx, owner, value),
             |sess|::ValueOutcome::Err { code } -> complete_err(s, idx, owner, code)
         }
-        machine clear_initial(s: @mutable |sess|::Session, idx: u64, k: u64)
-        requires idx < |sess|::MAX_LAUNCHES && k <= 5u64
-        reaches none
-        terminates by k -> |nat|::Nat::IncreasingTo(5u64) {
-            transition k < 5u64 { true -> step_ci(s, idx, k), _ -> done() }
-            machine step_ci(s: @mutable |sess|::Session, idx: u64, k: u64)
-            requires idx < |sess|::MAX_LAUNCHES && k < 5u64
+        machine clear_initial(
+            s: @mutable |sess|::Session,
+            idx: u64,
+            k: u64
+        )
+            requires idx < |sess|::MAX_LAUNCHES && k <= 5u64
             reaches none
-            terminates by k -> |nat|::Nat::IncreasingTo(5u64) {
+            terminates by k -> |nat|::Nat::IncreasingTo(5u64)
+        {
+            transition k < 5u64 {
+                true -> step_ci(s, idx, k),
+                _ -> done()
+            }
+            machine step_ci(
+                s: @mutable |sess|::Session,
+                idx: u64,
+                k: u64
+            )
+                requires idx < |sess|::MAX_LAUNCHES && k < 5u64
+                reaches none
+                terminates by k -> |nat|::Nat::IncreasingTo(5u64)
+            {
                 s.launches[idx].initial[k] = 0u64;
                 clear_initial(s, idx, k + 1u64)
             }
         }
-        machine clear_delegated(s: @mutable |sess|::Session, idx: u64, k: u64)
-        requires idx < |sess|::MAX_LAUNCHES && k <= 30u64
-        reaches none
-        terminates by k -> |nat|::Nat::IncreasingTo(30u64) {
-            transition k < 30u64 { true -> step_cd(s, idx, k), _ -> done() }
-            machine step_cd(s: @mutable |sess|::Session, idx: u64, k: u64)
-            requires idx < |sess|::MAX_LAUNCHES && k < 30u64
+        machine clear_delegated(
+            s: @mutable |sess|::Session,
+            idx: u64,
+            k: u64
+        )
+            requires idx < |sess|::MAX_LAUNCHES && k <= 30u64
             reaches none
-            terminates by k -> |nat|::Nat::IncreasingTo(30u64) {
+            terminates by k -> |nat|::Nat::IncreasingTo(30u64)
+        {
+            transition k < 30u64 {
+                true -> step_cd(s, idx, k),
+                _ -> done()
+            }
+            machine step_cd(
+                s: @mutable |sess|::Session,
+                idx: u64,
+                k: u64
+            )
+                requires idx < |sess|::MAX_LAUNCHES && k < 30u64
+                reaches none
+                terminates by k -> |nat|::Nat::IncreasingTo(30u64)
+            {
                 s.launches[idx].delegated[k] = 0u64;
                 clear_delegated(s, idx, k + 1u64)
             }
         }
-        machine complete_ok(s: @mutable |sess|::Session, idx: u64, owner: u64, ticket: u64)
-        requires idx < |sess|::MAX_LAUNCHES
-        reaches none {
-            let retained: bool = |sup|::supervisor_retain_admission(
-                @mutable s.launches[idx].model,
-                |sup|::AdmissionResult::Ok { ticket: ticket }
-            );
+        machine complete_ok(
+            s: @mutable |sess|::Session,
+            idx: u64,
+            owner: u64,
+            ticket: u64
+        )
+            requires idx < |sess|::MAX_LAUNCHES
+            reaches none
+        {
+            let retained: bool = |sup|::supervisor_retain_admission(@mutable s.launches[idx].model, |sup|::AdmissionResult::Ok { ticket: ticket });
             transition !retained {
                 true -> wake_owner(s, owner, true, ticket),
                 _ -> done()
             }
         }
-        machine complete_err(s: @mutable |sess|::Session, idx: u64, owner: u64, code: u64)
-        requires idx < |sess|::MAX_LAUNCHES
-        reaches none {
+        machine complete_err(
+            s: @mutable |sess|::Session,
+            idx: u64,
+            owner: u64,
+            code: u64
+        )
+            requires idx < |sess|::MAX_LAUNCHES
+            reaches none
+        {
             _ = |sup|::supervisor_failed(@mutable s.launches[idx].model);
-            let retained: bool = |sup|::supervisor_retain_admission(
-                @mutable s.launches[idx].model,
-                |sup|::AdmissionResult::Err { code: code }
-            );
+            let retained: bool = |sup|::supervisor_retain_admission(@mutable s.launches[idx].model, |sup|::AdmissionResult::Err { code: code });
             transition !retained {
                 true -> wake_owner(s, owner, false, code),
                 _ -> done()
             }
         }
-        machine wake_owner(s: @mutable |sess|::Session, owner: u64, ok: bool, val: u64) reaches none {
+        machine wake_owner(
+            s: @mutable |sess|::Session,
+            owner: u64,
+            ok: bool,
+            val: u64
+        )
+            reaches none
+        {
             |sess|::session_complete(s, owner, ok, val);
             _ = |sch|::scheduler_unblock(@mutable s.scheduler, owner);
         }
@@ -1027,13 +1328,14 @@ reaches |assembly|::PortIo {
         idx: u64,
         argument: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+        reaches |assembly|::PortIo
+    {
         let owner: u64 = s.launches[idx].model.owner;
         let child: u64 = s.launches[idx].model.child;
         let peer: u64 = s.launches[idx].model.peer;
@@ -1041,11 +1343,29 @@ reaches |assembly|::PortIo {
         let code: |pool_mod|::Code = s.launches[idx].code;
         transition |sup|::supervisor_admission_ready(@s.launches[idx].model) {
             |sup|::SupStatus::Err { code as err } -> (|sess|::ValueOutcome::Err { code: err }),
-            |sup|::SupStatus::Ok -> check_code(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed,
-                idx, owner, child, peer, has_code, code, argument
-            )
+            |sup|::SupStatus::Ok ->
+                check_code(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    has_code,
+                    code,
+                    argument
+                )
         }
     }
 
@@ -1071,21 +1391,42 @@ reaches |assembly|::PortIo {
         code: |pool_mod|::Code,
         argument: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-    reaches |assembly|::PortIo {
-        let is_admitted: bool = match code { |pool_mod|::Code::Admitted -> (true), _ -> (false) };
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+        reaches |assembly|::PortIo
+    {
+        let is_admitted: bool = match code {
+            |pool_mod|::Code::Admitted -> (true),
+            _ -> (false)
+        };
         transition !has_code || is_admitted || child >= |sess|::MAX_TASKS || owner >= |sess|::MAX_TASKS {
             true -> (|sess|::ValueOutcome::Err { code: |user|::BAD_EXECUTABLE }),
-            _ -> check_initial_eps(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, argument
-            )
+            _ ->
+                check_initial_eps(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    argument
+                )
         }
     }
 
@@ -1110,37 +1451,69 @@ reaches |assembly|::PortIo {
         code: |pool_mod|::Code,
         argument: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+        reaches |assembly|::PortIo
+    {
         let init_arr: [u64; 5] = s.launches[idx].initial;
         let init_n: u64 = clamp_5(s.launches[idx].initial_count);
         transition |iinit|::ipc_validate_initial(@s.ipc, owner, child, @init_arr[0u64..init_n]) {
             |itable|::StatusOutcome::Err { code as err } -> (|sess|::ValueOutcome::Err { code: err }),
-            |itable|::StatusOutcome::Ok -> build_child_space(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument
-            )
+            |itable|::StatusOutcome::Ok ->
+                build_child_space(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument
+                )
         }
     }
 
-    machine clamp_5(v: u64) -> u64
-    ensures result <= 5u64
-    reaches none {
-        transition v <= 5u64 { true -> (v), _ -> (5u64) }
+    machine clamp_5(
+        v: u64
+    ) -> u64
+        ensures result <= 5u64
+        reaches none
+    {
+        transition v <= 5u64 {
+            true -> (v),
+            _ -> (5u64)
+        }
     }
 
-    machine clamp_30_s(v: u64) -> u64
-    ensures result <= 30u64
-    reaches none {
-        transition v <= 30u64 { true -> (v), _ -> (30u64) }
+    machine clamp_30_s(
+        v: u64
+    ) -> u64
+        ensures result <= 30u64
+        reaches none
+    {
+        transition v <= 30u64 {
+            true -> (v),
+            _ -> (30u64)
+        }
     }
 
     machine load_child_elf(
@@ -1157,19 +1530,16 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches none
+    {
         transition code {
-            |pool_mod|::Code::Template { index } -> load_template(
-                pool, bitmap, pool_base, kernel_pml4_entry0, bundle, index, want_fb, has_fb, fb
-            ),
-            |pool_mod|::Code::Object { region, role } -> load_object(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, region, role, want_fb, has_fb, fb
-            ),
+            |pool_mod|::Code::Template { index } -> load_template(pool, bitmap, pool_base, kernel_pml4_entry0, bundle, index, want_fb, has_fb, fb),
+            |pool_mod|::Code::Object { region, role } ->
+                load_object(s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame, elf_stage_frame, region, role, want_fb, has_fb, fb),
             |pool_mod|::Code::Admitted -> (SpawnElfOutcome::Err { code: |user|::BAD_EXECUTABLE })
         }
     }
@@ -1185,19 +1555,36 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        reaches none
+    {
         transition {
-            tidx < bundle.launch_count && tidx < 30u64 -> load_from_entry(
-                pool, bitmap, pool_base, kernel_pml4_entry0, bundle,
-                bundle.launches[tidx].elf_entry, bundle.launches[tidx].argument, want_fb, has_fb, fb
-            ),
-            tidx >= bundle.launch_count && tidx - bundle.launch_count < bundle.exec_count && tidx - bundle.launch_count < 30u64 -> load_from_entry(
-                pool, bitmap, pool_base, kernel_pml4_entry0, bundle,
-                bundle.executables[tidx - bundle.launch_count].elf_entry,
-                bundle.executables[tidx - bundle.launch_count].argument,
-                want_fb, has_fb, fb
-            ),
+            tidx < bundle.launch_count && tidx < 30u64 ->
+                load_from_entry(
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    bundle,
+                    bundle.launches[tidx].elf_entry,
+                    bundle.launches[tidx].argument,
+                    want_fb,
+                    has_fb,
+                    fb
+                ),
+            tidx >= bundle.launch_count && tidx - bundle.launch_count < bundle.exec_count && tidx - bundle.launch_count < 30u64 ->
+                load_from_entry(
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    bundle,
+                    bundle.executables[tidx - bundle.launch_count].elf_entry,
+                    bundle.executables[tidx - bundle.launch_count].argument,
+                    want_fb,
+                    has_fb,
+                    fb
+                ),
             _ -> (SpawnElfOutcome::Err { code: |user|::BAD_EXECUTABLE })
         }
     }
@@ -1214,13 +1601,12 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        reaches none
+    {
         transition eidx < bundle.entry_count && eidx < |bv2|::MAX_ENTRIES {
-            true -> do_load_range(
-                pool, bitmap, pool_base, kernel_pml4_entry0,
-                bundle.entries[eidx].offset, bundle.entries[eidx].length, arg0, want_fb, has_fb, fb
-            ),
+            true ->
+                do_load_range(pool, bitmap, pool_base, kernel_pml4_entry0, bundle.entries[eidx].offset, bundle.entries[eidx].length, arg0, want_fb, has_fb, fb),
             _ -> (SpawnElfOutcome::Err { code: |user|::BAD_EXECUTABLE })
         }
     }
@@ -1239,16 +1625,14 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches none
+    {
         transition region < |kmem|::MAX_REGIONS {
-            true -> check_obj_pages(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, region, role, want_fb, has_fb, fb
-            ),
+            true -> check_obj_pages(s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame, elf_stage_frame, region, role, want_fb, has_fb, fb),
             _ -> (SpawnElfOutcome::Err { code: |user|::BAD_EXECUTABLE })
         }
     }
@@ -1267,19 +1651,17 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && region < |kmem|::MAX_REGIONS
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && region < |kmem|::MAX_REGIONS
+        reaches none
+    {
         let pages: u64 = s.regions.entries[region].pages;
         let lf_p1: u64 = |rstate|::region_get_list_frame_plus1(pool, region_table_frame, region);
         transition pages >= 1u64 && pages <= |rstate|::ELF_STAGE_FRAMES && lf_p1 >= 1u64 && lf_p1 <= |aspace|::RAM_POOL_FRAMES {
-            true -> copy_and_load_obj(
-                pool, bitmap, pool_base, kernel_pml4_entry0, elf_stage_frame,
-                lf_p1 - 1u64, pages, role, want_fb, has_fb, fb
-            ),
+            true -> copy_and_load_obj(pool, bitmap, pool_base, kernel_pml4_entry0, elf_stage_frame, lf_p1 - 1u64, pages, role, want_fb, has_fb, fb),
             _ -> (SpawnElfOutcome::Err { code: |user|::BAD_EXECUTABLE })
         }
     }
@@ -1297,71 +1679,114 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && list_frame < |aspace|::RAM_POOL_FRAMES
-        && pages >= 1u64 && pages <= |rstate|::ELF_STAGE_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && list_frame < |aspace|::RAM_POOL_FRAMES
+            && pages >= 1u64
+            && pages <= |rstate|::ELF_STAGE_FRAMES
+        reaches none
+    {
         copy_pages(pool, elf_stage_frame, list_frame, 0u64, pages);
         do_load_range(
-            pool, bitmap, pool_base, kernel_pml4_entry0,
-            elf_stage_frame * |aspace|::PAGE_SIZE, pages * |aspace|::PAGE_SIZE, role, want_fb, has_fb, fb
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            elf_stage_frame * |aspace|::PAGE_SIZE,
+            pages * |aspace|::PAGE_SIZE,
+            role,
+            want_fb,
+            has_fb,
+            fb
         )
 
-        machine copy_pages(pool: @mutable [u8], stage_base: u64, list_frame: u64, p: u64, n: u64)
-        requires pool.length == |aspace|::RAM_POOL_BYTES
-            && stage_base <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-            && list_frame < |aspace|::RAM_POOL_FRAMES
-            && p <= n && n <= |rstate|::ELF_STAGE_FRAMES
-        reaches none
-        terminates by p -> |nat|::Nat::IncreasingTo(n) {
+        machine copy_pages(
+            pool: @mutable [u8],
+            stage_base: u64,
+            list_frame: u64,
+            p: u64,
+            n: u64
+        )
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && stage_base <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+                && list_frame < |aspace|::RAM_POOL_FRAMES
+                && p <= n
+                && n <= |rstate|::ELF_STAGE_FRAMES
+            reaches none
+            terminates by p -> |nat|::Nat::IncreasingTo(n)
+        {
             transition p < n {
                 true -> copy_one_page(pool, stage_base, list_frame, p, n),
                 _ -> done()
             }
         }
 
-        machine copy_one_page(pool: @mutable [u8], stage_base: u64, list_frame: u64, p: u64, n: u64)
-        requires pool.length == |aspace|::RAM_POOL_BYTES
-            && stage_base <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-            && list_frame < |aspace|::RAM_POOL_FRAMES
-            && p < n && n <= |rstate|::ELF_STAGE_FRAMES
-        reaches none
-        terminates by p -> |nat|::Nat::IncreasingTo(n) {
+        machine copy_one_page(
+            pool: @mutable [u8],
+            stage_base: u64,
+            list_frame: u64,
+            p: u64,
+            n: u64
+        )
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && stage_base <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+                && list_frame < |aspace|::RAM_POOL_FRAMES
+                && p < n
+                && n <= |rstate|::ELF_STAGE_FRAMES
+            reaches none
+            terminates by p -> |nat|::Nat::IncreasingTo(n)
+        {
             let src_frame: u64 = |rstate|::region_get_page_frame(pool, list_frame, p);
             let dst_frame: u64 = stage_base + p;
             copy_frame_if_valid(pool, src_frame, dst_frame);
             copy_pages(pool, stage_base, list_frame, p + 1u64, n)
         }
 
-        machine copy_frame_if_valid(pool: @mutable [u8], src_f: u64, dst_f: u64)
-        requires pool.length == |aspace|::RAM_POOL_BYTES && dst_f < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine copy_frame_if_valid(
+            pool: @mutable [u8],
+            src_f: u64,
+            dst_f: u64
+        )
+            requires pool.length == |aspace|::RAM_POOL_BYTES && dst_f < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             transition src_f < |aspace|::RAM_POOL_FRAMES {
                 true -> copy_4096(pool, src_f * |aspace|::PAGE_SIZE, dst_f * |aspace|::PAGE_SIZE, 0u64),
                 _ -> |aspace|::zero_frame(pool, dst_f)
             }
         }
 
-        machine copy_4096(pool: @mutable [u8], src_off: u64, dst_off: u64, i: u64)
-        requires pool.length == |aspace|::RAM_POOL_BYTES
-            && src_off <= |aspace|::RAM_POOL_BYTES - 4096u64
-            && dst_off <= |aspace|::RAM_POOL_BYTES - 4096u64
-            && i <= 4096u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+        machine copy_4096(
+            pool: @mutable [u8],
+            src_off: u64,
+            dst_off: u64,
+            i: u64
+        )
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && src_off <= |aspace|::RAM_POOL_BYTES - 4096u64
+                && dst_off <= |aspace|::RAM_POOL_BYTES - 4096u64
+                && i <= 4096u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        {
             transition i < 4096u64 {
                 true -> step_c(pool, src_off, dst_off, i),
                 _ -> done()
             }
-            machine step_c(pool: @mutable [u8], src_off: u64, dst_off: u64, i: u64)
-            requires pool.length == |aspace|::RAM_POOL_BYTES
-                && src_off <= |aspace|::RAM_POOL_BYTES - 4096u64
-                && dst_off <= |aspace|::RAM_POOL_BYTES - 4096u64
-                && i < 4096u64
-            reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+            machine step_c(
+                pool: @mutable [u8],
+                src_off: u64,
+                dst_off: u64,
+                i: u64
+            )
+                requires pool.length == |aspace|::RAM_POOL_BYTES
+                    && src_off <= |aspace|::RAM_POOL_BYTES - 4096u64
+                    && dst_off <= |aspace|::RAM_POOL_BYTES - 4096u64
+                    && i < 4096u64
+                reaches none
+                terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+            {
                 pool[dst_off + i] = pool[src_off + i];
                 copy_4096(pool, src_off, dst_off, i + 1u64)
             }
@@ -1380,14 +1805,14 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        reaches none
+    {
         let before: u64 = |aspace|::bitmap_allocated_frames(bitmap);
         transition |aspace|::space_load_elf(pool, bitmap, pool_base, kernel_pml4_entry0, elf_off, elf_len) {
             |aspace|::ElfLoad::Failed -> (SpawnElfOutcome::Err { code: |user|::BAD_EXECUTABLE }),
-            |aspace|::ElfLoad::Ok { pml4_frame, cr3, entry_rip, stack_rsp } -> maybe_add_fb(
-                pool, bitmap, pool_base, before, pml4_frame, cr3, entry_rip, stack_rsp, arg0, want_fb, has_fb, fb
-            )
+            |aspace|::ElfLoad::Ok { pml4_frame, cr3, entry_rip, stack_rsp } ->
+                maybe_add_fb(pool, bitmap, pool_base, before, pml4_frame, cr3, entry_rip, stack_rsp, arg0, want_fb, has_fb, fb)
         }
     }
 
@@ -1405,8 +1830,9 @@ reaches |assembly|::PortIo {
         has_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        reaches none
+    {
         transition pml4_frame < |aspace|::RAM_POOL_FRAMES {
             true -> map_if_needed(pool, bitmap, pool_base, before, pml4_frame, cr3, entry_rip, stack_rsp, arg0, want_fb && has_fb, fb),
             _ -> (SpawnElfOutcome::Err { code: |user|::NO_MEMORY })
@@ -1426,10 +1852,9 @@ reaches |assembly|::PortIo {
         do_fb: bool,
         fb: |kfb|::Framebuffer
     ) -> SpawnElfOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         let ok: bool = match do_fb {
             true -> |aspace|::space_map_framebuffer(pool, bitmap, pool_base, pml4_frame, @fb),
             _ -> (true)
@@ -1438,11 +1863,15 @@ reaches |assembly|::PortIo {
             true -> fail_fb(pool, bitmap, pool_base, pml4_frame),
             _ -> return_ok(bitmap, before, pml4_frame, cr3, entry_rip, stack_rsp, arg0)
         }
-        machine fail_fb(pool: @[u8], bitmap: @mutable [u64; 256], pool_base: u64, pml4_frame: u64) -> SpawnElfOutcome
-        requires pool.length == |aspace|::RAM_POOL_BYTES
-            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-            && pml4_frame < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine fail_fb(
+            pool: @[u8],
+            bitmap: @mutable [u64; 256],
+            pool_base: u64,
+            pml4_frame: u64
+        ) -> SpawnElfOutcome
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4_frame < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             |aspace|::space_destroy(pool, bitmap, pool_base, pml4_frame);
             SpawnElfOutcome::Err { code: |user|::NO_MEMORY }
         }
@@ -1454,7 +1883,9 @@ reaches |assembly|::PortIo {
             entry_rip: u64,
             stack_rsp: u64,
             arg0: u64
-        ) -> SpawnElfOutcome reaches none {
+        ) -> SpawnElfOutcome
+            reaches none
+        {
             let after: u64 = |aspace|::bitmap_allocated_frames(bitmap);
             SpawnElfOutcome::Ok {
                 pml4_frame: pml4_frame,
@@ -1462,7 +1893,7 @@ reaches |assembly|::PortIo {
                 entry_rip: entry_rip,
                 stack_rsp: stack_rsp,
                 arg0: arg0,
-                frames: sat_diff(after, before),
+                frames: sat_diff(after, before)
             }
         }
     }
@@ -1490,28 +1921,46 @@ reaches |assembly|::PortIo {
         init_n: u64,
         argument: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+        reaches |assembly|::PortIo
+    {
         let want_fb: bool = s.launches[idx].has_framebuffer;
         let frame_lim: u64 = s.launches[idx].frame_limit;
-        transition load_child_elf(
-            s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-            elf_stage_frame, bundle, code, want_fb, has_fb, fb
-        ) {
+        transition load_child_elf(s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame, elf_stage_frame, bundle, code, want_fb, has_fb, fb) {
             SpawnElfOutcome::Err { code as err } -> (|sess|::ValueOutcome::Err { code: err }),
-            SpawnElfOutcome::Ok { pml4_frame, cr3, entry_rip, stack_rsp, arg0, frames } -> check_budget(
-                s, pool, bitmap, pool_base, fx_base_frame, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument,
-                frame_lim, pml4_frame, cr3, entry_rip, stack_rsp, arg0, frames
-            )
+            SpawnElfOutcome::Ok { pml4_frame, cr3, entry_rip, stack_rsp, arg0, frames } ->
+                check_budget(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    fx_base_frame,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument,
+                    frame_lim,
+                    pml4_frame,
+                    cr3,
+                    entry_rip,
+                    stack_rsp,
+                    arg0,
+                    frames
+                )
         }
     }
 
@@ -1539,20 +1988,41 @@ reaches |assembly|::PortIo {
         arg0: u64,
         frames: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+        reaches |assembly|::PortIo
+    {
         transition pml4_frame < |aspace|::RAM_POOL_FRAMES {
-            true -> charge_and_commit(
-                s, pool, bitmap, pool_base, fx_base_frame, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument,
-                frame_lim, pml4_frame, cr3, entry_rip, stack_rsp, arg0, frames
-            ),
+            true ->
+                charge_and_commit(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    fx_base_frame,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument,
+                    frame_lim,
+                    pml4_frame,
+                    cr3,
+                    entry_rip,
+                    stack_rsp,
+                    arg0,
+                    frames
+                ),
             _ -> (|sess|::ValueOutcome::Err { code: |user|::NO_MEMORY })
         }
     }
@@ -1581,15 +2051,16 @@ reaches |assembly|::PortIo {
         arg0: u64,
         frames: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+            && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         let want_reg: bool = |regions|::regions_enabled(@s.regions, child);
         let before_reg: u64 = |aspace|::bitmap_allocated_frames(bitmap);
         let reg_ok: bool = match want_reg {
@@ -1601,11 +2072,31 @@ reaches |assembly|::PortIo {
         let charge_acct: u64 = child;
         transition !reg_ok || (frame_lim != 0u64 && total_frames > frame_lim) {
             true -> rollback_space(pool, bitmap, pool_base, pml4_frame, |user|::NO_MEMORY),
-            _ -> try_charge(
-                s, pool, bitmap, pool_base, fx_base_frame, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument,
-                charge_acct, pml4_frame, cr3, entry_rip, stack_rsp, arg0, total_frames
-            )
+            _ ->
+                try_charge(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    fx_base_frame,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument,
+                    charge_acct,
+                    pml4_frame,
+                    cr3,
+                    entry_rip,
+                    stack_rsp,
+                    arg0,
+                    total_frames
+                )
         }
     }
 
@@ -1633,22 +2124,43 @@ reaches |assembly|::PortIo {
         arg0: u64,
         frames: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+            && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition |funding|::funding_charge(@mutable s.funding, charge_acct, frames) {
             |funding|::FundingStatus::Err { code as err } -> rollback_space(pool, bitmap, pool_base, pml4_frame, err),
-            |funding|::FundingStatus::Ok -> prepare_authority(
-                s, pool, bitmap, pool_base, fx_base_frame, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument,
-                charge_acct, pml4_frame, cr3, entry_rip, stack_rsp, arg0, frames
-            )
+            |funding|::FundingStatus::Ok ->
+                prepare_authority(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    fx_base_frame,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument,
+                    charge_acct,
+                    pml4_frame,
+                    cr3,
+                    entry_rip,
+                    stack_rsp,
+                    arg0,
+                    frames
+                )
         }
     }
 
@@ -1676,24 +2188,46 @@ reaches |assembly|::PortIo {
         arg0: u64,
         frames: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+            && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         let del_arr: [u64; 30] = s.launches[idx].delegated;
         let del_n: u64 = clamp_30_s(s.launches[idx].delegated_count);
         transition |life|::delegation_prepare(s, owner, child, @del_arr[0u64..del_n]) {
             |life|::DelegationPlanOutcome::Err { code as err } -> rollback_charged(s, pool, bitmap, pool_base, charge_acct, frames, pml4_frame, err),
-            |life|::DelegationPlanOutcome::Ok { plan as loans } -> prep_grants(
-                s, pool, bitmap, pool_base, fx_base_frame, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument,
-                charge_acct, pml4_frame, cr3, entry_rip, stack_rsp, arg0, frames, loans
-            )
+            |life|::DelegationPlanOutcome::Ok { plan as loans } ->
+                prep_grants(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    fx_base_frame,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument,
+                    charge_acct,
+                    pml4_frame,
+                    cr3,
+                    entry_rip,
+                    stack_rsp,
+                    arg0,
+                    frames,
+                    loans
+                )
         }
     }
 
@@ -1722,22 +2256,45 @@ reaches |assembly|::PortIo {
         frames: u64,
         loans: |life|::DelegationPlan
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+            && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition |life|::grants_prepare(s, owner, child) {
             |life|::GrantPlanOutcome::Err { code as err } -> rollback_charged(s, pool, bitmap, pool_base, charge_acct, frames, pml4_frame, err),
-            |life|::GrantPlanOutcome::Ok { plan as names } -> prep_epoch(
-                s, pool, bitmap, pool_base, fx_base_frame, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument,
-                charge_acct, pml4_frame, cr3, entry_rip, stack_rsp, arg0, frames, loans, names
-            )
+            |life|::GrantPlanOutcome::Ok { plan as names } ->
+                prep_epoch(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    fx_base_frame,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument,
+                    charge_acct,
+                    pml4_frame,
+                    cr3,
+                    entry_rip,
+                    stack_rsp,
+                    arg0,
+                    frames,
+                    loans,
+                    names
+                )
         }
     }
 
@@ -1767,22 +2324,42 @@ reaches |assembly|::PortIo {
         loans: |life|::DelegationPlan,
         names: |life|::GrantPlan
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+            && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition |sess|::session_next_epoch(s) {
             |sess|::EpochOutcome::Exhausted -> rollback_charged(s, pool, bitmap, pool_base, charge_acct, frames, pml4_frame, |user|::NO_MEMORY),
-            |sess|::EpochOutcome::Ok { epoch } -> commit_child(
-                s, pool, fx_base_frame, task_exec, com2_irq_armed,
-                idx, owner, child, peer, code, init_arr, init_n, argument,
-                pml4_frame, cr3, entry_rip, stack_rsp, arg0, loans, names, epoch
-            )
+            |sess|::EpochOutcome::Ok { epoch } ->
+                commit_child(
+                    s,
+                    pool,
+                    fx_base_frame,
+                    task_exec,
+                    com2_irq_armed,
+                    idx,
+                    owner,
+                    child,
+                    peer,
+                    code,
+                    init_arr,
+                    init_n,
+                    argument,
+                    pml4_frame,
+                    cr3,
+                    entry_rip,
+                    stack_rsp,
+                    arg0,
+                    loans,
+                    names,
+                    epoch
+                )
         }
     }
 
@@ -1809,16 +2386,17 @@ reaches |assembly|::PortIo {
         names: |life|::GrantPlan,
         epoch: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && idx < |sess|::MAX_LAUNCHES
-        && child < |sess|::MAX_TASKS
-        && owner < |sess|::MAX_TASKS
-        && init_n <= 5u64
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && idx < |sess|::MAX_LAUNCHES
+            && child < |sess|::MAX_TASKS
+            && owner < |sess|::MAX_TASKS
+            && init_n <= 5u64
+        reaches |assembly|::PortIo
+    {
         mutable gprs: [u64; 15];
-        gprs[5] = arg0;      // rdi
-        gprs[4] = argument;  // rsi
+        gprs[5] = arg0; // rdi
+        gprs[4] = argument; // rsi
         task_exec[child] = |rstate|::TaskExecState {
             active: true,
             pml4_frame: pml4_frame,
@@ -1826,7 +2404,7 @@ reaches |assembly|::PortIo {
             rip: entry_rip,
             rflags: |rstate|::USER_INITIAL_RFLAGS,
             rsp: stack_rsp,
-            gprs: gprs,
+            gprs: gprs
         };
         copy_fx_template(pool, fx_base_frame, child);
         s.tasks[child] = |sess|::empty_task_slot();
@@ -1834,7 +2412,7 @@ reaches |assembly|::PortIo {
         _ = |sch|::scheduler_admit(@mutable s.scheduler, child);
         let ep_base: u64 = s.launches[idx].endpoint_base;
         _ = |iinit|::ipc_prepare_child_with(@mutable s.ipc, ep_base, peer, child, epoch, owner, @init_arr[0u64..init_n]);
-        maybe_reset_device(s.launches[idx].has_device, com2_irq_armed);
+        maybe_reset_device(s.launches[idx].has_device && s.launches[idx].device_id == 0u64, com2_irq_armed);
         _ = |life|::grants_commit(s, names, child);
         |life|::delegation_commit(s, loans, child);
         let has_kbd: bool = s.launches[idx].keyboard;
@@ -1846,25 +2424,43 @@ reaches |assembly|::PortIo {
             |sup|::SupHandleOutcome::Err { code as err } -> (|sess|::ValueOutcome::Err { code: err })
         }
 
-        machine maybe_reset_device(has_dev: bool, armed: @mutable bool) reaches |assembly|::PortIo {
+        machine maybe_reset_device(
+            has_dev: bool,
+            armed: @mutable bool
+        )
+            reaches |assembly|::PortIo
+        {
             transition has_dev {
                 true -> do_reset(armed),
                 _ -> done()
             }
-            machine do_reset(armed: @mutable bool) reaches |assembly|::PortIo {
+            machine do_reset(
+                armed: @mutable bool
+            )
+                reaches |assembly|::PortIo
+            {
                 $armed = false;
                 |hw|::com2_reset();
             }
         }
 
-        machine maybe_reset_keyboard(s: @mutable |sess|::Session, child: u64, has_kbd: bool)
-        reaches |assembly|::PortIo {
+        machine maybe_reset_keyboard(
+            s: @mutable |sess|::Session,
+            child: u64,
+            has_kbd: bool
+        )
+            reaches |assembly|::PortIo
+        {
             transition has_kbd {
                 true -> do_kbd(s, child),
                 _ -> done()
             }
-            machine do_kbd(s: @mutable |sess|::Session, child: u64)
-            reaches |assembly|::PortIo {
+            machine do_kbd(
+                s: @mutable |sess|::Session,
+                child: u64
+            )
+                reaches |assembly|::PortIo
+            {
                 mutable discard: [u16; 64];
                 _ = |hw|::keyboard_poll_batch(@mutable discard);
                 |hw|::pic_unmask_irq1();
@@ -1874,16 +2470,26 @@ reaches |assembly|::PortIo {
             }
         }
 
-        machine maybe_unref_object(s: @mutable |sess|::Session, idx: u64, code: |pool_mod|::Code)
-        requires idx < |sess|::MAX_LAUNCHES
-        reaches none {
+        machine maybe_unref_object(
+            s: @mutable |sess|::Session,
+            idx: u64,
+            code: |pool_mod|::Code
+        )
+            requires idx < |sess|::MAX_LAUNCHES
+            reaches none
+        {
             transition code {
                 |pool_mod|::Code::Object { region, role } -> do_unref(s, idx, region),
                 _ -> done()
             }
-            machine do_unref(s: @mutable |sess|::Session, idx: u64, region: u64)
-            requires idx < |sess|::MAX_LAUNCHES
-            reaches none {
+            machine do_unref(
+                s: @mutable |sess|::Session,
+                idx: u64,
+                region: u64
+            )
+                requires idx < |sess|::MAX_LAUNCHES
+                reaches none
+            {
                 |ret|::retirement_unref_later(@mutable s.retirement, region);
                 s.launches[idx].code = |pool_mod|::Code::Admitted;
             }
@@ -1897,10 +2503,9 @@ reaches |assembly|::PortIo {
         pml4_frame: u64,
         err: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         |aspace|::space_destroy(pool, bitmap, pool_base, pml4_frame);
         |sess|::ValueOutcome::Err { code: err }
     }
@@ -1915,14 +2520,16 @@ reaches |assembly|::PortIo {
         pml4_frame: u64,
         err: u64
     ) -> |sess|::ValueOutcome
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && pml4_frame < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4_frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         _ = |funding|::funding_refund(@mutable s.funding, charge_acct, frames);
         |aspace|::space_destroy(pool, bitmap, pool_base, pml4_frame);
         |sess|::ValueOutcome::Err { code: err }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }

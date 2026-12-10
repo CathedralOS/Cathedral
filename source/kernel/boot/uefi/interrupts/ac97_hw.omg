@@ -1,0 +1,1010 @@
+// Intel 82801AA AC'97 PCI audio hardware register aperture for the pure-Omega
+// UEFI kernel (`device_id = 1`). Keeps all audio mixing, stream admission, and
+// driver policy in userspace; the kernel enforces exclusive device leasing,
+// IOMMU-equivalent DMA pinning over caller-owned memory objects, and bounded
+// AC'97 I/O register access (`NAMBAR`/`NABMBAR`), guaranteeing DMA halt (`DCH`)
+// before any backing frame can be unpinned or reused.
+
+use address_space.omg as aspace;
+use hw_io.omg as hw;
+use {arch}/board/pci/pci.omg;
+use {core_session}/session.omg as sess;
+use {core_user_tasks}/regions.omg;
+use {core_user_tasks}/retirement.omg as ret;
+use {kernel_contracts}/memory.omg as kmem;
+use {kernel_contracts}/user.omg as uabi;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/math/nat.omg;
+
+const REGION_TABLE_FRAMES: u64 = 5u64;
+
+public const DEVICE_ID_AC97: u64 = 1u64;
+public const AC97_REGISTER_BYTES: u64 = 32u64;
+public const AC97_DMA_PAGES: u64 = 4u64;
+public const AC97_BDL_ENTRIES: u64 = 32u64;
+public const AC97_PERIOD_SAMPLES_16: u32 = 2048u32; // 4096 bytes = 1024 stereo S16LE frames
+
+// Leased register window offsets (`0..31`).
+public const REG_DMA_HANDLE_0: u64 = 0u64;
+public const REG_DMA_HANDLE_7: u64 = 7u64;
+public const REG_CMD: u64 = 8u64;
+public const REG_LVI: u64 = 16u64;
+public const REG_CR: u64 = 17u64;
+public const REG_CIV: u64 = 18u64;
+public const REG_SR: u64 = 19u64;
+public const REG_PICB_LO: u64 = 20u64;
+public const REG_PICB_HI: u64 = 21u64;
+public const REG_STATUS: u64 = 22u64;
+public const REG_DMA_PINNED_PAGES: u64 = 23u64;
+
+public const CMD_RESET: u8 = 1u8;
+public const CMD_ATTACH_DMA: u8 = 2u8;
+public const CMD_DETACH_DMA: u8 = 3u8;
+
+const AC97_VENDOR_INTEL: u16 = 0x8086u16;
+const AC97_DEVICE_82801AA: u16 = 0x2415u16;
+
+// NAMBAR (mixer) register offsets.
+const NAM_RESET: u16 = 0x00u16;
+const NAM_MASTER_VOL: u16 = 0x02u16;
+const NAM_AUX_OUT_VOL: u16 = 0x04u16;
+const NAM_MONO_VOL: u16 = 0x06u16;
+const NAM_PCM_OUT_VOL: u16 = 0x18u16;
+const NAM_EXT_AUDIO_ID: u16 = 0x28u16;
+const NAM_EXT_AUDIO_CTRL: u16 = 0x2Au16;
+const NAM_PCM_FRONT_DAC_RATE: u16 = 0x2Cu16;
+
+// NABMBAR (bus master) register offsets.
+const PO_BDBAR: u16 = 0x10u16;
+const PO_CIV: u16 = 0x14u16;
+const PO_LVI: u16 = 0x15u16;
+const PO_SR: u16 = 0x16u16;
+const PO_PICB: u16 = 0x18u16;
+const PO_CR: u16 = 0x1Bu16;
+const GLOB_CNT: u16 = 0x2Cu16;
+const GLOB_STA: u16 = 0x30u16;
+
+const PO_CR_RPBM: u8 = 0x01u8;
+const PO_CR_RR: u8 = 0x02u8;
+const PO_SR_DCH: u16 = 0x0001u16;
+const GLOB_CNT_COLD_RESET: u32 = 0x00000002u32;
+const GLOB_STA_PRIMARY_READY: u32 = 0x00000100u32;
+
+public data Ac97Driver [copy] {
+    present: bool;
+    codec_ready: bool;
+    pci_bus: u8;
+    pci_dev: u8;
+    pci_func: u8;
+    nambar: u16;
+    nabmbar: u16;
+    bdl_frame: u64;
+    has_bdl: bool;
+    dma_attached: bool;
+    dma_region: u64;
+    dma_owner_slot: u64;
+    dma_pages: u64;
+    staged_handle: u64;
+}
+
+public machine empty_driver(
+) -> Ac97Driver
+    reaches none
+{
+    Ac97Driver {
+        present: false,
+        codec_ready: false,
+        pci_bus: 0u8,
+        pci_dev: 0u8,
+        pci_func: 0u8,
+        nambar: 0u16,
+        nabmbar: 0u16,
+        bdl_frame: 0u64,
+        has_bdl: false,
+        dma_attached: false,
+        dma_region: 0u64,
+        dma_owner_slot: 0u64,
+        dma_pages: 0u64,
+        staged_handle: 0u64
+    }
+}
+
+machine pci_read32(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    offset: u8
+) -> u32
+    requires dev < 32u8 && func < 8u8
+    reaches |assembly|::PortIo
+{
+    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
+    |hw|::port_in32(|pci|::CONFIG_DATA_PORT)
+}
+
+machine pci_read16(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    offset: u8
+) -> u16
+    requires dev < 32u8 && func < 8u8
+    reaches |assembly|::PortIo
+{
+    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
+    |hw|::port_in16(|pci|::CONFIG_DATA_PORT + ((offset & 2u8) as u16))
+}
+
+machine pci_write16(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    offset: u8,
+    value: u16
+)
+    requires dev < 32u8 && func < 8u8
+    reaches |assembly|::PortIo
+{
+    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
+    |hw|::port_out16(|pci|::CONFIG_DATA_PORT + ((offset & 2u8) as u16), value);
+}
+
+machine memory_fence()
+    reaches none
+{
+    asm { mfence }
+}
+
+machine safe_port(
+    base: u16,
+    off: u16
+) -> u16
+    reaches none
+{
+    (base +% off)
+}
+
+// Probe PCI bus 0 for Intel 82801AA AC'97 (0x8086:0x2415) and reserve a single
+// 4 KiB physical frame in `ram_pool` for its 32-entry BDL.
+public machine ac97_probe(
+    drv: @mutable Ac97Driver,
+    pool: @mutable [u8],
+    bitmap: @mutable [u64; 256],
+    pool_base: u64
+) -> bool
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+    reaches |assembly|::PortIo
+{
+    scan_dev(drv, pool, bitmap, pool_base, 0u8)
+
+    machine scan_dev(
+        drv: @mutable Ac97Driver,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        dev: u8
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev <= 32u8
+        reaches |assembly|::PortIo
+        terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
+    {
+        transition dev < 32u8 {
+            true -> check_dev(drv, pool, bitmap, pool_base, dev),
+            _ -> (false)
+        }
+    }
+
+    machine check_dev(
+        drv: @mutable Ac97Driver,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        dev: u8
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
+        reaches |assembly|::PortIo
+        terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
+    {
+        let vendor: u16 = pci_read16(0u8, dev, 0u8, 0x00u8);
+        let device: u16 = pci_read16(0u8, dev, 0u8, 0x02u8);
+        transition vendor == AC97_VENDOR_INTEL && device == AC97_DEVICE_82801AA {
+            true -> bind_dev(drv, pool, bitmap, pool_base, dev),
+            _ -> scan_dev(drv, pool, bitmap, pool_base, dev + 1u8)
+        }
+    }
+
+    machine bind_dev(
+        drv: @mutable Ac97Driver,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        dev: u8
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
+        reaches |assembly|::PortIo
+    {
+        let bar0: u32 = pci_read32(0u8, dev, 0u8, 0x10u8);
+        let bar1: u32 = pci_read32(0u8, dev, 0u8, 0x14u8);
+        let nambar: u16 = (bar0 & 0x0000FFFCu32) as u16;
+        let nabmbar: u16 = (bar1 & 0x0000FFFCu32) as u16;
+        transition (bar0 & 1u32) != 0u32 && (bar1 & 1u32) != 0u32 && nambar != 0u16 && nabmbar != 0u16 {
+            true -> alloc_bdl(drv, pool, bitmap, pool_base, dev, nambar, nabmbar),
+            _ -> (false)
+        }
+    }
+
+    machine alloc_bdl(
+        drv: @mutable Ac97Driver,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        dev: u8,
+        nambar: u16,
+        nabmbar: u16
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8
+        reaches |assembly|::PortIo
+    {
+        let frame: u64 = |aspace|::alloc_frame(pool, bitmap);
+        transition frame < |aspace|::RAM_POOL_FRAMES {
+            true -> check_phys(drv, pool, bitmap, pool_base, dev, nambar, nabmbar, frame),
+            _ -> (false)
+        }
+    }
+
+    machine check_phys(
+        drv: @mutable Ac97Driver,
+        pool: @mutable [u8],
+        bitmap: @mutable [u64; 256],
+        pool_base: u64,
+        dev: u8,
+        nambar: u16,
+        nabmbar: u16,
+        frame: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && dev < 32u8 && frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
+        let phys: u64 = |aspace|::frame_phys(pool_base, frame);
+        transition phys <= 0xFFFFF000u64 {
+            true -> finish_bind(drv, pool, dev, nambar, nabmbar, frame),
+            _ -> release_bdl(bitmap, frame)
+        }
+    }
+
+    machine release_bdl(
+        bitmap: @mutable [u64; 256],
+        frame: u64
+    ) -> bool
+        requires frame < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
+        |aspace|::free_frame(bitmap, frame);
+        false
+    }
+
+    machine finish_bind(
+        drv: @mutable Ac97Driver,
+        pool: @mutable [u8],
+        dev: u8,
+        nambar: u16,
+        nabmbar: u16,
+        frame: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && dev < 32u8 && frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
+        // Enable PCI I/O Space (bit 0) + Bus Master (bit 2).
+        let cmd: u16 = pci_read16(0u8, dev, 0u8, 0x04u8);
+        pci_write16(0u8, dev, 0u8, 0x04u8, cmd | 0x0005u16);
+        |aspace|::zero_frame(pool, frame);
+        drv.present = true;
+        drv.codec_ready = false;
+        drv.pci_bus = 0u8;
+        drv.pci_dev = dev;
+        drv.pci_func = 0u8;
+        drv.nambar = nambar;
+        drv.nabmbar = nabmbar;
+        drv.bdl_frame = frame;
+        drv.has_bdl = true;
+        drv.dma_attached = false;
+        drv.dma_region = 0u64;
+        drv.dma_owner_slot = 0u64;
+        drv.dma_pages = 0u64;
+        drv.staged_handle = 0u64;
+        hw_halt_po(nabmbar);
+        true
+    }
+}
+
+machine hw_halt_po(
+    nabmbar: u16
+)
+    reaches |assembly|::PortIo
+{
+    |hw|::port_out8(safe_port(nabmbar, PO_CR), 0u8);
+    |hw|::port_out8(safe_port(nabmbar, PO_CR), PO_CR_RR);
+    wait_rr(nabmbar, 0u64);
+    |hw|::port_out32(safe_port(nabmbar, PO_BDBAR), 0u32);
+    |hw|::port_out16(safe_port(nabmbar, PO_SR), 0x001Cu16);
+
+    machine wait_rr(
+        nabmbar: u16,
+        i: u64
+    )
+        requires i <= 1024u64
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(1024u64)
+    {
+        transition i < 1024u64 {
+            true -> check_rr(nabmbar, i),
+            _ -> done()
+        }
+    }
+
+    machine check_rr(
+        nabmbar: u16,
+        i: u64
+    )
+        requires i < 1024u64
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(1024u64)
+    {
+        let cr: u8 = |hw|::port_in8(safe_port(nabmbar, PO_CR));
+        let sr: u16 = |hw|::port_in16(safe_port(nabmbar, PO_SR));
+        transition (cr & PO_CR_RR) == 0u8 && (sr & PO_SR_DCH) != 0u16 {
+            true -> done(),
+            _ -> wait_rr(nabmbar, i + 1u64)
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine hw_cold_reset(
+    drv: @mutable Ac97Driver
+) -> bool
+    reaches |assembly|::PortIo
+{
+    transition !drv.present {
+        true -> (false),
+        _ -> do_reset(drv)
+    }
+
+    machine do_reset(
+        drv: @mutable Ac97Driver
+    ) -> bool
+        reaches |assembly|::PortIo
+    {
+        let nabm: u16 = drv.nabmbar;
+        let nam: u16 = drv.nambar;
+        hw_halt_po(nabm);
+        |hw|::port_out32(safe_port(nabm, GLOB_CNT), GLOB_CNT_COLD_RESET);
+        let ready: bool = wait_codec(nabm, 0u64);
+        |hw|::port_out16(safe_port(nam, NAM_RESET), 0u16);
+        |hw|::port_out16(safe_port(nam, NAM_MASTER_VOL), 0x0000u16);
+        |hw|::port_out16(safe_port(nam, NAM_AUX_OUT_VOL), 0x0000u16);
+        |hw|::port_out16(safe_port(nam, NAM_MONO_VOL), 0x0000u16);
+        |hw|::port_out16(safe_port(nam, NAM_PCM_OUT_VOL), 0x0000u16);
+        let ext: u16 = |hw|::port_in16(safe_port(nam, NAM_EXT_AUDIO_ID));
+        maybe_set_rate(nam, (ext & 1u16) != 0u16);
+        drv.codec_ready = ready;
+        ready
+    }
+
+    machine maybe_set_rate(
+        nam: u16,
+        has_vra: bool
+    )
+        reaches |assembly|::PortIo
+    {
+        transition has_vra {
+            true -> set_48k(nam),
+            _ -> done()
+        }
+        machine set_48k(
+            nam: u16
+        )
+            reaches |assembly|::PortIo
+        {
+            let ctrl: u16 = |hw|::port_in16(safe_port(nam, NAM_EXT_AUDIO_CTRL));
+            |hw|::port_out16(safe_port(nam, NAM_EXT_AUDIO_CTRL), ctrl | 1u16);
+            |hw|::port_out16(safe_port(nam, NAM_PCM_FRONT_DAC_RATE), 48000u16);
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine wait_codec(
+        nabm: u16,
+        i: u64
+    ) -> bool
+        requires i <= 4096u64
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> check_codec(nabm, i),
+            _ -> (false)
+        }
+    }
+
+    machine check_codec(
+        nabm: u16,
+        i: u64
+    ) -> bool
+        requires i < 4096u64
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        let sta: u32 = |hw|::port_in32(safe_port(nabm, GLOB_STA));
+        transition (sta & GLOB_STA_PRIMARY_READY) != 0u32 {
+            true -> (true),
+            _ -> wait_codec(nabm, i + 1u64)
+        }
+    }
+}
+
+// Halt AC'97 DMA (`PO_SR.DCH == 1`), clear `PO_BDBAR`, zero BDL, and release
+// any DMA pin held on `s.regions`, queueing deferred reclamation if the caller
+// already dropped its handle.
+public machine ac97_detach_dma(
+    drv: @mutable Ac97Driver,
+    s: @mutable |sess|::Session,
+    pool: @mutable [u8]
+)
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+    reaches |assembly|::PortIo
+{
+    transition drv.present {
+        true -> stop_hw(drv, s, pool),
+        _ -> done()
+    }
+
+    machine stop_hw(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8]
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+        reaches |assembly|::PortIo
+    {
+        hw_halt_po(drv.nabmbar);
+        zero_bdl_if_present(drv, pool);
+        memory_fence();
+        unpin_if_attached(drv, s);
+    }
+
+    machine zero_bdl_if_present(
+        drv: @Ac97Driver,
+        pool: @mutable [u8]
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+        reaches none
+    {
+        transition drv.has_bdl && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES {
+            true -> do_zero(pool, drv.bdl_frame),
+            _ -> done()
+        }
+        machine do_zero(
+            pool: @mutable [u8],
+            f: u64
+        )
+            requires pool.length == |aspace|::RAM_POOL_BYTES && f < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
+            |aspace|::zero_frame(pool, f);
+        }
+    }
+
+    machine unpin_if_attached(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session
+    )
+        reaches none
+    {
+        let reg: u64 = drv.dma_region;
+        let was: bool = drv.dma_attached;
+        drv.dma_attached = false;
+        drv.dma_region = 0u64;
+        drv.dma_owner_slot = 0u64;
+        drv.dma_pages = 0u64;
+        transition was && reg < |regions|::MAX_REGIONS {
+            true -> drop_pin(s, reg),
+            _ -> done()
+        }
+    }
+
+    machine drop_pin(
+        s: @mutable |sess|::Session,
+        reg: u64
+    )
+        requires reg < |regions|::MAX_REGIONS
+        reaches none
+    {
+        let refs: u64 = s.regions.entries[reg].read_refs;
+        transition refs > 0u64 {
+            true -> dec_pin(s, reg, refs),
+            _ -> done()
+        }
+        machine dec_pin(
+            s: @mutable |sess|::Session,
+            reg: u64,
+            refs: u64
+        )
+            requires reg < |regions|::MAX_REGIONS && refs > 0u64
+            reaches none
+        {
+            s.regions.entries[reg].read_refs = refs - 1u64;
+            |ret|::retirement_unref_later(@mutable s.retirement, reg);
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine ac97_reset_and_unpin(
+    drv: @mutable Ac97Driver,
+    s: @mutable |sess|::Session,
+    pool: @mutable [u8]
+)
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+    reaches |assembly|::PortIo
+{
+    ac97_detach_dma(drv, s, pool);
+    drv.staged_handle = 0u64;
+    drv.codec_ready = false;
+}
+
+machine ac97_attach_dma(
+    drv: @mutable Ac97Driver,
+    s: @mutable |sess|::Session,
+    pool: @mutable [u8],
+    pool_base: u64,
+    region_table_frame: u64,
+    slot: u64
+) -> |hw|::RegReadResult
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+    reaches |assembly|::PortIo
+{
+    transition {
+        !drv.present || !drv.has_bdl || drv.bdl_frame >= |aspace|::RAM_POOL_FRAMES -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR }),
+        drv.dma_attached -> (|hw|::RegReadResult::Err { code: |uabi|::BUSY }),
+        _ -> check_owner(drv, s, pool, pool_base, region_table_frame, slot)
+    }
+
+    machine check_owner(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        region_table_frame: u64,
+        slot: u64
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+            && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
+        transition |regions|::regions_access(@s.regions, slot, drv.staged_handle) {
+            |regions|::RegionIndexOutcome::Err { code } -> (|hw|::RegReadResult::Err { code: code }),
+            |regions|::RegionIndexOutcome::Ok { index } -> validate_region(drv, s, pool, pool_base, region_table_frame, slot, index)
+        }
+    }
+
+    machine validate_region(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        region_table_frame: u64,
+        slot: u64,
+        idx: u64
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+            && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
+        transition idx < |kmem|::MAX_REGIONS {
+            true -> check_pages(drv, s, pool, pool_base, region_table_frame, slot, idx),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::BAD_HANDLE })
+        }
+    }
+
+    machine check_pages(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        region_table_frame: u64,
+        slot: u64,
+        idx: u64
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+            && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES
+            && idx < |kmem|::MAX_REGIONS
+        reaches |assembly|::PortIo
+    {
+        let reg: |regions|::Region = s.regions.entries[idx];
+        let lf_p1: u64 = |aspace|::read_u64_le(@pool[..], region_table_frame * |aspace|::PAGE_SIZE + idx * 8u64);
+        transition reg.has_owner && reg.owner == slot && reg.pages == AC97_DMA_PAGES && lf_p1 >= 1u64 && lf_p1 <= |aspace|::RAM_POOL_FRAMES {
+            true -> read_frames(drv, s, pool, pool_base, slot, idx, lf_p1 - 1u64),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
+        }
+    }
+
+    machine read_frames(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        slot: u64,
+        idx: u64,
+        list_frame: u64
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES
+            && idx < |kmem|::MAX_REGIONS
+            && list_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
+        let base: u64 = list_frame * |aspace|::PAGE_SIZE;
+        let f0: u64 = |aspace|::read_u64_le(@pool[..], base);
+        let f1: u64 = |aspace|::read_u64_le(@pool[..], base + 8u64);
+        let f2: u64 = |aspace|::read_u64_le(@pool[..], base + 16u64);
+        let f3: u64 = |aspace|::read_u64_le(@pool[..], base + 24u64);
+        transition f0 < |aspace|::RAM_POOL_FRAMES && f1 < |aspace|::RAM_POOL_FRAMES && f2 < |aspace|::RAM_POOL_FRAMES && f3 < |aspace|::RAM_POOL_FRAMES {
+            true -> check_32bit(drv, s, pool, pool_base, slot, idx, f0, f1, f2, f3),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR })
+        }
+    }
+
+    machine check_32bit(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        slot: u64,
+        idx: u64,
+        f0: u64,
+        f1: u64,
+        f2: u64,
+        f3: u64
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES
+            && idx < |kmem|::MAX_REGIONS
+            && f0 < |aspace|::RAM_POOL_FRAMES
+            && f1 < |aspace|::RAM_POOL_FRAMES
+            && f2 < |aspace|::RAM_POOL_FRAMES
+            && f3 < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
+        let p0: u64 = |aspace|::frame_phys(pool_base, f0);
+        let p1: u64 = |aspace|::frame_phys(pool_base, f1);
+        let p2: u64 = |aspace|::frame_phys(pool_base, f2);
+        let p3: u64 = |aspace|::frame_phys(pool_base, f3);
+        let bdl_phys: u64 = |aspace|::frame_phys(pool_base, drv.bdl_frame);
+        transition p0 <= 0xFFFFF000u64 && p1 <= 0xFFFFF000u64 && p2 <= 0xFFFFF000u64 && p3 <= 0xFFFFF000u64 && bdl_phys <= 0xFFFFF000u64 {
+            true -> install_bdl(drv, s, pool, slot, idx, bdl_phys as u32, [p0 as u32, p1 as u32, p2 as u32, p3 as u32]),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR })
+        }
+    }
+
+    machine install_bdl(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        slot: u64,
+        idx: u64,
+        bdl_phys: u32,
+        page_phys: [u32; 4]
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && drv.bdl_frame < |aspace|::RAM_POOL_FRAMES && idx < |kmem|::MAX_REGIONS
+        reaches |assembly|::PortIo
+    {
+        hw_halt_po(drv.nabmbar);
+        let bdl_off: u64 = drv.bdl_frame * |aspace|::PAGE_SIZE;
+        fill_bdl(pool, bdl_off, @page_phys, 0u64);
+        memory_fence();
+        |hw|::port_out32(safe_port(drv.nabmbar, PO_BDBAR), bdl_phys);
+        |hw|::port_out16(safe_port(drv.nabmbar, PO_SR), 0x001Cu16);
+        s.regions.entries[idx].read_refs = s.regions.entries[idx].read_refs +% 1u64;
+        drv.dma_attached = true;
+        drv.dma_region = idx;
+        drv.dma_owner_slot = slot;
+        drv.dma_pages = AC97_DMA_PAGES;
+        |hw|::RegReadResult::Ok { value: 0u64 }
+    }
+
+    machine fill_bdl(
+        pool: @mutable [u8],
+        bdl_off: u64,
+        page_phys: @[u32; 4],
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && bdl_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE && i <= AC97_BDL_ENTRIES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(AC97_BDL_ENTRIES)
+    {
+        transition i < AC97_BDL_ENTRIES {
+            true -> write_entry(pool, bdl_off, page_phys, i),
+            _ -> done()
+        }
+    }
+
+    machine write_entry(
+        pool: @mutable [u8],
+        bdl_off: u64,
+        page_phys: @[u32; 4],
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && bdl_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE && i < AC97_BDL_ENTRIES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(AC97_BDL_ENTRIES)
+    {
+        let p: u32 = page_phys[i & 3u64];
+        // IOC (0x8000) in upper 16 bits, 2048 16-bit samples in lower 16 bits.
+        let ctl: u32 = 0x80000000u32 | AC97_PERIOD_SAMPLES_16;
+        let word: u64 = (p as u64) | ((ctl as u64) << 32u64);
+        |aspace|::write_u64_le(pool, bdl_off + i * 8u64, word);
+        fill_bdl(pool, bdl_off, page_phys, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine ac97_read(
+    drv: @Ac97Driver,
+    offset: u64
+) -> |hw|::RegReadResult
+    reaches |assembly|::PortIo
+{
+    transition !drv.present {
+        true -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR }),
+        _ -> dispatch(drv, offset)
+    }
+
+    machine dispatch(
+        drv: @Ac97Driver,
+        off: u64
+    ) -> |hw|::RegReadResult
+        reaches |assembly|::PortIo
+    {
+        transition {
+            off <= REG_DMA_HANDLE_7 -> read_handle_byte(drv.staged_handle, off),
+            off == REG_LVI -> (|hw|::RegReadResult::Ok { value: |hw|::port_in8(safe_port(drv.nabmbar, PO_LVI)) as u64 }),
+            off == REG_CR -> (|hw|::RegReadResult::Ok { value: |hw|::port_in8(safe_port(drv.nabmbar, PO_CR)) as u64 }),
+            off == REG_CIV -> (|hw|::RegReadResult::Ok { value: |hw|::port_in8(safe_port(drv.nabmbar, PO_CIV)) as u64 }),
+            off == REG_SR -> (|hw|::RegReadResult::Ok { value: (|hw|::port_in16(safe_port(drv.nabmbar, PO_SR)) & 0x00FFu16) as u64 }),
+            off == REG_PICB_LO -> (|hw|::RegReadResult::Ok { value: (|hw|::port_in16(safe_port(drv.nabmbar, PO_PICB)) & 0x00FFu16) as u64 }),
+            off == REG_PICB_HI -> (|hw|::RegReadResult::Ok { value: ((|hw|::port_in16(safe_port(drv.nabmbar, PO_PICB)) >> 8u16) & 0x00FFu16) as u64 }),
+            off == REG_STATUS -> read_status(drv),
+            off == REG_DMA_PINNED_PAGES -> (|hw|::RegReadResult::Ok { value: drv.dma_pages }),
+            off < AC97_REGISTER_BYTES -> (|hw|::RegReadResult::Ok { value: 0u64 }),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
+        }
+    }
+
+    machine read_handle_byte(
+        h: u64,
+        off: u64
+    ) -> |hw|::RegReadResult
+        requires off <= 7u64
+        reaches none
+    {
+        |hw|::RegReadResult::Ok { value: (h >>(off * 8u64)) & 0xFFu64 }
+    }
+
+    machine read_status(
+        drv: @Ac97Driver
+    ) -> |hw|::RegReadResult
+        reaches |assembly|::PortIo
+    {
+        let cr: u8 = |hw|::port_in8(safe_port(drv.nabmbar, PO_CR));
+        let sr: u16 = |hw|::port_in16(safe_port(drv.nabmbar, PO_SR));
+        let b0: u64 = match drv.present {
+            true -> 1u64,
+            _ -> 0u64
+        };
+        let b1: u64 = match drv.codec_ready {
+            true -> 2u64,
+            _ -> 0u64
+        };
+        let b2: u64 = match drv.dma_attached {
+            true -> 4u64,
+            _ -> 0u64
+        };
+        let b3: u64 = match (cr & PO_CR_RPBM) != 0u8 && (sr & PO_SR_DCH) == 0u16 {
+            true -> 8u64,
+            _ -> 0u64
+        };
+        |hw|::RegReadResult::Ok { value: b0 | b1 | b2 | b3 }
+    }
+}
+
+public machine ac97_write(
+    drv: @mutable Ac97Driver,
+    s: @mutable |sess|::Session,
+    pool: @mutable [u8],
+    pool_base: u64,
+    region_table_frame: u64,
+    slot: u64,
+    offset: u64,
+    value: u8
+) -> |hw|::RegReadResult
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+    reaches |assembly|::PortIo
+{
+    transition !drv.present {
+        true -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR }),
+        _ -> dispatch(drv, s, pool, pool_base, region_table_frame, slot, offset, value)
+    }
+
+    machine dispatch(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        region_table_frame: u64,
+        slot: u64,
+        off: u64,
+        val: u8
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+        reaches |assembly|::PortIo
+    {
+        transition {
+            off <= REG_DMA_HANDLE_7 -> write_handle_byte(drv, off, val),
+            off == REG_CMD -> run_cmd(drv, s, pool, pool_base, region_table_frame, slot, val),
+            off == REG_LVI -> write_lvi(drv, val),
+            off == REG_CR -> write_cr(drv, val),
+            off == REG_SR -> write_sr(drv, val),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
+        }
+    }
+
+    machine write_handle_byte(
+        drv: @mutable Ac97Driver,
+        off: u64,
+        val: u8
+    ) -> |hw|::RegReadResult
+        requires off <= 7u64
+        reaches none
+    {
+        let shift: u64 = off * 8u64;
+        let mask: u64 = 0xFFu64 << shift;
+        let cleared: u64 = drv.staged_handle & (mask ^ 0xFFFFFFFFFFFFFFFFu64);
+        drv.staged_handle = cleared | ((val as u64) << shift);
+        |hw|::RegReadResult::Ok { value: 0u64 }
+    }
+
+    machine run_cmd(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8],
+        pool_base: u64,
+        region_table_frame: u64,
+        slot: u64,
+        cmd: u8
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - REGION_TABLE_FRAMES
+        reaches |assembly|::PortIo
+    {
+        transition {
+            cmd == CMD_RESET -> do_cmd_reset(drv, s, pool),
+            cmd == CMD_ATTACH_DMA -> ac97_attach_dma(drv, s, pool, pool_base, region_table_frame, slot),
+            cmd == CMD_DETACH_DMA -> do_cmd_detach(drv, s, pool),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
+        }
+    }
+
+    machine do_cmd_reset(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8]
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+        reaches |assembly|::PortIo
+    {
+        ac97_detach_dma(drv, s, pool);
+        let ok: bool = hw_cold_reset(drv);
+        transition ok {
+            true -> (|hw|::RegReadResult::Ok { value: 0u64 }),
+            _ -> (|hw|::RegReadResult::Err { code: |uabi|::IO_ERROR })
+        }
+    }
+
+    machine do_cmd_detach(
+        drv: @mutable Ac97Driver,
+        s: @mutable |sess|::Session,
+        pool: @mutable [u8]
+    ) -> |hw|::RegReadResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+        reaches |assembly|::PortIo
+    {
+        ac97_detach_dma(drv, s, pool);
+        |hw|::RegReadResult::Ok { value: 0u64 }
+    }
+
+    machine write_lvi(
+        drv: @Ac97Driver,
+        val: u8
+    ) -> |hw|::RegReadResult
+        reaches |assembly|::PortIo
+    {
+        transition !drv.dma_attached || val >= 32u8 {
+            true -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT }),
+            _ -> do_lvi(drv.nabmbar, val)
+        }
+        machine do_lvi(
+            nabm: u16,
+            val: u8
+        ) -> |hw|::RegReadResult
+            reaches |assembly|::PortIo
+        {
+            memory_fence();
+            |hw|::port_out8(safe_port(nabm, PO_LVI), val);
+            |hw|::RegReadResult::Ok { value: 0u64 }
+        }
+    }
+
+    machine write_cr(
+        drv: @Ac97Driver,
+        val: u8
+    ) -> |hw|::RegReadResult
+        reaches |assembly|::PortIo
+    {
+        let wants_run: bool = (val & PO_CR_RPBM) != 0u8;
+        transition wants_run && !drv.dma_attached {
+            true -> (|hw|::RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT }),
+            _ -> do_cr(drv.nabmbar, val & 0x1Fu8)
+        }
+        machine do_cr(
+            nabm: u16,
+            masked: u8
+        ) -> |hw|::RegReadResult
+            reaches |assembly|::PortIo
+        {
+            memory_fence();
+            |hw|::port_out8(safe_port(nabm, PO_CR), masked);
+            |hw|::RegReadResult::Ok { value: 0u64 }
+        }
+    }
+
+    machine write_sr(
+        drv: @Ac97Driver,
+        val: u8
+    ) -> |hw|::RegReadResult
+        reaches |assembly|::PortIo
+    {
+        |hw|::port_out16(safe_port(drv.nabmbar, PO_SR), (val & 0x1Cu8) as u16);
+        |hw|::RegReadResult::Ok { value: 0u64 }
+    }
+}

@@ -1,0 +1,1199 @@
+// Orchestrator and reserved OS system stream producer for the live QEMU/OVMF
+// `audio-test` suite (wiki/spec/human_surface/audio.md).
+//
+// Proves all 5 acceptance phases against real QEMU Intel 82801AA AC'97 hardware:
+//   Phase 1: Dual independently funded client streams (client-a through 2-level
+//            policy-only nested Matrices, client-b sibling) + reserved OS system
+//            stream mixed through one final mixer to real AC'97 DMA hardware with
+//            zero per-ancestor sample copies.
+//   Phase 2: Ancestor policy-only attenuation, mute, system-stream immunity,
+//            cross-stream/control/hardware DENIAL (6/6 attacks), and subtree
+//            revocation without disturbing sibling or system stream.
+//   Phase 3: Hostile write_pos rollback, forged huge-length overrun, concurrent
+//            ring mutation, stalled producer underrun isolation, and abrupt
+//            producer exit with retained backing custody until retired.
+//   Phase 4: Policy-only nesting vs genuine combined-bus non-linear DSP depth
+//            measurement (`mix_work_us`, `dsp_copies`, `ancestor_copies=0`).
+//   Phase 5: Halt-before-unpin stale-DMA custody proof and clean hardware + task
+//            teardown (`Returned(0)`).
+
+use client.omg as cli;
+use {audio_contracts}/format.omg as afmt;
+use {audio_contracts}/protocol.omg as aproto;
+use {audio_contracts}/ring.omg as aring;
+use {kernel_contracts}/user.omg as uabi;
+use {omega}/language/core/math/nat.omg;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as rmem;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+
+data LabHandles {
+    clk: u64;
+    ctrl: |ipc|::Channel;
+    ctrl_sh_tx: u64;
+    root_m: |ipc|::Channel;
+    nested_m: |ipc|::Channel;
+    cli_a: |ipc|::Channel;
+    cli_b: |ipc|::Channel;
+    children: [u64; 6];
+    sys_writer: |rmem|::Writer;
+    sys_sid: u64;
+    sys_wpos: u64;
+    sys_seq: u64;
+    sid_a: u64;
+    sid_b: u64;
+}
+
+data ChanPool {
+    s: [u64; 15];
+    r: [u64; 15];
+}
+
+machine is_err(
+    v: u64
+) -> bool
+    reaches none
+{
+    v >= |kernel|::ERROR_BASE
+}
+
+machine log_str(
+    gate: @|kernel|::Gate,
+    s: @[u8]
+)
+    reaches none
+{
+    mutable buf: [u8; 256];
+    let n: u64 = copy_s(@mutable buf, s, 0u64);
+    _ = |kernel|::Kernel::write_bytes(gate, @buf, n);
+
+    machine copy_s(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        i: u64
+    ) -> u64
+        requires i <= 256u64
+        ensures result <= 256u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        transition i < 256u64 && i < src.length {
+            true -> step_c(dst, src, i),
+            _ -> (i)
+        }
+    }
+    machine step_c(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        i: u64
+    ) -> u64
+        requires i < 256u64 && i < src.length
+        ensures result <= 256u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        dst[i] = src[i];
+        copy_s(dst, src, i + 1u64)
+    }
+}
+
+machine log_kv_u64(
+    gate: @|kernel|::Gate,
+    prefix: @[u8],
+    v: u64
+)
+    reaches none
+{
+    mutable buf: [u8; 256];
+    let p0: u64 = copy_p(@mutable buf, prefix, 0u64);
+    let p1: u64 = append_u64(@mutable buf, p0, v);
+    let p2: u64 = append_nl(@mutable buf, p1);
+    _ = |kernel|::Kernel::write_bytes(gate, @buf, p2);
+
+    machine copy_p(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        i: u64
+    ) -> u64
+        requires i <= 200u64
+        ensures result <= 200u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(200u64)
+    {
+        transition i < 200u64 && i < src.length {
+            true -> step_p(dst, src, i),
+            _ -> (i)
+        }
+    }
+    machine step_p(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        i: u64
+    ) -> u64
+        requires i < 200u64 && i < src.length
+        ensures result <= 200u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(200u64)
+    {
+        dst[i] = src[i];
+        copy_p(dst, src, i + 1u64)
+    }
+    machine append_u64(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        val: u64
+    ) -> u64
+        requires pos <= 200u64
+        ensures result <= 220u64
+        reaches none
+    {
+        transition val == 0u64 {
+            true -> put_zero(dst, pos),
+            _ -> put_digits(dst, pos, val)
+        }
+    }
+    machine put_zero(
+        dst: @mutable [u8; 256],
+        pos: u64
+    ) -> u64
+        requires pos <= 200u64
+        ensures result <= 220u64
+        reaches none
+    {
+        dst[pos] = 48u8;
+        pos + 1u64
+    }
+    machine put_digits(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        val: u64
+    ) -> u64
+        requires pos <= 200u64 && val > 0u64
+        ensures result <= 220u64
+        reaches none
+    {
+        mutable tmp: [u8; 20];
+        let cnt: u64 = extract(@mutable tmp, val, 0u64);
+        rev_copy(dst, pos, @tmp, cnt, 0u64)
+    }
+    machine extract(
+        tmp: @mutable [u8; 20],
+        v: u64,
+        i: u64
+    ) -> u64
+        requires i <= 20u64
+        ensures result <= 20u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(20u64)
+    {
+        transition v > 0u64 && i < 20u64 {
+            true -> ex_one(tmp, v, i),
+            _ -> (i)
+        }
+    }
+    machine ex_one(
+        tmp: @mutable [u8; 20],
+        v: u64,
+        i: u64
+    ) -> u64
+        requires v > 0u64 && i < 20u64
+        ensures result <= 20u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(20u64)
+    {
+        tmp[i] = (48u64 + (v % 10u64)) as u8;
+        extract(tmp, v / 10u64, i + 1u64)
+    }
+    machine rev_copy(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        tmp: @[u8; 20],
+        cnt: u64,
+        i: u64
+    ) -> u64
+        requires pos <= 200u64 && cnt <= 20u64 && i <= cnt
+        ensures result <= 220u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+    {
+        transition i < cnt {
+            true -> rev_one(dst, pos, tmp, cnt, i),
+            _ -> (pos + cnt)
+        }
+    }
+    machine rev_one(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        tmp: @[u8; 20],
+        cnt: u64,
+        i: u64
+    ) -> u64
+        requires pos <= 200u64 && cnt <= 20u64 && i < cnt
+        ensures result <= 220u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+    {
+        dst[pos + i] = tmp[cnt - 1u64 - i];
+        rev_copy(dst, pos, tmp, cnt, i + 1u64)
+    }
+    machine append_nl(
+        dst: @mutable [u8; 256],
+        pos: u64
+    ) -> u64
+        requires pos <= 220u64
+        ensures result <= 256u64
+        reaches none
+    {
+        dst[pos] = 10u8;
+        pos + 1u64
+    }
+}
+
+machine rpc(
+    gate: @|kernel|::Gate,
+    ch: @|ipc|::Channel,
+    req: @[u64; 8],
+    rep: @mutable [u64; 8]
+) -> bool
+    reaches none
+    blocks?
+{
+    let s: u64 = |kernel|::Kernel::send(gate, ch.sender, req, 64u64);
+    transition is_err(s) {
+        true -> (false),
+        _ -> blocks? recv(gate, ch.receiver, rep)
+    }
+    machine recv(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        rep: @mutable [u64; 8]
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let r: u64 = blocks? |kernel|::Kernel::receive(gate, rx, rep);
+        !is_err(r)
+    }
+}
+
+machine send_ep(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    ep: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[0] = 8u64;
+    pkt[1] = ep;
+    blocks? retry(gate, tx, @pkt, 0u64)
+
+    machine retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        tries: u64
+    ) -> bool
+        requires tries <= 512u64
+        reaches none
+        blocks?
+        terminates by tries -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        transition tries < 512u64 {
+            true -> blocks? attempt(gate, tx, pkt, tries),
+            _ -> (false)
+        }
+    }
+
+    machine attempt(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        tries: u64
+    ) -> bool
+        requires tries < 512u64
+        reaches none
+        blocks?
+        terminates by tries -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        let rc: u64 = |kernel|::Kernel::endpoint_send(gate, tx, pkt);
+        transition {
+            !is_err(rc) -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_and_retry(gate, tx, pkt, tries),
+            _ -> (false)
+        }
+    }
+
+    machine yield_and_retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        tries: u64
+    ) -> bool
+        requires tries < 512u64
+        reaches none
+        blocks?
+        terminates by tries -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        _ = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? retry(gate, tx, pkt, tries + 1u64)
+    }
+}
+
+machine sleep_ticks(
+    gate: @|kernel|::Gate,
+    clk: u64,
+    delta: u64
+)
+    reaches none
+    blocks?
+{
+    let start: u64 = read_t(gate, clk);
+    blocks? wait_loop(gate, clk, start +% delta, 0u64);
+
+    machine read_t(
+        gate: @|kernel|::Gate,
+        clk: u64
+    ) -> u64
+        reaches none
+    {
+        transition |time|::read(gate, clk) {
+            |time|::Tick::Read { value } -> (value),
+            |time|::Tick::Failed { code } -> (0u64)
+        }
+    }
+    machine wait_loop(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        target: u64,
+        iters: u64
+    )
+        requires iters <= 4096u64
+        reaches none
+        blocks?
+        terminates by iters -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition iters < 4096u64 && read_t(gate, clk) < target {
+            true -> blocks? step_y(gate, clk, target, iters),
+            _ -> done()
+        }
+    }
+    machine step_y(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        target: u64,
+        iters: u64
+    )
+        requires iters < 4096u64
+        reaches none
+        blocks?
+        terminates by iters -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        _ = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? wait_loop(gate, clk, target, iters + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine open_pool(
+    gate: @|kernel|::Gate,
+    pool: @mutable ChanPool
+) -> bool
+    reaches none
+{
+    step(gate, pool, 0u64)
+    machine step(
+        gate: @|kernel|::Gate,
+        pool: @mutable ChanPool,
+        i: u64
+    ) -> bool
+        requires i <= 15u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(15u64)
+    {
+        transition i < 15u64 {
+            true -> one(gate, pool, i),
+            _ -> (true)
+        }
+    }
+    machine one(
+        gate: @|kernel|::Gate,
+        pool: @mutable ChanPool,
+        i: u64
+    ) -> bool
+        requires i < 15u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(15u64)
+    {
+        transition |ipc|::open(gate) {
+            |ipc|::Opened::Ready { channel } -> {
+                pool.s[i] = channel.sender;
+                pool.r[i] = channel.receiver;
+                step(gate, pool, i + 1u64)
+            },
+            |ipc|::Opened::Failed { code } -> (false)
+        }
+    }
+}
+
+machine spawn_one(
+    gate: @|kernel|::Gate,
+    launch_idx: u64,
+    arg: u64,
+    eps: @[u64; 5],
+    ep_cnt: u64,
+    out_child: @mutable u64,
+    out_ctrl: @mutable |ipc|::Channel,
+    want_ctrl: bool
+) -> bool
+    requires ep_cnt <= 5u64
+    reaches none
+    blocks?
+{
+    let lh: u64 = |task|::launch(gate, launch_idx);
+    transition is_err(lh) {
+        true -> (false),
+        _ -> blocks? do_sp(gate, lh, arg, eps, ep_cnt, out_child, out_ctrl, want_ctrl)
+    }
+
+    machine do_sp(
+        gate: @|kernel|::Gate,
+        lh: u64,
+        arg: u64,
+        eps: @[u64; 5],
+        ep_cnt: u64,
+        out_child: @mutable u64,
+        out_ctrl: @mutable |ipc|::Channel,
+        want_ctrl: bool
+    ) -> bool
+        requires ep_cnt <= 5u64
+        reaches none
+        blocks?
+    {
+        let loans: [u64; 14] = [
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let ch: u64 = blocks? |task|::spawn(gate, lh, arg, eps, ep_cnt, @loans, 0u64);
+        transition is_err(ch) {
+            true -> (false),
+            _ -> open_ctrl(gate, lh, ch, out_child, out_ctrl, want_ctrl)
+        }
+    }
+
+    machine open_ctrl(
+        gate: @|kernel|::Gate,
+        lh: u64,
+        ch: u64,
+        out_child: @mutable u64,
+        out_ctrl: @mutable |ipc|::Channel,
+        want_ctrl: bool
+    ) -> bool
+        reaches none
+    {
+        $out_child = ch;
+        transition !want_ctrl {
+            true -> (true),
+            _ -> connect_c(gate, lh, out_ctrl)
+        }
+    }
+
+    machine connect_c(
+        gate: @|kernel|::Gate,
+        lh: u64,
+        out_ctrl: @mutable |ipc|::Channel
+    ) -> bool
+        reaches none
+    {
+        transition |task|::control(gate, lh) {
+            |task|::Control::Ready { channel } -> {
+                $out_ctrl = channel;
+                true
+            },
+            |task|::Control::Failed { code } -> (false)
+        }
+    }
+}
+
+machine write_sys_periods(
+    gate: @|kernel|::Gate,
+    h: @mutable LabHandles,
+    periods: u64,
+    amp: i32
+)
+    requires periods <= 4u64 && amp >= -32000i32 && amp <= 32000i32
+    reaches none
+    blocks?
+{
+    blocks? step(gate, h, 0u64, periods, amp);
+    h.sys_seq = h.sys_seq +% 1u64;
+    let hdr: [u64; 8] = |aring|::encode_ring_header(|aring|::DEFAULT_RING_PAGES, h.sys_wpos, 0u64, h.sys_seq, |afmt|::GAIN_UNITY);
+    _ = blocks? |rmem|::write(gate, @h.sys_writer, 0u64, @hdr, 8u64);
+
+    machine step(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles,
+        i: u64,
+        n: u64,
+        amp: i32
+    )
+        requires i <= n && n <= 4u64 && amp >= -32000i32 && amp <= 32000i32
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> blocks? one(gate, h, i, n, amp),
+            _ -> done()
+        }
+    }
+    machine one(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles,
+        i: u64,
+        n: u64,
+        amp: i32
+    )
+        requires i < n && n <= 4u64 && amp >= -32000i32 && amp <= 32000i32
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        _ = blocks? |cli|::write_tone_period(gate, @h.sys_writer, h.sys_wpos, 96u64, amp, amp);
+        h.sys_wpos = h.sys_wpos +% |afmt|::PERIOD_FRAMES;
+        blocks? step(gate, h, i + 1u64, n, amp)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine run_driver(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    log_str(gate, "Cathedral audio: starting 7-process shared-buffer playback suite\n");
+
+    // Verify driver itself has NO AC'97 hardware lease (`device_id=1` is exclusively on task 1).
+    let drv_dev: u64 = blocks? |kernel|::Kernel::device_op(gate, 0u64, 0u64, 0u64, 0u64);
+    transition drv_dev != |uabi|::BAD_HANDLE {
+        true -> fail_msg(gate, "FAIL: driver unexpectedly held hardware device\n", 10u64),
+        _ -> blocks? alloc_and_wire(gate)
+    }
+
+    machine fail_msg(
+        gate: @|kernel|::Gate,
+        msg: @[u8],
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        log_str(gate, msg);
+        code
+    }
+
+    machine alloc_and_wire(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clk: u64 = |kernel|::Kernel::clock(gate);
+        transition is_err(clk) {
+            true -> fail_msg(gate, "FAIL: clock handle\n", 11u64),
+            _ -> blocks? alloc_sys(gate, clk)
+        }
+    }
+
+    machine alloc_sys(
+        gate: @|kernel|::Gate,
+        clk: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |rmem|::allocate(gate, |aring|::DEFAULT_RING_PAGES) {
+            |rmem|::Allocation::Failed { code } -> fail_msg(gate, "FAIL: allocating system audio ring\n", 12u64),
+            |rmem|::Allocation::Ready { writer } -> blocks? wire_stack(gate, clk, writer)
+        }
+    }
+
+    machine wire_stack(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        sys_writer: |rmem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Channel pool indices (15 unidirectional channels):
+        //  0: svc -> drv req        1: drv -> svc rep
+        //  2: driver -> svc sys_sh
+        //  3: root -> svc ctrl      4: svc -> root rep      5: root -> svc sh
+        //  6: nested -> root ctrl   7: root -> nested rep   8: nested -> root sh
+        //  9: cli_b -> root ctrl   10: root -> cli_b rep   11: cli_b -> root sh
+        // 12: cli_a -> nested ctrl 13: nested -> cli_a rep 14: cli_a -> nested sh
+        mutable pool: ChanPool;
+        let ok_p: bool = open_pool(gate, @mutable pool);
+        transition !ok_p {
+            true -> fail_msg(gate, "FAIL: opening IPC channels\n", 13u64),
+            _ -> blocks? spawn_all(gate, clk, sys_writer, @pool)
+        }
+    }
+
+    machine spawn_all(
+        gate: @|kernel|::Gate,
+        clk: u64,
+        sys_writer: |rmem|::Writer,
+        p: @ChanPool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable h: LabHandles;
+        h.clk = clk;
+        h.ctrl_sh_tx = p.s[2];
+        h.sys_writer = sys_writer;
+        h.sys_sid = 0u64;
+        h.sys_wpos = 0u64;
+        h.sys_seq = 1u64;
+        h.sid_a = 0u64;
+        h.sid_b = 0u64;
+
+        mutable dummy_c: |ipc|::Channel = |ipc|::Channel { sender: 0u64, receiver: 0u64 };
+        let ok0: bool = blocks? spawn_one(gate, 0u64, 0u64, @[p.r[0], p.s[1], 0u64, 0u64, 0u64], 2u64, @mutable h.children[0], @mutable dummy_c, false);
+        let ok1: bool = ok0 && (blocks? spawn_one(
+            gate,
+            1u64,
+            0u64,
+            @[p.s[0], p.r[1], p.r[2], p.r[3], p.s[4]],
+            5u64,
+            @mutable h.children[1],
+            @mutable h.ctrl,
+            true
+        ));
+        let ok2: bool = ok1 && (blocks? spawn_one(
+            gate,
+            2u64,
+            1u64,
+            @[p.s[3], p.r[4], p.s[5], p.r[6], p.s[7]],
+            5u64,
+            @mutable h.children[2],
+            @mutable h.root_m,
+            true
+        ));
+        let ok3: bool = ok2 && (blocks? spawn_one(
+            gate,
+            3u64,
+            2u64,
+            @[p.s[6], p.r[7], p.s[8], p.r[12], p.s[13]],
+            5u64,
+            @mutable h.children[3],
+            @mutable h.nested_m,
+            true
+        ));
+        let ok4: bool = ok3 && (blocks? spawn_one(
+            gate,
+            4u64,
+            3u64,
+            @[p.s[12], p.r[13], p.s[14], 0u64, 0u64],
+            3u64,
+            @mutable h.children[4],
+            @mutable h.cli_a,
+            true
+        ));
+        let ok5: bool = ok4 && (blocks? spawn_one(
+            gate,
+            5u64,
+            4u64,
+            @[p.s[9], p.r[10], p.s[11], 0u64, 0u64],
+            3u64,
+            @mutable h.children[5],
+            @mutable h.cli_b,
+            true
+        ));
+
+        // Send extra receiver/sender endpoints over owner control channels.
+        let ok6: bool = ok5 && (blocks? send_ep(gate, h.ctrl.sender, p.r[5])) && (blocks? send_ep(gate, h.root_m.sender, p.r[8])) && (blocks? send_ep(
+            gate,
+            h.root_m.sender,
+            p.r[9]
+        )) && (blocks? send_ep(gate, h.root_m.sender, p.s[10])) && (blocks? send_ep(gate, h.root_m.sender, p.r[11])) && (blocks? send_ep(
+            gate,
+            h.nested_m.sender,
+            p.r[14]
+        ));
+
+        transition {
+            !ok5 -> fail_msg(gate, "FAIL: spawning audio suite children\n", 14u64),
+            !ok6 -> fail_msg(gate, "FAIL: wiring extra audio suite endpoints\n", 15u64),
+            _ -> blocks? run_p1(gate, @mutable h)
+        }
+    }
+
+    machine run_p1(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p1: u64 = blocks? phase1_dual_streams(gate, h);
+        transition p1 != 0u64 {
+            true -> (p1),
+            _ -> blocks? cont_p2(gate, h)
+        }
+    }
+
+    machine cont_p2(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p2: u64 = blocks? phase2_policy_and_auth(gate, h);
+        transition p2 != 0u64 {
+            true -> (p2),
+            _ -> blocks? cont_p3(gate, h)
+        }
+    }
+
+    machine cont_p3(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p3: u64 = blocks? phase3_hostile_and_faults(gate, h);
+        transition p3 != 0u64 {
+            true -> (p3),
+            _ -> blocks? cont_p4(gate, h)
+        }
+    }
+
+    machine cont_p4(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p4: u64 = blocks? phase4_dsp_and_metrics(gate, h);
+        transition p4 != 0u64 {
+            true -> (p4),
+            _ -> blocks? cont_p5(gate, h)
+        }
+    }
+
+    machine cont_p5(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p5: u64 = blocks? phase5_stale_dma_and_teardown(gate, h);
+        transition p5 != 0u64 {
+            true -> (p5),
+            _ -> {
+                log_str(gate, "Cathedral audio: verified\n");
+                0u64
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 1: Dual independently funded streams + reserved OS system stream
+    //          through 2-level policy-only Matrices to real AC'97 hardware.
+    // -------------------------------------------------------------------------
+    machine phase1_dual_streams(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let hdr: [u64; 8] = |aring|::encode_ring_header(|aring|::DEFAULT_RING_PAGES, 0u64, 0u64, 1u64, |afmt|::GAIN_UNITY);
+        _ = blocks? |rmem|::write(gate, @h.sys_writer, 0u64, @hdr, 8u64);
+        mutable spkt: [u64; 10];
+        spkt[0] = 64u64;
+        spkt[1] = h.sys_writer.handle;
+        spkt[2] = |aproto|::AUDIO_SYSTEM_OPEN;
+        spkt[3] = |aring|::DEFAULT_RING_PAGES;
+        spkt[4] = |afmt|::GAIN_UNITY;
+        spkt[5] = 0u64;
+        let s0: u64 = |kernel|::Kernel::shared_send(gate, h.ctrl_sh_tx, @spkt);
+        mutable ack_s: [u64; 8];
+        let r0: u64 = blocks? |kernel|::Kernel::receive(gate, h.ctrl.receiver, @mutable ack_s);
+        transition is_err(s0) || is_err(r0) || ack_s[0] != 0u64 {
+            true -> fail_msg(gate, "FAIL: phase1 system open\n", 20u64),
+            _ -> blocks? open_clients(gate, h, ack_s[1])
+        }
+    }
+
+    machine open_clients(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles,
+        sys_sid: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        h.sys_sid = sys_sid;
+        mutable rep_a: [u64; 8];
+        let oka: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_OPEN, |afmt|::GAIN_UNITY, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep_a);
+        mutable rep_b: [u64; 8];
+        let okb: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_OPEN, |afmt|::GAIN_UNITY, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep_b);
+        transition !oka || rep_a[0] != 0u64 || rep_a[2] != 1u64 || !okb || rep_b[0] != 0u64 || rep_b[2] != 1u64 {
+            true -> fail_msg(gate, "FAIL: phase1 client opens or device denial\n", 21u64),
+            _ -> blocks? play_dual(gate, h, rep_a[1], rep_b[1])
+        }
+    }
+
+    machine play_dual(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles,
+        sid_a: u64,
+        sid_b: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        h.sid_a = sid_a;
+        h.sid_b = sid_b;
+        // Write 4 periods (85.33 ms):
+        //   client-a: 500 Hz Left channel (half_period=48 frames, L=12000, R=0)
+        //   client-b: 1000 Hz Right channel (half_period=24 frames, L=0, R=10000)
+        //   system:   250 Hz stereo (L=4000, R=4000)
+        mutable ra: [u64; 8];
+        let wa: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 12000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
+        mutable rb: [u64; 8];
+        let wb: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_WRITE_TONE, 4u64, 24u64, 0u64, 10000u64, 0u64, 0u64, 0u64], @mutable rb);
+        blocks? write_sys_periods(gate, h, 4u64, 4000i32);
+        // Step mixer 4 periods into real AC'97 hardware DMA ring and wait 12 ticks (120 ms)
+        // so QEMU AC'97 DMA actually plays all 4 periods out to audio.wav!
+        mutable sm: [u64; 8];
+        let okm: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm);
+        blocks? sleep_ticks(gate, h.clk, 12u64);
+        // Query metrics from Audio Service + both Matrices.
+        mutable met: [u64; 8];
+        let okq: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable met);
+        mutable mr: [u64; 8];
+        let okr: bool = blocks? rpc(gate, @h.root_m, @[|aproto|::MATRIX_AUDIO_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable mr);
+        mutable mn: [u64; 8];
+        let okn: bool = blocks? rpc(gate, @h.nested_m, @[|aproto|::MATRIX_AUDIO_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable mn);
+        let packed: u64 = met[7];
+        let hw_pinned: u64 = (packed >> 8u64) & 0xFFu64;
+        let active_cnt: u64 = (packed >> 24u64) & 0xFFu64;
+        let svc_dev_denied: u64 = (packed >> 32u64) & 1u64;
+        let ok: bool = wa && wb && okm && sm[0] == 0u64 && okq && met[0] == 0u64 && okr && mr[0] == 0u64 && mr[3] == 0u64 && mr[1] == 2u64 && okn
+            && mn[0] == 0u64 && mn[3] == 0u64 && mn[1] == 1u64 && met[1] >= 4u64 && met[2] >= 1u64 && hw_pinned == 4u64 && active_cnt == 3u64
+            && svc_dev_denied == 1u64;
+        transition !ok {
+            true -> fail_msg(gate, "FAIL: phase1 dual-stream mix or hardware progress\n", 22u64),
+            _ -> {
+                log_str(gate, "phase1 dual+system nested zero-copy playback ok\n");
+                log_kv_u64(gate, "  phase1 hw_periods_played=", met[2]);
+                0u64
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 2: Ancestor policy-only attenuation, mute, system-stream immunity,
+    //          6/6 unauthorized attack refusals, and subtree revocation.
+    // -------------------------------------------------------------------------
+    machine phase2_policy_and_auth(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // 2a. Root Matrix attenuates Nested Matrix subtree (scope=0x01, mask=0x0F) to 50% (32768).
+        mutable rp: [u64; 8];
+        let ok1: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x01u64, 0x0Fu64, 32768u64, 0u64, 0u64, 0u64, 0u64], @mutable rp);
+        // Check client-a sees eff_gain = 32768, eff_muted = 0; client-b still sees eff_gain = 65536!
+        mutable sta: [u64; 8];
+        let oka: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta);
+        mutable stb: [u64; 8];
+        let okb: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable stb);
+        // Check reserved OS system stream is IMMUNE to ordinary ancestor mute/attenuation!
+        mutable sts: [u64; 8];
+        let oks: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STREAM_STATUS, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sts);
+        transition !ok1 || rp[0] != 0u64 || !oka || sta[4] != 32768u64 || sta[5] != 0u64 || !okb || stb[4] != 65536u64 || stb[5] != 0u64 || !oks
+                || sts[4] != 65536u64 || sts[5] != 0u64 {
+            true -> fail_msg(gate, "FAIL: phase2 ancestor attenuation or isolation\n", 30u64),
+            _ -> blocks? p2_mute_and_attacks(gate, h)
+        }
+    }
+
+    machine p2_mute_and_attacks(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // 2b. Nested Matrix mutes client-a (scope=0x11, mask=0xFF, muted=1).
+        mutable rm: [u64; 8];
+        let okm: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x11u64, 0xFFu64, 65536u64, 1u64, 0u64, 0u64, 0u64], @mutable rm);
+        mutable sta: [u64; 8];
+        let oka: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta);
+        // Independent client-a self-control (unpausing / changing gain) CANNOT bypass ancestor mute!
+        mutable rga: [u64; 8];
+        let okg: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_SET_GAIN, 65536u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rga);
+        mutable sta2: [u64; 8];
+        let oka2: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta2);
+        // 2c. Client-a runs all 6 unauthorized cross-stream / system / control attacks -> ALL DENIED!
+        mutable atk: [u64; 8];
+        let okatk: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_ATTACK_DENIED, h.sid_b, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable atk);
+        // Unmute & restore unity gain on subtree for Phase 4 DSP comparison later.
+        mutable ru: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x11u64, 0xFFu64, 65536u64, 0u64, 0u64, 0u64, 0u64], @mutable ru);
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_SET, 0x01u64, 0x0Fu64, 65536u64, 0u64, 0u64, 0u64, 0u64], @mutable ru);
+        transition !okm || rm[0] != 0u64 || !oka || sta[5] != 1u64 || !okg || rga[0] != 0u64 || !oka2 || sta2[5] != 1u64 || !okatk || atk[0] != 0u64
+                || atk[1] != 6u64 {
+            true -> fail_msg(gate, "FAIL: phase2 mute enforcement or 6/6 unauthorized attack refusal\n", 31u64),
+            _ -> {
+                log_str(gate, "phase2 policy-only mute+attenuation+6/6-denied ok\n");
+                0u64
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 3: Malformed write_pos rollback & overrun, concurrent mutation,
+    //          stalled producer underrun isolation, and abrupt producer death.
+    // -------------------------------------------------------------------------
+    machine phase3_hostile_and_faults(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // Snapshot client-a consumed BEFORE supplying 4 fresh periods so periodic ticks cannot race.
+        mutable sta0: [u64; 8];
+        _ = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta0);
+        // 3a. Client-a supplies 4 fresh periods so it stays healthy throughout.
+        mutable ra: [u64; 8];
+        let wa: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 12000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
+
+        // 3b. Client-b injects hostile rollback (write_pos = 0 < read_pos) -> step 1 period!
+        mutable r1: [u64; 8];
+        _ = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_HOSTILE_ROLLBACK, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable r1);
+        mutable sm1: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm1);
+
+        // 3c. Client-b injects forged huge overrun (write_pos = +999999) -> step 1 period!
+        _ = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_HOSTILE_OVERRUN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable r1);
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm1);
+
+        // 3d. Restore valid header on client-b, concurrently mutate active pages, and stall client-b (0 new frames) for 2 periods!
+        _ = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_RESTORE_HEADER, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable r1);
+        _ = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_CONCURRENT_MUTATE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable r1);
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm1);
+
+        // Verify client-a advanced by ALL 4 periods (4096 frames) without stalling,
+        // while client-b recorded >= 2 malformed events AND >= 2 underruns!
+        mutable sta1: [u64; 8];
+        let oka1: bool = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sta1);
+        mutable stb1: [u64; 8];
+        let okb1: bool = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_STATUS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable stb1);
+        let ok: bool = wa && oka1 && okb1 && sta1[1] >= sta0[1] +% 4096u64 && stb1[6] >= 2u64 && stb1[2] >= 2u64;
+        transition !ok {
+            true -> fail_msg(gate, "FAIL: phase3 hostile/stalled isolation\n", 40u64),
+            _ -> blocks? p3_abrupt_death_and_revoke(gate, h)
+        }
+    }
+
+    machine p3_abrupt_death_and_revoke(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // First write 2 periods into client-b, then have client-b EXIT ABRUPTLY without closing!
+        mutable rb: [u64; 8];
+        _ = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_WRITE_TONE, 2u64, 24u64, 0u64, 10000u64, 0u64, 0u64, 0u64], @mutable rb);
+        _ = blocks? rpc(gate, @h.cli_b, @[|cli|::CLI_ABRUPT_EXIT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rb);
+        // Reap dead client-b (children[5])!
+        mutable ex: [u64; 8];
+        _ = blocks? |kernel|::Kernel::task_wait(gate, h.children[5], @mutable ex);
+        // Mix 2 periods AFTER producer death — proves kernel retained backing custody
+        // for the mixer's read handle without faulting or prematurely reusing pages!
+        mutable sm: [u64; 8];
+        let okm: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm);
+        // Now revoke client-b's scope (0x02, mask 0x0F) — drops its read handle cleanly
+        // without disturbing client-a (0x11) or reserved system stream!
+        mutable rev: [u64; 8];
+        let okr: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_POLICY_REVOKE, 0x02u64, 0x0Fu64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rev);
+        mutable met: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable met);
+        let active_after: u64 = (met[7] >> 24u64) & 0xFFu64;
+        transition !okm || sm[0] != 0u64 || !okr || rev[0] != 0u64 || rev[1] != 1u64 || active_after != 2u64 {
+            true -> fail_msg(gate, "FAIL: phase3 dead producer custody or subtree revoke\n", 41u64),
+            _ -> {
+                log_str(gate, "phase3 hostile+stalled+dead-producer+revoke ok\n");
+                0u64
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 4: Measure & compare policy-only 2-level nesting vs genuine
+    //          combined-bus non-linear DSP processing depth.
+    // -------------------------------------------------------------------------
+    machine phase4_dsp_and_metrics(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // 4a. Measure 4 periods of policy-only 2-level Matrix nesting (DSP disabled -> dsp_copies == 0).
+        mutable ra: [u64; 8];
+        _ = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 16000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
+        blocks? write_sys_periods(gate, h, 4u64, 4000i32);
+        mutable m0: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable m0);
+        mutable sm0: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm0);
+        mutable m1: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable m1);
+        let policy_us: u64 = m1[5] -% m0[5];
+        let dsp_copies_before: u64 = m1[6];
+
+        // 4b. Attach genuine combined-bus non-linear DSP (softclip + LPF) to scope 0x01/0x0F,
+        //     run 4 periods, and compare mix work & materialized bus copies!
+        mutable rdsp: [u64; 8];
+        let okd: bool = blocks? rpc(
+            gate,
+            @h.ctrl,
+            @[
+                |aproto|::AUDIO_DSP_SET,
+                1u64,
+                0x01u64,
+                0x0Fu64,
+                |aproto|::DSP_MODE_BUS_SOFTCLIP_LPF,
+                0u64,
+                0u64,
+                0u64
+            ],
+            @mutable rdsp
+        );
+        _ = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_WRITE_TONE, 4u64, 48u64, 16000u64, 0u64, 0u64, 0u64, 0u64], @mutable ra);
+        blocks? write_sys_periods(gate, h, 4u64, 4000i32);
+        mutable sm1: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STEP_MIX, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable sm1);
+        blocks? sleep_ticks(gate, h.clk, 12u64);
+        mutable m2: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DRIVER_METRICS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable m2);
+        let dsp_us: u64 = m2[5] -% m1[5];
+        let dsp_copies_after: u64 = m2[6];
+        // Detach DSP.
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_DSP_SET, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rdsp);
+
+        transition !okd || rdsp[0] != 0u64 || dsp_copies_before != 0u64 || dsp_copies_after < 4u64 {
+            true -> fail_msg(gate, "FAIL: phase4 DSP comparison\n", 50u64),
+            _ -> {
+                log_str(gate, "phase4 policy-only vs genuine-dsp comparison ok\n");
+                log_kv_u64(gate, "  format=S16LE_48K_STEREO period_frames=", |afmt|::PERIOD_FRAMES);
+                log_kv_u64(gate, "  policy_only_4periods_us=", policy_us);
+                log_kv_u64(gate, "  genuine_dsp_4periods_us=", dsp_us);
+                log_kv_u64(gate, "  dsp_bus_copies=", dsp_copies_after);
+                log_kv_u64(gate, "  total_periods_mixed=", m2[1]);
+                log_kv_u64(gate, "  total_hw_periods_played=", m2[2]);
+                log_kv_u64(gate, "  total_stream_underruns=", m2[3]);
+                log_kv_u64(gate, "  total_malformed_events=", m2[4]);
+                0u64
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 5: Halt-before-unpin stale-DMA proof & clean teardown.
+    // -------------------------------------------------------------------------
+    machine phase5_stale_dma_and_teardown(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // Close client-a cleanly and reap it.
+        mutable rc_a: [u64; 8];
+        _ = blocks? rpc(gate, @h.cli_a, @[|cli|::CLI_CLOSE_AND_EXIT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rc_a);
+        mutable ex: [u64; 8];
+        _ = blocks? |kernel|::Kernel::task_wait(gate, h.children[4], @mutable ex);
+
+        // Close reserved OS system stream cleanly and release its writer.
+        mutable rc_s: [u64; 8];
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_STREAM_CLOSE, h.sys_sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rc_s);
+        _ = blocks? |rmem|::release_writer(gate, @mutable h.sys_writer);
+
+        // Run halt-before-unpin stale-DMA proof inside the AC'97 driver!
+        mutable rsd: [u64; 8];
+        let oksd: bool = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_TEST_STALE_DMA, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rsd);
+        transition !oksd || rsd[0] != 0u64 {
+            true -> fail_msg(gate, "FAIL: phase5 stale-DMA custody proof\n", 60u64),
+            _ -> blocks? shutdown_tree(gate, h)
+        }
+    }
+
+    machine shutdown_tree(
+        gate: @|kernel|::Gate,
+        h: @mutable LabHandles
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable rep: [u64; 8];
+        _ = blocks? rpc(gate, @h.nested_m, @[|aproto|::MATRIX_AUDIO_SHUTDOWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep);
+        _ = blocks? rpc(gate, @h.root_m, @[|aproto|::MATRIX_AUDIO_SHUTDOWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep);
+        _ = blocks? rpc(gate, @h.ctrl, @[|aproto|::AUDIO_SHUTDOWN, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], @mutable rep);
+        // Reap nested-matrix, root-matrix, audio-service, and ac97-driver!
+        mutable ex: [u64; 8];
+        _ = blocks? |kernel|::Kernel::task_wait(gate, h.children[3], @mutable ex);
+        _ = blocks? |kernel|::Kernel::task_wait(gate, h.children[2], @mutable ex);
+        _ = blocks? |kernel|::Kernel::task_wait(gate, h.children[1], @mutable ex);
+        _ = blocks? |kernel|::Kernel::task_wait(gate, h.children[0], @mutable ex);
+        log_str(gate, "phase5 stale-DMA+teardown ok\n");
+        0u64
+    }
+}

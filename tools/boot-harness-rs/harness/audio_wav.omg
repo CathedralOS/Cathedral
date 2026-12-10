@@ -1,0 +1,207 @@
+// Pure-Omega RIFF/WAVE PCM verifier for live QEMU AC'97 `-audiodev wav`
+// recordings (`audio-test`). Streams 4096-byte chunks so arbitrarily long
+// recordings verify with bounded stack usage, checking exact 48 kHz / 2 ch /
+// 16-bit PCM format, non-zero real mixed signal energy on BOTH left and right
+// channels, and reporting measured frames, peaks, and non-silent frame count.
+
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use util.omg as u;
+
+data WavStats [copy] {
+    total_bytes: u64;
+    total_frames: u64;
+    nonzero_frames: u64;
+    peak_l: u64;
+    peak_r: u64;
+    hdr_ok: bool;
+}
+
+machine u16_le(b: @[u8], off: u64) -> u64
+requires b.length <= 4096 && off <= 4094 && off + 2 <= b.length
+reaches none {
+    (b[off] as u64) | ((b[off + 1] as u64) << 8)
+}
+
+machine u32_le(b: @[u8], off: u64) -> u64
+requires b.length <= 4096 && off <= 4092 && off + 4 <= b.length
+reaches none {
+    (b[off] as u64)
+        | ((b[off + 1] as u64) << 8)
+        | ((b[off + 2] as u64) << 16)
+        | ((b[off + 3] as u64) << 24)
+}
+
+machine abs_i16_le(lo: u8, hi: u8) -> u64 reaches none {
+    let raw: u64 = ((lo as u64) | ((hi as u64) << 8)) % 65536;
+    transition raw >= 32768 {
+        true -> (65536 - raw),
+        false -> raw
+    }
+}
+
+machine max_u64(a: u64, b: u64) -> u64 reaches none {
+    transition a >= b { true -> a, false -> b }
+}
+
+machine check_wav_header(hdr: @[u8]) -> bool
+requires hdr.length <= 4096
+reaches none {
+    transition hdr.length >= 44 {
+        true -> check_fields(hdr),
+        false -> false
+    }
+    machine check_fields(h: @[u8]) -> bool
+    requires h.length >= 44 && h.length <= 4096
+    reaches none {
+        let riff: bool = h[0] == 82 && h[1] == 73 && h[2] == 70 && h[3] == 70; // "RIFF"
+        let wave: bool = h[8] == 87 && h[9] == 65 && h[10] == 86 && h[11] == 69; // "WAVE"
+        let fmt_: bool = h[12] == 102 && h[13] == 109 && h[14] == 116 && h[15] == 32; // "fmt "
+        let audio_fmt: u64 = u16_le(h, 20); // 1 = PCM
+        let channels: u64 = u16_le(h, 22);  // 2 = stereo
+        let rate: u64 = u32_le(h, 24);      // 48000 Hz
+        let bits: u64 = u16_le(h, 34);      // 16-bit
+        let data_: bool = h[36] == 100 && h[37] == 97 && h[38] == 116 && h[39] == 97; // "data"
+        riff && wave && fmt_ && audio_fmt == 1 && channels == 2 && rate == 48000 && bits == 16 && data_
+    }
+}
+
+machine scan_frames(buf: @[u8], start: u64, count: u64, st: @mutable WavStats)
+requires start <= count && count <= buf.length && buf.length <= 4096
+reaches none {
+    step(buf, start, count, st);
+
+    machine step(buf: @[u8], off: u64, lim: u64, st: @mutable WavStats)
+    requires off <= lim && lim <= buf.length && buf.length <= 4096
+    reaches none
+    terminates by lim - off {
+        transition off + 4 <= lim {
+            true -> one_frame(buf, off, lim, st),
+            false -> {}
+        }
+    }
+
+    machine one_frame(buf: @[u8], off: u64, lim: u64, st: @mutable WavStats)
+    requires off <= lim && lim <= buf.length && buf.length <= 4096 && off + 4 <= lim
+    reaches none
+    terminates by lim - off {
+        let al: u64 = abs_i16_le(buf[off], buf[off + 1]);
+        let ar: u64 = abs_i16_le(buf[off + 2], buf[off + 3]);
+        st.total_frames = st.total_frames +% 1;
+        st.peak_l = max_u64(st.peak_l, al);
+        st.peak_r = max_u64(st.peak_r, ar);
+        maybe_nz(st, al > 64 || ar > 64);
+        step(buf, off + 4, lim, st);
+    }
+
+    machine maybe_nz(st: @mutable WavStats, nz: bool) reaches none {
+        transition nz {
+            true -> { st.nonzero_frames = st.nonzero_frames +% 1; },
+            false -> {}
+        }
+    }
+}
+
+public machine verify_wav_file(path: @[u8]) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    transition path.length > 0 && |byte_obs|::no_nul(path) {
+        true -> blocks? open_and_check(path),
+        false -> false
+    }
+
+    machine open_and_check(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |fs|::Filesystem::open(path as + |paths|::Path) {
+            |fs|::OpenResult::Ok { file } -> {
+                mutable st: WavStats = WavStats {
+                    total_bytes: 0,
+                    total_frames: 0,
+                    nonzero_frames: 0,
+                    peak_l: 0,
+                    peak_r: 0,
+                    hdr_ok: false,
+                };
+                mutable buf: [u8; 4096];
+                blocks? stream_read(@file, @mutable buf, @mutable st, true);
+                _ = blocks? |fs|::Filesystem::close(file);
+                report_and_verdict(@st)
+            },
+            _ -> {
+                _ = |u|::fail("audio-test: failed to open recorded audio.wav");
+                false
+            }
+        }
+    }
+
+    machine stream_read(f: @|fs|::File, buf: @mutable [u8; 4096], st: @mutable WavStats, first: bool)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead {
+        match blocks? |fs|::Filesystem::read($f, @mutable buf[..], 4096) {
+            |fs|::IoResult::Ok { count } -> match count == 0 {
+                true -> {},
+                false -> {
+                    let n: u64 = |u|::clamp_u64(count, 4096);
+                    st.total_bytes = st.total_bytes +% n;
+                    transition first {
+                        true -> {
+                            st.hdr_ok = check_wav_header(@buf[0..n]);
+                            transition st.hdr_ok && n >= 44 {
+                                true -> {
+                                    scan_frames(@buf[0..n], 44, n, st);
+                                    blocks? stream_read(f, buf, st, false)
+                                },
+                                false -> {}
+                            }
+                        },
+                        false -> {
+                            scan_frames(@buf[0..n], 0, n, st);
+                            blocks? stream_read(f, buf, st, false)
+                        }
+                    }
+                }
+            },
+            _ -> {}
+        }
+    }
+
+    machine report_and_verdict(st: @WavStats) -> bool
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
+        mutable line: |u|::PathBuf;
+        line.len = 0;
+        _ = |u|::p_append(@mutable line, "AUDIO WAV: bytes=");
+        _ = |u|::p_append_u64(@mutable line, st.total_bytes);
+        _ = |u|::p_append(@mutable line, " frames=");
+        _ = |u|::p_append_u64(@mutable line, st.total_frames);
+        _ = |u|::p_append(@mutable line, " nonzero_frames=");
+        _ = |u|::p_append_u64(@mutable line, st.nonzero_frames);
+        _ = |u|::p_append(@mutable line, " peak_l=");
+        _ = |u|::p_append_u64(@mutable line, st.peak_l);
+        _ = |u|::p_append(@mutable line, " peak_r=");
+        _ = |u|::p_append_u64(@mutable line, st.peak_r);
+        |u|::info(|u|::pslice(@line));
+        // Require valid 48 kHz 16-bit stereo PCM header, >= 4 periods (>= 4096 frames),
+        // real non-zero signal on BOTH left (client-a + sys) and right (client-b + sys) channels!
+        let ok: bool = st.hdr_ok
+            && st.total_frames >= 4096
+            && st.nonzero_frames >= 2048
+            && st.peak_l >= 2000
+            && st.peak_r >= 2000;
+        transition ok {
+            true -> true,
+            false -> {
+                _ = |u|::fail("audio-test: recorded audio.wav failed format or PCM energy verification");
+                false
+            }
+        }
+    }
+}

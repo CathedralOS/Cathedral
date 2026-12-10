@@ -41,17 +41,18 @@ use lab/memory/mapping/firmware/firmware.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/mapping.omg;
 use lab/memory/mapping/activation.omg;
-use lab/memory/frames.omg as frames;
-use lab/memory/image_policy.omg as image_policy;
+use lab/memory/frames.omg;
+use lab/memory/image_policy.omg;
 use lab/memory/bundle_stage.omg as bstage;
 use {bootstrap_interrupts}/bundle_v2.omg as bv2;
 use {bootstrap_interrupts}/runtime_state.omg as rstate;
+use {bootstrap_interrupts}/ac97_hw.omg as ac97;
 use {bootstrap_interrupts}/virtio_input.omg as vdrv;
 use {boot_storage}/user_pool_storage.omg as upool;
 use {kernel_contracts}/framebuffer.omg as fb;
-use {core_memory}/allocator.omg as allocator;
+use {core_memory}/allocator.omg;
 use {core_memory}/image.omg as img;
-use {omega}/language/core/memory/run.omg as run;
+use {omega}/language/core/memory/run.omg;
 
 data KernelState {
     entered: bool;
@@ -69,8 +70,9 @@ data KernelState {
 
 // Reads live CPU control registers for this boot target. The shared check in
 // `profile::supported` inspects the snapshot only and needs no hardware access.
-machine observe_paging() -> |profile|::BootstrapPagingProfile
-reaches |assembly|::MachineControl
+machine observe_paging(
+) -> |profile|::BootstrapPagingProfile
+    reaches |assembly|::MachineControl
 {
     mutable control0: u64 = 0;
     mutable control4: u64 = 0;
@@ -80,7 +82,9 @@ reaches |assembly|::MachineControl
     asm { read_cr4 control4 }
     asm { rdmsr extended_features, extended_feature_register }
     |profile|::BootstrapPagingProfile {
-        control0: control0, control4: control4, extended_features: extended_features,
+        control0: control0,
+        control4: control4,
+        extended_features: extended_features
     }
 }
 
@@ -90,9 +94,10 @@ reaches |assembly|::MachineControl
 // memory or set up a Stable access profile, and applies only to this boot
 // handoff—never to arbitrary Granted extents or already occupied memory.
 BootVacantStorageProvider satisfies |extent|::VacantContentTransfer {
-    machine transfer(storage: |extent|::Extent in |extent|::Extent::Granted) -> |extent|::Extent
-    ensures result in |extent|::Extent::Granted,
-            |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result))
+    machine transfer(
+        storage: |extent|::Extent in |extent|::Extent::Granted
+    ) -> |extent|::Extent
+        ensures result in |extent|::Extent::Granted, |proof|::Identity::<|content|::IntervalSet<|nat|::Nat>>(|extent|::Granted::content(old(@storage)), |extent|::Granted::content(@result))
     {
         storage as - |extent|::Extent::Granted
     }
@@ -101,33 +106,38 @@ BootVacantStorageProvider satisfies |extent|::VacantContentTransfer {
 // Start with the two roots supplied by the boot bridge and ordinary zeroed
 // local state. This activation owns the context for the kernel's lifetime;
 // selecting the entry neither allocates a context nor grants either root.
-machine start(image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-requires address::Bound == 18446744073709551616
-reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::ResourceProfileSupply<|upool|::UserRamMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
-invokes |extent|::ExtentRootProvider
-invokes |extent|::VacantContentTransfer
-invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
-invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
-invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
-invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
-invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
-invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
-invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
-invokes |activation|::BootVirtualReservation
-invokes |activation|::BootTranslation
-invokes |segments|::SegmentTablePreparation
-invokes |task_state|::TaskStatePreparation
-invokes |task_register|::TaskRegisterControl
-invokes |selectors|::KernelSelectorPreparation
-invokes |code_segment|::CodeSegmentControl
-invokes |data_segment|::DataSegmentControl
-invokes |registrar|::BootstrapInterruptRegistrar
-invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
-invokes |static_interrupt|::StaticInterruptWorkWithState<|interrupt_context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
-crashes? Abort
-crashes? Trap
-terminates?
+machine start(
+    image: |extent|::Extent in |extent|::Extent::Granted,
+    initial_storage: |extent|::Extent in |extent|::Extent::Granted
+)
+    requires address::Bound == 18446744073709551616
+    reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::ResourceProfileSupply<|upool|::UserRamMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |
+    selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+    invokes |extent|::ExtentRootProvider
+    invokes |extent|::VacantContentTransfer
+    invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
+    invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
+    invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+    invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+    invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+    invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
+    invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
+    invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
+    invokes |activation|::BootVirtualReservation
+    invokes |activation|::BootTranslation
+    invokes |segments|::SegmentTablePreparation
+    invokes |task_state|::TaskStatePreparation
+    invokes |task_register|::TaskRegisterControl
+    invokes |
+    selectors|::KernelSelectorPreparation
+    invokes |code_segment|::CodeSegmentControl
+    invokes |data_segment|::DataSegmentControl
+    invokes |registrar|::BootstrapInterruptRegistrar
+    invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
+    invokes |static_interrupt|::StaticInterruptWorkWithState<|interrupt_context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
+    crashes? Abort
+    crashes? Trap
+    terminates?
 {
     mutable context: KernelState;
     enter(@mutable context, image, initial_storage);
@@ -135,47 +145,57 @@ terminates?
 
 // Check the caller-owned context and both transferred roots before reporting
 // entry. The continuation retains the context borrow and root claims while idle.
-machine enter(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-requires address::Bound == 18446744073709551616
-reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::ResourceProfileSupply<|upool|::UserRamMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
-invokes |extent|::ExtentRootProvider
-invokes |extent|::VacantContentTransfer
-invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
-invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
-invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
-invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
-invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
-invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
-invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
-invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
-invokes |activation|::BootVirtualReservation
-invokes |activation|::BootTranslation
-invokes |segments|::SegmentTablePreparation
-invokes |task_state|::TaskStatePreparation
-invokes |task_register|::TaskRegisterControl
-invokes |selectors|::KernelSelectorPreparation
-invokes |code_segment|::CodeSegmentControl
-invokes |data_segment|::DataSegmentControl
-invokes |registrar|::BootstrapInterruptRegistrar
-invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
-invokes |static_interrupt|::StaticInterruptWorkWithState<|interrupt_context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
-crashes? Abort
-crashes? Trap
-terminates?
+machine enter(
+    context: @mutable KernelState,
+    image: |extent|::Extent in |extent|::Extent::Granted,
+    initial_storage: |extent|::Extent in |extent|::Extent::Granted
+)
+    requires address::Bound == 18446744073709551616
+    reaches |assembly|::PortIo + |assembly|::MachineControl + |assembly|::InterruptControl + |extent|::VacantContentTransfer + |layout|::ResourceProfileSupply<|memory_profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::ResourceProfileSupply<|upool|::UserRamMemory> + |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord> + |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |extent|::ExtentRootProvider + |activation|::BootVirtualReservation + |activation|::BootTranslation + |segments|::SegmentTablePreparation + |task_state|::TaskStatePreparation + |task_register|::TaskRegisterControl + |
+    selectors|::KernelSelectorPreparation + |code_segment|::CodeSegmentControl + |data_segment|::DataSegmentControl + |registrar|::BootstrapInterruptRegistrar
+    invokes |extent|::ExtentRootProvider
+    invokes |extent|::VacantContentTransfer
+    invokes |layout|::ResourceProfileSupply<|memory_profile|::BootMemory>
+    invokes |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory>
+    invokes |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+    invokes |layout|::ResourceProfileSupply<|root|::FirmwareMemory>
+    invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+    invokes |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>
+    invokes |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>
+    invokes |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>
+    invokes |activation|::BootVirtualReservation
+    invokes |activation|::BootTranslation
+    invokes |segments|::SegmentTablePreparation
+    invokes |task_state|::TaskStatePreparation
+    invokes |task_register|::TaskRegisterControl
+    invokes |
+    selectors|::KernelSelectorPreparation
+    invokes |code_segment|::CodeSegmentControl
+    invokes |data_segment|::DataSegmentControl
+    invokes |registrar|::BootstrapInterruptRegistrar
+    invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
+    invokes |static_interrupt|::StaticInterruptWorkWithState<|interrupt_context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
+    crashes? Abort
+    crashes? Trap
+    terminates?
 {
     // start supplies its zero-initialized local state. Keep that
     // activation's borrow with the retained roots throughout the continuation.
-    transition !context.entered && context.image_bytes == 0 && context.initial_storage_bytes == 0 &&
-        context.initial_storage_base == 0 && context.firmware_root == 0 {
+    transition !context.entered && context.image_bytes == 0 && context.initial_storage_bytes == 0 && context.initial_storage_base == 0 && context.firmware_root == 0 {
         true -> establish(context, image, initial_storage),
         _ -> retain(context, image, initial_storage)
     }
 
-    machine establish(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                    initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine establish(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let copied: bool = |handoff|::receive(@initial_storage, @mutable context.boot_information);
         transition copied {
             true -> check_handoff(context, image, initial_storage),
@@ -183,25 +203,35 @@ terminates?
         }
     }
 
-    machine check_handoff(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine check_handoff(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         // Packet geometry must describe the same image partition the entry
         // already owns. These comparisons supply no additional grant.
-        transition |address_geometry|::address_at(context.boot_information.image_base) == image.base &&
-                   context.boot_information.retained_start >= context.boot_information.image_base &&
-                   context.boot_information.retained_start - context.boot_information.image_base == image.length &&
-                   context.boot_information.image_size >= image.length {
+        transition |address_geometry|::address_at(context.boot_information.image_base) == image.base && context.boot_information.retained_start >= context.boot_information.image_base
+                && context.boot_information.retained_start - context.boot_information.image_base == image.length && context.boot_information.image_size >= image.length {
             true -> accept_handoff(context, image, initial_storage),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine accept_handoff(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine accept_handoff(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         context.image_bytes = image.length;
         context.initial_storage_bytes = initial_storage.length;
         context.initial_storage_base = |address_geometry|::offset_of(initial_storage.base);
@@ -209,13 +239,22 @@ terminates?
         // The complete final map is now ordinary invocation-owned context.
         // The temporary external packet contains no Omega resident and can be
         // overwritten by the subsequent vacant-storage allocator.
-        transition { _ -> handoff_wait(context, image, initial_storage, 1000000) }
+        transition {
+            _ -> handoff_wait(context, image, initial_storage, 1000000)
+        }
     }
 
-    machine handoff_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine handoff_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -224,30 +263,52 @@ terminates?
         }
     }
 
-    machine handoff_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine handoff_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> handoff_wait(context, image, initial_storage, remaining - 1),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine handoff_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine handoff_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::handoff_received();
-        transition { _ -> announce(context, image, initial_storage, 1000000) }
+        transition {
+            _ -> announce(context, image, initial_storage, 1000000)
+        }
     }
 
     // Drain the preceding ownership report before one 16-byte FIFO burst.
     // A missing UART suppresses diagnostics, never ownership or kernel entry.
-    machine announce(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted,
-                   remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine announce(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -256,19 +317,33 @@ terminates?
         }
     }
 
-    machine wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted,
-               remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> announce(context, image, initial_storage, remaining - 1),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::entered();
         let fb_ok: bool = |frames|::verify_framebuffer(@context.boot_information, @mutable context.framebuffer);
         transition fb_ok {
@@ -277,10 +352,17 @@ terminates?
         }
     }
 
-    machine gop_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                     initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine gop_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -289,20 +371,33 @@ terminates?
         }
     }
 
-    machine gop_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine gop_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> gop_wait(context, image, initial_storage, remaining - 1),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine gop_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine gop_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::gop_ready();
         let frames_ok: bool = |frames|::initialize_and_verify_frames(
             @context.boot_information,
@@ -318,10 +413,17 @@ terminates?
         }
     }
 
-    machine frames_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine frames_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -330,36 +432,52 @@ terminates?
         }
     }
 
-    machine frames_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine frames_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> frames_wait(context, image, initial_storage, remaining - 1),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine frames_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                          initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine frames_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::frames_ready();
-        let img_ok: bool = |image_policy|::verify_live_kernel_image(
-            @image,
-            @context.boot_information,
-            @mutable context.kernel_image
-        );
+        let img_ok: bool = |image_policy|::verify_live_kernel_image(@image, @context.boot_information, @mutable context.kernel_image);
         transition img_ok {
             true -> image_wait(context, image, initial_storage, 1000000),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine image_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine image_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -368,20 +486,33 @@ terminates?
         }
     }
 
-    machine image_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine image_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> image_wait(context, image, initial_storage, remaining - 1),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine image_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine image_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::image_ready();
         let policy_ok: bool = |image_policy|::verify_wx_paging_policy(@context.kernel_image);
         transition policy_ok {
@@ -390,10 +521,17 @@ terminates?
         }
     }
 
-    machine policy_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine policy_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -402,20 +540,33 @@ terminates?
         }
     }
 
-    machine policy_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         initial_storage: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine policy_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> policy_wait(context, image, initial_storage, remaining - 1),
             _ -> retain(context, image, initial_storage)
         }
     }
 
-    machine policy_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                          initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine policy_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::policy_ready();
         let vacant: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |extent|::VacantContentTransfer::transfer(initial_storage) as + |extent|::Extent::Granted + |extent|::Extent::Vacant;
         transition vacant.length >= 4096 {
@@ -424,31 +575,39 @@ terminates?
         }
     }
 
-    machine reserve(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                  storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant)
-    requires address::Bound == 18446744073709551616 && storage.length >= 4096
-     crashes? Abort crashes? Trap terminates? {
+    machine reserve(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    )
+        requires address::Bound == 18446744073709551616 && storage.length >= 4096
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(storage, 4096);
-        let profile: |layout|::ResourceProfile = |layout|::ResourceProfileSupply::<|memory_profile|::BootMemory>::profile(
-            (@parts.taken) as @|extent|::Extent in |extent|::Extent::Granted
-        );
+        let profile: |layout|::ResourceProfile = |layout|::ResourceProfileSupply::<|memory_profile|::BootMemory>::profile((@parts.taken) as @|extent|::Extent in |extent|::Extent::Granted);
         // Verify the returned slice sizes before reporting success. This check
         // does not grant ownership; `split_vacant_extent` already preserved
         // Granted and Vacant on both halves, and both stay owned below.
-        transition profile.region_count == 1 &&
-                   profile.regions[0].range.length == parts.taken.length &&
-                   parts.taken.length == 4096 &&
-                   parts.rest.length <= context.initial_storage_bytes &&
-                   context.initial_storage_bytes - parts.rest.length == 4096 {
+        transition profile.region_count == 1 && profile.regions[0].range.length == parts.taken.length && parts.taken.length == 4096 && parts.rest.length <= context.initial_storage_bytes
+                && context.initial_storage_bytes - parts.rest.length == 4096 {
             true -> memory_wait(context, image, parts, 1000000),
             _ -> retain_parts(context, image, parts)
         }
     }
 
-    machine memory_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      parts: |extent|::VacantExtentParts, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine memory_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -457,28 +616,49 @@ terminates?
         }
     }
 
-    machine memory_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       parts: |extent|::VacantExtentParts, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine memory_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> memory_wait(context, image, parts, remaining - 1),
             _ -> retain_parts(context, image, parts)
         }
     }
 
-    machine memory_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        parts: |extent|::VacantExtentParts)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine memory_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::partitioned();
-        transition { _ -> exercise_memory(context, image, parts) }
+        transition {
+            _ -> exercise_memory(context, image, parts)
+        }
     }
 
-    machine exercise_memory(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                          parts: |extent|::VacantExtentParts)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine exercise_memory(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let original_base: address = parts.taken.base;
         let original_length: u64 = parts.taken.length;
         let empty: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |lifecycle|::reunite_partition(parts.taken, 0);
@@ -487,22 +667,26 @@ terminates?
         let result: |lifecycle|::KernelMemoryResult = |lifecycle|::exercise(full);
         // Check the returned test values at runtime. Ownership is already
         // preserved by `lifecycle::exercise`'s return type, not by these checks.
-        let verified: bool = result.initialized &&
-            result.initial == 17 && result.updated == 29 && result.extracted == 29 &&
-            result.storage.base == original_base && result.storage.length == original_length;
-        let recovered: |extent|::VacantExtentParts = |extent|::VacantExtentParts {
-            taken: result.storage, rest: parts.rest,
-        };
+        let verified: bool = result.initialized && result.initial == 17 && result.updated == 29 && result.extracted == 29 && result.storage.base == original_base
+            && result.storage.length == original_length;
+        let recovered: |extent|::VacantExtentParts = |extent|::VacantExtentParts { taken: result.storage, rest: parts.rest };
         transition verified {
             true -> verified_wait(context, image, recovered, 1000000),
             _ -> retain_parts(context, image, recovered)
         }
     }
 
-    machine verified_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        parts: |extent|::VacantExtentParts, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine verified_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -511,20 +695,33 @@ terminates?
         }
     }
 
-    machine verified_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         parts: |extent|::VacantExtentParts, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine verified_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> verified_wait(context, image, parts, remaining - 1),
             _ -> retain_parts(context, image, parts)
         }
     }
 
-    machine verified_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                          parts: |extent|::VacantExtentParts)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine verified_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::memory_checked();
         transition parts.taken.length >= 16 {
             true -> exercise_pair(context, image, parts),
@@ -532,26 +729,38 @@ terminates?
         }
     }
 
-    machine exercise_pair(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        parts: |extent|::VacantExtentParts)
-    requires address::Bound == 18446744073709551616 && parts.taken.length >= 16
-     crashes? Abort crashes? Trap terminates? {
+    machine exercise_pair(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts
+    )
+        requires address::Bound == 18446744073709551616 && parts.taken.length >= 16
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let length: u64 = parts.taken.length;
         let base: address = parts.taken.base;
         let pair: |lifecycle|::KernelMemoryPair = |lifecycle|::exercise_pair(parts.taken);
-        let verified: bool = pair.verified && pair.first.base == base &&
-            pair.first.length == 8 && pair.second.length == 8 && pair.tail.length == length - 16;
+        let verified: bool = pair.verified && pair.first.base == base && pair.first.length == 8 && pair.second.length == 8 && pair.tail.length == length - 16;
         transition verified {
             true -> paired_wait(context, image, pair, parts.rest, 1000000),
             _ -> retain_pair(context, image, pair, parts.rest)
         }
     }
 
-    machine paired_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-                      remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine paired_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -560,21 +769,35 @@ terminates?
         }
     }
 
-    machine paired_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       pair: |lifecycle|::KernelMemoryPair, rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-                       remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine paired_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> paired_wait(context, image, pair, rest, remaining - 1),
             _ -> retain_pair(context, image, pair, rest)
         }
     }
 
-    machine paired_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        pair: |lifecycle|::KernelMemoryPair, rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine paired_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::pair_checked();
         transition rest.length >= 8199 {
             true -> prepare_page(context, image, pair, rest),
@@ -582,15 +805,23 @@ terminates?
         }
     }
 
-    machine prepare_page(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       pair: |lifecycle|::KernelMemoryPair, rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant)
-    requires address::Bound == 18446744073709551616 && rest.length >= 8199
-     crashes? Abort crashes? Trap terminates? {
+    machine prepare_page(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    )
+        requires address::Bound == 18446744073709551616 && rest.length >= 8199
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         // Retain an ordinary leading reservation so alignment is exercised
         // after a non-page-sized allocation, not only on firmware-aligned input.
         let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(rest, 8);
         let page: |page|::BootPage = |page|::BootPage {
-            leading: parts.taken, reservation: |page|::prepare(parts.rest),
+            leading: parts.taken,
+            reservation: |page|::prepare(parts.rest)
         };
         transition page.reservation.verified {
             true -> page_wait(context, image, pair, page, 1000000),
@@ -598,10 +829,18 @@ terminates?
         }
     }
 
-    machine page_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                    pair: |lifecycle|::KernelMemoryPair, page: |page|::BootPage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine page_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        page: |page|::BootPage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -610,20 +849,35 @@ terminates?
         }
     }
 
-    machine page_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                     pair: |lifecycle|::KernelMemoryPair, page: |page|::BootPage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine page_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        page: |page|::BootPage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> page_wait(context, image, pair, page, remaining - 1),
             _ -> retain_page(context, image, pair, page)
         }
     }
 
-    machine page_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, page: |page|::BootPage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine page_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        page: |page|::BootPage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::page_ready();
         transition page.reservation.tail.length >= 20479 {
             true -> prepare_tables(context, image, pair, page),
@@ -631,37 +885,65 @@ terminates?
         }
     }
 
-    machine prepare_tables(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         pair: |lifecycle|::KernelMemoryPair, page: |page|::BootPage)
-    requires address::Bound == 18446744073709551616 && page.reservation.tail.length >= 20479
-     crashes? Abort crashes? Trap terminates? {
+    machine prepare_tables(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        page: |page|::BootPage
+    )
+        requires address::Bound == 18446744073709551616 && page.reservation.tail.length >= 20479
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition page.reservation.page {
-            |page|::PreparedPage::Ready { storage } -> build_tables(context, image, pair,
-                page.leading, page.reservation.padding, storage, page.reservation.tail),
-            |page|::PreparedPage::Rejected { storage } -> retain_page(context, image, pair, |page|::BootPage {
-                leading: page.leading, reservation: |page|::PageReservation {
-                    padding: page.reservation.padding, page: |page|::PreparedPage::Rejected { storage: storage },
-                    tail: page.reservation.tail, verified: false,
-                },
-            })
+            |page|::PreparedPage::Ready { storage } ->
+                build_tables(context, image, pair, page.leading, page.reservation.padding, storage, page.reservation.tail),
+            |page|::PreparedPage::Rejected { storage } ->
+                retain_page(
+                    context,
+                    image,
+                    pair,
+                    |page|::BootPage {
+                        leading: page.leading,
+                        reservation: |page|::PageReservation {
+                            padding: page.reservation.padding,
+                            page: |page|::PreparedPage::Rejected { storage: storage },
+                            tail: page.reservation.tail,
+                            verified: false
+                        }
+                    }
+                )
         }
     }
 
-    machine build_tables(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       pair: |lifecycle|::KernelMemoryPair, leading: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-                       padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-                       target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
-                       tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant)
-    requires address::Bound == 18446744073709551616 && tail.length >= 20479
-     crashes? Abort crashes? Trap terminates? {
+    machine build_tables(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        leading: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        padding: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        target: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
+        tail: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    )
+        requires address::Bound == 18446744073709551616 && tail.length >= 20479
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         // This is an inactive candidate for a single virtual page, not a
         // replacement for the firmware mappings of our live image and stack.
         let reservation: |inactive_builder|::PageTableReservation = |inactive_builder|::prepare(
-            tail, @target as @|extent|::Extent in |extent|::Extent::Granted, 1073741824
+            tail,
+            @target as @|extent|::Extent in |extent|::Extent::Granted,
+            1073741824
         );
         let verified: bool = reservation.verified;
         let tables: |mapping|::BootPageTables = |mapping|::BootPageTables {
-            leading: leading, target_padding: padding, target: target, reservation: reservation,
+            leading: leading,
+            target_padding: padding,
+            target: target,
+            reservation: reservation
         };
         transition verified {
             true -> tables_wait(context, image, pair, tables, 1000000),
@@ -669,10 +951,18 @@ terminates?
         }
     }
 
-    machine tables_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine tables_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -681,28 +971,52 @@ terminates?
         }
     }
 
-    machine tables_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine tables_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> tables_wait(context, image, pair, tables, remaining - 1),
             _ -> retain_tables(context, image, pair, tables)
         }
     }
 
-    machine tables_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine tables_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::tables_ready();
-        transition { _ -> inspect_paging(context, image, pair, tables) }
+        transition {
+            _ -> inspect_paging(context, image, pair, tables)
+        }
     }
 
-    machine inspect_paging(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine inspect_paging(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let profile: |profile|::BootstrapPagingProfile = observe_paging();
         transition |profile|::supported(@profile) {
             true -> paging_wait(context, image, pair, tables, 1000000),
@@ -710,10 +1024,18 @@ terminates?
         }
     }
 
-    machine paging_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine paging_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -722,28 +1044,52 @@ terminates?
         }
     }
 
-    machine paging_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine paging_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> paging_wait(context, image, pair, tables, remaining - 1),
             _ -> retain_tables(context, image, pair, tables)
         }
     }
 
-    machine paging_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine paging_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::cpu_checked();
-        transition { _ -> locate_firmware_root(context, image, pair, tables) }
+        transition {
+            _ -> locate_firmware_root(context, image, pair, tables)
+        }
     }
 
-    machine locate_firmware_root(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                               pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine locate_firmware_root(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable control3: u64 = 0;
         asm { read_cr3 control3 }
         let root: u64 = |firmware_root|::frame(control3);
@@ -751,10 +1097,15 @@ terminates?
             image_base: context.boot_information.image_base,
             image_length: context.boot_information.image_size,
             storage_base: context.initial_storage_base,
-            storage_length: context.initial_storage_bytes,
+            storage_length: context.initial_storage_bytes
         };
-        let located: bool = |firmware_root|::contains(@context.boot_information.bytes,
-            context.boot_information.map_size, context.boot_information.descriptor_size, root, @excluded);
+        let located: bool = |firmware_root|::contains (
+            @context.boot_information.bytes,
+            context.boot_information.map_size,
+            context.boot_information.descriptor_size,
+            root,
+            @excluded
+        );
         // Check that the CR3 address is valid in the memory map before requesting
         // a grant for it. This check alone does not grant read access to the tables.
         context.firmware_root = root;
@@ -764,10 +1115,18 @@ terminates?
         }
     }
 
-    machine root_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                    pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine root_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -776,28 +1135,52 @@ terminates?
         }
     }
 
-    machine root_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                     pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine root_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> root_wait(context, image, pair, tables, remaining - 1),
             _ -> retain_tables(context, image, pair, tables)
         }
     }
 
-    machine root_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine root_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::root_located();
-        transition { _ -> admit_firmware_root(context, image, pair, tables) }
+        transition {
+            _ -> admit_firmware_root(context, image, pair, tables)
+        }
     }
 
-    machine admit_firmware_root(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                             pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine admit_firmware_root(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let root: u64 = context.firmware_root;
         transition root != 0 && root % 4096 == 0 && root <= 4503599627366400 {
             true -> grant_firmware_root(context, image, pair, tables, root),
@@ -805,33 +1188,47 @@ terminates?
         }
     }
 
-    machine grant_firmware_root(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                             pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables, root: u64)
-    requires address::Bound == 18446744073709551616 && root != 0 &&
-             root % 4096 == 0 && root <= 4503599627366400
-     crashes? Abort crashes? Trap terminates? {
+    machine grant_firmware_root(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        root: u64
+    )
+        requires address::Bound == 18446744073709551616 && root != 0 && root % 4096 == 0 && root <= 4503599627366400
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         // Third disjoint root extent in this boot handoff: the live CR3 page-table
         // frame, which stays identity-mapped and readable after ExitBootServices.
         // No allocator, remap, or firmware call may reuse it, and earlier map checks
         // confirmed it does not overlap initial storage or the kernel image. Every
         // success and failure path below keeps this extent alive.
-        let retained_root: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(
-            |extent|::Extent { base: |address_geometry|::address_at(root), length: 4096 }
-        ) as + |extent|::Extent::Granted;
+        let retained_root: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+            base: |address_geometry|::address_at(root),
+            length: 4096
+        }) as + |extent|::Extent::Granted;
         let snapshot: |root|::FirmwareRootSnapshot = |root|::snapshot::<|root|::FirmwareMemory>(@retained_root);
         transition snapshot {
-            |root|::FirmwareRootSnapshot::Ready { entries } ->
-                check_firmware_root(context, image, pair, tables, retained_root, entries),
-            |root|::FirmwareRootSnapshot::Unavailable ->
-                retain_firmware_root(context, image, pair, tables, retained_root)
+            |root|::FirmwareRootSnapshot::Ready { entries } -> check_firmware_root(context, image, pair, tables, retained_root, entries),
+            |root|::FirmwareRootSnapshot::Unavailable -> retain_firmware_root(context, image, pair, tables, retained_root)
         }
     }
 
-    machine check_firmware_root(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                             pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                             retained_root: |extent|::Extent in |extent|::Extent::Granted, entries: [u64; 512])
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine check_firmware_root(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        retained_root: |extent|::Extent in |extent|::Extent::Granted,
+        entries: [u64; 512]
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let populated: bool = |root|::has_present_entry(@entries);
         transition populated {
             true -> root_read_wait(context, image, pair, tables, retained_root, 1000000),
@@ -839,11 +1236,19 @@ terminates?
         }
     }
 
-    machine root_read_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                         retained_root: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine root_read_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        retained_root: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -852,50 +1257,81 @@ terminates?
         }
     }
 
-    machine root_read_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                          pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                          retained_root: |extent|::Extent in |extent|::Extent::Granted, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine root_read_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        retained_root: |extent|::Extent in |extent|::Extent::Granted,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> root_read_wait(context, image, pair, tables, retained_root, remaining - 1),
             _ -> retain_firmware_root(context, image, pair, tables, retained_root)
         }
     }
 
-    machine root_read_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                           pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                           retained_root: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine root_read_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        retained_root: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::root_read();
-        transition { _ -> collect_firmware_tables(context, image, pair, tables, retained_root) }
+        transition {
+            _ -> collect_firmware_tables(context, image, pair, tables, retained_root)
+        }
     }
 
-    machine collect_firmware_tables(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                                  pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                                  retained_root: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine collect_firmware_tables(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        retained_root: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let excluded: |geometry|::BootGeometry = |geometry|::BootGeometry {
             image_base: context.boot_information.image_base,
             image_length: context.boot_information.image_size,
             storage_base: context.initial_storage_base,
-            storage_length: context.initial_storage_bytes,
+            storage_length: context.initial_storage_bytes
         };
-        let inventory: |firmware|::FirmwareTableInventory = |firmware|::collect(
-            retained_root, @context.boot_information, @excluded);
+        let inventory: |firmware|::FirmwareTableInventory = |firmware|::collect(retained_root, @context.boot_information, @excluded);
         transition inventory.complete {
             true -> closure_wait(context, image, pair, tables, inventory, 1000000),
             _ -> retain_firmware_tables(context, image, pair, tables, inventory)
         }
     }
 
-    machine closure_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                       inventory: |firmware|::FirmwareTableInventory, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine closure_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        inventory: |firmware|::FirmwareTableInventory,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -904,39 +1340,64 @@ terminates?
         }
     }
 
-    machine closure_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                        inventory: |firmware|::FirmwareTableInventory, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine closure_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        inventory: |firmware|::FirmwareTableInventory,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> closure_wait(context, image, pair, tables, inventory, remaining - 1),
             _ -> retain_firmware_tables(context, image, pair, tables, inventory)
         }
     }
 
-    machine closure_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                         inventory: |firmware|::FirmwareTableInventory)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine closure_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        inventory: |firmware|::FirmwareTableInventory
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::tables_retained();
-        transition { _ -> mapping(context, image, pair, tables, inventory) }
+        transition {
+            _ -> mapping(context, image, pair, tables, inventory)
+        }
     }
 
-    machine mapping(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                  pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                  inventory: |firmware|::FirmwareTableInventory)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        inventory: |firmware|::FirmwareTableInventory
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         // Reserve a fresh virtual range at 0x40000000 in the kernel's virtual
         // address space, disjoint from the live image, stack, callbacks, and
         // other mappings. Firmware's old identity mapping does not own it. This
         // grant has no physical RAM of its own; the separately owned source page
         // backs it. Neither address math nor `reserve` below proves it is free.
-        let reservation: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(
-            |extent|::Extent { base: |address_geometry|::address_at(0x40000000), length: |region_storage|::MAPPING_BYTE_COUNT }
-        ) as + |extent|::Extent::Granted;
+        let reservation: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+            base: |address_geometry|::address_at(0x40000000),
+            length: |region_storage|::MAPPING_BYTE_COUNT
+        }) as + |extent|::Extent::Granted;
         let destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination = |activation|::BootVirtualReservation::reserve(reservation) as + |extent|::Extent::Granted + |activation|::BootVirtualDestination;
         let attempt: |mapping|::MappingAttempt = |mapping|::run(tables, destination, @inventory, context.firmware_root);
         let retired: bool = |mapping|::retired(@attempt);
@@ -951,11 +1412,20 @@ terminates?
         }
     }
 
-    machine mapping_retired_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                               pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                               attempt: |mapping|::MappingAttempt, verified: bool, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping_retired_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt,
+        verified: bool,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -964,42 +1434,77 @@ terminates?
         }
     }
 
-    machine mapping_retired_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                                pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                                attempt: |mapping|::MappingAttempt, verified: bool, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping_retired_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt,
+        verified: bool,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> mapping_retired_wait(context, image, pair, inventory, attempt, verified, remaining - 1),
             _ -> retain_mapping(context, image, pair, inventory, attempt)
         }
     }
 
-    machine mapping_retired_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                                 pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                                 attempt: |mapping|::MappingAttempt, verified: bool)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping_retired_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt,
+        verified: bool
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::mapping_retired();
-        transition { _ -> mapping_checked(context, image, pair, inventory, attempt, verified) }
+        transition {
+            _ -> mapping_checked(context, image, pair, inventory, attempt, verified)
+        }
     }
 
-    machine mapping_checked(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                          pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                          attempt: |mapping|::MappingAttempt, verified: bool)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping_checked(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt,
+        verified: bool
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition verified {
             true -> mapping_wait(context, image, pair, inventory, attempt, 1000000),
             _ -> retain_mapping(context, image, pair, inventory, attempt)
         }
     }
 
-    machine mapping_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                       attempt: |mapping|::MappingAttempt, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -1008,21 +1513,37 @@ terminates?
         }
     }
 
-    machine mapping_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                        attempt: |mapping|::MappingAttempt, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> mapping_wait(context, image, pair, inventory, attempt, remaining - 1),
             _ -> retain_mapping(context, image, pair, inventory, attempt)
         }
     }
 
-    machine mapping_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory, attempt: |mapping|::MappingAttempt)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine mapping_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::mapping_checked();
         let wx: |mapping|::RetainedWxMapping = |mapping|::activate_wx(attempt, @inventory, context.firmware_root, @context.kernel_image);
         let root_val: u64 = |mapping|::wx_root(@wx);
@@ -1037,21 +1558,40 @@ terminates?
         }
     }
 
-    machine wx_accept(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                      wx: |mapping|::RetainedWxMapping, root_val: u64, user_root_val: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine wx_accept(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        root_val: u64,
+        user_root_val: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         context.wx_root = root_val;
         context.smoke_user_cr3 = user_root_val;
-        transition { _ -> wx_wait(context, image, pair, inventory, wx, 1000000) }
+        transition {
+            _ -> wx_wait(context, image, pair, inventory, wx, 1000000)
+        }
     }
 
-    machine wx_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                    pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                    wx: |mapping|::RetainedWxMapping, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine wx_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -1060,22 +1600,37 @@ terminates?
         }
     }
 
-    machine wx_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                     pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                     wx: |mapping|::RetainedWxMapping, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine wx_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> wx_wait(context, image, pair, inventory, wx, remaining - 1),
             _ -> retain_wx(context, image, pair, inventory, wx)
         }
     }
 
-    machine wx_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                      wx: |mapping|::RetainedWxMapping)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine wx_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::wx_active();
         let checked: bool = |segments|::SegmentTablePreparation::check_descriptor_load();
         transition checked {
@@ -1084,11 +1639,18 @@ terminates?
         }
     }
 
-    machine segments_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                            pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            wx: |mapping|::RetainedWxMapping)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine segments_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::segments_checked();
         mutable task_storage: |task_state|::TaskStateStorage;
         activate_task_state(context, image, pair, inventory, wx, @mutable task_storage);
@@ -1097,11 +1659,19 @@ terminates?
         crash Abort;
     }
 
-    machine activate_task_state(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                                pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                                wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine activate_task_state(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let activated: bool = |task_state|::TaskStatePreparation::activate(storage);
         transition activated {
             true -> task_state_wait(context, image, pair, inventory, wx, storage, 1000000),
@@ -1109,11 +1679,20 @@ terminates?
         }
     }
 
-    machine task_state_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                            pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine task_state_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -1122,31 +1701,58 @@ terminates?
         }
     }
 
-    machine task_state_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                             pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                             wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine task_state_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> task_state_wait(context, image, pair, inventory, wx, storage, remaining - 1),
             _ -> retain_task_state(context, image, pair, inventory, wx, storage)
         }
     }
 
-    machine task_state_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                              pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                              wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine task_state_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::task_state_checked();
-        transition { _ -> activate_selectors(context, image, pair, inventory, wx, storage) }
+        transition {
+            _ -> activate_selectors(context, image, pair, inventory, wx, storage)
+        }
     }
 
-    machine activate_selectors(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                               pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                               wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine activate_selectors(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let selected: bool = |selectors|::KernelSelectorPreparation::activate(storage);
         transition selected {
             true -> selectors_wait(context, image, pair, inventory, wx, storage, 1000000),
@@ -1154,11 +1760,20 @@ terminates?
         }
     }
 
-    machine selectors_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                           pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                           wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine selectors_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -1167,22 +1782,39 @@ terminates?
         }
     }
 
-    machine selectors_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                            pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine selectors_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> selectors_wait(context, image, pair, inventory, wx, storage, remaining - 1),
             _ -> retain_task_state(context, image, pair, inventory, wx, storage)
         }
     }
 
-    machine selectors_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                             pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                             wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine selectors_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::selectors_checked();
         let fx_ok: bool = |fx_state|::verify_fx_state_roundtrip();
         transition fx_ok {
@@ -1191,11 +1823,20 @@ terminates?
         }
     }
 
-    machine fx_wait(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                    pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                    wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine fx_wait(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable status: u8 = 0;
         asm { in status, 1021 }
         transition (status & 32) != 0 {
@@ -1204,42 +1845,64 @@ terminates?
         }
     }
 
-    machine fx_retry(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                     pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                     wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage, remaining: u64)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine fx_retry(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage,
+        remaining: u64
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition remaining > 1 {
             true -> fx_wait(context, image, pair, inventory, wx, storage, remaining - 1),
             _ -> retain_task_state(context, image, pair, inventory, wx, storage)
         }
     }
 
-    machine fx_report(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                      wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine fx_report(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         |markers|::fx_ready();
         transition |mapping|::carve_user_pool(wx) {
             |mapping|::CarveUserPoolOutcome::Ready { wx as kept_wx, work_storage } ->
                 launch_interrupts(context, image, pair, inventory, kept_wx, work_storage, storage),
-            |mapping|::CarveUserPoolOutcome::Unchanged { wx as kept_wx } ->
-                retain_task_state(context, image, pair, inventory, kept_wx, storage)
+            |mapping|::CarveUserPoolOutcome::Unchanged { wx as kept_wx } -> retain_task_state(context, image, pair, inventory, kept_wx, storage)
         }
     }
 
-    machine launch_interrupts(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                              pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                              wx: |mapping|::RetainedActiveWx,
-                              work_storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-                              storage: @mutable |task_state|::TaskStateStorage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine launch_interrupts(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedActiveWx,
+        work_storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         let pool_base: u64 = |address_geometry|::offset_of(work_storage.base);
         let kpml4_e0: u64 = |bstage|::read_kernel_pml4_entry0(context.wx_root);
-        mutable work_run: |run|::Run<|rstate|::KernelWorkState in |rstate|::KernelRamPlacement, |rstate|::KernelWorkState> in |run|::Run::Live<|rstate|::KernelWorkState in |rstate|::KernelRamPlacement, |rstate|::KernelWorkState> =
-            |run|::Run::initialize_zeroed::<|rstate|::KernelWorkState in |rstate|::KernelRamPlacement, |rstate|::KernelWorkState>(move work_storage);
+        mutable work_run: |run|::Run<|rstate|::KernelWorkState in |rstate|::KernelRamPlacement, |rstate|::KernelWorkState> in |run|::Run::Live<|rstate|::KernelWorkState in |rstate|::KernelRamPlacement, |rstate|::KernelWorkState> = |run|::Run::initialize_zeroed::<|rstate|::KernelWorkState in |rstate|::KernelRamPlacement, |rstate|::KernelWorkState>(move work_storage);
         let work_slice: @mutable [|rstate|::KernelWorkState] = |run|::Run::as_mut_slice(@mutable work_run);
         // Keep every boot root, the live W^X page-table pool, work_run, and
         // TaskStateStorage alive while the installed interrupt scope runs.
@@ -1254,15 +1917,20 @@ terminates?
         pool_base: u64,
         kpml4_e0: u64
     )
-    requires address::Bound == 18446744073709551616
-    crashes? Abort crashes? Trap terminates? {
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         transition work_slice.length >= 1u64 {
             true -> fill_and_run(context, storage, @mutable work_slice[0], pool_base, kpml4_e0),
             _ -> abort_work()
         }
     }
 
-    machine abort_work() crashes Trap {
+    machine abort_work()
+        crashes Trap
+    {
         crash Trap;
     }
 
@@ -1273,8 +1941,11 @@ terminates?
         pool_base: u64,
         kpml4_e0: u64
     )
-    requires address::Bound == 18446744073709551616
-    crashes? Abort crashes? Trap terminates? {
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         mutable fx_frame: u64 = 0u64;
         mutable reg_frame: u64 = 0u64;
         mutable stg_frame: u64 = 0u64;
@@ -1302,109 +1973,225 @@ terminates?
         ws.elf_stage_frame = stg_frame;
         ws.virtio_vq_frame = vq_frame;
         ws.virtio_drv = |vdrv|::empty_driver();
+        ws.ac97_drv = |ac97|::empty_driver();
         ws.bundle = parsed_bundle;
         |install|::install_bootstrap_interrupts(storage, ws);
     }
 
-    machine retain_task_state(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                              pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                              wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_task_state(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_task_state(context, image, pair, inventory, wx, storage) }
+        transition {
+            _ -> retain_task_state(context, image, pair, inventory, wx, storage)
+        }
     }
 
-    machine task_state_failed(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                              pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                              wx: |mapping|::RetainedWxMapping, storage: @mutable |task_state|::TaskStateStorage)
-    crashes Abort ensures false
-    { crash Abort; }
-
-    machine segments_failed(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                            pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory,
-                            wx: |mapping|::RetainedWxMapping)
-    crashes Abort ensures false
-    { crash Abort; }
-
-    machine retain_wx(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory, wx: |mapping|::RetainedWxMapping)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
-        asm { hlt }
-        transition { _ -> retain_wx(context, image, pair, inventory, wx) }
+    machine task_state_failed(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping,
+        storage: @mutable |task_state|::TaskStateStorage
+    )
+        crashes Abort
+        ensures false
+    {
+        crash Abort;
     }
 
-    machine retain_mapping(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                         pair: |lifecycle|::KernelMemoryPair, inventory: |firmware|::FirmwareTableInventory, attempt: |mapping|::MappingAttempt)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
-        asm { hlt }
-        transition { _ -> retain_mapping(context, image, pair, inventory, attempt) }
+    machine segments_failed(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping
+    )
+        crashes Abort
+        ensures false
+    {
+        crash Abort;
     }
 
-    machine retain_firmware_tables(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                                 pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                                 inventory: |firmware|::FirmwareTableInventory)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_wx(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        wx: |mapping|::RetainedWxMapping
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_firmware_tables(context, image, pair, tables, inventory) }
+        transition {
+            _ -> retain_wx(context, image, pair, inventory, wx)
+        }
     }
 
-    machine retain_firmware_root(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                               pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables,
-                               retained_root: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_mapping(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        inventory: |firmware|::FirmwareTableInventory,
+        attempt: |mapping|::MappingAttempt
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_firmware_root(context, image, pair, tables, retained_root) }
+        transition {
+            _ -> retain_mapping(context, image, pair, inventory, attempt)
+        }
     }
 
-    machine retain_tables(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        pair: |lifecycle|::KernelMemoryPair, tables: |mapping|::BootPageTables)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_firmware_tables(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        inventory: |firmware|::FirmwareTableInventory
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_tables(context, image, pair, tables) }
+        transition {
+            _ -> retain_firmware_tables(context, image, pair, tables, inventory)
+        }
     }
 
-    machine retain_page(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, page: |page|::BootPage)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_firmware_root(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables,
+        retained_root: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_page(context, image, pair, page) }
+        transition {
+            _ -> retain_firmware_root(context, image, pair, tables, retained_root)
+        }
     }
 
-    machine retain_pair(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                      pair: |lifecycle|::KernelMemoryPair, rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_tables(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        tables: |mapping|::BootPageTables
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_pair(context, image, pair, rest) }
+        transition {
+            _ -> retain_tables(context, image, pair, tables)
+        }
     }
 
-    machine retain_parts(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                       parts: |extent|::VacantExtentParts)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_page(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        page: |page|::BootPage
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_parts(context, image, parts) }
+        transition {
+            _ -> retain_page(context, image, pair, page)
+        }
     }
 
-    machine retain_vacant(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted,
-                        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_pair(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        pair: |lifecycle|::KernelMemoryPair,
+        rest: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain_vacant(context, image, storage) }
+        transition {
+            _ -> retain_pair(context, image, pair, rest)
+        }
     }
 
-    machine retain(context: @mutable KernelState, image: |extent|::Extent in |extent|::Extent::Granted, initial_storage: |extent|::Extent in |extent|::Extent::Granted)
-    requires address::Bound == 18446744073709551616
-     crashes? Abort crashes? Trap terminates? {
+    machine retain_parts(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        parts: |extent|::VacantExtentParts
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
         asm { hlt }
-        transition { _ -> retain(context, image, initial_storage) }
+        transition {
+            _ -> retain_parts(context, image, parts)
+        }
+    }
+
+    machine retain_vacant(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
+        asm { hlt }
+        transition {
+            _ -> retain_vacant(context, image, storage)
+        }
+    }
+
+    machine retain(
+        context: @mutable KernelState,
+        image: |extent|::Extent in |extent|::Extent::Granted,
+        initial_storage: |extent|::Extent in |extent|::Extent::Granted
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
+        crashes? Trap
+        terminates?
+    {
+        asm { hlt }
+        transition {
+            _ -> retain(context, image, initial_storage)
+        }
     }
 }

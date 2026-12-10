@@ -6,6 +6,7 @@
 //   - Drives deferred boot-stack reclamation, admission, and memory operations
 //   - Switches Ring-3 tasks via `X86StaticInterruptScope` (`int 48` / `iretq`)
 
+use ac97_hw.omg as ac97;
 use address_space.omg as aspace;
 use bundle_v2.omg as bv2;
 use context.omg as ctx;
@@ -17,7 +18,7 @@ use session_spawn.omg as sspawn;
 use virtio_input.omg as vdrv;
 use {arch}/isa/x86_64/interrupts/fx_state.omg as fx;
 use {core_scheduler}/scheduler.omg as sch;
-use {core_scheduler}/shares.omg as shares;
+use {core_scheduler}/shares.omg;
 use {core_session}/admission.omg as adm;
 use {core_session}/ipc_ops.omg as iops;
 use {core_session}/memory_devices.omg as mdev;
@@ -26,17 +27,21 @@ use {core_session}/tasks.omg as stasks;
 use {core_session}/time_resources.omg as tres;
 use {core_session}/traps.omg as straps;
 use {kernel_contracts}/framebuffer.omg as kfb;
-use {kernel_contracts}/user.omg as user;
-use {omega}/language/core/hardware/assembly.omg as assembly;
+use {kernel_contracts}/user.omg;
+use {omega}/language/core/hardware/assembly.omg;
 use {omega}/language/core/math/nat.omg;
 
 const SERIAL_PORT_COM1: u16 = 0x3F8u16;
 
 // --- Small byte/word helpers ------------------------------------------------
 
-machine read_u64_80(buf: @[u8; 80], off: u64) -> u64
-requires off <= 72u64
-reaches none {
+machine read_u64_80(
+    buf: @[u8; 80],
+    off: u64
+) -> u64
+    requires off <= 72u64
+    reaches none
+{
     let b0: u64 = buf[off] as u64;
     let b1: u64 = buf[off + 1u64] as u64;
     let b2: u64 = buf[off + 2u64] as u64;
@@ -45,13 +50,16 @@ reaches none {
     let b5: u64 = buf[off + 5u64] as u64;
     let b6: u64 = buf[off + 6u64] as u64;
     let b7: u64 = buf[off + 7u64] as u64;
-    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
-        | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
 }
 
-machine read_u64_slice(buf: @[u8], off: u64) -> u64
-requires buf.length >= 8u64 && off <= buf.length - 8u64
-reaches none {
+machine read_u64_slice(
+    buf: @[u8],
+    off: u64
+) -> u64
+    requires buf.length >= 8u64 && off <= buf.length - 8u64
+    reaches none
+{
     let b0: u64 = buf[off] as u64;
     let b1: u64 = buf[off + 1u64] as u64;
     let b2: u64 = buf[off + 2u64] as u64;
@@ -60,56 +68,77 @@ reaches none {
     let b5: u64 = buf[off + 5u64] as u64;
     let b6: u64 = buf[off + 6u64] as u64;
     let b7: u64 = buf[off + 7u64] as u64;
-    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64)
-        | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
+    b0 | (b1 << 8u64) | (b2 << 16u64) | (b3 << 24u64) | (b4 << 32u64) | (b5 << 40u64) | (b6 << 48u64) | (b7 << 56u64)
 }
 
-machine write_com1_slice(buf: @[u8], len: u64)
-requires len <= buf.length
-reaches |assembly|::PortIo {
+machine write_com1_slice(
+    buf: @[u8],
+    len: u64
+)
+    requires len <= buf.length
+    reaches |assembly|::PortIo
+{
     step(buf, len, 0u64);
 
-    machine step(buf: @[u8], len: u64, i: u64)
-    requires len <= buf.length && i <= len
-    reaches |assembly|::PortIo
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+    machine step(
+        buf: @[u8],
+        len: u64,
+        i: u64
+    )
+        requires len <= buf.length && i <= len
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
         transition i < len {
             true -> put(buf, len, i),
             _ -> done()
         }
     }
 
-    machine put(buf: @[u8], len: u64, i: u64)
-    requires len <= buf.length && i < len
-    reaches |assembly|::PortIo
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+    machine put(
+        buf: @[u8],
+        len: u64,
+        i: u64
+    )
+        requires len <= buf.length && i < len
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
         |serial_out|::serial_byte(buf[i]);
         step(buf, len, i + 1u64)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // --- Waiting-task writable buffer bitmask -----------------------------------
 
-machine writable_candidates(s: @|sess|::Session, ticks: u64) -> u32 reaches none {
+machine writable_candidates(
+    s: @|sess|::Session,
+    ticks: u64
+) -> u32
+    reaches none
+{
     let active_wc: u32 = s.waits.active[0] | s.waits.active[2];
     transition active_wc == 0u32 {
         true -> (0u32),
         _ -> check_clock(s, ticks, active_wc)
     }
 
-    machine check_clock(s: @|sess|::Session, ticks: u64, active_wc: u32) -> u32 reaches none {
+    machine check_clock(
+        s: @|sess|::Session,
+        ticks: u64,
+        active_wc: u32
+    ) -> u32
+        reaches none
+    {
         transition !s.waits.has_last || ticks != s.waits.last {
             true -> (active_wc),
-            _ -> (
-                s.waits.pending[0]
-                | s.waits.pending[2]
-                | s.waits.queued[0]
-                | s.waits.queued[2]
-                | (s.ipc.changed_receivers & s.waits.active[0])
-                | (s.waits.changed_children & s.waits.active[2])
-            )
+            _ ->
+                (s.waits.pending[0] | s.waits.pending[2] | s.waits.queued[0] | s.waits.queued[2] | (s.ipc.changed_receivers & s.waits.active[0]) | (s.waits.changed_children & s.waits.active[2]))
         }
     }
 }
@@ -121,8 +150,9 @@ machine compute_writable_mask(
     task_exec: @[|rstate|::TaskExecState; 31],
     cand: u32
 ) -> u32
-requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+    reaches none
+{
     transition cand == 0u32 {
         true -> (0u32),
         _ -> scan(s, pool, pool_base, task_exec, cand, 0u64, 0u32)
@@ -137,9 +167,10 @@ reaches none {
         i: u64,
         mask: u32
     ) -> u32
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i <= 31u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(31u64) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i <= 31u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(31u64)
+    {
         transition i < 31u64 {
             true -> check_one(s, pool, pool_base, task_exec, cand, i, mask),
             _ -> (mask)
@@ -155,15 +186,19 @@ reaches none {
         i: u64,
         mask: u32
     ) -> u32
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(31u64) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(31u64)
+    {
         let bit_i: u32 = 1u32 << (i as u32);
         let ok: bool = match (cand & bit_i) != 0u32 {
             true -> slot_writable(s, pool, pool_base, i, task_exec[i].active, task_exec[i].pml4_frame),
             _ -> (false)
         };
-        let bit: u32 = match ok { true -> (bit_i), _ -> (0u32) };
+        let bit: u32 = match ok {
+            true -> (bit_i),
+            _ -> (0u32)
+        };
         scan(s, pool, pool_base, task_exec, cand, i + 1u64, mask | bit)
     }
 
@@ -175,8 +210,9 @@ reaches none {
         active: bool,
         pml4: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64
+        reaches none
+    {
         transition active && pml4 < |aspace|::RAM_POOL_FRAMES {
             true -> check_wait(s, pool, pool_base, i, pml4),
             _ -> (false)
@@ -190,9 +226,9 @@ reaches none {
         i: u64,
         pml4: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && i < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && i < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         transition {
             s.tasks[i].has_wait -> |aspace|::space_writable_range(pool, pool_base, pml4, s.tasks[i].child_wait.address, |user|::EXIT_BYTES),
             s.tasks[i].has_receive -> check_recv(pool, pool_base, pml4, s.tasks[i].receive_wait),
@@ -200,10 +236,15 @@ reaches none {
         }
     }
 
-    machine check_recv(pool: @[u8], pool_base: u64, pml4: u64, rw: |sess|::ReceiveWait) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+    machine check_recv(
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        rw: |sess|::ReceiveWait
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         let len: u64 = match rw.mode {
             |sess|::ReceiveMode::Bytes -> (rw.capacity),
             _ -> (|user|::IPC_PACKET_BYTES)
@@ -221,8 +262,9 @@ machine apply_pending_completion(
     task_exec: @mutable [|rstate|::TaskExecState; 31],
     slot: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
+    reaches none
+{
     transition s.tasks[slot].completion.has_result {
         true -> deliver(s, pool, pool_base, task_exec, slot),
         _ -> done()
@@ -235,8 +277,9 @@ reaches none {
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         slot: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
+        reaches none
+    {
         let pml4: u64 = task_exec[slot].pml4_frame;
         let len: u64 = clamp_80(s.tasks[slot].completion.copyout_len);
         let addr: u64 = s.tasks[slot].completion.copyout_addr;
@@ -251,22 +294,44 @@ reaches none {
         s.tasks[slot].completion.copyout_len = 0u64;
     }
 
-    machine clamp_80(v: u64) -> u64
-    ensures result <= 80u64
-    reaches none {
-        transition v <= 80u64 { true -> (v), _ -> (80u64) }
+    machine clamp_80(
+        v: u64
+    ) -> u64
+        ensures result <= 80u64
+        reaches none
+    {
+        transition v <= 80u64 {
+            true -> (v),
+            _ -> (80u64)
+        }
     }
 
-    machine maybe_copyout(pool: @mutable [u8], pool_base: u64, pml4: u64, addr: u64, buf: @[u8; 80], len: u64) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && len <= 80u64
-    reaches none {
+    machine maybe_copyout(
+        pool: @mutable [u8],
+        pool_base: u64,
+        pml4: u64,
+        addr: u64,
+        buf: @[u8; 80],
+        len: u64
+    ) -> bool
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && len <= 80u64
+        reaches none
+    {
         transition len == 0u64 {
             true -> (true),
             _ -> do_copy(pool, pool_base, pml4, addr, buf, len)
         }
-        machine do_copy(pool: @mutable [u8], pool_base: u64, pml4: u64, addr: u64, buf: @[u8; 80], len: u64) -> bool
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && len <= 80u64
-        reaches none {
+        machine do_copy(
+            pool: @mutable [u8],
+            pool_base: u64,
+            pml4: u64,
+            addr: u64,
+            buf: @[u8; 80],
+            len: u64
+        ) -> bool
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && len <= 80u64
+            reaches none
+        {
             transition pml4 < |aspace|::RAM_POOL_FRAMES {
                 true -> |aspace|::space_copy_to_user(pool, pool_base, pml4, addr, @buf[0u64..len], len),
                 _ -> (false)
@@ -274,7 +339,10 @@ reaches none {
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // --- Unified 93-syscall dispatcher ------------------------------------------
@@ -288,7 +356,12 @@ data SyscallDispatchResult [copy] {
     copyout: [u8; 80];
 }
 
-machine from_outcome(out: |sess|::SyscallOutcome, copyout_addr: u64) -> SyscallDispatchResult reaches none {
+machine from_outcome(
+    out: |sess|::SyscallOutcome,
+    copyout_addr: u64
+) -> SyscallDispatchResult
+    reaches none
+{
     let is_parked: bool = match out.event {
         |sch|::Event::Block -> (true),
         |sch|::Event::Exit -> (true),
@@ -300,11 +373,15 @@ machine from_outcome(out: |sess|::SyscallOutcome, copyout_addr: u64) -> SyscallD
         rax: out.value,
         copyout_addr: copyout_addr,
         copyout_len: out.copyout_len,
-        copyout: out.copyout,
+        copyout: out.copyout
     }
 }
 
-machine from_val(v: |sess|::ValueOutcome) -> SyscallDispatchResult reaches none {
+machine from_val(
+    v: |sess|::ValueOutcome
+) -> SyscallDispatchResult
+    reaches none
+{
     let z: [u8; 80];
     let val: u64 = match v {
         |sess|::ValueOutcome::Ok { value } -> (value),
@@ -316,11 +393,15 @@ machine from_val(v: |sess|::ValueOutcome) -> SyscallDispatchResult reaches none 
         rax: val,
         copyout_addr: 0u64,
         copyout_len: 0u64,
-        copyout: z,
+        copyout: z
     }
 }
 
-machine dispatch_err(code: u64) -> SyscallDispatchResult reaches none {
+machine dispatch_err(
+    code: u64
+) -> SyscallDispatchResult
+    reaches none
+{
     let z: [u8; 80];
     SyscallDispatchResult {
         event: |sch|::Event::Continue,
@@ -328,11 +409,15 @@ machine dispatch_err(code: u64) -> SyscallDispatchResult reaches none {
         rax: code,
         copyout_addr: 0u64,
         copyout_len: 0u64,
-        copyout: z,
+        copyout: z
     }
 }
 
-machine dispatch_ok(val: u64) -> SyscallDispatchResult reaches none {
+machine dispatch_ok(
+    val: u64
+) -> SyscallDispatchResult
+    reaches none
+{
     let z: [u8; 80];
     SyscallDispatchResult {
         event: |sch|::Event::Continue,
@@ -340,7 +425,7 @@ machine dispatch_ok(val: u64) -> SyscallDispatchResult reaches none {
         rax: val,
         copyout_addr: 0u64,
         copyout_len: 0u64,
-        copyout: z,
+        copyout: z
     }
 }
 
@@ -348,6 +433,7 @@ machine dispatch_syscall(
     s: @mutable |sess|::Session,
     pool: @mutable [u8],
     pool_base: u64,
+    region_table_frame: u64,
     pml4: u64,
     slot: u64,
     num: u64,
@@ -359,20 +445,24 @@ machine dispatch_syscall(
     com2_irq_armed: @mutable bool,
     virtio_vq_frame: u64,
     virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+    ac97_drv: @mutable |ac97|::Ac97Driver,
     empty_w: @|sess|::ReadinessWait
 ) -> SyscallDispatchResult
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-    && pml4 < |aspace|::RAM_POOL_FRAMES
-    && slot < 31u64
-reaches |assembly|::PortIo {
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+        && pml4 < |aspace|::RAM_POOL_FRAMES
+        && slot < 31u64
+    reaches |assembly|::PortIo
+{
     transition |straps|::classify_syscall(num) {
         |straps|::SyscallFamily::Admission -> do_admission(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now_us),
         |straps|::SyscallFamily::Resources -> do_resources(s, pool, pool_base, pml4, slot, num, a0, a1, a2),
         |straps|::SyscallFamily::Notifications -> do_notifications(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
         |straps|::SyscallFamily::Diagnostics -> do_write(s, pool, pool_base, pml4, slot, a0, a1),
         |straps|::SyscallFamily::Ipc -> do_ipc(s, pool, pool_base, pml4, slot, num, a0, a1, a2, empty_w, now),
-        |straps|::SyscallFamily::Devices -> do_devices(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, com2_irq_armed, virtio_vq_frame, virtio_drv),
+        |straps|::SyscallFamily::Devices ->
+            do_devices(s, pool, pool_base, region_table_frame, pml4, slot, num, a0, a1, a2, now, com2_irq_armed, virtio_vq_frame, virtio_drv, ac97_drv),
         |straps|::SyscallFamily::Time -> do_time(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, now_us),
         |straps|::SyscallFamily::Tasks -> do_tasks(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
         |straps|::SyscallFamily::Memory -> from_outcome(|mdev|::session_memory_op(s, slot, num, a0, a1, a2), 0u64),
@@ -392,23 +482,43 @@ reaches |assembly|::PortIo {
         a2: u64,
         now_us: u64
     ) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         transition num == |user|::TASK_RESERVE {
             true -> do_reserve(s, pool, pool_base, pml4, slot, a0, a1, a2),
             _ -> from_val(|adm|::session_admission_op(s, slot, num, a0, a1, a2, now_us))
         }
-        machine do_reserve(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, exec_h: u64, addr: u64, reserved: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_reserve(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            exec_h: u64,
+            addr: u64,
+            reserved: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             transition reserved != 0u64 {
                 true -> dispatch_err(|user|::INVALID_ARGUMENT),
                 _ -> copy_res(s, pool, pool_base, pml4, slot, exec_h, addr)
             }
         }
-        machine copy_res(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, exec_h: u64, addr: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine copy_res(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            exec_h: u64,
+            addr: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable buf: [u8; 48];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..48u64], 48u64);
             transition !ok {
@@ -416,7 +526,14 @@ reaches |assembly|::PortIo {
                 _ -> run_res(s, slot, exec_h, buf)
             }
         }
-        machine run_res(s: @mutable |sess|::Session, slot: u64, exec_h: u64, buf: [u8; 48]) -> SyscallDispatchResult reaches none {
+        machine run_res(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            exec_h: u64,
+            buf: [u8; 48]
+        ) -> SyscallDispatchResult
+            reaches none
+        {
             let words: [u64; 6] = [
                 read_u64_slice(@buf[0u64..48u64], 0u64),
                 read_u64_slice(@buf[0u64..48u64], 8u64),
@@ -441,25 +558,32 @@ reaches |assembly|::PortIo {
         a1: u64,
         a2: u64
     ) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         mutable words: [u64; 5];
         transition {
-            num == |user|::PHYSICAL_BUDGET -> from_outcome(
-                |tres|::session_resource_op(s, slot, num, a0, a1, a2, words, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 16u64)),
-                a0
-            ),
-            num == |user|::RESOURCE_BUDGET -> from_outcome(
-                |tres|::session_resource_op(s, slot, num, a0, a1, a2, words, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 48u64)),
-                a0
-            ),
+            num == |user|::PHYSICAL_BUDGET ->
+                from_outcome(|tres|::session_resource_op(s, slot, num, a0, a1, a2, words, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 16u64)), a0),
+            num == |user|::RESOURCE_BUDGET ->
+                from_outcome(|tres|::session_resource_op(s, slot, num, a0, a1, a2, words, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 48u64)), a0),
             num == |user|::RESOURCE_GROW -> do_grow(s, pool, pool_base, pml4, slot, a0, a1, a2),
             num == |user|::RESOURCE_ASSIGN -> do_assign(s, pool, pool_base, pml4, slot, a0, a1, a2),
             _ -> from_outcome(|tres|::session_resource_op(s, slot, num, a0, a1, a2, words, true), 0u64)
         }
-        machine do_grow(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, a0: u64, a1: u64, a2: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_grow(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable buf: [u8; 40];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable buf[0u64..40u64], 40u64);
             let w: [u64; 5] = [
@@ -471,9 +595,19 @@ reaches |assembly|::PortIo {
             ];
             from_outcome(|tres|::session_resource_op(s, slot, |user|::RESOURCE_GROW, a0, a1, a2, w, ok), 0u64)
         }
-        machine do_assign(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, a0: u64, a1: u64, a2: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_assign(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable buf: [u8; 24];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable buf[0u64..24u64], 24u64);
             let w: [u64; 5] = [
@@ -500,33 +634,81 @@ reaches |assembly|::PortIo {
         a2: u64,
         now: u64
     ) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         let empty_sw: [u64; 4];
         let empty_pay: [u8; 1];
         transition {
-            num == |user|::NOTIFY_CREATE -> from_outcome(
-                |iops|::session_notify_op(s, slot, num, a0, a1, a2, empty_sw, @empty_pay[0u64..0u64], 0u64, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 24u64), now),
-                a0
-            ),
-            num == |user|::NOTIFY_BUDGET -> from_outcome(
-                |iops|::session_notify_op(s, slot, num, a0, a1, a2, empty_sw, @empty_pay[0u64..0u64], 0u64, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 32u64), now),
-                a0
-            ),
+            num == |user|::NOTIFY_CREATE ->
+                from_outcome(
+                    |iops|::session_notify_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        empty_sw,
+                        @empty_pay[0u64..0u64],
+                        0u64,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a0, 24u64),
+                        now
+                    ),
+                    a0
+                ),
+            num == |user|::NOTIFY_BUDGET ->
+                from_outcome(
+                    |iops|::session_notify_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        empty_sw,
+                        @empty_pay[0u64..0u64],
+                        0u64,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a0, 32u64),
+                        now
+                    ),
+                    a0
+                ),
             num == |user|::NOTIFY_SIGNAL_WAIT -> do_sig_wait(s, pool, pool_base, pml4, slot, a0, a1, a2, now),
             num == |user|::NOTIFY_SEND -> do_nsend(s, pool, pool_base, pml4, slot, a0, a1, a2, now),
-            num == |user|::NOTIFY_RECEIVE || num == |user|::NOTIFY_TRY_RECEIVE -> from_outcome(
-                |iops|::session_notify_op(s, slot, num, a0, a1, a2, empty_sw, @empty_pay[0u64..0u64], 0u64, |aspace|::space_writable_range(pool, pool_base, pml4, a1, 80u64), now),
-                a1
-            ),
-            _ -> from_outcome(
-                |iops|::session_notify_op(s, slot, num, a0, a1, a2, empty_sw, @empty_pay[0u64..0u64], 0u64, true, now),
-                0u64
-            )
+            num == |user|::NOTIFY_RECEIVE || num == |user|::NOTIFY_TRY_RECEIVE ->
+                from_outcome(
+                    |iops|::session_notify_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        empty_sw,
+                        @empty_pay[0u64..0u64],
+                        0u64,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a1, 80u64),
+                        now
+                    ),
+                    a1
+                ),
+            _ -> from_outcome(|iops|::session_notify_op(s, slot, num, a0, a1, a2, empty_sw, @empty_pay[0u64..0u64], 0u64, true, now), 0u64)
         }
-        machine do_sig_wait(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, a0: u64, a1: u64, a2: u64, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_sig_wait(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable buf: [u8; 32];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a0, @mutable buf[0u64..32u64], 32u64);
             let sw: [u64; 4] = [
@@ -538,9 +720,20 @@ reaches |assembly|::PortIo {
             let empty_pay: [u8; 1];
             from_outcome(|iops|::session_notify_op(s, slot, |user|::NOTIFY_SIGNAL_WAIT, a0, a1, a2, sw, @empty_pay[0u64..0u64], 0u64, ok, now), 0u64)
         }
-        machine do_nsend(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, a0: u64, a1: u64, a2: u64, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_nsend(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable pkt: [u8; 80];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable pkt[0u64..80u64], 80u64);
             let len: u64 = read_u64_80(@pkt, 0u64);
@@ -550,44 +743,91 @@ reaches |assembly|::PortIo {
                 true -> dispatch_err(|user|::INVALID_ARGUMENT),
                 _ -> run_nsend(s, slot, a0, a1, a2, sw, pkt, clamp_64(len), att, ok, now)
             }
-            machine clamp_64(v: u64) -> u64
-            ensures result <= 64u64
-            reaches none {
-                transition v <= 64u64 { true -> (v), _ -> (64u64) }
+            machine clamp_64(
+                v: u64
+            ) -> u64
+                ensures result <= 64u64
+                reaches none
+            {
+                transition v <= 64u64 {
+                    true -> (v),
+                    _ -> (64u64)
+                }
             }
-            machine run_nsend(s: @mutable |sess|::Session, slot: u64, a0: u64, a1: u64, a2: u64, sw: [u64; 4], pkt: [u8; 80], len: u64, att: u64, ok: bool, now: u64) -> SyscallDispatchResult
-            requires len <= 64u64
-            reaches none {
+            machine run_nsend(
+                s: @mutable |sess|::Session,
+                slot: u64,
+                a0: u64,
+                a1: u64,
+                a2: u64,
+                sw: [u64; 4],
+                pkt: [u8; 80],
+                len: u64,
+                att: u64,
+                ok: bool,
+                now: u64
+            ) -> SyscallDispatchResult
+                requires len <= 64u64
+                reaches none
+            {
                 from_outcome(|iops|::session_notify_op(s, slot, |user|::NOTIFY_SEND, a0, a1, a2, sw, @pkt[16u64..16u64 + len], att, ok, now), 0u64)
             }
         }
     }
 
     // 4. Diagnostics WRITE
-    machine do_write(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, addr: u64, len: u64) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+    machine do_write(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        addr: u64,
+        len: u64
+    ) -> SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition len > |user|::MAX_WRITE {
             true -> from_outcome(|mdev|::session_write_op(s, slot, len, false, true), 0u64),
             _ -> copy_and_emit(s, pool, pool_base, pml4, slot, addr, len)
         }
-        machine copy_and_emit(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, addr: u64, len: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-            && pml4 < |aspace|::RAM_POOL_FRAMES && len <= |user|::MAX_WRITE
-        reaches |assembly|::PortIo {
+        machine copy_and_emit(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            addr: u64,
+            len: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && pml4 < |aspace|::RAM_POOL_FRAMES
+                && len <= |user|::MAX_WRITE
+            reaches |assembly|::PortIo
+        {
             mutable buf: [u8; 256];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..len], len);
             maybe_emit(@buf[0u64..len], len, ok);
             from_outcome(|mdev|::session_write_op(s, slot, len, ok, true), 0u64)
         }
-        machine maybe_emit(buf: @[u8], len: u64, ok: bool)
-        requires len <= buf.length
-        reaches |assembly|::PortIo {
+        machine maybe_emit(
+            buf: @[u8],
+            len: u64,
+            ok: bool
+        )
+            requires len <= buf.length
+            reaches |assembly|::PortIo
+        {
             transition ok {
                 true -> write_com1_slice(buf, len),
                 _ -> done_io()
             }
-            machine done_io() reaches none {}
+            machine done_io()
+                reaches none
+            {
+            }
         }
     }
 
@@ -605,44 +845,113 @@ reaches |assembly|::PortIo {
         empty_w: @|sess|::ReadinessWait,
         now: u64
     ) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         let empty_pay: [u8; 1];
         transition {
-            num == |user|::IPC_BUDGET -> from_outcome(
-                |iops|::session_ipc_op(s, slot, num, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 32u64), now),
-                a0
-            ),
-            num == |user|::IPC_CREATE -> from_outcome(
-                |iops|::session_ipc_op(s, slot, num, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, |aspace|::space_writable_range(pool, pool_base, pml4, a0, 16u64), now),
-                a0
-            ),
+            num == |user|::IPC_BUDGET ->
+                from_outcome(
+                    |iops|::session_ipc_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        @empty_pay[0u64..0u64],
+                        0u64,
+                        empty_w,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a0, 32u64),
+                        now
+                    ),
+                    a0
+                ),
+            num == |user|::IPC_CREATE ->
+                from_outcome(
+                    |iops|::session_ipc_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        @empty_pay[0u64..0u64],
+                        0u64,
+                        empty_w,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a0, 16u64),
+                        now
+                    ),
+                    a0
+                ),
             num == |user|::IPC_SEND -> do_ipc_send(s, pool, pool_base, pml4, slot, a0, a1, a2, empty_w, now),
-            num == |user|::IPC_SEND_CAP || num == |user|::IPC_SEND_MEMORY || num == |user|::IPC_SEND_SHARED -> do_ipc_send_cap(s, pool, pool_base, pml4, slot, num, a0, a1, a2, empty_w, now),
+            num == |user|::IPC_SEND_CAP || num == |user|::IPC_SEND_MEMORY || num == |user|::IPC_SEND_SHARED ->
+                do_ipc_send_cap(s, pool, pool_base, pml4, slot, num, a0, a1, a2, empty_w, now),
             num == |user|::IPC_RECEIVE -> do_ipc_recv(s, pool, pool_base, pml4, slot, a0, a1, a2, empty_w, now),
-            num == |user|::IPC_RECEIVE_UNTIL -> from_outcome(
-                |iops|::session_ipc_op(s, slot, num, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, |aspace|::space_writable_range(pool, pool_base, pml4, a1, 64u64), now),
-                a1
-            ),
-            num == |user|::IPC_RECEIVE_CAP || num == |user|::IPC_TRY_RECEIVE_CAP || num == |user|::IPC_RECEIVE_MEMORY || num == |user|::IPC_TRY_RECEIVE_MEMORY || num == |user|::IPC_RECEIVE_SHARED -> from_outcome(
-                |iops|::session_ipc_op(s, slot, num, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, |aspace|::space_writable_range(pool, pool_base, pml4, a1, 80u64), now),
-                a1
-            ),
+            num == |user|::IPC_RECEIVE_UNTIL ->
+                from_outcome(
+                    |iops|::session_ipc_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        @empty_pay[0u64..0u64],
+                        0u64,
+                        empty_w,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a1, 64u64),
+                        now
+                    ),
+                    a1
+                ),
+            num == |user|::IPC_RECEIVE_CAP || num == |user|::IPC_TRY_RECEIVE_CAP || num == |user|::IPC_RECEIVE_MEMORY || num == |user|::IPC_TRY_RECEIVE_MEMORY || num == |user|::IPC_RECEIVE_SHARED ->
+                from_outcome(
+                    |iops|::session_ipc_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        @empty_pay[0u64..0u64],
+                        0u64,
+                        empty_w,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a1, 80u64),
+                        now
+                    ),
+                    a1
+                ),
             num == |user|::IPC_WAIT_MANY -> do_wait_many(s, pool, pool_base, pml4, slot, a0, a1, a2, now),
             num == |user|::EVENT_WAIT -> do_event_wait(s, pool, pool_base, pml4, slot, a0, a1, a2, now),
-            _ -> from_outcome(
-                |iops|::session_ipc_op(s, slot, num, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, true, now),
-                0u64
-            )
+            _ -> from_outcome(|iops|::session_ipc_op(s, slot, num, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, true, now), 0u64)
         }
-        machine clamp_64(v: u64) -> u64
-        ensures result <= 64u64
-        reaches none {
-            transition v <= 64u64 { true -> (v), _ -> (64u64) }
+        machine clamp_64(
+            v: u64
+        ) -> u64
+            ensures result <= 64u64
+            reaches none
+        {
+            transition v <= 64u64 {
+                true -> (v),
+                _ -> (64u64)
+            }
         }
-        machine do_ipc_send(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, a0: u64, a1: u64, a2: u64, empty_w: @|sess|::ReadinessWait, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_ipc_send(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            empty_w: @|sess|::ReadinessWait,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             let clen: u64 = clamp_64(a2);
             mutable buf: [u8; 64];
             let ok: bool = match a2 <= 64u64 {
@@ -651,9 +960,22 @@ reaches |assembly|::PortIo {
             };
             from_outcome(|iops|::session_ipc_op(s, slot, |user|::IPC_SEND, a0, a1, a2, @buf[0u64..clen], 0u64, empty_w, ok, now), 0u64)
         }
-        machine do_ipc_send_cap(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, empty_w: @|sess|::ReadinessWait, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_ipc_send_cap(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            num: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            empty_w: @|sess|::ReadinessWait,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable pkt: [u8; 80];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable pkt[0u64..80u64], 80u64);
             let len: u64 = read_u64_80(@pkt, 0u64);
@@ -662,30 +984,81 @@ reaches |assembly|::PortIo {
                 true -> dispatch_err(|user|::INVALID_ARGUMENT),
                 _ -> run_sc(s, slot, num, a0, a1, a2, @pkt, clamp_64(len), att, empty_w, ok, now)
             }
-            machine run_sc(s: @mutable |sess|::Session, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, pkt: @[u8; 80], len: u64, att: u64, empty_w: @|sess|::ReadinessWait, ok: bool, now: u64) -> SyscallDispatchResult
-            requires len <= 64u64
-            reaches none {
+            machine run_sc(
+                s: @mutable |sess|::Session,
+                slot: u64,
+                num: u64,
+                a0: u64,
+                a1: u64,
+                a2: u64,
+                pkt: @[u8; 80],
+                len: u64,
+                att: u64,
+                empty_w: @|sess|::ReadinessWait,
+                ok: bool,
+                now: u64
+            ) -> SyscallDispatchResult
+                requires len <= 64u64
+                reaches none
+            {
                 from_outcome(|iops|::session_ipc_op(s, slot, num, a0, a1, a2, @pkt[16u64..16u64 + len], att, empty_w, ok, now), 0u64)
             }
         }
-        machine do_ipc_recv(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, a0: u64, a1: u64, a2: u64, empty_w: @|sess|::ReadinessWait, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_ipc_recv(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            empty_w: @|sess|::ReadinessWait,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             let empty_pay: [u8; 1];
             let ok: bool = |aspace|::space_writable_range(pool, pool_base, pml4, a1, a2);
             from_outcome(|iops|::session_ipc_op(s, slot, |user|::IPC_RECEIVE, a0, a1, a2, @empty_pay[0u64..0u64], 0u64, empty_w, ok, now), a1)
         }
-        machine do_wait_many(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, addr: u64, cnt: u64, dl: u64, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_wait_many(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            addr: u64,
+            cnt: u64,
+            dl: u64,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             transition cnt == 0u64 || cnt > 48u64 {
                 true -> dispatch_err(|user|::INVALID_ARGUMENT),
                 _ -> load_many(s, pool, pool_base, pml4, slot, addr, cnt, dl, now)
             }
-            machine load_many(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, addr: u64, cnt: u64, dl: u64, now: u64) -> SyscallDispatchResult
-            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-                && pml4 < |aspace|::RAM_POOL_FRAMES && cnt >= 1u64 && cnt <= 48u64
-            reaches none {
+            machine load_many(
+                s: @mutable |sess|::Session,
+                pool: @[u8],
+                pool_base: u64,
+                pml4: u64,
+                slot: u64,
+                addr: u64,
+                cnt: u64,
+                dl: u64,
+                now: u64
+            ) -> SyscallDispatchResult
+                requires pool.length == |aspace|::RAM_POOL_BYTES
+                    && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                    && pml4 < |aspace|::RAM_POOL_FRAMES
+                    && cnt >= 1u64
+                    && cnt <= 48u64
+                reaches none
+            {
                 mutable raw: [u8; 384];
                 let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable raw[0u64..cnt * 8u64], cnt * 8u64);
                 mutable w: |sess|::ReadinessWait;
@@ -695,33 +1068,72 @@ reaches |assembly|::PortIo {
                 let empty_pay: [u8; 1];
                 from_outcome(|iops|::session_ipc_op(s, slot, |user|::IPC_WAIT_MANY, addr, cnt, dl, @empty_pay[0u64..0u64], 0u64, @w, ok, now), 0u64)
             }
-            machine fill_m(raw: @[u8], w: @mutable |sess|::ReadinessWait, i: u64, cnt: u64)
-            requires raw.length == 384u64 && cnt <= 48u64 && i <= cnt
-            reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cnt) {
-                transition i < cnt { true -> step_m(raw, w, i, cnt), _ -> done_m() }
-                machine step_m(raw: @[u8], w: @mutable |sess|::ReadinessWait, i: u64, cnt: u64)
-                requires raw.length == 384u64 && cnt <= 48u64 && i < cnt
+            machine fill_m(
+                raw: @[u8],
+                w: @mutable |sess|::ReadinessWait,
+                i: u64,
+                cnt: u64
+            )
+                requires raw.length == 384u64 && cnt <= 48u64 && i <= cnt
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(cnt) {
+                terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+            {
+                transition i < cnt {
+                    true -> step_m(raw, w, i, cnt),
+                    _ -> done_m()
+                }
+                machine step_m(
+                    raw: @[u8],
+                    w: @mutable |sess|::ReadinessWait,
+                    i: u64,
+                    cnt: u64
+                )
+                    requires raw.length == 384u64 && cnt <= 48u64 && i < cnt
+                    reaches none
+                    terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+                {
                     w.handles[i] = read_u64_slice(raw, i * 8u64);
                     w.kinds[i] = |user|::WAIT_IPC;
                     fill_m(raw, w, i + 1u64, cnt)
                 }
-                machine done_m() reaches none {}
+                machine done_m()
+                    reaches none
+                {
+                }
             }
         }
-        machine do_event_wait(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, addr: u64, cnt: u64, dl: u64, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_event_wait(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            addr: u64,
+            cnt: u64,
+            dl: u64,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             transition cnt > 48u64 {
                 true -> dispatch_err(|user|::INVALID_ARGUMENT),
                 _ -> load_ev(s, pool, pool_base, pml4, slot, addr, cnt, dl, now)
             }
-            machine load_ev(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, addr: u64, cnt: u64, dl: u64, now: u64) -> SyscallDispatchResult
-            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-                && pml4 < |aspace|::RAM_POOL_FRAMES && cnt <= 48u64
-            reaches none {
+            machine load_ev(
+                s: @mutable |sess|::Session,
+                pool: @[u8],
+                pool_base: u64,
+                pml4: u64,
+                slot: u64,
+                addr: u64,
+                cnt: u64,
+                dl: u64,
+                now: u64
+            ) -> SyscallDispatchResult
+                requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES && cnt <= 48u64
+                reaches none
+            {
                 mutable raw: [u8; 768];
                 let ok: bool = match cnt == 0u64 {
                     true -> (true),
@@ -734,20 +1146,38 @@ reaches |assembly|::PortIo {
                 let empty_pay: [u8; 1];
                 from_outcome(|iops|::session_ipc_op(s, slot, |user|::EVENT_WAIT, addr, cnt, dl, @empty_pay[0u64..0u64], 0u64, @w, ok, now), 0u64)
             }
-            machine fill_e(raw: @[u8], w: @mutable |sess|::ReadinessWait, i: u64, cnt: u64)
-            requires raw.length == 768u64 && cnt <= 48u64 && i <= cnt
-            reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cnt) {
-                transition i < cnt { true -> step_e(raw, w, i, cnt), _ -> done_e() }
-                machine step_e(raw: @[u8], w: @mutable |sess|::ReadinessWait, i: u64, cnt: u64)
-                requires raw.length == 768u64 && cnt <= 48u64 && i < cnt
+            machine fill_e(
+                raw: @[u8],
+                w: @mutable |sess|::ReadinessWait,
+                i: u64,
+                cnt: u64
+            )
+                requires raw.length == 768u64 && cnt <= 48u64 && i <= cnt
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(cnt) {
+                terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+            {
+                transition i < cnt {
+                    true -> step_e(raw, w, i, cnt),
+                    _ -> done_e()
+                }
+                machine step_e(
+                    raw: @[u8],
+                    w: @mutable |sess|::ReadinessWait,
+                    i: u64,
+                    cnt: u64
+                )
+                    requires raw.length == 768u64 && cnt <= 48u64 && i < cnt
+                    reaches none
+                    terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+                {
                     w.kinds[i] = read_u64_slice(raw, i * 16u64);
                     w.handles[i] = read_u64_slice(raw, i * 16u64 + 8u64);
                     fill_e(raw, w, i + 1u64, cnt)
                 }
-                machine done_e() reaches none {}
+                machine done_e()
+                    reaches none
+                {
+                }
             }
         }
     }
@@ -757,6 +1187,7 @@ reaches |assembly|::PortIo {
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
         pool_base: u64,
+        region_table_frame: u64,
         pml4: u64,
         slot: u64,
         num: u64,
@@ -766,48 +1197,87 @@ reaches |assembly|::PortIo {
         now: u64,
         com2_irq_armed: @mutable bool,
         virtio_vq_frame: u64,
-        virtio_drv: @mutable |vdrv|::VirtioInputDriver
+        virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver
     ) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         maybe_poll_kbd(s, slot, num, now);
         let range_ok: bool = check_dev_buf(pool, pool_base, pml4, num, a0, a1, a2);
         let res: |mdev|::DeviceSyscallOutcome = |mdev|::session_device_op(s, slot, num, a0, a1, a2, true, true, range_ok, now);
-        let copyout_va: u64 = match num == |user|::DISPLAY_INFO { true -> (a0), _ -> (0u64) };
+        let copyout_va: u64 = match num == |user|::DISPLAY_INFO {
+            true -> (a0),
+            _ -> (0u64)
+        };
         transition res.action {
             |mdev|::DeviceAction::None -> from_outcome(res.outcome, copyout_va),
-            |mdev|::DeviceAction::ReadReg { device_id, offset } -> exec_com2_read(offset),
-            |mdev|::DeviceAction::WriteReg { device_id, offset, value } -> exec_com2_write(offset, value),
-            |mdev|::DeviceAction::ArmIrq { device_id } -> exec_com2_arm(com2_irq_armed),
-            |mdev|::DeviceAction::ResetDevice { device_id } -> exec_com2_reset(com2_irq_armed),
+            |mdev|::DeviceAction::ReadReg { device_id, offset } -> exec_dev_read(device_id, offset, ac97_drv),
+            |mdev|::DeviceAction::WriteReg { device_id, offset, value } ->
+                exec_dev_write(device_id, offset, value, ac97_drv, s, pool, pool_base, region_table_frame, slot),
+            |mdev|::DeviceAction::ArmIrq { device_id } -> exec_dev_arm(device_id, com2_irq_armed),
+            |mdev|::DeviceAction::ResetDevice { device_id } -> exec_dev_reset(device_id, com2_irq_armed, ac97_drv, s, pool),
             |mdev|::DeviceAction::DiskReadReg { offset } -> exec_disk_read(offset),
             |mdev|::DeviceAction::DiskWriteReg { offset, value } -> exec_disk_write(offset, value),
             |mdev|::DeviceAction::DiskTransfer { is_write } -> exec_disk_xfer(pool, pool_base, pml4, a0, is_write),
             |mdev|::DeviceAction::KeyboardWrite { first, second } -> exec_kbd_write(first, second),
             |mdev|::DeviceAction::VirtualPointer { command, param } -> exec_vptr(pool, pool_base, pml4, a2, command, param, virtio_vq_frame, virtio_drv)
         }
-        machine maybe_poll_kbd(s: @mutable |sess|::Session, slot: u64, num: u64, now: u64) reaches |assembly|::PortIo {
+        machine maybe_poll_kbd(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            num: u64,
+            now: u64
+        )
+            reaches |assembly|::PortIo
+        {
             let is_read: bool = num == |user|::KEYBOARD_READ || num == |user|::KEYBOARD_READ_UNTIL;
             transition is_read && s.has_keyboard_owner && s.keyboard_owner == slot {
                 true -> do_poll_kbd(s, now),
                 _ -> done_pk()
             }
-            machine do_poll_kbd(s: @mutable |sess|::Session, now: u64) reaches |assembly|::PortIo {
+            machine do_poll_kbd(
+                s: @mutable |sess|::Session,
+                now: u64
+            )
+                reaches |assembly|::PortIo
+            {
                 mutable kbuf: [u16; 64];
                 let kpoll: |hw|::KeyboardPollResult = |hw|::keyboard_poll_batch(@mutable kbuf);
                 let ck: u64 = clamp_64_d(kpoll.count);
                 |mdev|::session_keyboard_poll(s, now, kpoll.lost, @kbuf[0u64..ck]);
             }
-            machine clamp_64_d(v: u64) -> u64
-            ensures result <= 64u64
-            reaches none {
-                transition v <= 64u64 { true -> (v), _ -> (64u64) }
+            machine clamp_64_d(
+                v: u64
+            ) -> u64
+                ensures result <= 64u64
+                reaches none
+            {
+                transition v <= 64u64 {
+                    true -> (v),
+                    _ -> (64u64)
+                }
             }
-            machine done_pk() reaches none {}
+            machine done_pk()
+                reaches none
+            {
+            }
         }
-        machine check_dev_buf(pool: @[u8], pool_base: u64, pml4: u64, num: u64, a0: u64, a1: u64, a2: u64) -> bool
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine check_dev_buf(
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            num: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64
+        ) -> bool
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             transition {
                 num == |user|::DISPLAY_INFO -> |aspace|::space_writable_range(pool, pool_base, pml4, a0, |kfb|::INFO_BYTES),
                 num == |user|::DISK_TRANSFER && a1 == 0u64 -> |aspace|::space_writable_range(pool, pool_base, pml4, a0, 512u64),
@@ -816,69 +1286,190 @@ reaches |assembly|::PortIo {
                 _ -> (true)
             }
         }
-        machine from_reg_result(r: |hw|::RegReadResult) -> SyscallDispatchResult reaches none {
+        machine from_reg_result(
+            r: |hw|::RegReadResult
+        ) -> SyscallDispatchResult
+            reaches none
+        {
             transition r {
                 |hw|::RegReadResult::Ok { value } -> dispatch_ok(value),
                 |hw|::RegReadResult::Err { code } -> dispatch_err(code)
             }
         }
-        machine exec_com2_read(off: u64) -> SyscallDispatchResult reaches |assembly|::PortIo {
-            from_reg_result(|hw|::com2_read(off))
+        machine exec_dev_read(
+            dev_id: u64,
+            off: u64,
+            ac97_drv: @|ac97|::Ac97Driver
+        ) -> SyscallDispatchResult
+            reaches |assembly|::PortIo
+        {
+            transition dev_id == |ac97|::DEVICE_ID_AC97 {
+                true -> from_reg_result(|ac97|::ac97_read(ac97_drv, off)),
+                _ -> from_reg_result(|hw|::com2_read(off))
+            }
         }
-        machine exec_com2_write(off: u64, val: u8) -> SyscallDispatchResult reaches |assembly|::PortIo {
-            from_reg_result(|hw|::com2_write(off, val))
+        machine exec_dev_write(
+            dev_id: u64,
+            off: u64,
+            val: u8,
+            ac97_drv: @mutable |ac97|::Ac97Driver,
+            s: @mutable |sess|::Session,
+            pool: @mutable [u8],
+            pool_base: u64,
+            region_table_frame: u64,
+            slot: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            reaches |assembly|::PortIo
+        {
+            transition dev_id == |ac97|::DEVICE_ID_AC97 {
+                true -> from_reg_result(|ac97|::ac97_write(ac97_drv, s, pool, pool_base, region_table_frame, slot, off, val)),
+                _ -> from_reg_result(|hw|::com2_write(off, val))
+            }
         }
-        machine exec_com2_arm(armed: @mutable bool) -> SyscallDispatchResult reaches |assembly|::PortIo {
-            $armed = true;
-            |hw|::com2_arm();
-            dispatch_ok(0u64)
+        machine exec_dev_arm(
+            dev_id: u64,
+            armed: @mutable bool
+        ) -> SyscallDispatchResult
+            reaches |assembly|::PortIo
+        {
+            transition dev_id == |ac97|::DEVICE_ID_AC97 {
+                true -> dispatch_ok(0u64),
+                _ -> arm_com2(armed)
+            }
+            machine arm_com2(
+                armed: @mutable bool
+            ) -> SyscallDispatchResult
+                reaches |assembly|::PortIo
+            {
+                $armed = true;
+                |hw|::com2_arm();
+                dispatch_ok(0u64)
+            }
         }
-        machine exec_com2_reset(armed: @mutable bool) -> SyscallDispatchResult reaches |assembly|::PortIo {
-            $armed = false;
-            |hw|::com2_reset();
-            dispatch_ok(0u64)
+        machine exec_dev_reset(
+            dev_id: u64,
+            armed: @mutable bool,
+            ac97_drv: @mutable |ac97|::Ac97Driver,
+            s: @mutable |sess|::Session,
+            pool: @mutable [u8]
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+            reaches |assembly|::PortIo
+        {
+            transition dev_id == |ac97|::DEVICE_ID_AC97 {
+                true -> reset_ac97(ac97_drv, s, pool),
+                _ -> reset_com2(armed)
+            }
+            machine reset_ac97(
+                ac97_drv: @mutable |ac97|::Ac97Driver,
+                s: @mutable |sess|::Session,
+                pool: @mutable [u8]
+            ) -> SyscallDispatchResult
+                requires pool.length == |aspace|::RAM_POOL_BYTES
+                reaches |assembly|::PortIo
+            {
+                |ac97|::ac97_reset_and_unpin(ac97_drv, s, pool);
+                dispatch_ok(0u64)
+            }
+            machine reset_com2(
+                armed: @mutable bool
+            ) -> SyscallDispatchResult
+                reaches |assembly|::PortIo
+            {
+                $armed = false;
+                |hw|::com2_reset();
+                dispatch_ok(0u64)
+            }
         }
-        machine exec_disk_read(off: u64) -> SyscallDispatchResult reaches |assembly|::PortIo {
+        machine exec_disk_read(
+            off: u64
+        ) -> SyscallDispatchResult
+            reaches |assembly|::PortIo
+        {
             from_reg_result(|hw|::disk_read_reg(off))
         }
-        machine exec_disk_write(off: u64, val: u64) -> SyscallDispatchResult reaches |assembly|::PortIo {
+        machine exec_disk_write(
+            off: u64,
+            val: u64
+        ) -> SyscallDispatchResult
+            reaches |assembly|::PortIo
+        {
             from_reg_result(|hw|::disk_write_reg(off, val))
         }
-        machine exec_disk_xfer(pool: @mutable [u8], pool_base: u64, pml4: u64, va: u64, is_write: bool) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches |assembly|::PortIo {
+        machine exec_disk_xfer(
+            pool: @mutable [u8],
+            pool_base: u64,
+            pml4: u64,
+            va: u64,
+            is_write: bool
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches |assembly|::PortIo
+        {
             mutable sector: [u8; 512];
             transition is_write {
                 true -> xfer_write(pool, pool_base, pml4, va, @mutable sector),
                 _ -> xfer_read(pool, pool_base, pml4, va, @mutable sector)
             }
-            machine xfer_write(pool: @[u8], pool_base: u64, pml4: u64, va: u64, sec: @mutable [u8; 512]) -> SyscallDispatchResult
-            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-            reaches |assembly|::PortIo {
+            machine xfer_write(
+                pool: @[u8],
+                pool_base: u64,
+                pml4: u64,
+                va: u64,
+                sec: @mutable [u8; 512]
+            ) -> SyscallDispatchResult
+                requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+                reaches |assembly|::PortIo
+            {
                 transition |aspace|::space_copy_from_user(pool, pool_base, pml4, va, @mutable sec[0u64..512u64], 512u64) {
                     true -> from_reg_result(|hw|::disk_transfer_sector(sec, true)),
                     _ -> dispatch_err(|user|::BAD_ADDRESS)
                 }
             }
-            machine xfer_read(pool: @mutable [u8], pool_base: u64, pml4: u64, va: u64, sec: @mutable [u8; 512]) -> SyscallDispatchResult
-            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-            reaches |assembly|::PortIo {
+            machine xfer_read(
+                pool: @mutable [u8],
+                pool_base: u64,
+                pml4: u64,
+                va: u64,
+                sec: @mutable [u8; 512]
+            ) -> SyscallDispatchResult
+                requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+                reaches |assembly|::PortIo
+            {
                 transition |hw|::disk_transfer_sector(sec, false) {
                     |hw|::RegReadResult::Ok { value } -> copy_back(pool, pool_base, pml4, va, @sec[0u64..512u64], value),
                     |hw|::RegReadResult::Err { code } -> dispatch_err(code)
                 }
             }
-            machine copy_back(pool: @mutable [u8], pool_base: u64, pml4: u64, va: u64, src: @[u8], n: u64) -> SyscallDispatchResult
-            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-                && pml4 < |aspace|::RAM_POOL_FRAMES && src.length == 512u64
-            reaches none {
+            machine copy_back(
+                pool: @mutable [u8],
+                pool_base: u64,
+                pml4: u64,
+                va: u64,
+                src: @[u8],
+                n: u64
+            ) -> SyscallDispatchResult
+                requires pool.length == |aspace|::RAM_POOL_BYTES
+                    && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                    && pml4 < |aspace|::RAM_POOL_FRAMES
+                    && src.length == 512u64
+                reaches none
+            {
                 transition |aspace|::space_copy_to_user(pool, pool_base, pml4, va, src, 512u64) {
                     true -> dispatch_ok(n),
                     _ -> dispatch_err(|user|::BAD_ADDRESS)
                 }
             }
         }
-        machine exec_kbd_write(first: u64, second: u64) -> SyscallDispatchResult reaches |assembly|::PortIo {
+        machine exec_kbd_write(
+            first: u64,
+            second: u64
+        ) -> SyscallDispatchResult
+            reaches |assembly|::PortIo
+        {
             from_reg_result(|hw|::keyboard_write_byte(first, second))
         }
         machine exec_vptr(
@@ -891,15 +1482,23 @@ reaches |assembly|::PortIo {
             vq_frame: u64,
             drv: @mutable |vdrv|::VirtioInputDriver
         ) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches |assembly|::PortIo {
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches |assembly|::PortIo
+        {
             transition |vdrv|::dispatch_virtual_pointer(drv, pool, pool_base, vq_frame, cmd, param) {
                 |vdrv|::VptrReply::Ok { words } -> copy_reply(pool, pool_base, pml4, va, words),
                 |vdrv|::VptrReply::Err { code } -> dispatch_err(code)
             }
-            machine copy_reply(pool: @mutable [u8], pool_base: u64, pml4: u64, va: u64, words: [u32; 4]) -> SyscallDispatchResult
-            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-            reaches none {
+            machine copy_reply(
+                pool: @mutable [u8],
+                pool_base: u64,
+                pml4: u64,
+                va: u64,
+                words: [u32; 4]
+            ) -> SyscallDispatchResult
+                requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+                reaches none
+            {
                 mutable buf: [u8; 16];
                 put_u32(@mutable buf, 0u64, words[0]);
                 put_u32(@mutable buf, 4u64, words[1]);
@@ -910,9 +1509,14 @@ reaches |assembly|::PortIo {
                     _ -> dispatch_err(|user|::BAD_ADDRESS)
                 }
             }
-            machine put_u32(dst: @mutable [u8; 16], off: u64, v: u32)
-            requires off <= 12u64
-            reaches none {
+            machine put_u32(
+                dst: @mutable [u8; 16],
+                off: u64,
+                v: u32
+            )
+                requires off <= 12u64
+                reaches none
+            {
                 dst[off] = (v & 0xffu32) as u8;
                 dst[off + 1u64] = ((v >> 8u32) & 0xffu32) as u8;
                 dst[off + 2u64] = ((v >> 16u32) & 0xffu32) as u8;
@@ -922,9 +1526,22 @@ reaches |assembly|::PortIo {
     }
 
     // 7. Time
-    machine do_time(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, now: u64, now_us: u64) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+    machine do_time(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        num: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        now: u64,
+        now_us: u64
+    ) -> SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         let ok: bool = match num == |user|::CLOCK_HANDLE {
             true -> (true),
             _ -> |aspace|::space_writable_range(pool, pool_base, pml4, a1, a2)
@@ -933,53 +1550,134 @@ reaches |assembly|::PortIo {
     }
 
     // 8. Tasks
-    machine do_tasks(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, now: u64) -> SyscallDispatchResult
-    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-    reaches none {
+    machine do_tasks(
+        s: @mutable |sess|::Session,
+        pool: @[u8],
+        pool_base: u64,
+        pml4: u64,
+        slot: u64,
+        num: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        now: u64
+    ) -> SyscallDispatchResult
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+        reaches none
+    {
         let def_req: |stasks|::SpawnRequest = |stasks|::empty_spawn_request(a1);
         transition {
-            num == |user|::TASK_ENVIRONMENT -> from_outcome(
-                |stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, |aspace|::space_writable_range(pool, pool_base, pml4, a0, |user|::ENVIRONMENT_BYTES), now),
-                a0
-            ),
-            num == |user|::TASK_SPAWN_RESULT -> from_outcome(
-                |stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, |aspace|::space_writable_range(pool, pool_base, pml4, a1, 16u64), now),
-                a1
-            ),
-            num == |user|::TASK_WAIT || num == |user|::TASK_WAIT_UNTIL || num == |user|::TASK_TRY_WAIT -> from_outcome(
-                |stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, |aspace|::space_writable_range(pool, pool_base, pml4, a1, |user|::EXIT_BYTES), now),
-                a1
-            ),
+            num == |user|::TASK_ENVIRONMENT ->
+                from_outcome(
+                    |stasks|::session_task_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        def_req,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a0, |user|::ENVIRONMENT_BYTES),
+                        now
+                    ),
+                    a0
+                ),
+            num == |user|::TASK_SPAWN_RESULT ->
+                from_outcome(
+                    |stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, |aspace|::space_writable_range(pool, pool_base, pml4, a1, 16u64), now),
+                    a1
+                ),
+            num == |user|::TASK_WAIT || num == |user|::TASK_WAIT_UNTIL || num == |user|::TASK_TRY_WAIT ->
+                from_outcome(
+                    |stasks|::session_task_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        def_req,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a1, |user|::EXIT_BYTES),
+                        now
+                    ),
+                    a1
+                ),
             num == |user|::TASK_SPAWN_WITH -> do_spawn_with(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
             num == |user|::TASK_SPAWN_TREE || num == |user|::TASK_SPAWN_BEGIN -> do_spawn_tree(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
             _ -> from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, def_req, true, now), 0u64)
         }
-        machine do_spawn_with(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_spawn_with(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            num: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable buf: [u8; 56];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable buf[0u64..56u64], 56u64);
             transition !ok {
                 true -> from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, |stasks|::empty_spawn_request(0u64), false, now), 0u64),
                 _ -> parse_sw(s, slot, num, a0, a1, a2, buf, now)
             }
-            machine parse_sw(s: @mutable |sess|::Session, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, buf: [u8; 56], now: u64) -> SyscallDispatchResult reaches none {
+            machine parse_sw(
+                s: @mutable |sess|::Session,
+                slot: u64,
+                num: u64,
+                a0: u64,
+                a1: u64,
+                a2: u64,
+                buf: [u8; 56],
+                now: u64
+            ) -> SyscallDispatchResult
+                reaches none
+            {
                 transition |stasks|::parse_spawn_bytes(@buf[0u64..56u64], false) {
                     |stasks|::SpawnParseOutcome::Err { code } -> dispatch_err(code),
                     |stasks|::SpawnParseOutcome::Ok { req } -> from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, req, true, now), 0u64)
                 }
             }
         }
-        machine do_spawn_tree(s: @mutable |sess|::Session, pool: @[u8], pool_base: u64, pml4: u64, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, now: u64) -> SyscallDispatchResult
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+        machine do_spawn_tree(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            num: u64,
+            a0: u64,
+            a1: u64,
+            a2: u64,
+            now: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             mutable buf: [u8; 176];
             let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, a1, @mutable buf[0u64..176u64], 176u64);
             transition !ok {
                 true -> from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, |stasks|::empty_spawn_request(0u64), false, now), 0u64),
                 _ -> parse_st(s, slot, num, a0, a1, a2, buf, now)
             }
-            machine parse_st(s: @mutable |sess|::Session, slot: u64, num: u64, a0: u64, a1: u64, a2: u64, buf: [u8; 176], now: u64) -> SyscallDispatchResult reaches none {
+            machine parse_st(
+                s: @mutable |sess|::Session,
+                slot: u64,
+                num: u64,
+                a0: u64,
+                a1: u64,
+                a2: u64,
+                buf: [u8; 176],
+                now: u64
+            ) -> SyscallDispatchResult
+                reaches none
+            {
                 transition |stasks|::parse_spawn_bytes(@buf[0u64..176u64], true) {
                     |stasks|::SpawnParseOutcome::Err { code } -> dispatch_err(code),
                     |stasks|::SpawnParseOutcome::Ok { req } -> from_outcome(|stasks|::session_task_op(s, slot, num, a0, a1, a2, req, true, now), 0u64)
@@ -994,7 +1692,9 @@ reaches |assembly|::PortIo {
 machine load_user_entry(
     context: @|ctx|::BootstrapInterruptContext,
     ex: @|rstate|::TaskExecState
-) reaches none {
+)
+    reaches none
+{
     context.state.user_enter_cr3.store(ex.cr3, NoOrdering);
     context.state.user_enter_frame[0].store(ex.rip, NoOrdering);
     context.state.user_enter_frame[1].store(0x2bu64, NoOrdering);
@@ -1021,7 +1721,9 @@ machine load_user_entry(
 machine save_user_trap(
     context: @|ctx|::BootstrapInterruptContext,
     ex: @mutable |rstate|::TaskExecState
-) reaches none {
+)
+    reaches none
+{
     ex.rip = context.state.trap_frame[0].load(NoOrdering);
     ex.rflags = context.state.trap_frame[2].load(NoOrdering);
     ex.rsp = context.state.trap_frame[3].load(NoOrdering);
@@ -1056,16 +1758,29 @@ public machine run_bundle_session(
     context: @|ctx|::BootstrapInterruptContext,
     state: @mutable |rstate|::KernelWorkState
 ) -> bool
-reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+{
     run_bundle_with_slices(
-        context, @mutable state.session, @mutable state.pool[..], @mutable state.free_bitmap,
-        state.ram_pool_base, state.kernel_pml4_entry0,
-        state.has_framebuffer, state.framebuffer, @state.bundle,
-        @mutable state.task_exec, state.fx_base_frame,
-        state.region_table_frame, state.elf_stage_frame,
-        state.virtio_vq_frame, @mutable state.virtio_drv,
-        @mutable state.fx_scratch, @mutable state.com2_irq_armed,
-        state.tsc_origin, state.tsc_hz
+        context,
+        @mutable state.session,
+        @mutable state.pool[..],
+        @mutable state.free_bitmap,
+        state.ram_pool_base,
+        state.kernel_pml4_entry0,
+        state.has_framebuffer,
+        state.framebuffer,
+        @state.bundle,
+        @mutable state.task_exec,
+        state.fx_base_frame,
+        state.region_table_frame,
+        state.elf_stage_frame,
+        state.virtio_vq_frame,
+        @mutable state.virtio_drv,
+        @mutable state.ac97_drv,
+        @mutable state.fx_scratch,
+        @mutable state.com2_irq_armed,
+        state.tsc_origin,
+        state.tsc_hz
     )
 }
 
@@ -1085,27 +1800,39 @@ machine run_bundle_with_slices(
     elf_stage_frame: u64,
     virtio_vq_frame: u64,
     virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+    ac97_drv: @mutable |ac97|::Ac97Driver,
     fx_scratch: @mutable |fx|::FxSaveStorage,
     com2_irq_armed: @mutable bool,
     tsc_origin: u64,
     tsc_hz: u64
 ) -> bool
-reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
-    transition pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES {
-        true -> start_session(
-            context, s, pool, bitmap,
-            pool_base, kernel_pml4_entry0,
-            has_fb, fb, bundle,
-            task_exec, fx_base_frame,
-            region_table_frame, elf_stage_frame,
-            virtio_vq_frame, virtio_drv,
-            fx_scratch, com2_irq_armed,
-            tsc_origin, tsc_hz
-        ),
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+{
+    transition pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES {
+        true ->
+            start_session(
+                context,
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                has_fb,
+                fb,
+                bundle,
+                task_exec,
+                fx_base_frame,
+                region_table_frame,
+                elf_stage_frame,
+                virtio_vq_frame,
+                virtio_drv,
+                ac97_drv,
+                fx_scratch,
+                com2_irq_armed,
+                tsc_origin,
+                tsc_hz
+            ),
         _ -> (false)
     }
 
@@ -1125,30 +1852,59 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
         tsc_hz: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
         |hw|::fx_save_to_pool(pool, fx_scratch, fx_base_frame, |rstate|::FX_TEMPLATE_SLOT);
+        let has_ac97: bool = |ac97|::ac97_probe(ac97_drv, pool, bitmap, pool_base);
         let ok: bool = |sspawn|::session_init_from_bundle(
-            s, pool, bitmap, pool_base, kernel_pml4_entry0, has_fb, fb, bundle,
-            task_exec, fx_base_frame
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            has_fb,
+            fb,
+            has_ac97,
+            bundle,
+            task_exec,
+            fx_base_frame
         );
         transition !ok {
             true -> (false),
-            _ -> enter_loop(
-                context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
-                has_fb, fb, bundle, task_exec, fx_base_frame,
-                region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
-                fx_scratch, com2_irq_armed, tsc_origin, tsc_hz
-            )
+            _ ->
+                enter_loop(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    virtio_vq_frame,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    com2_irq_armed,
+                    tsc_origin,
+                    tsc_hz
+                )
         }
     }
 
@@ -1168,27 +1924,49 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
         tsc_hz: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
         |serial_out|::initial_program_starting();
         |hw|::pic_unmask_irq1();
         mutable fx_loaded_slot: u64 = 32u64;
         let empty_w: |sess|::ReadinessWait = |sess|::empty_readiness_wait();
         driver_loop(
-            context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
-            has_fb, fb, bundle, task_exec, fx_base_frame,
-            region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
-            fx_scratch, @mutable fx_loaded_slot,
-            com2_irq_armed, @empty_w, tsc_origin, tsc_hz, false, 0u64, MAX_SESSION_TURNS
+            context,
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            has_fb,
+            fb,
+            bundle,
+            task_exec,
+            fx_base_frame,
+            region_table_frame,
+            elf_stage_frame,
+            virtio_vq_frame,
+            virtio_drv,
+            ac97_drv,
+            fx_scratch,
+            @mutable fx_loaded_slot,
+            com2_irq_armed,
+            @empty_w,
+            tsc_origin,
+            tsc_hz,
+            false,
+            0u64,
+            MAX_SESSION_TURNS
         )
     }
 
@@ -1208,6 +1986,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1218,21 +1997,43 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         scheduled_slot: u64,
         remaining: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
-    terminates by remaining -> |nat|::Nat::Descending {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+        terminates by remaining -> |nat|::Nat::Descending
+    {
         transition remaining > 0u64 {
-            true -> continue_driver(
-                context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
-                has_fb, fb, bundle, task_exec, fx_base_frame,
-                region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
-                fx_scratch, fx_loaded_slot,
-                com2_irq_armed, empty_w, tsc_origin, tsc_hz, has_scheduled, scheduled_slot, remaining - 1u64
-            ),
+            true ->
+                continue_driver(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    virtio_vq_frame,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    empty_w,
+                    tsc_origin,
+                    tsc_hz,
+                    has_scheduled,
+                    scheduled_slot,
+                    remaining - 1u64
+                ),
             _ -> (false)
         }
     }
@@ -1253,6 +2054,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1263,29 +2065,70 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         scheduled_slot: u64,
         remaining: u64
     ) -> bool
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
-    terminates by remaining -> |nat|::Nat::Descending {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+        terminates by remaining -> |nat|::Nat::Descending
+    {
         let step: TurnStep = run_one_turn(
-            context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
-            has_fb, fb, bundle, task_exec, fx_base_frame,
-            region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
-            fx_scratch, fx_loaded_slot,
-            com2_irq_armed, empty_w, tsc_origin, tsc_hz, has_scheduled, scheduled_slot
+            context,
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            has_fb,
+            fb,
+            bundle,
+            task_exec,
+            fx_base_frame,
+            region_table_frame,
+            elf_stage_frame,
+            virtio_vq_frame,
+            virtio_drv,
+            ac97_drv,
+            fx_scratch,
+            fx_loaded_slot,
+            com2_irq_armed,
+            empty_w,
+            tsc_origin,
+            tsc_hz,
+            has_scheduled,
+            scheduled_slot
         );
         transition step.finished {
             true -> (true),
-            _ -> driver_loop(
-                context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
-                has_fb, fb, bundle, task_exec, fx_base_frame,
-                region_table_frame, elf_stage_frame, virtio_vq_frame, virtio_drv,
-                fx_scratch, fx_loaded_slot,
-                com2_irq_armed, empty_w, tsc_origin, tsc_hz, step.has_next, step.next_slot, remaining
-            )
+            _ ->
+                driver_loop(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    virtio_vq_frame,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    empty_w,
+                    tsc_origin,
+                    tsc_hz,
+                    step.has_next,
+                    step.next_slot,
+                    remaining
+                )
         }
     }
 
@@ -1305,6 +2148,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         elf_stage_frame: u64,
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1314,24 +2158,55 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         has_scheduled: bool,
         scheduled_slot: u64
     ) -> TurnStep
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
         transition has_scheduled && scheduled_slot < 31u64 {
-            true -> run_slot(
-                context, s, pool, pool_base, task_exec, fx_base_frame,
-                virtio_vq_frame, virtio_drv,
-                fx_scratch, fx_loaded_slot, com2_irq_armed, empty_w, tsc_origin, tsc_hz, scheduled_slot
-            ),
-            _ -> boot_turn(
-                context, s, pool, bitmap, pool_base, kernel_pml4_entry0,
-                has_fb, fb, bundle, task_exec, fx_base_frame,
-                region_table_frame, elf_stage_frame, fx_loaded_slot, com2_irq_armed,
-                tsc_origin, tsc_hz
-            )
+            true ->
+                run_slot(
+                    context,
+                    s,
+                    pool,
+                    pool_base,
+                    region_table_frame,
+                    task_exec,
+                    fx_base_frame,
+                    virtio_vq_frame,
+                    virtio_drv,
+                    ac97_drv,
+                    fx_scratch,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    empty_w,
+                    tsc_origin,
+                    tsc_hz,
+                    scheduled_slot
+                ),
+            _ ->
+                boot_turn(
+                    context,
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    fx_base_frame,
+                    region_table_frame,
+                    elf_stage_frame,
+                    ac97_drv,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    tsc_origin,
+                    tsc_hz
+                )
         }
     }
 
@@ -1349,25 +2224,41 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         fx_base_frame: u64,
         region_table_frame: u64,
         elf_stage_frame: u64,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
         tsc_hz: u64
     ) -> TurnStep
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
         let ticks: u64 = context.state.ticks.load(NoOrdering);
         let now_us: u64 = |hw|::cpu_time_us(ticks, tsc_origin, tsc_hz);
         drain_irqs(context, s, ticks);
         drain_deferred(
-            s, pool, bitmap, pool_base, kernel_pml4_entry0,
-            region_table_frame, elf_stage_frame, fx_base_frame,
-            has_fb, fb, bundle, task_exec, fx_loaded_slot, com2_irq_armed,
-            ticks, now_us, 0u64
+            s,
+            pool,
+            bitmap,
+            pool_base,
+            kernel_pml4_entry0,
+            region_table_frame,
+            elf_stage_frame,
+            fx_base_frame,
+            has_fb,
+            fb,
+            bundle,
+            task_exec,
+            ac97_drv,
+            fx_loaded_slot,
+            com2_irq_armed,
+            ticks,
+            now_us,
+            0u64
         );
         let wmask: u32 = compute_writable_mask(s, pool, pool_base, task_exec, writable_candidates(s, ticks));
         |iops|::session_wake_waits(s, ticks, wmask);
@@ -1377,24 +2268,43 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             true -> finish_session(s.tasks[0].report.exit),
             _ -> pick_next(s, ticks)
         }
-        machine finish_session(ex: |sess|::ExitOutcome) -> TurnStep reaches |assembly|::PortIo {
+        machine finish_session(
+            ex: |sess|::ExitOutcome
+        ) -> TurnStep
+            reaches |assembly|::PortIo
+        {
             report_exit(ex);
             TurnStep { finished: true, has_next: false, next_slot: 0u64 }
         }
-        machine report_exit(ex: |sess|::ExitOutcome) reaches |assembly|::PortIo {
+        machine report_exit(
+            ex: |sess|::ExitOutcome
+        )
+            reaches |assembly|::PortIo
+        {
             transition ex {
                 |sess|::ExitOutcome::Returned { status } -> |serial_out|::initial_program_returned(status),
                 |sess|::ExitOutcome::Fault { vector, error, address, instruction } -> |serial_out|::initial_program_faulted(vector, error),
                 _ -> noop_ex()
             }
-            machine noop_ex() reaches none {}
+            machine noop_ex()
+                reaches none
+            {
+            }
         }
     }
 
-    machine drain_irqs(context: @|ctx|::BootstrapInterruptContext, s: @mutable |sess|::Session, ticks: u64)
-    reaches |assembly|::PortIo {
+    machine drain_irqs(
+        context: @|ctx|::BootstrapInterruptContext,
+        s: @mutable |sess|::Session,
+        ticks: u64
+    )
+        reaches |assembly|::PortIo
+    {
         let ser: u64 = context.state.irq_serial_pending.load(NoOrdering);
-        let irq_mask: u32 = match ser != 0u64 { true -> (1u32), _ -> (0u32) };
+        let irq_mask: u32 = match ser != 0u64 {
+            true -> (1u32),
+            _ -> (0u32)
+        };
         clear_ser(context, ser != 0u64);
         |mdev|::session_device_interrupts(s, irq_mask);
         mutable kbuf: [u16; 64];
@@ -1402,17 +2312,38 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         let ck: u64 = clamp_64(kpoll.count);
         |mdev|::session_keyboard_poll(s, ticks, kpoll.lost, @kbuf[0u64..ck]);
 
-        machine clear_ser(context: @|ctx|::BootstrapInterruptContext, had: bool) reaches none {
-            transition had { true -> do_c(context), _ -> done_c() }
-            machine do_c(context: @|ctx|::BootstrapInterruptContext) reaches none {
+        machine clear_ser(
+            context: @|ctx|::BootstrapInterruptContext,
+            had: bool
+        )
+            reaches none
+        {
+            transition had {
+                true -> do_c(context),
+                _ -> done_c()
+            }
+            machine do_c(
+                context: @|ctx|::BootstrapInterruptContext
+            )
+                reaches none
+            {
                 context.state.irq_serial_pending.store(0u64, NoOrdering);
             }
-            machine done_c() reaches none {}
+            machine done_c()
+                reaches none
+            {
+            }
         }
-        machine clamp_64(v: u64) -> u64
-        ensures result <= 64u64
-        reaches none {
-            transition v <= 64u64 { true -> (v), _ -> (64u64) }
+        machine clamp_64(
+            v: u64
+        ) -> u64
+            ensures result <= 64u64
+            reaches none
+        {
+            transition v <= 64u64 {
+                true -> (v),
+                _ -> (64u64)
+            }
         }
     }
 
@@ -1429,27 +2360,44 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         fb: |kfb|::Framebuffer,
         bundle: @|bv2|::ParsedBundle,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
         ticks: u64,
         now_us: u64,
         step: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-        && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && step <= 64u64
-    reaches |assembly|::PortIo
-    terminates by step -> |nat|::Nat::IncreasingTo(64u64) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && step <= 64u64
+        reaches |assembly|::PortIo
+        terminates by step -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition step < 64u64 && |straps|::session_deferred_pending(s) {
-            true -> run_one_deferred(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0,
-                region_table_frame, elf_stage_frame, fx_base_frame,
-                has_fb, fb, bundle, task_exec, fx_loaded_slot, com2_irq_armed,
-                ticks, now_us, step
-            ),
+            true ->
+                run_one_deferred(
+                    s,
+                    pool,
+                    bitmap,
+                    pool_base,
+                    kernel_pml4_entry0,
+                    region_table_frame,
+                    elf_stage_frame,
+                    fx_base_frame,
+                    has_fb,
+                    fb,
+                    bundle,
+                    task_exec,
+                    ac97_drv,
+                    fx_loaded_slot,
+                    com2_irq_armed,
+                    ticks,
+                    now_us,
+                    step
+                ),
             _ -> done_d()
         }
         machine run_one_deferred(
@@ -1465,40 +2413,70 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             fb: |kfb|::Framebuffer,
             bundle: @|bv2|::ParsedBundle,
             task_exec: @mutable [|rstate|::TaskExecState; 31],
+            ac97_drv: @mutable |ac97|::Ac97Driver,
             fx_loaded_slot: @mutable u64,
             com2_irq_armed: @mutable bool,
             ticks: u64,
             now_us: u64,
             step: u64
         )
-        requires pool.length == |aspace|::RAM_POOL_BYTES
-            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
-            && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
-            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-            && step < 64u64
-        reaches |assembly|::PortIo
-        terminates by step -> |nat|::Nat::IncreasingTo(64u64) {
-            |sspawn|::session_reap_step(s, pool, bitmap, pool_base, region_table_frame, task_exec, ticks, now_us);
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+                && elf_stage_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::ELF_STAGE_FRAMES
+                && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+                && step < 64u64
+            reaches |assembly|::PortIo
+            terminates by step -> |nat|::Nat::IncreasingTo(64u64)
+        {
+            |sspawn|::session_reap_step(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, ticks, now_us);
             invalidate_reaped_fx(task_exec, fx_loaded_slot);
             |sspawn|::session_spawn_step(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0, region_table_frame,
-                elf_stage_frame, fx_base_frame, has_fb, fb, bundle, task_exec, com2_irq_armed, now_us
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                region_table_frame,
+                elf_stage_frame,
+                fx_base_frame,
+                has_fb,
+                fb,
+                bundle,
+                task_exec,
+                com2_irq_armed,
+                now_us
             );
             |smem|::process_deferred_memory(s, pool, bitmap, pool_base, region_table_frame, task_exec);
             let wmask: u32 = compute_writable_mask(s, pool, pool_base, task_exec, writable_candidates(s, ticks));
             |iops|::session_wake_waits(s, ticks, wmask);
             drain_deferred(
-                s, pool, bitmap, pool_base, kernel_pml4_entry0,
-                region_table_frame, elf_stage_frame, fx_base_frame,
-                has_fb, fb, bundle, task_exec, fx_loaded_slot, com2_irq_armed,
-                ticks, now_us, step + 1u64
+                s,
+                pool,
+                bitmap,
+                pool_base,
+                kernel_pml4_entry0,
+                region_table_frame,
+                elf_stage_frame,
+                fx_base_frame,
+                has_fb,
+                fb,
+                bundle,
+                task_exec,
+                ac97_drv,
+                fx_loaded_slot,
+                com2_irq_armed,
+                ticks,
+                now_us,
+                step + 1u64
             )
         }
         machine invalidate_reaped_fx(
             task_exec: @[|rstate|::TaskExecState; 31],
             fx_loaded_slot: @mutable u64
-        ) reaches none {
+        )
+            reaches none
+        {
             let cur: u64 = $fx_loaded_slot;
             transition cur < 31u64 {
                 true -> check_active(task_exec, fx_loaded_slot, cur),
@@ -1509,33 +2487,44 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
                 fx_loaded_slot: @mutable u64,
                 cur: u64
             )
-            requires cur < 31u64
-            reaches none {
+                requires cur < 31u64
+                reaches none
+            {
                 transition !task_exec[cur].active {
                     true -> clear_fx(fx_loaded_slot),
                     _ -> done_d()
                 }
             }
-            machine clear_fx(fx_loaded_slot: @mutable u64) reaches none {
+            machine clear_fx(
+                fx_loaded_slot: @mutable u64
+            )
+                reaches none
+            {
                 $fx_loaded_slot = 32u64;
             }
         }
-        machine done_d() reaches none {}
+        machine done_d()
+            reaches none
+        {
+        }
     }
 
     machine pick_next(
         s: @mutable |sess|::Session,
         ticks: u64
     ) -> TurnStep
-    reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    {
         transition |sch|::scheduler_advance(@mutable s.scheduler, |sch|::Event::Continue, ticks, false) {
             |shares|::SlotOutcome::Some { slot } -> (TurnStep { finished: false, has_next: true, next_slot: slot }),
             |shares|::SlotOutcome::None -> idle_then_step()
         }
     }
 
-    machine idle_then_step() -> TurnStep
-    reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    machine idle_then_step(
+    ) -> TurnStep
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    {
         |hw|::idle_wait_for_irq();
         TurnStep { finished: false, has_next: false, next_slot: 0u64 }
     }
@@ -1545,10 +2534,12 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
         pool_base: u64,
+        region_table_frame: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         fx_base_frame: u64,
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+        ac97_drv: @mutable |ac97|::Ac97Driver,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -1557,11 +2548,13 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         tsc_hz: u64,
         slot: u64
     ) -> TurnStep
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && slot < 31u64
-    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+            && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+            && slot < 31u64
+        reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    {
         apply_pending_completion(s, pool, pool_base, task_exec, slot);
         load_user_entry(context, @task_exec[slot]);
         |hw|::run_user_with_fx(pool, fx_scratch, fx_base_frame, fx_loaded_slot, slot);
@@ -1575,46 +2568,92 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
         let now_us: u64 = |hw|::cpu_time_us(ticks, tsc_origin, tsc_hz);
 
         let sys_ev: |sch|::Event = handle_syscall_if_any(
-            s, pool, pool_base, task_exec, slot, vec, ticks, now_us, com2_irq_armed, virtio_vq_frame, virtio_drv, empty_w
+            s,
+            pool,
+            pool_base,
+            region_table_frame,
+            task_exec,
+            slot,
+            vec,
+            ticks,
+            now_us,
+            com2_irq_armed,
+            virtio_vq_frame,
+            virtio_drv,
+            ac97_drv,
+            empty_w
         );
         let cause: |straps|::SwitchCause = classify_trap_vec(vec, err, cr2, rip);
 
         let ser: u64 = context.state.irq_serial_pending.load(NoOrdering);
-        let irq_mask: u32 = match ser != 0u64 { true -> (1u32), _ -> (0u32) };
+        let irq_mask: u32 = match ser != 0u64 {
+            true -> (1u32),
+            _ -> (0u32)
+        };
         clear_ser2(context, ser != 0u64);
         mutable kbuf: [u16; 64];
         let kpoll: |hw|::KeyboardPollResult = poll_kbd_if_irq(vec, @mutable kbuf);
         let ck: u64 = clamp_64_r(kpoll.count);
         let wmask: u32 = compute_writable_mask(s, pool, pool_base, task_exec, writable_candidates(s, ticks));
 
-        let dec: |straps|::TrapDecision = |straps|::session_trap_schedule(
-            s, cause, sys_ev, ticks, now_us, irq_mask, kpoll.lost, @kbuf[0u64..ck], wmask
-        );
+        let dec: |straps|::TrapDecision = |straps|::session_trap_schedule(s, cause, sys_ev, ticks, now_us, irq_mask, kpoll.lost, @kbuf[0u64..ck], wmask);
         let go_next: bool = dec.has_next && !dec.return_to_boot && dec.next < 31u64;
         TurnStep { finished: false, has_next: go_next, next_slot: dec.next }
 
-        machine poll_kbd_if_irq(vec: u64, out: @mutable [u16; 64]) -> |hw|::KeyboardPollResult
-        ensures result.count <= 64u64
-        reaches |assembly|::PortIo {
+        machine poll_kbd_if_irq(
+            vec: u64,
+            out: @mutable [u16; 64]
+        ) -> |hw|::KeyboardPollResult
+            ensures result.count <= 64u64
+            reaches |assembly|::PortIo
+        {
             transition vec != 128u64 {
                 true -> |hw|::keyboard_poll_batch(out),
                 _ -> (|hw|::KeyboardPollResult { count: 0u64, lost: false })
             }
         }
 
-        machine clear_ser2(context: @|ctx|::BootstrapInterruptContext, had: bool) reaches none {
-            transition had { true -> do_c2(context), _ -> done_c2() }
-            machine do_c2(context: @|ctx|::BootstrapInterruptContext) reaches none {
+        machine clear_ser2(
+            context: @|ctx|::BootstrapInterruptContext,
+            had: bool
+        )
+            reaches none
+        {
+            transition had {
+                true -> do_c(context),
+                _ -> done_c()
+            }
+            machine do_c(
+                context: @|ctx|::BootstrapInterruptContext
+            )
+                reaches none
+            {
                 context.state.irq_serial_pending.store(0u64, NoOrdering);
             }
-            machine done_c2() reaches none {}
+            machine done_c()
+                reaches none
+            {
+            }
         }
-        machine clamp_64_r(v: u64) -> u64
-        ensures result <= 64u64
-        reaches none {
-            transition v <= 64u64 { true -> (v), _ -> (64u64) }
+        machine clamp_64_r(
+            v: u64
+        ) -> u64
+            ensures result <= 64u64
+            reaches none
+        {
+            transition v <= 64u64 {
+                true -> (v),
+                _ -> (64u64)
+            }
         }
-        machine classify_trap_vec(vec: u64, err: u64, cr2: u64, rip: u64) -> |straps|::SwitchCause reaches none {
+        machine classify_trap_vec(
+            vec: u64,
+            err: u64,
+            cr2: u64,
+            rip: u64
+        ) -> |straps|::SwitchCause
+            reaches none
+        {
             transition {
                 vec == 128u64 -> (|straps|::SwitchCause::Syscall),
                 vec == 32u64 -> (|straps|::SwitchCause::Timer),
@@ -1626,6 +2665,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             s: @mutable |sess|::Session,
             pool: @mutable [u8],
             pool_base: u64,
+            region_table_frame: u64,
             task_exec: @mutable [|rstate|::TaskExecState; 31],
             slot: u64,
             vec: u64,
@@ -1634,13 +2674,34 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             com2_irq_armed: @mutable bool,
             virtio_vq_frame: u64,
             virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+            ac97_drv: @mutable |ac97|::Ac97Driver,
             empty_w: @|sess|::ReadinessWait
         ) -> |sch|::Event
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64
-        reaches |assembly|::PortIo {
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+                && slot < 31u64
+            reaches |assembly|::PortIo
+        {
             let pml4: u64 = task_exec[slot].pml4_frame;
             transition vec == 128u64 && pml4 < |aspace|::RAM_POOL_FRAMES {
-                true -> run_sys(s, pool, pool_base, task_exec, slot, pml4, ticks, now_us, com2_irq_armed, virtio_vq_frame, virtio_drv, empty_w),
+                true ->
+                    run_sys(
+                        s,
+                        pool,
+                        pool_base,
+                        region_table_frame,
+                        task_exec,
+                        slot,
+                        pml4,
+                        ticks,
+                        now_us,
+                        com2_irq_armed,
+                        virtio_vq_frame,
+                        virtio_drv,
+                        ac97_drv,
+                        empty_w
+                    ),
                 _ -> (|sch|::Event::Continue)
             }
         }
@@ -1648,6 +2709,7 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             s: @mutable |sess|::Session,
             pool: @mutable [u8],
             pool_base: u64,
+            region_table_frame: u64,
             task_exec: @mutable [|rstate|::TaskExecState; 31],
             slot: u64,
             pml4: u64,
@@ -1656,17 +2718,38 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             com2_irq_armed: @mutable bool,
             virtio_vq_frame: u64,
             virtio_drv: @mutable |vdrv|::VirtioInputDriver,
+            ac97_drv: @mutable |ac97|::Ac97Driver,
             empty_w: @|sess|::ReadinessWait
         ) -> |sch|::Event
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-            && slot < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches |assembly|::PortIo {
+            requires pool.length == |aspace|::RAM_POOL_BYTES
+                && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+                && region_table_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::REGION_TABLE_FRAMES
+                && slot < 31u64
+                && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches |assembly|::PortIo
+        {
             let num: u64 = task_exec[slot].gprs[0]; // rax
-            let a0: u64 = task_exec[slot].gprs[5];  // rdi
-            let a1: u64 = task_exec[slot].gprs[4];  // rsi
-            let a2: u64 = task_exec[slot].gprs[3];  // rdx
+            let a0: u64 = task_exec[slot].gprs[5]; // rdi
+            let a1: u64 = task_exec[slot].gprs[4]; // rsi
+            let a2: u64 = task_exec[slot].gprs[3]; // rdx
             let res: SyscallDispatchResult = dispatch_syscall(
-                s, pool, pool_base, pml4, slot, num, a0, a1, a2, ticks, now_us, com2_irq_armed, virtio_vq_frame, virtio_drv, empty_w
+                s,
+                pool,
+                pool_base,
+                region_table_frame,
+                pml4,
+                slot,
+                num,
+                a0,
+                a1,
+                a2,
+                ticks,
+                now_us,
+                com2_irq_armed,
+                virtio_vq_frame,
+                virtio_drv,
+                ac97_drv,
+                empty_w
             );
             apply_immediate(pool, pool_base, pml4, task_exec, slot, @res);
             res.event
@@ -1679,9 +2762,9 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
             slot: u64,
             res: @SyscallDispatchResult
         )
-        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-            && slot < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
-        reaches none {
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
             transition res.write_rax {
                 true -> write_res(pool, pool_base, pml4, task_exec, slot, res),
                 _ -> done_imm()
@@ -1694,22 +2777,34 @@ reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptC
                 slot: u64,
                 res: @SyscallDispatchResult
             )
-            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-                && slot < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
-            reaches none {
+                requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && slot < 31u64 && pml4 < |aspace|::RAM_POOL_FRAMES
+                reaches none
+            {
                 let clen: u64 = clamp_80_r(res.copyout_len);
                 let ok: bool = match clen == 0u64 {
                     true -> (true),
                     _ -> |aspace|::space_copy_to_user(pool, pool_base, pml4, res.copyout_addr, @res.copyout[0u64..clen], clen)
                 };
-                task_exec[slot].gprs[0] = match ok { true -> (res.rax), _ -> (|user|::BAD_ADDRESS) };
+                task_exec[slot].gprs[0] = match ok {
+                    true -> (res.rax),
+                    _ -> (|user|::BAD_ADDRESS)
+                };
             }
-            machine clamp_80_r(v: u64) -> u64
-            ensures result <= 80u64
-            reaches none {
-                transition v <= 80u64 { true -> (v), _ -> (80u64) }
+            machine clamp_80_r(
+                v: u64
+            ) -> u64
+                ensures result <= 80u64
+                reaches none
+            {
+                transition v <= 80u64 {
+                    true -> (v),
+                    _ -> (80u64)
+                }
             }
-            machine done_imm() reaches none {}
+            machine done_imm()
+                reaches none
+            {
+            }
         }
     }
 }

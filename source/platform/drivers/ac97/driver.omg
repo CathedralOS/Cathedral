@@ -1,0 +1,1010 @@
+// Userspace Intel 82801AA AC'97 audio driver state machine.
+//
+// Owns exclusive leased hardware access (`device_id = 1`), allocates and pins
+// its caller-funded 4-page DMA output ring, stages mixed periods submitted by
+// the platform audio service, tracks live hardware `PO_CIV` progress and
+// underruns, proves halt-before-unpin DMA custody, and quiesces hardware DMA
+// cleanly on teardown.
+
+use registers.omg as regs;
+use {audio_contracts}/format.omg as afmt;
+use {audio_contracts}/protocol.omg as aproto;
+use {kernel_contracts}/user.omg as uabi;
+use {omega}/language/core/math/nat.omg;
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as rt;
+use {runtime}/memory/main.omg as rmem;
+
+public Ac97DriverProvider satisfies |entry|::Program {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? run_driver(gate)
+    }
+}
+
+const DEV_OP_HANDLE: u64 = 0u64;
+const DEV_OP_READ8: u64 = 1u64;
+const DEV_OP_WRITE8: u64 = 2u64;
+const DEV_OP_RELEASE: u64 = 5u64;
+
+public data DriverState {
+    dev_handle: u64;
+    svc_rx: u64;
+    svc_tx: u64;
+    dma_writer: |rmem|::Writer;
+    dma_attached: bool;
+    dma_running: bool;
+    has_service_ring: bool;
+    service_ring: |rmem|::Reader;
+    service_ring_pages: u64;
+    next_bdl: u64;
+    last_civ: u64;
+    periods_submitted: u64;
+    periods_played: u64;
+    hw_underruns: u64;
+}
+
+machine is_err(
+    v: u64
+) -> bool
+    reaches none
+{
+    v >= |kernel|::ERROR_BASE
+}
+
+machine dev_read8(
+    gate: @|kernel|::Gate,
+    h: u64,
+    off: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    blocks? |kernel|::Kernel::device_op(gate, DEV_OP_READ8, h, off, 0u64)
+}
+
+machine dev_write8(
+    gate: @|kernel|::Gate,
+    h: u64,
+    off: u64,
+    val: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    blocks? |kernel|::Kernel::device_op(gate, DEV_OP_WRITE8, h, off, val & 0xFFu64)
+}
+
+machine stage_dma_handle(
+    gate: @|kernel|::Gate,
+    dev_h: u64,
+    mem_h: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    blocks? step(gate, dev_h, mem_h, 0u64)
+
+    machine step(
+        gate: @|kernel|::Gate,
+        dev_h: u64,
+        mem_h: u64,
+        i: u64
+    ) -> u64
+        requires i <= 8u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> blocks? write_b(gate, dev_h, mem_h, i),
+            _ -> (0u64)
+        }
+    }
+
+    machine write_b(
+        gate: @|kernel|::Gate,
+        dev_h: u64,
+        mem_h: u64,
+        i: u64
+    ) -> u64
+        requires i < 8u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        let b: u64 = (mem_h >>(i * 8u64)) & 0xFFu64;
+        let rc: u64 = blocks? dev_write8(gate, dev_h, |regs|::REG_DMA_HANDLE_0 + i, b);
+        transition is_err(rc) {
+            true -> (rc),
+            _ -> blocks? step(gate, dev_h, mem_h, i + 1u64)
+        }
+    }
+}
+
+machine attach_dma_handle(
+    gate: @|kernel|::Gate,
+    dev_h: u64,
+    mem_h: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let s1: u64 = blocks? stage_dma_handle(gate, dev_h, mem_h);
+    transition is_err(s1) {
+        true -> (s1),
+        _ -> blocks? dev_write8(gate, dev_h, |regs|::REG_CMD, |regs|::CMD_ATTACH_DMA)
+    }
+}
+
+machine zero_dma_pages(
+    gate: @|kernel|::Gate,
+    writer: @|rmem|::Writer
+) -> u64
+    reaches none
+    blocks?
+{
+    let zeros: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    blocks? loop_z(gate, writer, @zeros, 0u64)
+
+    machine loop_z(
+        gate: @|kernel|::Gate,
+        writer: @|rmem|::Writer,
+        zeros: @[u64; 8],
+        w: u64
+    ) -> u64
+        requires w <= 2048u64
+        reaches none
+        blocks?
+        terminates by w -> |nat|::Nat::IncreasingTo(2048u64)
+    {
+        transition w <= 2040u64 {
+            true -> blocks? write_z(gate, writer, zeros, w),
+            _ -> (0u64)
+        }
+    }
+
+    machine write_z(
+        gate: @|kernel|::Gate,
+        writer: @|rmem|::Writer,
+        zeros: @[u64; 8],
+        w: u64
+    ) -> u64
+        requires w <= 2040u64
+        reaches none
+        blocks?
+        terminates by w -> |nat|::Nat::IncreasingTo(2048u64)
+    {
+        let rc: u64 = blocks? |rmem|::write(gate, writer, w, zeros, 8u64);
+        transition rc != 0u64 {
+            true -> (rc),
+            _ -> blocks? loop_z(gate, writer, zeros, w + 8u64)
+        }
+    }
+}
+
+machine copy_period(
+    gate: @|kernel|::Gate,
+    src: @|rmem|::Reader,
+    src_page: u64,
+    dst: @|rmem|::Writer,
+    dst_page: u64
+) -> u64
+    requires src_page < 4u64 && dst_page < 4u64
+    reaches none
+    blocks?
+{
+    let src_base: u64 = src_page * |afmt|::PERIOD_WORDS;
+    let dst_base: u64 = dst_page * |afmt|::PERIOD_WORDS;
+    blocks? step(gate, src, src_base, dst, dst_base, 0u64)
+
+    machine step(
+        gate: @|kernel|::Gate,
+        src: @|rmem|::Reader,
+        src_base: u64,
+        dst: @|rmem|::Writer,
+        dst_base: u64,
+        off: u64
+    ) -> u64
+        requires src_base <= 1536u64 && dst_base <= 1536u64 && off <= |afmt|::PERIOD_WORDS
+        reaches none
+        blocks?
+        terminates by off -> |nat|::Nat::IncreasingTo(|afmt|::PERIOD_WORDS)
+    {
+        transition off <= 504u64 {
+            true -> blocks? copy_chunk(gate, src, src_base, dst, dst_base, off),
+            _ -> (0u64)
+        }
+    }
+
+    machine copy_chunk(
+        gate: @|kernel|::Gate,
+        src: @|rmem|::Reader,
+        src_base: u64,
+        dst: @|rmem|::Writer,
+        dst_base: u64,
+        off: u64
+    ) -> u64
+        requires src_base <= 1536u64 && dst_base <= 1536u64 && off <= 504u64
+        reaches none
+        blocks?
+        terminates by off -> |nat|::Nat::IncreasingTo(|afmt|::PERIOD_WORDS)
+    {
+        mutable words: [u64; 8];
+        let r1: u64 = blocks? |rmem|::read(gate, src, src_base + off, @mutable words, 8u64);
+        transition r1 != 0u64 {
+            true -> (r1),
+            _ -> blocks? do_w(gate, src, src_base, dst, dst_base, off, @words)
+        }
+    }
+
+    machine do_w(
+        gate: @|kernel|::Gate,
+        src: @|rmem|::Reader,
+        src_base: u64,
+        dst: @|rmem|::Writer,
+        dst_base: u64,
+        off: u64,
+        words: @[u64; 8]
+    ) -> u64
+        requires src_base <= 1536u64 && dst_base <= 1536u64 && off <= 504u64
+        reaches none
+        blocks?
+        terminates by off -> |nat|::Nat::IncreasingTo(|afmt|::PERIOD_WORDS)
+    {
+        let r2: u64 = blocks? |rmem|::write(gate, dst, dst_base + off, words, 8u64);
+        transition r2 != 0u64 {
+            true -> (r2),
+            _ -> blocks? step(gate, src, src_base, dst, dst_base, off + 8u64)
+        }
+    }
+}
+
+machine sync_civ(
+    gate: @|kernel|::Gate,
+    st: @mutable DriverState
+)
+    reaches none
+    blocks?
+{
+    let raw: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_CIV);
+    transition is_err(raw) {
+        true -> done(),
+        _ -> apply_civ(st, raw & |regs|::BDL_MASK)
+    }
+
+    machine apply_civ(
+        st: @mutable DriverState,
+        civ: u64
+    )
+        reaches none
+    {
+        let delta: u64 = (civ +% 32u64 -% st.last_civ) & |regs|::BDL_MASK;
+        st.last_civ = civ;
+        st.periods_played = st.periods_played +% delta;
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine send_reply(
+    gate: @|kernel|::Gate,
+    ep: u64,
+    words: @[u64; 8]
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::send(gate, ep, words, 64u64)
+}
+
+machine reply_err(
+    gate: @|kernel|::Gate,
+    ep: u64,
+    code: u64
+) -> u64
+    reaches none
+{
+    let w: [u64; 8] = [code, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    send_reply(gate, ep, @w)
+}
+
+// Prove that releasing a DMA-attached memory handle keeps physical backing
+// pinned until CMD_DETACH_DMA halts hardware DMA (PO_SR.DCH == 1) and unpins.
+machine run_stale_dma_proof(
+    gate: @|kernel|::Gate,
+    st: @mutable DriverState
+) -> u64
+    reaches none
+    blocks?
+{
+    // Detach primary DMA ring first.
+    let d0: u64 = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CMD, |regs|::CMD_DETACH_DMA);
+    transition is_err(d0) {
+        true -> (d0),
+        _ -> blocks? check_detached(gate, st)
+    }
+
+    machine check_detached(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        st.dma_attached = false;
+        st.dma_running = false;
+        let sr0: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
+        let pin0: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_DMA_PINNED_PAGES);
+        transition is_err(sr0) || is_err(pin0) || (sr0 & |regs|::PO_SR_DCH) == 0u64 || pin0 != 0u64 {
+            true -> (|uabi|::IO_ERROR),
+            _ -> blocks? alloc_probe(gate, st)
+        }
+    }
+
+    machine alloc_probe(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        transition blocks? |rmem|::allocate(gate, |regs|::DMA_RING_PAGES) {
+            |rmem|::Allocation::Failed { code } -> (code),
+            |rmem|::Allocation::Ready { writer } -> blocks? attach_probe(gate, st, writer)
+        }
+    }
+
+    machine attach_probe(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        probe: |rmem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable pw: |rmem|::Writer = probe;
+        let a1: u64 = blocks? attach_dma_handle(gate, st.dev_handle, pw.handle);
+        transition is_err(a1) {
+            true -> blocks? fail_rel(gate, @mutable pw, a1),
+            _ -> blocks? verify_pin_and_release(gate, st, @mutable pw)
+        }
+    }
+
+    machine fail_rel(
+        gate: @|kernel|::Gate,
+        pw: @mutable |rmem|::Writer,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        _ = blocks? |rmem|::release_writer(gate, pw);
+        code
+    }
+
+    machine verify_pin_and_release(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        pw: @mutable |rmem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let pin_before: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_DMA_PINNED_PAGES);
+        // Drop user handle while DMA is STILL attached — kernel DMA pin MUST
+        // retain backing frames until CMD_DETACH_DMA halts DMA (DCH == 1)!
+        let rel_rc: u64 = blocks? |rmem|::release_writer(gate, pw);
+        let pin_after_rel: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_DMA_PINNED_PAGES);
+        let det_rc: u64 = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CMD, |regs|::CMD_DETACH_DMA);
+        let sr_after: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
+        let pin_after_det: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_DMA_PINNED_PAGES);
+        // Attempting to start RPBM while detached MUST be refused!
+        let bad_run: u64 = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CR, |regs|::PO_CR_RPBM);
+        let ok: bool = pin_before == |regs|::DMA_RING_PAGES && rel_rc == 0u64 && pin_after_rel == |regs|::DMA_RING_PAGES && !is_err(det_rc) && !is_err(sr_after)
+            && (sr_after & |regs|::PO_SR_DCH) != 0u64 && pin_after_det == 0u64 && bad_run == |uabi|::INVALID_ARGUMENT;
+        transition ok {
+            true -> blocks? reattach_primary(gate, st),
+            _ -> (|uabi|::IO_ERROR)
+        }
+    }
+
+    machine reattach_primary(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let rc: u64 = blocks? attach_dma_handle(gate, st.dev_handle, st.dma_writer.handle);
+        transition is_err(rc) {
+            true -> (rc),
+            _ -> {
+                st.dma_attached = true;
+                st.dma_running = false;
+                st.next_bdl = 0u64;
+                st.last_civ = 0u64;
+                0u64
+            }
+        }
+    }
+}
+
+public machine run_driver(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // 1. Acquire exclusive AC'97 leased device handle (fails closed if not granted).
+    let dev_h: u64 = blocks? |kernel|::Kernel::device_op(gate, DEV_OP_HANDLE, 0u64, 0u64, 0u64);
+    transition is_err(dev_h) {
+        true -> (dev_h),
+        _ -> blocks? init_hw(gate, dev_h)
+    }
+
+    machine init_hw(
+        gate: @|kernel|::Gate,
+        dev_h: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r0: u64 = blocks? dev_write8(gate, dev_h, |regs|::REG_CMD, |regs|::CMD_RESET);
+        transition is_err(r0) {
+            true -> (r0),
+            _ -> blocks? alloc_dma(gate, dev_h)
+        }
+    }
+
+    machine alloc_dma(
+        gate: @|kernel|::Gate,
+        dev_h: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |rmem|::allocate(gate, |regs|::DMA_RING_PAGES) {
+            |rmem|::Allocation::Failed { code } -> (code),
+            |rmem|::Allocation::Ready { writer } -> blocks? setup_dma(gate, dev_h, writer)
+        }
+    }
+
+    machine setup_dma(
+        gate: @|kernel|::Gate,
+        dev_h: u64,
+        dma_writer: |rmem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let zrc: u64 = blocks? zero_dma_pages(gate, @dma_writer);
+        let arc: u64 = blocks? attach_dma_handle(gate, dev_h, dma_writer.handle);
+        transition zrc != 0u64 || is_err(arc) {
+            true -> blocks? fail_setup(gate, dev_h, dma_writer),
+            _ -> blocks? connect_service(gate, dev_h, dma_writer)
+        }
+    }
+
+    machine fail_setup(
+        gate: @|kernel|::Gate,
+        dev_h: u64,
+        dma_writer: |rmem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable w: |rmem|::Writer = dma_writer;
+        _ = blocks? dev_write8(gate, dev_h, |regs|::REG_CMD, |regs|::CMD_DETACH_DMA);
+        _ = blocks? |rmem|::release_writer(gate, @mutable w);
+        _ = blocks? |kernel|::Kernel::device_op(gate, DEV_OP_RELEASE, dev_h, 0u64, 0u64);
+        |uabi|::IO_ERROR
+    }
+
+    machine connect_service(
+        gate: @|kernel|::Gate,
+        dev_h: u64,
+        dma_writer: |rmem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |rt|::start(gate) {
+            |rt|::Startup::Ready { environment } -> blocks? check_env(gate, dev_h, dma_writer, @environment),
+            _ -> blocks? fail_setup(gate, dev_h, dma_writer)
+        }
+    }
+
+    machine check_env(
+        gate: @|kernel|::Gate,
+        dev_h: u64,
+        dma_writer: |rmem|::Writer,
+        env: @|rt|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition env.count >= 2u64 {
+            true -> blocks? enter_loop(gate, dev_h, dma_writer, env.endpoints[0], env.endpoints[1]),
+            _ -> blocks? fail_setup(gate, dev_h, dma_writer)
+        }
+    }
+
+    machine enter_loop(
+        gate: @|kernel|::Gate,
+        dev_h: u64,
+        dma_writer: |rmem|::Writer,
+        rx: u64,
+        tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: DriverState = DriverState {
+            dev_handle: dev_h,
+            svc_rx: rx,
+            svc_tx: tx,
+            dma_writer: dma_writer,
+            dma_attached: true,
+            dma_running: false,
+            has_service_ring: false,
+            service_ring: |rmem|::Reader { handle: 0u64 },
+            service_ring_pages: 0u64,
+            next_bdl: 0u64,
+            last_civ: 0u64,
+            periods_submitted: 0u64,
+            periods_played: 0u64,
+            hw_underruns: 0u64
+        };
+        let rc: u64 = blocks? serve_loop(gate, @mutable st);
+        blocks? teardown(gate, @mutable st);
+        rc
+    }
+
+    machine serve_loop(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // First wait for DRV_SETUP_RING via shared_receive (carries service's read-only output ring).
+        transition !st.has_service_ring {
+            true -> blocks? wait_setup(gate, st),
+            _ -> blocks? wait_cmd(gate, st)
+        }
+    }
+
+    machine wait_setup(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable pkt: [u64; 10];
+        let rc: u64 = blocks? |kernel|::Kernel::shared_receive(gate, st.svc_rx, @mutable pkt);
+        transition is_err(rc) {
+            true -> (0u64),
+            _ -> blocks? handle_setup(gate, st, @pkt)
+        }
+    }
+
+    machine handle_setup(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        pkt: @[u64; 10]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mem_h: u64 = pkt[1];
+        let op: u64 = pkt[2];
+        let pages: u64 = pkt[3];
+        transition op == |aproto|::DRV_SETUP_RING && mem_h != 0u64 && pages == |regs|::DMA_RING_PAGES {
+            true -> blocks? accept_ring(gate, st, mem_h, pages),
+            _ -> blocks? reject_setup(gate, st, mem_h)
+        }
+    }
+
+    machine accept_ring(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        mem_h: u64,
+        pages: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let actual: u64 = |kernel|::Kernel::memory_pages(gate, mem_h);
+        transition actual == pages {
+            true -> blocks? commit_ring(gate, st, mem_h, pages),
+            _ -> blocks? reject_setup(gate, st, mem_h)
+        }
+    }
+
+    machine commit_ring(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        mem_h: u64,
+        pages: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        st.service_ring = |rmem|::Reader { handle: mem_h };
+        st.service_ring_pages = pages;
+        st.has_service_ring = true;
+        let rep: [u64; 8] = [
+            0u64,
+            |afmt|::FORMAT_S16LE_48K_STEREO,
+            |afmt|::PERIOD_FRAMES,
+            |regs|::DMA_RING_PAGES,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        _ = send_reply(gate, st.svc_tx, @rep);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine reject_setup(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        mem_h: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? maybe_release(gate, mem_h);
+        _ = reply_err(gate, st.svc_tx, |uabi|::INVALID_ARGUMENT);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine maybe_release(
+        gate: @|kernel|::Gate,
+        mem_h: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition mem_h != 0u64 {
+            true -> blocks? rel_one(gate, mem_h),
+            _ -> done()
+        }
+        machine rel_one(
+            gate: @|kernel|::Gate,
+            mem_h: u64
+        )
+            reaches none
+            blocks?
+        {
+            _ = blocks? |kernel|::Kernel::memory_release(gate, mem_h);
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine wait_cmd(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable words: [u64; 8];
+        let rc: u64 = blocks? |kernel|::Kernel::receive(gate, st.svc_rx, @mutable words);
+        transition is_err(rc) {
+            true -> (0u64),
+            _ -> blocks? dispatch_cmd(gate, st, @words)
+        }
+    }
+
+    machine dispatch_cmd(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        words: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let op: u64 = words[0];
+        transition {
+            op == |aproto|::DRV_SUBMIT_PERIOD -> blocks? handle_submit(gate, st, words[1]),
+            op == |aproto|::DRV_METRICS -> blocks? handle_metrics(gate, st),
+            op == |aproto|::DRV_TEST_STALE_DMA -> blocks? handle_stale_dma(gate, st),
+            op == |aproto|::DRV_SHUTDOWN -> blocks? handle_shutdown(gate, st.svc_tx),
+            _ -> blocks? handle_unknown(gate, st)
+        }
+    }
+
+    machine handle_submit(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        src_slot: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition src_slot < 4u64 && st.dma_attached {
+            true -> blocks? stage_and_kick(gate, st, src_slot),
+            _ -> blocks? bad_submit(gate, st)
+        }
+    }
+
+    machine bad_submit(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        _ = reply_err(gate, st.svc_tx, |uabi|::INVALID_ARGUMENT);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine stage_and_kick(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        src_slot: u64
+    ) -> u64
+        requires src_slot < 4u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? sync_civ(gate, st);
+        let bdl_idx: u64 = st.next_bdl & |regs|::BDL_MASK;
+        let dst_page: u64 = bdl_idx & 3u64;
+        let crc: u64 = blocks? copy_period(gate, @st.service_ring, src_slot, @st.dma_writer, dst_page);
+        transition crc != 0u64 {
+            true -> blocks? fail_copy(gate, st, crc),
+            _ -> blocks? kick_hw(gate, st, bdl_idx)
+        }
+    }
+
+    machine fail_copy(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        _ = reply_err(gate, st.svc_tx, code);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine kick_hw(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState,
+        bdl_idx: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sr_before: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
+        maybe_count_underrun(st, sr_before);
+        // Clear any W1C status bits (`LVBCI`/`BCIS`/`FIFOE`).
+        _ = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_SR, 0x1Cu64);
+        _ = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_LVI, bdl_idx);
+        st.next_bdl = (bdl_idx +% 1u64) & |regs|::BDL_MASK;
+        st.periods_submitted = st.periods_submitted +% 1u64;
+        blocks? maybe_start_dma(gate, st);
+        blocks? sync_civ(gate, st);
+        let sr_now: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
+        let rep: [u64; 8] = [
+            0u64,
+            st.periods_submitted,
+            st.periods_played,
+            st.last_civ,
+            sr_now,
+            st.hw_underruns,
+            0u64,
+            0u64
+        ];
+        _ = send_reply(gate, st.svc_tx, @rep);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine maybe_count_underrun(
+        st: @mutable DriverState,
+        sr: u64
+    )
+        reaches none
+    {
+        transition st.dma_running && !is_err(sr) && (sr & |regs|::PO_SR_DCH) != 0u64 {
+            true -> inc_ur(st),
+            _ -> done()
+        }
+        machine inc_ur(
+            st: @mutable DriverState
+        )
+            reaches none
+        {
+            st.hw_underruns = st.hw_underruns +% 1u64;
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine maybe_start_dma(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    )
+        reaches none
+        blocks?
+    {
+        // Start hardware DMA once 2 periods are staged (or restart if halted after LVBCI).
+        let sr: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
+        let halted: bool = !is_err(sr) && (sr & |regs|::PO_SR_DCH) != 0u64;
+        transition (st.periods_submitted >= 2u64 && !st.dma_running) || (st.dma_running && halted) {
+            true -> blocks? do_start(gate, st),
+            _ -> done()
+        }
+        machine do_start(
+            gate: @|kernel|::Gate,
+            st: @mutable DriverState
+        )
+            reaches none
+            blocks?
+        {
+            let rc: u64 = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CR, |regs|::PO_CR_RPBM);
+            transition !is_err(rc) {
+                true -> mark_run(st),
+                _ -> done()
+            }
+        }
+        machine mark_run(
+            st: @mutable DriverState
+        )
+            reaches none
+        {
+            st.dma_running = true;
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+
+    machine handle_metrics(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? sync_civ(gate, st);
+        let sr: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_SR);
+        let hst: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_STATUS);
+        let pin: u64 = blocks? dev_read8(gate, st.dev_handle, |regs|::REG_DMA_PINNED_PAGES);
+        let rep: [u64; 8] = [
+            0u64,
+            st.periods_submitted,
+            st.periods_played,
+            st.last_civ,
+            sr & 0xFFu64,
+            hst & 0xFFu64,
+            pin & 0xFFu64,
+            st.hw_underruns
+        ];
+        _ = send_reply(gate, st.svc_tx, @rep);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine handle_stale_dma(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rc: u64 = blocks? run_stale_dma_proof(gate, st);
+        let rep: [u64; 8] = [rc, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_reply(gate, st.svc_tx, @rep);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine handle_shutdown(
+        gate: @|kernel|::Gate,
+        tx: u64
+    ) -> u64
+        reaches none
+    {
+        let rep: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        _ = send_reply(gate, tx, @rep);
+        0u64
+    }
+
+    machine handle_unknown(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        _ = reply_err(gate, st.svc_tx, |uabi|::INVALID_ARGUMENT);
+        blocks? serve_loop(gate, st)
+    }
+
+    machine teardown(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    )
+        reaches none
+        blocks?
+    {
+        // Halt DMA and verify DCH == 1 + dma_pinned_pages == 0 BEFORE releasing backing!
+        _ = blocks? dev_write8(gate, st.dev_handle, |regs|::REG_CMD, |regs|::CMD_DETACH_DMA);
+        st.dma_attached = false;
+        st.dma_running = false;
+        blocks? release_service_ring(gate, st);
+        _ = blocks? |rmem|::release_writer(gate, @mutable st.dma_writer);
+        _ = blocks? |kernel|::Kernel::device_op(gate, DEV_OP_RELEASE, st.dev_handle, 0u64, 0u64);
+    }
+
+    machine release_service_ring(
+        gate: @|kernel|::Gate,
+        st: @mutable DriverState
+    )
+        reaches none
+        blocks?
+    {
+        transition st.has_service_ring {
+            true -> blocks? do_rel_sr(gate, st),
+            _ -> done()
+        }
+        machine do_rel_sr(
+            gate: @|kernel|::Gate,
+            st: @mutable DriverState
+        )
+            reaches none
+            blocks?
+        {
+            st.has_service_ring = false;
+            _ = blocks? |rmem|::release_reader(gate, @mutable st.service_ring);
+        }
+        machine done()
+            reaches none
+        {
+        }
+    }
+}

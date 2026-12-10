@@ -91,6 +91,8 @@ data LaunchSpec [copy] {
     kbd: bool;
     disk: bool;
     clock: bool;
+    dev: bool;
+    dev_id: u64;
     priv: u64;
     shrd: u64;
     arg: u64;
@@ -2194,6 +2196,8 @@ terminates? {
             |bud|::slice_eq(k, "keyboard") -> do_flag(s, p, 1, dst, err_out),
             |bud|::slice_eq(k, "disk") -> do_flag(s, p, 2, dst, err_out),
             |bud|::slice_eq(k, "clock") -> do_flag(s, p, 3, dst, err_out),
+            |bud|::slice_eq(k, "device") -> do_flag(s, p, 4, dst, err_out),
+            |bud|::slice_eq(k, "device_id") -> do_dev_id(s, p, dst, err_out),
             |bud|::slice_eq(k, "private_pages") -> do_priv(s, p, dst, err_out),
             |bud|::slice_eq(k, "shared_pages") -> do_shrd(s, p, dst, err_out),
             |bud|::slice_eq(k, "argument") -> do_arg(s, p, dst, err_out),
@@ -2225,13 +2229,35 @@ terminates? {
             0 -> set_fb(dst, v),
             1 -> set_kbd(dst, v),
             2 -> set_disk(dst, v),
-            _ -> set_clk(dst, v)
+            3 -> set_clk(dst, v),
+            _ -> set_dev(dst, v)
         }
     }
     machine set_fb(dst: @mutable LaunchSpec, v: bool) { dst.fb = v; }
     machine set_kbd(dst: @mutable LaunchSpec, v: bool) { dst.kbd = v; }
     machine set_disk(dst: @mutable LaunchSpec, v: bool) { dst.disk = v; }
     machine set_clk(dst: @mutable LaunchSpec, v: bool) { dst.clock = v; }
+    machine set_dev(dst: @mutable LaunchSpec, v: bool) { dst.dev = v; }
+
+    machine do_dev_id(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires p <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        let ir: |bud|::IntRes = |bud|::parse_strict_int(s, p, MAX_U64);
+        transition ir.ok {
+            true -> set_dev_id(s, ir.val, ir.next, dst, err_out),
+            false -> fail_l(err_out, PERR_JSON, ir.next)
+        }
+    }
+
+    machine set_dev_id(s: @[u8], v: u64, next: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
+    requires next <= s.length
+    ensures result.next <= s.length
+    terminates? {
+        dst.dev = true;
+        dst.dev_id = v;
+        after_v(s, |bud|::skip_ws(s, next), dst, err_out)
+    }
 
     machine do_priv(s: @[u8], p: u64, dst: @mutable LaunchSpec, err_out: @mutable u64) -> |bud|::PosRes
     requires p <= s.length
@@ -3202,6 +3228,14 @@ terminates? {
         pout_u64(out, i);
         pout_slice(out, "_CLOCK=");
         emit_flag(out, ls.clock);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_DEVICE=");
+        emit_flag(out, ls.dev);
+        pout_slice(out, "\nCATHEDRAL_LAUNCH_");
+        pout_u64(out, i);
+        pout_slice(out, "_DEVICE_ID=");
+        pout_u64(out, ls.dev_id);
         pout_slice(out, "\nCATHEDRAL_LAUNCH_");
         pout_u64(out, i);
         pout_slice(out, "_PRIVATE_PAGES=");
