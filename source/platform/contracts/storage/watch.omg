@@ -1,0 +1,273 @@
+// Object-rooted change watch and durable capture wire contract matching
+// wiki/spec/storage/change_watches.md.
+//
+// Wire shape:
+//   WATCH_OPEN (op = 23):
+//     object:   watched object ID (0 = root-wide / mandatory audit stream; unscoped only)
+//     expected: live watch_id (0 = new, nonzero with RESYNC flag = resync overflow)
+//               or durable subscription ID (>= 1 with DURABLE flag; idempotent reconnect)
+//     argument: watch flags (DURABLE | RECURSIVE | RESYNC | AUDIT)
+//     len:      low 32 bits = caller delivery ring capacity (1..=60),
+//               high 32 bits = durable disk max_retained events (1..=256; 0 -> default 32)
+//   WATCH_POLL (op = 24):
+//     object:   watch_id (live) or sub_id (durable; AUDIT_SUB_ID for mandatory audit)
+//     expected: consumer_head cursor (validated strictly against hostile rollback/overshoot)
+//     argument: poll flags (bit 0 = DURABLE)
+//     len:      max records to return in this sealed 4 KiB delivery page (0 -> default 62)
+//     reply:    ObjectReply with 4 KiB sealed page:
+//               [0..64)  WatchBatchHeader (magic, watch_id, status_flags, producer_seq,
+//                        consumer_head, acked_seq, record_count, overflow_at_seq)
+//               [64..)   record_count * 64-byte self-contained WatchEvent records
+//   WATCH_ACK (op = 25):
+//     object:   watch_id or sub_id
+//     expected: ack_seq (for ACK) or 0 (for CLOSE)
+//     argument: sub-op (0 = durable ACK, 1 = CLOSE/cancel live watch, 2 = CLOSE/cancel durable sub)
+//     len:      0
+//   WATCH_POLICY (op = 26) — unscoped control authority only:
+//     expected == 0: query mandatory audit policy & capture counters
+//     expected == 1: set/update mandatory audit policy
+//       object:   covered target object ID (0 = entire root)
+//       argument: policy flags (AUDIT_POLICY_ENABLED | REQUIRED | FAIL_CLOSED)
+//       len:      low 32 bits = max_retained (1..=256), high 32 bits = min_keep_events (0..=max_retained)
+//   REPARENT (op = 27):
+//     object:   target object ID
+//     expected: expected revision
+//     argument: new parent object ID (0 = root)
+//     len:      0
+// Sealed delivery batch magic: "CTHWTCH1" little-endian.
+public const WATCH_BATCH_MAGIC: u64 = 0x3148435457485443u64;
+
+public const WATCH_HEADER_SIZE: u64 = 64u64;
+public const WATCH_EVENT_SIZE: u64 = 64u64;
+public const MAX_LIVE_WATCHES: u64 = 8u64;
+public const MAX_LIVE_RING_SLOTS: u64 = 8u64;
+public const MAX_POLL_RECORDS: u64 = 62u64;
+public const MAX_DURABLE_RETAINED: u64 = 256u64;
+public const DEFAULT_DURABLE_RETAINED: u64 = 32u64;
+public const MAX_DURABLE_SUBS: u64 = 8u64;
+
+// Reserved durable subscription ID for the root's mandatory audit stream.
+public const AUDIT_SUB_ID: u64 = 0x4155444954000001u64;
+
+// WATCH_OPEN flags.
+public const WATCH_FLAG_DURABLE: u64 = 1u64;
+public const WATCH_FLAG_RECURSIVE: u64 = 2u64;
+public const WATCH_FLAG_RESYNC: u64 = 4u64;
+public const WATCH_FLAG_AUDIT: u64 = 8u64;
+public const WATCH_FLAGS_KNOWN: u64 = 15u64;
+
+// WATCH_POLL / WatchBatchHeader status flags.
+public const WATCH_ST_OVERFLOW: u64 = 1u64;
+public const WATCH_ST_DURABLE: u64 = 2u64;
+public const WATCH_ST_AUDIT: u64 = 4u64;
+public const WATCH_ST_MORE: u64 = 8u64;
+
+// WATCH_ACK sub-operations.
+public const WATCH_ACK_OP_ACK: u64 = 0u64;
+public const WATCH_ACK_OP_CLOSE_LIVE: u64 = 1u64;
+public const WATCH_ACK_OP_CLOSE_DURABLE: u64 = 2u64;
+
+// WATCH_POLICY sub-operations (expected field).
+public const WATCH_POLICY_QUERY: u64 = 0u64;
+public const WATCH_POLICY_SET: u64 = 1u64;
+
+// Mandatory audit policy flags.
+public const AUDIT_POLICY_ENABLED: u64 = 1u64;
+public const AUDIT_POLICY_REQUIRED: u64 = 2u64;
+public const AUDIT_POLICY_FAIL_CLOSED: u64 = 4u64;
+public const AUDIT_POLICY_FLAGS_KNOWN: u64 = 7u64;
+
+// Self-contained committed event kinds (low 8 bits of kind_flags).
+public const EV_CONTENT: u64 = 1u64;
+public const EV_METADATA: u64 = 2u64;
+public const EV_CREATED: u64 = 3u64;
+public const EV_DELETED: u64 = 4u64;
+public const EV_MOVED: u64 = 5u64;
+public const EV_ARRIVED: u64 = 6u64;
+public const EV_DEPARTED: u64 = 7u64;
+public const EV_POLICY_CHANGED: u64 = 8u64;
+public const EV_KIND_LAST: u64 = EV_POLICY_CHANGED;
+
+// Event category bitflags (bits 8..15 of kind_flags).
+public const EV_FLAG_CONTENT: u64 = 0x100u64;
+public const EV_FLAG_METADATA: u64 = 0x200u64;
+public const EV_FLAG_HIERARCHY: u64 = 0x400u64;
+public const EV_FLAG_DURABLE: u64 = 0x800u64;
+public const EV_FLAG_AUDIT: u64 = 0x1000u64;
+
+public data WatchEvent [copy] {
+    event_id: u64;
+    commit_group: u64;
+    kind_flags: u64;
+    subject: u64;
+    revision: u64;
+    old_parent: u64;
+    new_parent: u64;
+    aux: u64;
+}
+
+public data WatchEventDecode [copy] {
+    case Valid(event: WatchEvent);
+    case Invalid;
+}
+
+public data WatchBatchHeader [copy] {
+    magic: u64;
+    watch_id: u64;
+    status_flags: u64;
+    producer_seq: u64;
+    consumer_head: u64;
+    acked_seq: u64;
+    record_count: u64;
+    overflow_at_seq: u64;
+}
+
+public data WatchHeaderDecode [copy] {
+    case Valid(header: WatchBatchHeader);
+    case Invalid;
+}
+
+machine put_u64_le(
+    out: @mutable [u8],
+    off: u64,
+    v: u64
+)
+    requires out.length >= 8u64 && off <= out.length - 8u64
+    reaches none
+{
+    out[off] = (v & 0xffu64) as u8;
+    out[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    out[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    out[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+    out[off + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+    out[off + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+    out[off + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+    out[off + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+}
+
+machine get_u64_le(
+    bytes: @[u8],
+    off: u64
+) -> u64
+    requires bytes.length >= 8u64 && off <= bytes.length - 8u64
+    reaches none
+{
+    (bytes[off] as u64) | ((bytes[off + 1u64] as u64) << 8u64) | ((bytes[off + 2u64] as u64) << 16u64) | ((bytes[off + 3u64] as u64) << 24u64) | ((bytes[off + 4u64] as u64) << 32u64) | ((bytes[off + 5u64] as u64) << 40u64) | ((bytes[off + 6u64] as u64) << 48u64) | ((bytes[off + 7u64] as u64) << 56u64)
+}
+
+public machine event_kind(
+    kind_flags: u64
+) -> u64
+    reaches none
+{
+    kind_flags & 0xffu64
+}
+
+public machine encode_watch_event(
+    ev: @WatchEvent
+) -> [u8; 64]
+    reaches none
+{
+    mutable out: [u8; 64];
+    put_u64_le(@mutable out[..], 0u64, ev.event_id);
+    put_u64_le(@mutable out[..], 8u64, ev.commit_group);
+    put_u64_le(@mutable out[..], 16u64, ev.kind_flags);
+    put_u64_le(@mutable out[..], 24u64, ev.subject);
+    put_u64_le(@mutable out[..], 32u64, ev.revision);
+    put_u64_le(@mutable out[..], 40u64, ev.old_parent);
+    put_u64_le(@mutable out[..], 48u64, ev.new_parent);
+    put_u64_le(@mutable out[..], 56u64, ev.aux);
+    out
+}
+
+public machine decode_watch_event(
+    bytes: @[u8]
+) -> WatchEventDecode
+    reaches none
+{
+    transition bytes.length == WATCH_EVENT_SIZE {
+        true -> parse_ev(bytes),
+        _ -> (WatchEventDecode::Invalid)
+    }
+    machine parse_ev(
+        bytes: @[u8]
+    ) -> WatchEventDecode
+        requires bytes.length == 64u64
+        reaches none
+    {
+        let eid: u64 = get_u64_le(bytes, 0u64);
+        let cgrp: u64 = get_u64_le(bytes, 8u64);
+        let kf: u64 = get_u64_le(bytes, 16u64);
+        let k: u64 = event_kind(kf);
+        transition eid == 0u64 || cgrp == 0u64 || k == 0u64 || k > EV_KIND_LAST {
+            true -> (WatchEventDecode::Invalid),
+            _ ->
+                (WatchEventDecode::Valid {
+                    event: WatchEvent {
+                        event_id: eid,
+                        commit_group: cgrp,
+                        kind_flags: kf,
+                        subject: get_u64_le(bytes, 24u64),
+                        revision: get_u64_le(bytes, 32u64),
+                        old_parent: get_u64_le(bytes, 40u64),
+                        new_parent: get_u64_le(bytes, 48u64),
+                        aux: get_u64_le(bytes, 56u64)
+                    }
+                })
+        }
+    }
+}
+
+public machine encode_watch_header(
+    hdr: @WatchBatchHeader
+) -> [u8; 64]
+    reaches none
+{
+    mutable out: [u8; 64];
+    put_u64_le(@mutable out[..], 0u64, hdr.magic);
+    put_u64_le(@mutable out[..], 8u64, hdr.watch_id);
+    put_u64_le(@mutable out[..], 16u64, hdr.status_flags);
+    put_u64_le(@mutable out[..], 24u64, hdr.producer_seq);
+    put_u64_le(@mutable out[..], 32u64, hdr.consumer_head);
+    put_u64_le(@mutable out[..], 40u64, hdr.acked_seq);
+    put_u64_le(@mutable out[..], 48u64, hdr.record_count);
+    put_u64_le(@mutable out[..], 56u64, hdr.overflow_at_seq);
+    out
+}
+
+public machine decode_watch_header(
+    bytes: @[u8]
+) -> WatchHeaderDecode
+    reaches none
+{
+    transition bytes.length == WATCH_HEADER_SIZE {
+        true -> parse_hdr(bytes),
+        _ -> (WatchHeaderDecode::Invalid)
+    }
+    machine parse_hdr(
+        bytes: @[u8]
+    ) -> WatchHeaderDecode
+        requires bytes.length == 64u64
+        reaches none
+    {
+        let magic: u64 = get_u64_le(bytes, 0u64);
+        let wid: u64 = get_u64_le(bytes, 8u64);
+        let rcnt: u64 = get_u64_le(bytes, 48u64);
+        transition magic != WATCH_BATCH_MAGIC || wid == 0u64 || rcnt > MAX_POLL_RECORDS {
+            true -> (WatchHeaderDecode::Invalid),
+            _ ->
+                (WatchHeaderDecode::Valid {
+                    header: WatchBatchHeader {
+                        magic: magic,
+                        watch_id: wid,
+                        status_flags: get_u64_le(bytes, 16u64),
+                        producer_seq: get_u64_le(bytes, 24u64),
+                        consumer_head: get_u64_le(bytes, 32u64),
+                        acked_seq: get_u64_le(bytes, 40u64),
+                        record_count: rcnt,
+                        overflow_at_seq: get_u64_le(bytes, 56u64)
+                    }
+                })
+        }
+    }
+}

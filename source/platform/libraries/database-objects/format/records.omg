@@ -43,6 +43,13 @@ public const DELETE_OUTCOME_SIZE: u64 = 72u64;
 public const DELETE_AUDIT_SIZE: u64 = 56u64;
 public const DELETE_OUTCOME_RETENTION: u64 = 32u64;
 public const DELETE_AUDIT_RETENTION: u64 = 32u64;
+public const KIND_WATCH_SUB: u8 = 87u8; // 'W'
+public const KIND_WATCH_EVENT: u8 = 86u8; // 'V'
+public const KIND_AUDIT_POLICY: u8 = 80u8; // 'P'
+public const WATCH_SUB_SIZE: u64 = 88u64;
+public const WATCH_EVENT_SIZE: u64 = 64u64;
+public const AUDIT_POLICY_SIZE: u64 = 56u64;
+public const SUB_FLAG_OVERFLOW: u64 = 0x10000u64;
 
 public data Head [copy] {
     revision: u64;
@@ -1083,6 +1090,261 @@ public machine decode_delete_audit(
                         events_removed: get_u64_le(bytes, 32u64),
                         scope0: get_u64_le(bytes, 40u64),
                         scope1: get_u64_le(bytes, 48u64)
+                    }
+                })
+        }
+    }
+}
+
+public data WatchSubRecord [copy] {
+    sub_id: u64;
+    target: u64;
+    flags: u64;
+    scope0: u64;
+    scope1: u64;
+    next_seq: u64;
+    acked_seq: u64;
+    min_retained_seq: u64;
+    commit_group: u64;
+    max_retained: u64;
+    overflow_at_seq: u64;
+}
+
+public data WatchSubDecode [copy] {
+    case Valid(record: WatchSubRecord);
+    case Err(error: |error|::StoreError);
+}
+
+public data WatchEventRecord [copy] {
+    event_id: u64;
+    commit_group: u64;
+    kind_flags: u64;
+    subject: u64;
+    revision: u64;
+    old_parent: u64;
+    new_parent: u64;
+    aux: u64;
+}
+
+public data WatchEventRecDecode [copy] {
+    case Valid(record: WatchEventRecord);
+    case Err(error: |error|::StoreError);
+}
+
+public data AuditPolicyRecord [copy] {
+    version: u64;
+    flags: u64;
+    target: u64;
+    max_retained: u64;
+    min_keep_events: u64;
+    reserved0: u64;
+    reserved1: u64;
+}
+
+public data AuditPolicyDecode [copy] {
+    case Valid(record: AuditPolicyRecord);
+    case Err(error: |error|::StoreError);
+}
+
+public machine watch_sub_key(
+    root: u8,
+    sub_id: u64
+) -> [u8; 10]
+    reaches none
+{
+    mutable out: [u8; 10];
+    out[0] = root;
+    out[1] = KIND_WATCH_SUB;
+    put_u64_be(@mutable out[..], 2u64, sub_id);
+    out
+}
+
+public machine watch_event_key(
+    root: u8,
+    sub_id: u64,
+    event_id: u64
+) -> [u8; 18]
+    reaches none
+{
+    mutable out: [u8; 18];
+    out[0] = root;
+    out[1] = KIND_WATCH_EVENT;
+    put_u64_be(@mutable out[..], 2u64, sub_id);
+    put_u64_be(@mutable out[..], 10u64, event_id);
+    out
+}
+
+public machine audit_policy_key(
+    root: u8
+) -> [u8; 2]
+    reaches none
+{
+    [root, KIND_AUDIT_POLICY]
+}
+
+public machine encode_watch_sub(
+    rec: @WatchSubRecord
+) -> [u8; 88]
+    reaches none
+{
+    mutable out: [u8; 88];
+    put_u64_le(@mutable out[..], 0u64, rec.sub_id);
+    put_u64_le(@mutable out[..], 8u64, rec.target);
+    put_u64_le(@mutable out[..], 16u64, rec.flags);
+    put_u64_le(@mutable out[..], 24u64, rec.scope0);
+    put_u64_le(@mutable out[..], 32u64, rec.scope1);
+    put_u64_le(@mutable out[..], 40u64, rec.next_seq);
+    put_u64_le(@mutable out[..], 48u64, rec.acked_seq);
+    put_u64_le(@mutable out[..], 56u64, rec.min_retained_seq);
+    put_u64_le(@mutable out[..], 64u64, rec.commit_group);
+    put_u64_le(@mutable out[..], 72u64, rec.max_retained);
+    put_u64_le(@mutable out[..], 80u64, rec.overflow_at_seq);
+    out
+}
+
+public machine decode_watch_sub(
+    bytes: @[u8]
+) -> WatchSubDecode
+    reaches none
+{
+    transition bytes.length == WATCH_SUB_SIZE {
+        true -> parse_exact(bytes),
+        _ -> (WatchSubDecode::Err { error: |error|::StoreError::Corrupt })
+    }
+    machine parse_exact(
+        bytes: @[u8]
+    ) -> WatchSubDecode
+        requires bytes.length == 88u64
+        reaches none
+    {
+        let sid: u64 = get_u64_le(bytes, 0u64);
+        let next_s: u64 = get_u64_le(bytes, 40u64);
+        let ack_s: u64 = get_u64_le(bytes, 48u64);
+        let max_r: u64 = get_u64_le(bytes, 72u64);
+        transition sid == 0u64 || ack_s > next_s || max_r == 0u64 || max_r > 256u64 {
+            true -> (WatchSubDecode::Err { error: |error|::StoreError::Corrupt }),
+            _ ->
+                (WatchSubDecode::Valid {
+                    record: WatchSubRecord {
+                        sub_id: sid,
+                        target: get_u64_le(bytes, 8u64),
+                        flags: get_u64_le(bytes, 16u64),
+                        scope0: get_u64_le(bytes, 24u64),
+                        scope1: get_u64_le(bytes, 32u64),
+                        next_seq: next_s,
+                        acked_seq: ack_s,
+                        min_retained_seq: get_u64_le(bytes, 56u64),
+                        commit_group: get_u64_le(bytes, 64u64),
+                        max_retained: max_r,
+                        overflow_at_seq: get_u64_le(bytes, 80u64)
+                    }
+                })
+        }
+    }
+}
+
+public machine encode_watch_event_rec(
+    rec: @WatchEventRecord
+) -> [u8; 64]
+    reaches none
+{
+    mutable out: [u8; 64];
+    put_u64_le(@mutable out[..], 0u64, rec.event_id);
+    put_u64_le(@mutable out[..], 8u64, rec.commit_group);
+    put_u64_le(@mutable out[..], 16u64, rec.kind_flags);
+    put_u64_le(@mutable out[..], 24u64, rec.subject);
+    put_u64_le(@mutable out[..], 32u64, rec.revision);
+    put_u64_le(@mutable out[..], 40u64, rec.old_parent);
+    put_u64_le(@mutable out[..], 48u64, rec.new_parent);
+    put_u64_le(@mutable out[..], 56u64, rec.aux);
+    out
+}
+
+public machine decode_watch_event_rec(
+    bytes: @[u8]
+) -> WatchEventRecDecode
+    reaches none
+{
+    transition bytes.length == WATCH_EVENT_SIZE {
+        true -> parse_exact(bytes),
+        _ -> (WatchEventRecDecode::Err { error: |error|::StoreError::Corrupt })
+    }
+    machine parse_exact(
+        bytes: @[u8]
+    ) -> WatchEventRecDecode
+        requires bytes.length == 64u64
+        reaches none
+    {
+        let eid: u64 = get_u64_le(bytes, 0u64);
+        let cgrp: u64 = get_u64_le(bytes, 8u64);
+        let kf: u64 = get_u64_le(bytes, 16u64);
+        let k: u64 = kf & 0xffu64;
+        transition eid == 0u64 || cgrp == 0u64 || k == 0u64 || k > 8u64 {
+            true -> (WatchEventRecDecode::Err { error: |error|::StoreError::Corrupt }),
+            _ ->
+                (WatchEventRecDecode::Valid {
+                    record: WatchEventRecord {
+                        event_id: eid,
+                        commit_group: cgrp,
+                        kind_flags: kf,
+                        subject: get_u64_le(bytes, 24u64),
+                        revision: get_u64_le(bytes, 32u64),
+                        old_parent: get_u64_le(bytes, 40u64),
+                        new_parent: get_u64_le(bytes, 48u64),
+                        aux: get_u64_le(bytes, 56u64)
+                    }
+                })
+        }
+    }
+}
+
+public machine encode_audit_policy(
+    rec: @AuditPolicyRecord
+) -> [u8; 56]
+    reaches none
+{
+    mutable out: [u8; 56];
+    put_u64_le(@mutable out[..], 0u64, rec.version);
+    put_u64_le(@mutable out[..], 8u64, rec.flags);
+    put_u64_le(@mutable out[..], 16u64, rec.target);
+    put_u64_le(@mutable out[..], 24u64, rec.max_retained);
+    put_u64_le(@mutable out[..], 32u64, rec.min_keep_events);
+    put_u64_le(@mutable out[..], 40u64, rec.reserved0);
+    put_u64_le(@mutable out[..], 48u64, rec.reserved1);
+    out
+}
+
+public machine decode_audit_policy(
+    bytes: @[u8]
+) -> AuditPolicyDecode
+    reaches none
+{
+    transition bytes.length == AUDIT_POLICY_SIZE {
+        true -> parse_exact(bytes),
+        _ -> (AuditPolicyDecode::Err { error: |error|::StoreError::Corrupt })
+    }
+    machine parse_exact(
+        bytes: @[u8]
+    ) -> AuditPolicyDecode
+        requires bytes.length == 56u64
+        reaches none
+    {
+        let ver: u64 = get_u64_le(bytes, 0u64);
+        let fl: u64 = get_u64_le(bytes, 8u64);
+        let max_r: u64 = get_u64_le(bytes, 24u64);
+        let min_k: u64 = get_u64_le(bytes, 32u64);
+        transition ver == 0u64 || fl > 7u64 || max_r == 0u64 || max_r > 256u64 || min_k > max_r {
+            true -> (AuditPolicyDecode::Err { error: |error|::StoreError::Corrupt }),
+            _ ->
+                (AuditPolicyDecode::Valid {
+                    record: AuditPolicyRecord {
+                        version: ver,
+                        flags: fl,
+                        target: get_u64_le(bytes, 16u64),
+                        max_retained: max_r,
+                        min_keep_events: min_k,
+                        reserved0: get_u64_le(bytes, 40u64),
+                        reserved1: get_u64_le(bytes, 48u64)
                     }
                 })
         }

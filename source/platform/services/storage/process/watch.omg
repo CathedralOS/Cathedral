@@ -1,0 +1,3212 @@
+// Object-rooted change watch, durable subscription, mandatory audit policy,
+// and reparent request handlers matching wiki/spec/storage/change_watches.md.
+use {omega}/language/core/math/nat.omg;
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {wire}/metadata.omg;
+use {wire}/watch.omg as watch_wire;
+use {eng}/page.omg as eng_page;
+use {db}/error.omg as db_err;
+use {db}/records.omg as db_rec;
+use {runtime}/kernel.omg;
+use {runtime}/memory/object.omg as mem_obj;
+use {runtime}/memory/staging.omg as mem_staging;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as db_ops;
+use watch_state.omg as ws;
+
+const MAX_U64: u64 = 0xffffffffffffffffu64;
+
+public data WatchReply [copy] {
+    case Packet;
+    case ObjectReply(object: u64);
+    case Fatal(error: |db_err|::StoreError);
+}
+
+data SubLookup [copy] {
+    case Found(record: |db_rec|::WatchSubRecord);
+    case NotFound;
+    case Err(error: |db_err|::StoreError);
+}
+
+machine put_u64_le64(
+    out: @mutable [u8; 64],
+    off: u64,
+    v: u64
+)
+    requires off <= 56u64
+    reaches none
+{
+    out[off] = (v & 0xffu64) as u8;
+    out[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    out[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    out[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+    out[off + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+    out[off + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+    out[off + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+    out[off + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+}
+
+machine write_words(
+    out: @mutable [u8; 64],
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64,
+    w7: u64
+)
+    reaches none
+{
+    put_u64_le64(out, 0u64, w0);
+    put_u64_le64(out, 8u64, w1);
+    put_u64_le64(out, 16u64, w2);
+    put_u64_le64(out, 24u64, w3);
+    put_u64_le64(out, 32u64, w4);
+    put_u64_le64(out, 40u64, w5);
+    put_u64_le64(out, 48u64, w6);
+    put_u64_le64(out, 56u64, w7);
+}
+
+machine set_err(
+    out: @mutable [u8; 64],
+    status: u64
+) -> WatchReply
+    reaches none
+{
+    write_words(out, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    WatchReply::Packet
+}
+
+machine reply_from_error(
+    out: @mutable [u8; 64],
+    error: |db_err|::StoreError
+) -> WatchReply
+    reaches none
+{
+    transition error {
+        |db_err|::StoreError::Invalid -> set_err(out, |abi_user|::INVALID_ARGUMENT),
+        |db_err|::StoreError::TooLarge -> set_err(out, |wire|::TOO_LARGE),
+        |db_err|::StoreError::Conflict -> set_err(out, |abi_user|::WOULD_BLOCK),
+        |db_err|::StoreError::Capacity -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::ReopenCapacity -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Missing -> set_err(out, |wire|::MISSING),
+        |db_err|::StoreError::NotEmpty -> set_err(out, |abi_user|::BUSY),
+        |db_err|::StoreError::Workspace -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Corrupt -> (WatchReply::Fatal { error: |db_err|::StoreError::Corrupt }),
+        |db_err|::StoreError::Engine -> (WatchReply::Fatal { error: |db_err|::StoreError::Engine })
+    }
+}
+
+machine abort_watch(
+    engine: @mutable |eng|::Engine,
+    vol: @mutable |volume|::DiskVolume,
+    out_pkt: @mutable [u8; 64],
+    error: |db_err|::StoreError
+) -> WatchReply
+    reaches none
+{
+    _ = |eng|::engine_abort(engine, vol);
+    reply_from_error(out_pkt, error)
+}
+
+machine lookup_sub(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    sub_id: u64
+) -> SubLookup
+    reaches none
+    blocks?
+    terminates?
+{
+    let sk: [u8; 10] = |db_rec|::watch_sub_key(root, sub_id);
+    mutable buf: [u8; 88];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @sk[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (SubLookup::NotFound),
+        |eng|::GetOutcome::Err { error } -> (SubLookup::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> dec_sub(@buf, len)
+    }
+    machine dec_sub(
+        buf: @[u8; 88],
+        len: u64
+    ) -> SubLookup
+        reaches none
+    {
+        transition len <= 88u64 {
+            true -> wrap(|db_rec|::decode_watch_sub(@buf[0..len])),
+            _ -> (SubLookup::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+    machine wrap(
+        d: |db_rec|::WatchSubDecode
+    ) -> SubLookup
+        reaches none
+    {
+        transition d {
+            |db_rec|::WatchSubDecode::Valid { record } -> (SubLookup::Found { record: record }),
+            |db_rec|::WatchSubDecode::Err { error } -> (SubLookup::Err { error: error })
+        }
+    }
+}
+
+machine find_live_slot(
+    wt: @|ws|::WatchTable,
+    root: u8,
+    watch_id: u64
+) -> u64
+    ensures result <= 8u64
+    reaches none
+{
+    scan(wt, root, watch_id, 0u64)
+    machine scan(
+        wt: @|ws|::WatchTable,
+        root: u8,
+        watch_id: u64,
+        i: u64
+    ) -> u64
+        requires i <= 8u64
+        ensures result <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> check(wt, root, watch_id, i),
+            _ -> (8u64)
+        }
+    }
+    machine check(
+        wt: @|ws|::WatchTable,
+        root: u8,
+        watch_id: u64,
+        i: u64
+    ) -> u64
+        requires i < 8u64
+        ensures result <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition wt.slots[i].active && wt.slots[i].root == root && wt.slots[i].watch_id == watch_id {
+            true -> (i),
+            _ -> scan(wt, root, watch_id, i + 1u64)
+        }
+    }
+}
+
+machine find_free_live_slot(
+    wt: @|ws|::WatchTable
+) -> u64
+    ensures result <= 8u64
+    reaches none
+{
+    scan(wt, 0u64)
+    machine scan(
+        wt: @|ws|::WatchTable,
+        i: u64
+    ) -> u64
+        requires i <= 8u64
+        ensures result <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> check(wt, i),
+            _ -> (8u64)
+        }
+    }
+    machine check(
+        wt: @|ws|::WatchTable,
+        i: u64
+    ) -> u64
+        requires i < 8u64
+        ensures result <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition !wt.slots[i].active {
+            true -> (i),
+            _ -> scan(wt, i + 1u64)
+        }
+    }
+}
+
+machine count_durable_subs(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let start_arr: [u8; 10] = |db_rec|::watch_sub_key(root, 0u64);
+    let sk: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@start_arr[..]);
+    blocks? loop_c(engine, gate, clock, vol, root, sk, 0u64)
+
+    machine loop_c(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        cur: |eng_page|::KeyBuf,
+        cnt: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur.len <= |eng_page|::MAX_KEY_BYTES {
+            true -> blocks? step_c(engine, gate, clock, vol, root, @cur, cnt),
+            _ -> (|db_ops|::U64Outcome::Ok { value: cnt })
+        }
+    }
+    machine step_c(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        cur: @|eng_page|::KeyBuf,
+        cnt: u64
+    ) -> |db_ops|::U64Outcome
+        requires cur.len <= |eng_page|::MAX_KEY_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable found: |eng_page|::KeyBuf;
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_next_key_gte(engine, gate, clock, vol, @cur.bytes[0..cur.len], @mutable found);
+        transition g {
+            |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: cnt }),
+            |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::Found { len } -> blocks? check_f(engine, gate, clock, vol, root, found, cnt)
+        }
+    }
+    machine check_f(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        found: |eng_page|::KeyBuf,
+        cnt: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition found.len == 10u64 && found.bytes[0] == root && found.bytes[1] == |db_rec|::KIND_WATCH_SUB {
+            true -> blocks? next_c(engine, gate, clock, vol, root, @found, cnt +% 1u64),
+            _ -> (|db_ops|::U64Outcome::Ok { value: cnt })
+        }
+    }
+    machine next_c(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        found: @|eng_page|::KeyBuf,
+        cnt: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let nk: |db_ops|::NextKeyOutcome = |db_ops|::next_key_after(found);
+        transition nk {
+            |db_ops|::NextKeyOutcome::Exhausted -> (|db_ops|::U64Outcome::Ok { value: cnt }),
+            |db_ops|::NextKeyOutcome::Ok { key } -> blocks? loop_c(engine, gate, clock, vol, root, key, cnt)
+        }
+    }
+}
+
+machine copy_64_into_page(
+    page: @mutable [u8; 4096],
+    off: u64,
+    src: @[u8; 64]
+)
+    requires off <= 4032u64
+    reaches none
+{
+    loop_cp(page, off, src, 0u64)
+    machine loop_cp(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8; 64],
+        i: u64
+    )
+        requires off <= 4032u64 && i <= 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition i < 64u64 {
+            true -> step(page, off, src, i),
+            _ -> done()
+        }
+    }
+    machine step(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8; 64],
+        i: u64
+    )
+        requires off <= 4032u64 && i < 64u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        page[off + i] = src[i];
+        loop_cp(page, off, src, i + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// ============================================================================
+// WATCH_OPEN (op = 23)
+// ============================================================================
+public machine handle_watch_open(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    wt: @mutable |ws|::WatchTable,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> WatchReply
+    reaches none
+    blocks?
+    terminates?
+{
+    let bad_flags: bool = (r.argument & ~|watch_wire|::WATCH_FLAGS_KNOWN) != 0u64;
+    let is_durable: bool = (r.argument & |watch_wire|::WATCH_FLAG_DURABLE) != 0u64;
+    let is_audit: bool = (r.argument & |watch_wire|::WATCH_FLAG_AUDIT) != 0u64;
+    let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+    transition {
+        obj_handle != 0u64 || bad_flags -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        (r.object == 0u64 || is_audit) && !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
+        is_audit && !is_durable -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        is_audit -> blocks? open_audit(engine, gate, clock, vol, root, wt, r, out_pkt),
+        is_durable -> blocks? open_durable(engine, gate, clock, vol, root, wt, r, out_pkt),
+        _ -> blocks? open_live(engine, gate, clock, vol, root, wt, r, out_pkt)
+    }
+
+    machine open_audit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.expected != 0u64 && r.expected != |watch_wire|::AUDIT_SUB_ID {
+            true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? fetch_audit_sub(engine, gate, clock, vol, root, out_pkt)
+        }
+    }
+
+    machine fetch_audit_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: SubLookup = blocks? lookup_sub(engine, gate, clock, vol, root, |watch_wire|::AUDIT_SUB_ID);
+        transition lk {
+            SubLookup::Err { error } -> reply_from_error(out_pkt, error),
+            SubLookup::NotFound -> set_err(out_pkt, |wire|::MISSING),
+            SubLookup::Found { record } -> emit_sub_open(out_pkt, record)
+        }
+    }
+
+    machine emit_sub_open(
+        out_pkt: @mutable [u8; 64],
+        rec: |db_rec|::WatchSubRecord
+    ) -> WatchReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, rec.sub_id, rec.next_seq, rec.acked_seq, rec.min_retained_seq, rec.max_retained, rec.target, rec.flags);
+        WatchReply::Packet
+    }
+
+    machine open_live(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let is_resync: bool = (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) != 0u64;
+        transition is_resync {
+            true -> resync_live(wt, root, r, out_pkt),
+            _ -> blocks? create_live_check_target(engine, gate, clock, vol, root, wt, r, out_pkt)
+        }
+    }
+
+    machine resync_live(
+        wt: @mutable |ws|::WatchTable,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+    {
+        let idx: u64 = find_live_slot(wt, root, r.expected);
+        transition idx < 8u64 {
+            true -> do_resync_live(wt, idx, r, out_pkt),
+            _ -> set_err(out_pkt, |wire|::MISSING)
+        }
+    }
+
+    machine do_resync_live(
+        wt: @mutable |ws|::WatchTable,
+        idx: u64,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires idx < 8u64
+        reaches none
+    {
+        let same_scope: bool = wt.slots[idx].scope0 == r.scopes[0u64] && wt.slots[idx].scope1 == r.scopes[1u64];
+        transition same_scope {
+            true -> finish_resync(wt, idx, out_pkt),
+            _ -> set_err(out_pkt, |abi_user|::DENIED)
+        }
+    }
+
+    machine finish_resync(
+        wt: @mutable |ws|::WatchTable,
+        idx: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires idx < 8u64
+        reaches none
+    {
+        wt.slots[idx].overflow = false;
+        wt.slots[idx].overflow_at_seq = 0u64;
+        wt.slots[idx].consumer_head = wt.slots[idx].producer_seq;
+        write_words(out_pkt, 0u64, wt.slots[idx].watch_id, wt.slots[idx].producer_seq, wt.slots[idx].ring_cap, 0u64, 0u64, 0u64, 0u64);
+        WatchReply::Packet
+    }
+
+    machine create_live_check_target(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cap: u64 = r.len & 0xffffffffu64;
+        transition r.expected != 0u64 || cap == 0u64 || cap > |watch_wire|::MAX_LIVE_RING_SLOTS {
+            true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? verify_live_target(engine, gate, clock, vol, root, wt, r, cap, out_pkt)
+        }
+    }
+
+    machine verify_live_target(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        cap: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires cap >= 1u64 && cap <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.object == 0u64 {
+            true -> alloc_live_slot(wt, root, r, cap, 0u64, out_pkt),
+            _ -> blocks? check_target_head(engine, gate, clock, vol, root, wt, r, cap, out_pkt)
+        }
+    }
+
+    machine check_target_head(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        cap: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires cap >= 1u64 && cap <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, r.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_rec|::HeadOutcome::Valid { head } -> alloc_live_slot(wt, root, r, cap, head.revision, out_pkt)
+        }
+    }
+
+    machine alloc_live_slot(
+        wt: @mutable |ws|::WatchTable,
+        root: u8,
+        r: @|wire|::Request,
+        cap: u64,
+        target_rev: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires cap >= 1u64 && cap <= 8u64
+        reaches none
+    {
+        let idx: u64 = find_free_live_slot(wt);
+        transition idx < 8u64 {
+            true -> init_live_slot(wt, idx, root, r, cap, target_rev, out_pkt),
+            _ -> set_err(out_pkt, |abi_user|::NO_MEMORY)
+        }
+    }
+
+    machine init_live_slot(
+        wt: @mutable |ws|::WatchTable,
+        idx: u64,
+        root: u8,
+        r: @|wire|::Request,
+        cap: u64,
+        target_rev: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires idx < 8u64 && cap >= 1u64 && cap <= 8u64
+        reaches none
+    {
+        let wid: u64 = wt.next_live_id;
+        wt.next_live_id = wid +% 1u64;
+        wt.slots[idx].active = true;
+        wt.slots[idx].root = root;
+        wt.slots[idx].watch_id = wid;
+        wt.slots[idx].target = r.object;
+        wt.slots[idx].flags = r.argument & |watch_wire|::WATCH_FLAG_RECURSIVE;
+        wt.slots[idx].scope0 = r.scopes[0u64];
+        wt.slots[idx].scope1 = r.scopes[1u64];
+        wt.slots[idx].ring_cap = cap;
+        wt.slots[idx].producer_seq = 0u64;
+        wt.slots[idx].consumer_head = 0u64;
+        wt.slots[idx].commit_group = 0u64;
+        wt.slots[idx].overflow = false;
+        wt.slots[idx].overflow_at_seq = 0u64;
+        write_words(out_pkt, 0u64, wid, 0u64, target_rev, cap, 0u64, 0u64, 0u64);
+        WatchReply::Packet
+    }
+
+    machine open_durable(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sid: u64 = r.expected;
+        transition sid == 0u64 || sid == |watch_wire|::AUDIT_SUB_ID {
+            true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? check_existing_dur(engine, gate, clock, vol, root, wt, r, sid, out_pkt)
+        }
+    }
+
+    machine check_existing_dur(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: SubLookup = blocks? lookup_sub(engine, gate, clock, vol, root, sid);
+        transition lk {
+            SubLookup::Err { error } -> reply_from_error(out_pkt, error),
+            SubLookup::Found { record } -> blocks? reconnect_dur(engine, gate, clock, vol, root, r, record, out_pkt),
+            SubLookup::NotFound -> blocks? create_dur_validate(engine, gate, clock, vol, root, wt, r, sid, out_pkt)
+        }
+    }
+
+    machine reconnect_dur(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        rec: |db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let same_scope: bool = rec.scope0 == r.scopes[0u64] && rec.scope1 == r.scopes[1u64];
+        let is_resync: bool = (r.argument & |watch_wire|::WATCH_FLAG_RESYNC) != 0u64;
+        transition {
+            !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
+            is_resync -> blocks? resync_dur_tx(engine, gate, clock, vol, root, rec, out_pkt),
+            _ -> emit_sub_open(out_pkt, rec)
+        }
+    }
+
+    machine resync_dur_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        rec_in: |db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? do_resync_dur(engine, gate, clock, vol, root, rec_in, out_pkt)
+        }
+    }
+
+    machine do_resync_dur(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        rec_in: |db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? write_resync_dur(engine, gate, clock, vol, root, rec_in, value, out_pkt)
+        }
+    }
+
+    machine write_resync_dur(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        rec_in: |db_rec|::WatchSubRecord,
+        q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable rec: |db_rec|::WatchSubRecord = rec_in;
+        rec.flags = rec.flags & ~|db_rec|::SUB_FLAG_OVERFLOW;
+        rec.overflow_at_seq = 0u64;
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: q };
+        let sk: [u8; 10] = |db_rec|::watch_sub_key(root, rec.sub_id);
+        let sb: [u8; 88] = |db_rec|::encode_watch_sub(@rec);
+        let rw: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @sk[..], @sb[..], @mutable charged);
+        transition rw {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? commit_sub_rec(engine, gate, clock, vol, root, rec, charged.bytes, out_pkt)
+        }
+    }
+
+    machine create_dur_validate(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let raw_max: u64 = r.len >> 32u64;
+        let max_ret: u64 = pick_max_ret(raw_max);
+        transition max_ret == 0u64 || max_ret > |watch_wire|::MAX_DURABLE_RETAINED {
+            true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? check_dur_count(engine, gate, clock, vol, root, wt, r, sid, max_ret, out_pkt)
+        }
+    }
+
+    machine pick_max_ret(
+        raw: u64
+    ) -> u64
+        reaches none
+    {
+        transition raw == 0u64 {
+            true -> (|watch_wire|::DEFAULT_DURABLE_RETAINED),
+            _ -> (raw)
+        }
+    }
+
+    machine check_dur_count(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        max_ret: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cnt: |db_ops|::U64Outcome = blocks? count_durable_subs(engine, gate, clock, vol, root);
+        transition cnt {
+            |db_ops|::U64Outcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? check_dur_limit(engine, gate, clock, vol, root, wt, r, sid, max_ret, value, out_pkt)
+        }
+    }
+
+    machine check_dur_limit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        max_ret: u64,
+        cur_cnt: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur_cnt >= |watch_wire|::MAX_DURABLE_SUBS {
+            true -> set_err(out_pkt, |abi_user|::NO_MEMORY),
+            _ -> blocks? check_dur_target(engine, gate, clock, vol, root, wt, r, sid, max_ret, out_pkt)
+        }
+    }
+
+    machine check_dur_target(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        max_ret: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.object == 0u64 {
+            true -> blocks? create_dur_tx(engine, gate, clock, vol, root, wt, r, sid, max_ret, out_pkt),
+            _ -> blocks? verify_dur_head(engine, gate, clock, vol, root, wt, r, sid, max_ret, out_pkt)
+        }
+    }
+
+    machine verify_dur_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        max_ret: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, r.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_rec|::HeadOutcome::Valid { head } -> blocks? create_dur_tx(engine, gate, clock, vol, root, wt, r, sid, max_ret, out_pkt)
+        }
+    }
+
+    machine create_dur_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        max_ret: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? create_dur_quota(engine, gate, clock, vol, root, wt, r, sid, max_ret, out_pkt)
+        }
+    }
+
+    machine create_dur_quota(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        max_ret: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? create_dur_write(engine, gate, clock, vol, root, wt, r, sid, max_ret, value, out_pkt)
+        }
+    }
+
+    machine create_dur_write(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sid: u64,
+        max_ret: u64,
+        q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rec: |db_rec|::WatchSubRecord = |db_rec|::WatchSubRecord {
+            sub_id: sid,
+            target: r.object,
+            flags: (r.argument & (|watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_RECURSIVE)),
+            scope0: r.scopes[0u64],
+            scope1: r.scopes[1u64],
+            next_seq: 0u64,
+            acked_seq: 0u64,
+            min_retained_seq: 0u64,
+            commit_group: 0u64,
+            max_retained: max_ret,
+            overflow_at_seq: 0u64
+        };
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: q };
+        let sk: [u8; 10] = |db_rec|::watch_sub_key(root, sid);
+        let sb: [u8; 88] = |db_rec|::encode_watch_sub(@rec);
+        let rw: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @sk[..], @sb[..], @mutable charged);
+        transition rw {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? create_dur_commit(engine, gate, clock, vol, root, wt, rec, charged.bytes, out_pkt)
+        }
+    }
+
+    machine create_dur_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        rec: |db_rec|::WatchSubRecord,
+        final_q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let res: WatchReply = blocks? commit_sub_rec(engine, gate, clock, vol, root, rec, final_q, out_pkt);
+        let ri: u64 = |ws|::root_idx(root);
+        wt.has_durable[ri] = true;
+        res
+    }
+
+    machine commit_sub_rec(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        rec: |db_rec|::WatchSubRecord,
+        final_q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition wq {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? finish_commit(engine, gate, clock, vol, rec, out_pkt)
+        }
+    }
+
+    machine finish_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        rec: |db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        transition c {
+            |eng|::TxOutcome::Ok -> emit_sub_open(out_pkt, rec),
+            |eng|::TxOutcome::Err { error } -> (WatchReply::Fatal { error: |db_err|::StoreError::Engine })
+        }
+    }
+}
+
+// ============================================================================
+// WATCH_POLL (op = 24) — returns sealed 4 KiB ObjectReply
+// ============================================================================
+public machine handle_watch_poll(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    wt: @mutable |ws|::WatchTable,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> WatchReply
+    reaches none
+    blocks?
+    terminates?
+{
+    let bad_flags: bool = (r.argument & ~(|watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_AUDIT)) != 0u64;
+    let is_durable: bool = (r.argument & |watch_wire|::WATCH_FLAG_DURABLE) != 0u64;
+    let max_rec: u64 = pick_poll_max(r.len);
+    transition {
+        obj_handle != 0u64 || bad_flags || r.object == 0u64 || r.len > |watch_wire|::MAX_POLL_RECORDS -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        is_durable -> blocks? poll_durable(engine, gate, clock, vol, root, r, max_rec, out_pkt),
+        _ -> blocks? poll_live(gate, root, wt, r, max_rec, out_pkt)
+    }
+
+    machine pick_poll_max(
+        raw: u64
+    ) -> u64
+        ensures result >= 1u64 && result <= 62u64
+        reaches none
+    {
+        transition {
+            raw == 0u64 || raw > 62u64 -> (62u64),
+            _ -> (raw)
+        }
+    }
+
+    machine seal_page_reply(
+        gate: @|kernel|::Gate,
+        page: @[u8; 4096],
+        hdr: @|watch_wire|::WatchBatchHeader,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let alloc: |mem_staging|::Allocation = blocks? |mem_staging|::allocate(gate, 4096u64);
+        transition alloc {
+            |mem_staging|::Allocation::Failed { code } -> set_err(out_pkt, code),
+            |mem_staging|::Allocation::Ready { buffer } -> blocks? write_and_seal(gate, page, hdr, buffer, out_pkt)
+        }
+    }
+
+    machine write_and_seal(
+        gate: @|kernel|::Gate,
+        page: @[u8; 4096],
+        hdr: @|watch_wire|::WatchBatchHeader,
+        buf_in: |mem_staging|::Buffer,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable buf: |mem_staging|::Buffer = buf_in;
+        let ws_st: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, buf.handle, 0u64, page, 4096u64);
+        transition ws_st == 0u64 {
+            true -> blocks? freeze_buf(gate, hdr, @mutable buf, out_pkt),
+            _ -> blocks? release_fail(gate, @mutable buf, ws_st, out_pkt)
+        }
+    }
+
+    machine freeze_buf(
+        gate: @|kernel|::Gate,
+        hdr: @|watch_wire|::WatchBatchHeader,
+        buf: @mutable |mem_staging|::Buffer,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sealed: |mem_obj|::Creation = blocks? |mem_staging|::seal(gate, buf);
+        transition sealed {
+            |mem_obj|::Creation::Failed { code } -> set_err(out_pkt, code),
+            |mem_obj|::Creation::Ready { object } -> ok_batch(out_pkt, hdr, object.handle)
+        }
+    }
+
+    machine release_fail(
+        gate: @|kernel|::Gate,
+        buf: @mutable |mem_staging|::Buffer,
+        code: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |mem_staging|::release(gate, buf);
+        set_err(out_pkt, code)
+    }
+
+    machine ok_batch(
+        out_pkt: @mutable [u8; 64],
+        hdr: @|watch_wire|::WatchBatchHeader,
+        handle: u64
+    ) -> WatchReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, hdr.watch_id, hdr.status_flags, hdr.producer_seq, hdr.consumer_head, hdr.acked_seq, hdr.record_count, hdr.overflow_at_seq);
+        WatchReply::ObjectReply { object: handle }
+    }
+
+    machine poll_live(
+        gate: @|kernel|::Gate,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        max_rec: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires max_rec >= 1u64 && max_rec <= 62u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let idx: u64 = find_live_slot(wt, root, r.object);
+        transition idx < 8u64 {
+            true -> blocks? check_live_slot(gate, wt, idx, r, max_rec, out_pkt),
+            _ -> set_err(out_pkt, |wire|::MISSING)
+        }
+    }
+
+    machine check_live_slot(
+        gate: @|kernel|::Gate,
+        wt: @mutable |ws|::WatchTable,
+        idx: u64,
+        r: @|wire|::Request,
+        max_rec: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires idx < 8u64 && max_rec >= 1u64 && max_rec <= 62u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let same_scope: bool = wt.slots[idx].scope0 == r.scopes[0u64] && wt.slots[idx].scope1 == r.scopes[1u64];
+        // Hostile counter check: consumer_head cannot overshoot producer_seq or roll back below previous head.
+        let bad_head: bool = r.expected > wt.slots[idx].producer_seq || r.expected < wt.slots[idx].consumer_head;
+        transition {
+            !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
+            bad_head -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? pack_live(gate, @mutable wt.slots[idx], r.expected, max_rec, out_pkt)
+        }
+    }
+
+    machine pack_live(
+        gate: @|kernel|::Gate,
+        slot: @mutable |ws|::LiveWatchSlot,
+        new_head: u64,
+        max_rec: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires max_rec >= 1u64 && max_rec <= 62u64 && new_head >= slot.consumer_head && new_head <= slot.producer_seq
+        reaches none
+        blocks?
+        terminates?
+    {
+        slot.consumer_head = new_head;
+        let avail: u64 = slot.producer_seq - new_head;
+        let to_send: u64 = min_u64_8(avail, max_rec);
+        let more: bool = avail > to_send;
+        mutable page: [u8; 4096];
+        let st_flags: u64 = live_status_flags(slot.overflow, more);
+        let hdr: |watch_wire|::WatchBatchHeader = |watch_wire|::WatchBatchHeader {
+            magic: |watch_wire|::WATCH_BATCH_MAGIC,
+            watch_id: slot.watch_id,
+            status_flags: st_flags,
+            producer_seq: slot.producer_seq,
+            consumer_head: slot.consumer_head,
+            acked_seq: 0u64,
+            record_count: to_send,
+            overflow_at_seq: slot.overflow_at_seq
+        };
+        let hb: [u8; 64] = |watch_wire|::encode_watch_header(@hdr);
+        copy_64_into_page(@mutable page, 0u64, @hb);
+        pack_live_loop(@mutable page, slot, new_head, 0u64, to_send);
+        blocks? seal_page_reply(gate, @page, @hdr, out_pkt)
+    }
+
+    machine min_u64_8(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= 8u64 && result <= a && result <= b
+        reaches none
+    {
+        let m: u64 = match a <= b {
+            true -> a,
+            _ -> b
+        };
+        transition m <= 8u64 {
+            true -> (m),
+            _ -> (8u64)
+        }
+    }
+
+    machine live_status_flags(
+        ovf: bool,
+        more: bool
+    ) -> u64
+        reaches none
+    {
+        let f0: u64 = match ovf {
+            true -> |watch_wire|::WATCH_ST_OVERFLOW,
+            _ -> 0u64
+        };
+        let f1: u64 = match more {
+            true -> |watch_wire|::WATCH_ST_MORE,
+            _ -> 0u64
+        };
+        f0 | f1
+    }
+
+    machine pack_live_loop(
+        page: @mutable [u8; 4096],
+        slot: @|ws|::LiveWatchSlot,
+        base_head: u64,
+        i: u64,
+        count: u64
+    )
+        requires i <= count && count <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition i < count {
+            true -> step_l(page, slot, base_head, i, count),
+            _ -> done()
+        }
+    }
+
+    machine step_l(
+        page: @mutable [u8; 4096],
+        slot: @|ws|::LiveWatchSlot,
+        base_head: u64,
+        i: u64,
+        count: u64
+    )
+        requires i < count && count <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(count)
+    {
+        let seq: u64 = base_head +% i +% 1u64;
+        let ridx: u64 = (seq -% 1u64) % 8u64;
+        let eb: [u8; 64] = |watch_wire|::encode_watch_event(@slot.ring[ridx]);
+        copy_64_into_page(page, 64u64 + i * 64u64, @eb);
+        pack_live_loop(page, slot, base_head, i + 1u64, count)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+
+    machine poll_durable(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        max_rec: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires max_rec >= 1u64 && max_rec <= 62u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: SubLookup = blocks? lookup_sub(engine, gate, clock, vol, root, r.object);
+        transition lk {
+            SubLookup::Err { error } -> reply_from_error(out_pkt, error),
+            SubLookup::NotFound -> set_err(out_pkt, |wire|::MISSING),
+            SubLookup::Found { record } -> blocks? check_dur_poll(engine, gate, clock, vol, root, r, @record, max_rec, out_pkt)
+        }
+    }
+
+    machine check_dur_poll(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        sub: @|db_rec|::WatchSubRecord,
+        max_rec: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires max_rec >= 1u64 && max_rec <= 62u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let is_audit: bool = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
+        let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+        let same_scope: bool = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
+        let inspect_ret: bool = (r.argument & |watch_wire|::WATCH_FLAG_AUDIT) != 0u64;
+        // Hostile counter check: consumer_head cannot overshoot next_seq or roll back below acked_seq (unless inspecting retained audit).
+        let bad_head: bool = r.expected > sub.next_seq || (r.expected != 0u64 && !inspect_ret && r.expected < sub.acked_seq);
+        transition {
+            is_audit && !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
+            !is_audit && !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
+            inspect_ret && (!is_audit || !unscoped) -> set_err(out_pkt, |abi_user|::DENIED),
+            bad_head -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? pack_durable(engine, gate, clock, vol, root, r.expected, inspect_ret, sub, max_rec, out_pkt)
+        }
+    }
+
+    machine pack_durable(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        req_head: u64,
+        inspect_ret: bool,
+        sub: @|db_rec|::WatchSubRecord,
+        max_rec: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires max_rec >= 1u64 && max_rec <= 62u64 && req_head <= sub.next_seq
+        reaches none
+        blocks?
+        terminates?
+    {
+        let start_seq: u64 = compute_start_seq(sub, req_head, inspect_ret);
+        let eff_head: u64 = match start_seq > 0u64 {
+            true -> (start_seq - 1u64),
+            _ -> 0u64
+        };
+        mutable page: [u8; 4096];
+        let cnt_res: |db_ops|::U64Outcome = blocks? fill_dur_page(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            sub.sub_id,
+            start_seq,
+            sub.next_seq,
+            max_rec,
+            @mutable page,
+            0u64
+        );
+        transition cnt_res {
+            |db_ops|::U64Outcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? finish_dur_page(gate, @mutable page, sub, eff_head, start_seq, value, out_pkt)
+        }
+    }
+
+    machine compute_start_seq(
+        sub: @|db_rec|::WatchSubRecord,
+        req_head: u64,
+        inspect_ret: bool
+    ) -> u64
+        reaches none
+    {
+        transition inspect_ret {
+            true -> compute_audit_start(sub, req_head),
+            _ -> compute_delivery_start(sub, req_head)
+        }
+    }
+
+    machine compute_audit_start(
+        sub: @|db_rec|::WatchSubRecord,
+        req_head: u64
+    ) -> u64
+        reaches none
+    {
+        transition sub.min_retained_seq == 0u64 {
+            true -> (sub.next_seq +% 1u64),
+            _ -> max_u64(sub.min_retained_seq, req_head +% 1u64)
+        }
+    }
+
+    machine compute_delivery_start(
+        sub: @|db_rec|::WatchSubRecord,
+        req_head: u64
+    ) -> u64
+        reaches none
+    {
+        let base: u64 = max_u64(sub.acked_seq, req_head);
+        let candidate: u64 = base +% 1u64;
+        transition sub.min_retained_seq == 0u64 {
+            true -> (sub.next_seq +% 1u64),
+            _ -> max_u64(sub.min_retained_seq, candidate)
+        }
+    }
+
+    machine max_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        reaches none
+    {
+        transition a >= b {
+            true -> (a),
+            _ -> (b)
+        }
+    }
+
+    machine fill_dur_page(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub_id: u64,
+        cur_seq: u64,
+        end_seq: u64,
+        max_rec: u64,
+        page: @mutable [u8; 4096],
+        written: u64
+    ) -> |db_ops|::U64Outcome
+        requires max_rec <= 62u64 && written <= max_rec
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition written < max_rec && cur_seq <= end_seq && cur_seq != 0u64 {
+            true -> blocks? read_one_ev(engine, gate, clock, vol, root, sub_id, cur_seq, end_seq, max_rec, page, written),
+            _ -> (|db_ops|::U64Outcome::Ok { value: written })
+        }
+    }
+
+    machine read_one_ev(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub_id: u64,
+        cur_seq: u64,
+        end_seq: u64,
+        max_rec: u64,
+        page: @mutable [u8; 4096],
+        written: u64
+    ) -> |db_ops|::U64Outcome
+        requires max_rec <= 62u64 && written < max_rec
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ek: [u8; 18] = |db_rec|::watch_event_key(root, sub_id, cur_seq);
+        mutable ebuf: [u8; 64];
+        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ek[..], @mutable ebuf[..]);
+        transition g {
+            |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt }),
+            |eng|::GetOutcome::Found { len } ->
+                blocks? check_and_copy(engine, gate, clock, vol, root, sub_id, cur_seq, end_seq, max_rec, page, written, @ebuf, len)
+        }
+    }
+
+    machine check_and_copy(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub_id: u64,
+        cur_seq: u64,
+        end_seq: u64,
+        max_rec: u64,
+        page: @mutable [u8; 4096],
+        written: u64,
+        ebuf: @[u8; 64],
+        len: u64
+    ) -> |db_ops|::U64Outcome
+        requires max_rec <= 62u64 && written < max_rec
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition len == 64u64 {
+            true -> blocks? copy_and_next(engine, gate, clock, vol, root, sub_id, cur_seq, end_seq, max_rec, page, written, ebuf),
+            _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine copy_and_next(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub_id: u64,
+        cur_seq: u64,
+        end_seq: u64,
+        max_rec: u64,
+        page: @mutable [u8; 4096],
+        written: u64,
+        ebuf: @[u8; 64]
+    ) -> |db_ops|::U64Outcome
+        requires max_rec <= 62u64 && written < max_rec
+        reaches none
+        blocks?
+        terminates?
+    {
+        copy_64_into_page(page, 64u64 + written * 64u64, ebuf);
+        blocks? fill_dur_page(engine, gate, clock, vol, root, sub_id, cur_seq +% 1u64, end_seq, max_rec, page, written + 1u64)
+    }
+
+    machine finish_dur_page(
+        gate: @|kernel|::Gate,
+        page: @mutable [u8; 4096],
+        sub: @|db_rec|::WatchSubRecord,
+        eff_head: u64,
+        start_seq: u64,
+        written: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ovf: bool = (sub.flags & |db_rec|::SUB_FLAG_OVERFLOW) != 0u64;
+        let is_audit: bool = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
+        let more: bool = written > 0u64 && (start_seq +% written <= sub.next_seq);
+        let st_flags: u64 = dur_status_flags(ovf, is_audit, more);
+        let hdr: |watch_wire|::WatchBatchHeader = |watch_wire|::WatchBatchHeader {
+            magic: |watch_wire|::WATCH_BATCH_MAGIC,
+            watch_id: sub.sub_id,
+            status_flags: st_flags,
+            producer_seq: sub.next_seq,
+            consumer_head: eff_head +% written,
+            acked_seq: sub.acked_seq,
+            record_count: written,
+            overflow_at_seq: sub.overflow_at_seq
+        };
+        let hb: [u8; 64] = |watch_wire|::encode_watch_header(@hdr);
+        copy_64_into_page(page, 0u64, @hb);
+        blocks? seal_page_reply(gate, page, @hdr, out_pkt)
+    }
+
+    machine dur_status_flags(
+        ovf: bool,
+        is_audit: bool,
+        more: bool
+    ) -> u64
+        reaches none
+    {
+        let f0: u64 = |watch_wire|::WATCH_ST_DURABLE;
+        let f1: u64 = match ovf {
+            true -> |watch_wire|::WATCH_ST_OVERFLOW,
+            _ -> 0u64
+        };
+        let f2: u64 = match is_audit {
+            true -> |watch_wire|::WATCH_ST_AUDIT,
+            _ -> 0u64
+        };
+        let f3: u64 = match more {
+            true -> |watch_wire|::WATCH_ST_MORE,
+            _ -> 0u64
+        };
+        f0 | f1 | f2 | f3
+    }
+}
+
+// ============================================================================
+// WATCH_ACK (op = 25) — durable ACK (respecting min_keep_events) & CLOSE
+// ============================================================================
+public machine handle_watch_ack(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    wt: @mutable |ws|::WatchTable,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> WatchReply
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        obj_handle != 0u64 || r.object == 0u64 || r.len != 0u64 -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        r.argument == |watch_wire|::WATCH_ACK_OP_ACK -> blocks? ack_durable(engine, gate, clock, vol, root, wt, r, out_pkt),
+        r.argument == |watch_wire|::WATCH_ACK_OP_CLOSE_LIVE -> close_live(wt, root, r, out_pkt),
+        r.argument == |watch_wire|::WATCH_ACK_OP_CLOSE_DURABLE -> blocks? close_durable(engine, gate, clock, vol, root, wt, r, out_pkt),
+        _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
+    }
+
+    machine close_live(
+        wt: @mutable |ws|::WatchTable,
+        root: u8,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+    {
+        let idx: u64 = find_live_slot(wt, root, r.object);
+        transition idx < 8u64 {
+            true -> do_close_live(wt, idx, r, out_pkt),
+            _ -> set_err(out_pkt, |wire|::MISSING)
+        }
+    }
+
+    machine do_close_live(
+        wt: @mutable |ws|::WatchTable,
+        idx: u64,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires idx < 8u64
+        reaches none
+    {
+        let same_scope: bool = wt.slots[idx].scope0 == r.scopes[0u64] && wt.slots[idx].scope1 == r.scopes[1u64];
+        transition same_scope {
+            true -> clear_live(wt, idx, out_pkt),
+            _ -> set_err(out_pkt, |abi_user|::DENIED)
+        }
+    }
+
+    machine clear_live(
+        wt: @mutable |ws|::WatchTable,
+        idx: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        requires idx < 8u64
+        reaches none
+    {
+        wt.slots[idx].active = false;
+        wt.slots[idx].watch_id = 0u64;
+        write_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        WatchReply::Packet
+    }
+
+    machine ack_durable(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @|ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: SubLookup = blocks? lookup_sub(engine, gate, clock, vol, root, r.object);
+        transition lk {
+            SubLookup::Err { error } -> reply_from_error(out_pkt, error),
+            SubLookup::NotFound -> set_err(out_pkt, |wire|::MISSING),
+            SubLookup::Found { record } -> blocks? validate_ack(engine, gate, clock, vol, root, wt, r, record, out_pkt)
+        }
+    }
+
+    machine validate_ack(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @|ws|::WatchTable,
+        r: @|wire|::Request,
+        sub: |db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let is_audit: bool = sub.sub_id == |watch_wire|::AUDIT_SUB_ID;
+        let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+        let same_scope: bool = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
+        transition {
+            is_audit && !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
+            !is_audit && !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
+            r.expected > sub.next_seq || r.expected < sub.acked_seq -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? ack_tx(engine, gate, clock, vol, root, wt, r.expected, sub, is_audit, out_pkt)
+        }
+    }
+
+    machine ack_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @|ws|::WatchTable,
+        ack_seq: u64,
+        sub: |db_rec|::WatchSubRecord,
+        is_audit: bool,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? ack_quota(engine, gate, clock, vol, root, wt, ack_seq, sub, is_audit, out_pkt)
+        }
+    }
+
+    machine ack_quota(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @|ws|::WatchTable,
+        ack_seq: u64,
+        sub: |db_rec|::WatchSubRecord,
+        is_audit: bool,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? ack_reclaim(engine, gate, clock, vol, root, wt, ack_seq, sub, is_audit, value, out_pkt)
+        }
+    }
+
+    machine compute_reclaim_up_to(
+        wt: @|ws|::WatchTable,
+        root: u8,
+        is_audit: bool,
+        ack_seq: u64,
+        next_seq: u64
+    ) -> u64
+        reaches none
+    {
+        let ri: u64 = |ws|::root_idx(root);
+        let min_keep: u64 = match is_audit && wt.audit[ri].loaded {
+            true -> wt.audit[ri].policy.min_keep_events,
+            _ -> 0u64
+        };
+        transition {
+            min_keep == 0u64 -> (ack_seq),
+            next_seq <= min_keep -> (0u64),
+            _ -> min_u64(ack_seq, next_seq - min_keep)
+        }
+    }
+
+    machine min_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        reaches none
+    {
+        transition a <= b {
+            true -> (a),
+            _ -> (b)
+        }
+    }
+
+    machine ack_reclaim(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @|ws|::WatchTable,
+        ack_seq: u64,
+        sub_in: |db_rec|::WatchSubRecord,
+        is_audit: bool,
+        q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable sub: |db_rec|::WatchSubRecord = sub_in;
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: q };
+        sub.acked_seq = ack_seq;
+        let reclaim_to: u64 = compute_reclaim_up_to(wt, root, is_audit, ack_seq, sub.next_seq);
+        let start_rm: u64 = sub.min_retained_seq;
+        let rm_res: |db_ops|::U64Outcome = blocks? reclaim_loop(engine, gate, clock, vol, root, sub.sub_id, start_rm, reclaim_to, 0u64, @mutable charged);
+        transition rm_res {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } ->
+                blocks? ack_save_sub(engine, gate, clock, vol, root, @mutable sub, start_rm, reclaim_to, value, @mutable charged, out_pkt)
+        }
+    }
+
+    machine reclaim_loop(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub_id: u64,
+        cur: u64,
+        up_to: u64,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition cur != 0u64 && cur <= up_to {
+            true -> blocks? rm_one(engine, gate, clock, vol, root, sub_id, cur, up_to, removed, charged),
+            _ -> (|db_ops|::U64Outcome::Ok { value: removed })
+        }
+    }
+
+    machine rm_one(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub_id: u64,
+        cur: u64,
+        up_to: u64,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::U64Outcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ek: [u8; 18] = |db_rec|::watch_event_key(root, sub_id, cur);
+        let r: |db_ops|::UnitOutcome = blocks? |db_ops|::remove_if_present(engine, gate, clock, vol, @ek[..], charged);
+        transition r {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? reclaim_loop(engine, gate, clock, vol, root, sub_id, cur +% 1u64, up_to, removed +% 1u64, charged)
+        }
+    }
+
+    machine ack_save_sub(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub: @mutable |db_rec|::WatchSubRecord,
+        old_min: u64,
+        reclaim_to: u64,
+        removed: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        sub.min_retained_seq = next_min_retained(old_min, reclaim_to, sub.next_seq);
+        let sk: [u8; 10] = |db_rec|::watch_sub_key(root, sub.sub_id);
+        let sb: [u8; 88] = |db_rec|::encode_watch_sub(sub);
+        let rw: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @sk[..], @sb[..], charged);
+        transition rw {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? ack_commit(engine, gate, clock, vol, root, sub, removed, charged.bytes, out_pkt)
+        }
+    }
+
+    machine next_min_retained(
+        old_min: u64,
+        reclaim_to: u64,
+        next_seq: u64
+    ) -> u64
+        reaches none
+    {
+        transition {
+            old_min == 0u64 -> (0u64),
+            reclaim_to < old_min -> (old_min),
+            reclaim_to >= next_seq -> (0u64),
+            _ -> (reclaim_to + 1u64)
+        }
+    }
+
+    machine ack_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        sub: @|db_rec|::WatchSubRecord,
+        removed: u64,
+        final_q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition wq {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? do_ack_commit(engine, gate, clock, vol, sub, removed, out_pkt)
+        }
+    }
+
+    machine do_ack_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        sub: @|db_rec|::WatchSubRecord,
+        removed: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        transition c {
+            |eng|::TxOutcome::Ok -> emit_ack_ok(out_pkt, sub, removed),
+            |eng|::TxOutcome::Err { error } -> (WatchReply::Fatal { error: |db_err|::StoreError::Engine })
+        }
+    }
+
+    machine emit_ack_ok(
+        out_pkt: @mutable [u8; 64],
+        sub: @|db_rec|::WatchSubRecord,
+        removed: u64
+    ) -> WatchReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, sub.sub_id, sub.acked_seq, sub.min_retained_seq, sub.next_seq, removed, 0u64, 0u64);
+        WatchReply::Packet
+    }
+
+    machine close_durable(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Ordinary callers cannot cancel the mandatory audit subscription via WATCH_ACK CLOSE.
+        transition r.object == |watch_wire|::AUDIT_SUB_ID {
+            true -> set_err(out_pkt, |abi_user|::DENIED),
+            _ -> blocks? lookup_close_dur(engine, gate, clock, vol, root, wt, r, out_pkt)
+        }
+    }
+
+    machine lookup_close_dur(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: SubLookup = blocks? lookup_sub(engine, gate, clock, vol, root, r.object);
+        transition lk {
+            SubLookup::Err { error } -> reply_from_error(out_pkt, error),
+            SubLookup::NotFound -> set_err(out_pkt, |wire|::MISSING),
+            SubLookup::Found { record } -> blocks? check_close_scope(engine, gate, clock, vol, root, wt, r, @record, out_pkt)
+        }
+    }
+
+    machine check_close_scope(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        sub: @|db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let same_scope: bool = sub.scope0 == r.scopes[0u64] && sub.scope1 == r.scopes[1u64];
+        transition same_scope {
+            true -> blocks? cancel_dur_tx(engine, gate, clock, vol, root, wt, sub, out_pkt),
+            _ -> set_err(out_pkt, |abi_user|::DENIED)
+        }
+    }
+
+    machine cancel_dur_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        sub: @|db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? cancel_dur_quota(engine, gate, clock, vol, root, wt, sub, out_pkt)
+        }
+    }
+
+    machine cancel_dur_quota(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        sub: @|db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? cancel_dur_rm(engine, gate, clock, vol, root, wt, sub, value, out_pkt)
+        }
+    }
+
+    machine cancel_dur_rm(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        sub: @|db_rec|::WatchSubRecord,
+        q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: q };
+        let rm_ev: |db_ops|::U64Outcome = blocks? reclaim_loop(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            sub.sub_id,
+            sub.min_retained_seq,
+            sub.next_seq,
+            0u64,
+            @mutable charged
+        );
+        transition rm_ev {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? cancel_dur_rm_sub(engine, gate, clock, vol, root, wt, sub.sub_id, @mutable charged, out_pkt)
+        }
+    }
+
+    machine cancel_dur_rm_sub(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        sub_id: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sk: [u8; 10] = |db_rec|::watch_sub_key(root, sub_id);
+        let rs: |db_ops|::UnitOutcome = blocks? |db_ops|::remove_if_present(engine, gate, clock, vol, @sk[..], charged);
+        transition rs {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? cancel_dur_commit(engine, gate, clock, vol, root, wt, charged.bytes, out_pkt)
+        }
+    }
+
+    machine cancel_dur_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        final_q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition wq {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? finish_cancel(engine, gate, clock, vol, root, wt, out_pkt)
+        }
+    }
+
+    machine finish_cancel(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        transition c {
+            |eng|::TxOutcome::Ok -> blocks? refresh_after_cancel(engine, gate, clock, vol, root, wt, out_pkt),
+            |eng|::TxOutcome::Err { error } -> (WatchReply::Fatal { error: |db_err|::StoreError::Engine })
+        }
+    }
+
+    machine refresh_after_cancel(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cnt: |db_ops|::U64Outcome = blocks? count_durable_subs(engine, gate, clock, vol, root);
+        let ri: u64 = |ws|::root_idx(root);
+        wt.has_durable[ri] = match cnt {
+            |db_ops|::U64Outcome::Ok { value } -> (value > 0u64),
+            _ -> true
+        };
+        write_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        WatchReply::Packet
+    }
+}
+
+// ============================================================================
+// WATCH_POLICY (op = 26) — mandatory always-on audit policy control
+// ============================================================================
+public machine handle_watch_policy(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    wt: @mutable |ws|::WatchTable,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> WatchReply
+    reaches none
+    blocks?
+    terminates?
+{
+    let unscoped: bool = r.scopes[0u64] == 0u64 && r.scopes[1u64] == 0u64;
+    transition {
+        obj_handle != 0u64 -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        !unscoped -> set_err(out_pkt, |abi_user|::DENIED),
+        r.expected == |watch_wire|::WATCH_POLICY_QUERY -> blocks? query_policy(engine, gate, clock, vol, root, wt, out_pkt),
+        r.expected == |watch_wire|::WATCH_POLICY_SET -> blocks? set_policy(engine, gate, clock, vol, root, wt, r, out_pkt),
+        _ -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT)
+    }
+
+    machine query_policy(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @|ws|::WatchTable,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ri: u64 = |ws|::root_idx(root);
+        transition {
+            wt.audit[ri].corrupt -> (WatchReply::Fatal { error: |db_err|::StoreError::Corrupt }),
+            !wt.audit[ri].loaded -> emit_no_policy(out_pkt),
+            _ -> blocks? query_with_sub(engine, gate, clock, vol, root, @wt.audit[ri].policy, out_pkt)
+        }
+    }
+
+    machine emit_no_policy(
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        WatchReply::Packet
+    }
+
+    machine query_with_sub(
+        engine: @|eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        pol: @|db_rec|::AuditPolicyRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: SubLookup = blocks? lookup_sub(engine, gate, clock, vol, root, |watch_wire|::AUDIT_SUB_ID);
+        transition lk {
+            SubLookup::Err { error } -> reply_from_error(out_pkt, error),
+            SubLookup::NotFound -> emit_pol(out_pkt, pol, 0u64, 0u64),
+            SubLookup::Found { record } -> emit_pol(out_pkt, pol, record.next_seq, record.acked_seq)
+        }
+    }
+
+    machine emit_pol(
+        out_pkt: @mutable [u8; 64],
+        pol: @|db_rec|::AuditPolicyRecord,
+        next_seq: u64,
+        acked_seq: u64
+    ) -> WatchReply
+        reaches none
+    {
+        write_words(out_pkt, 0u64, pol.version, pol.flags, pol.target, pol.max_retained, pol.min_keep_events, next_seq, acked_seq);
+        WatchReply::Packet
+    }
+
+    machine set_policy(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let max_ret: u64 = r.len & 0xffffffffu64;
+        let min_keep: u64 = r.len >> 32u64;
+        let bad_flags: bool = (r.argument & ~|watch_wire|::AUDIT_POLICY_FLAGS_KNOWN) != 0u64;
+        transition bad_flags || max_ret == 0u64 || max_ret > |watch_wire|::MAX_DURABLE_RETAINED || min_keep > max_ret {
+            true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+            _ -> blocks? check_pol_target(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, out_pkt)
+        }
+    }
+
+    machine check_pol_target(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        max_ret: u64,
+        min_keep: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.object == 0u64 {
+            true -> blocks? set_pol_tx(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, out_pkt),
+            _ -> blocks? verify_pol_head(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, out_pkt)
+        }
+    }
+
+    machine verify_pol_head(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        max_ret: u64,
+        min_keep: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, r.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> reply_from_error(out_pkt, error),
+            |db_rec|::HeadOutcome::Valid { head } -> blocks? set_pol_tx(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, out_pkt)
+        }
+    }
+
+    machine set_pol_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        max_ret: u64,
+        min_keep: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? set_pol_quota(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, out_pkt)
+        }
+    }
+
+    machine set_pol_quota(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        max_ret: u64,
+        min_keep: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? set_pol_write(engine, gate, clock, vol, root, wt, r, max_ret, min_keep, value, out_pkt)
+        }
+    }
+
+    machine set_pol_write(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        max_ret: u64,
+        min_keep: u64,
+        q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ri: u64 = |ws|::root_idx(root);
+        let prev_ver: u64 = match wt.audit[ri].loaded {
+            true -> wt.audit[ri].policy.version,
+            _ -> 0u64
+        };
+        let pol: |db_rec|::AuditPolicyRecord = |db_rec|::AuditPolicyRecord {
+            version: prev_ver +% 1u64,
+            flags: r.argument,
+            target: r.object,
+            max_retained: max_ret,
+            min_keep_events: min_keep,
+            reserved0: 0u64,
+            reserved1: 0u64
+        };
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: q };
+        let pk: [u8; 2] = |db_rec|::audit_policy_key(root);
+        let pb: [u8; 56] = |db_rec|::encode_audit_policy(@pol);
+        let rp: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @pk[..], @pb[..], @mutable charged);
+        transition rp {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? ensure_audit_sub(engine, gate, clock, vol, root, wt, @pol, @mutable charged, out_pkt)
+        }
+    }
+
+    machine ensure_audit_sub(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: SubLookup = blocks? lookup_sub(engine, gate, clock, vol, root, |watch_wire|::AUDIT_SUB_ID);
+        transition lk {
+            SubLookup::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            SubLookup::NotFound -> blocks? write_new_audit_sub(engine, gate, clock, vol, root, wt, pol, charged, out_pkt),
+            SubLookup::Found { record } -> blocks? update_audit_sub(engine, gate, clock, vol, root, wt, pol, record, charged, out_pkt)
+        }
+    }
+
+    machine write_new_audit_sub(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable sub: |db_rec|::WatchSubRecord = |db_rec|::WatchSubRecord {
+            sub_id: |watch_wire|::AUDIT_SUB_ID,
+            target: pol.target,
+            flags: |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_RECURSIVE | |watch_wire|::WATCH_FLAG_AUDIT,
+            scope0: 0u64,
+            scope1: 0u64,
+            next_seq: 0u64,
+            acked_seq: 0u64,
+            min_retained_seq: 0u64,
+            commit_group: 0u64,
+            max_retained: pol.max_retained,
+            overflow_at_seq: 0u64
+        };
+        blocks? persist_audit_and_commit(engine, gate, clock, vol, root, wt, pol, @mutable sub, false, charged, out_pkt)
+    }
+
+    machine update_audit_sub(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        sub_in: |db_rec|::WatchSubRecord,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable sub: |db_rec|::WatchSubRecord = sub_in;
+        sub.target = pol.target;
+        sub.max_retained = pol.max_retained;
+        // Record an explicit administrative EV_POLICY_CHANGED event on policy edits!
+        blocks? persist_audit_and_commit(engine, gate, clock, vol, root, wt, pol, @mutable sub, true, charged, out_pkt)
+    }
+
+    machine persist_audit_and_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        sub: @mutable |db_rec|::WatchSubRecord,
+        emit_edit_ev: bool,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition emit_edit_ev {
+            true -> blocks? write_pol_edit_ev(engine, gate, clock, vol, root, wt, pol, sub, charged, out_pkt),
+            _ -> blocks? write_sub_then_commit(engine, gate, clock, vol, root, wt, pol, sub, charged, out_pkt)
+        }
+    }
+
+    machine write_pol_edit_ev(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        sub: @mutable |db_rec|::WatchSubRecord,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let eid: u64 = sub.next_seq +% 1u64;
+        let grp: u64 = sub.commit_group +% 1u64;
+        sub.next_seq = eid;
+        sub.commit_group = grp;
+        sub.min_retained_seq = pick_min(sub.min_retained_seq, eid);
+        let ev: |db_rec|::WatchEventRecord = |db_rec|::WatchEventRecord {
+            event_id: eid,
+            commit_group: grp,
+            kind_flags: |watch_wire|::EV_POLICY_CHANGED | |watch_wire|::EV_FLAG_DURABLE | |watch_wire|::EV_FLAG_AUDIT,
+            subject: pol.target,
+            revision: pol.version,
+            old_parent: 0u64,
+            new_parent: 0u64,
+            aux: pol.flags
+        };
+        let ek: [u8; 18] = |db_rec|::watch_event_key(root, |watch_wire|::AUDIT_SUB_ID, eid);
+        let eb: [u8; 64] = |db_rec|::encode_watch_event_rec(@ev);
+        let re: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @ek[..], @eb[..], charged);
+        transition re {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? write_sub_then_commit(engine, gate, clock, vol, root, wt, pol, sub, charged, out_pkt)
+        }
+    }
+
+    machine pick_min(
+        cur: u64,
+        eid: u64
+    ) -> u64
+        reaches none
+    {
+        transition cur == 0u64 {
+            true -> (eid),
+            _ -> (cur)
+        }
+    }
+
+    machine write_sub_then_commit(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        sub: @|db_rec|::WatchSubRecord,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sk: [u8; 10] = |db_rec|::watch_sub_key(root, |watch_wire|::AUDIT_SUB_ID);
+        let sb: [u8; 88] = |db_rec|::encode_watch_sub(sub);
+        let rs: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @sk[..], @sb[..], charged);
+        transition rs {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? commit_pol(engine, gate, clock, vol, root, wt, pol, sub, charged.bytes, out_pkt)
+        }
+    }
+
+    machine commit_pol(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        sub: @|db_rec|::WatchSubRecord,
+        final_q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition wq {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? do_commit_pol(engine, gate, clock, vol, root, wt, pol, sub, out_pkt)
+        }
+    }
+
+    machine do_commit_pol(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        pol: @|db_rec|::AuditPolicyRecord,
+        sub: @|db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        transition c {
+            |eng|::TxOutcome::Ok -> update_cache_and_reply(wt, root, pol, sub, out_pkt),
+            |eng|::TxOutcome::Err { error } -> (WatchReply::Fatal { error: |db_err|::StoreError::Engine })
+        }
+    }
+
+    machine update_cache_and_reply(
+        wt: @mutable |ws|::WatchTable,
+        root: u8,
+        pol: @|db_rec|::AuditPolicyRecord,
+        sub: @|db_rec|::WatchSubRecord,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+    {
+        let ri: u64 = |ws|::root_idx(root);
+        wt.audit[ri].loaded = true;
+        wt.audit[ri].corrupt = false;
+        wt.audit[ri].policy = |db_rec|::AuditPolicyRecord {
+            version: pol.version,
+            flags: pol.flags,
+            target: pol.target,
+            max_retained: pol.max_retained,
+            min_keep_events: pol.min_keep_events,
+            reserved0: 0u64,
+            reserved1: 0u64
+        };
+        wt.has_durable[ri] = true;
+        emit_pol(out_pkt, pol, sub.next_seq, sub.acked_seq)
+    }
+}
+
+// ============================================================================
+// REPARENT (op = 27) — move object/subtree to a new parent with before/after
+// watch capture (subtree arrival/departure/move + root-movement invisibility)
+// ============================================================================
+public machine handle_reparent(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    wt: @mutable |ws|::WatchTable,
+    r: @|wire|::Request,
+    obj_handle: u64,
+    out_pkt: @mutable [u8; 64]
+) -> WatchReply
+    reaches none
+    blocks?
+    terminates?
+{
+    transition obj_handle != 0u64 || r.object == 0u64 || r.expected == 0u64 || r.len != 0u64 || r.object == r.argument {
+        true -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
+        _ -> blocks? begin_rep(engine, gate, clock, vol, root, wt, r, out_pkt)
+    }
+
+    machine begin_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition tx {
+            |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error)),
+            |eng|::TxOutcome::Ok -> blocks? load_target(engine, gate, clock, vol, root, wt, r, out_pkt)
+        }
+    }
+
+    machine load_target(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hr: |db_rec|::HeadOutcome = blocks? |db_ops|::head_of(engine, gate, clock, vol, root, r.object);
+        transition hr {
+            |db_rec|::HeadOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_rec|::HeadOutcome::Valid { head } -> blocks? check_rev_parent(engine, gate, clock, vol, root, wt, r, @head, out_pkt)
+        }
+    }
+
+    machine check_rev_parent(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            head.revision != r.expected -> abort_watch(engine, vol, out_pkt, |db_err|::StoreError::Conflict),
+            head.parent == r.argument -> abort_watch(engine, vol, out_pkt, |db_err|::StoreError::Invalid),
+            head.revision == MAX_U64 -> abort_watch(engine, vol, out_pkt, |db_err|::StoreError::Capacity),
+            _ -> blocks? check_new_parent(engine, gate, clock, vol, root, wt, r, head, out_pkt)
+        }
+    }
+
+    machine check_new_parent(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cp: |db_ops|::UnitOutcome = blocks? |db_ops|::check_parent(engine, gate, clock, vol, root, r.argument);
+        transition cp {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? check_cycle(engine, gate, clock, vol, root, wt, r, head, out_pkt)
+        }
+    }
+
+    machine check_cycle(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.argument == 0u64 {
+            true -> blocks? collect_old_anc(engine, gate, clock, vol, root, wt, r, head, out_pkt),
+            _ -> blocks? check_cycle_within(engine, gate, clock, vol, root, wt, r, head, out_pkt)
+        }
+    }
+
+    machine check_cycle_within(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let cyc: |db_ops|::BoolOutcome = blocks? |db_ops|::within_ancestry(engine, gate, clock, vol, root, r.argument, r.object);
+        transition cyc {
+            |db_ops|::BoolOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::BoolOutcome::Ok { value } -> blocks? guard_cycle(engine, gate, clock, vol, root, wt, r, head, value, out_pkt)
+        }
+    }
+
+    machine guard_cycle(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        is_cycle: bool,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition is_cycle {
+            true -> abort_watch(engine, vol, out_pkt, |db_err|::StoreError::Invalid),
+            _ -> blocks? collect_old_anc(engine, gate, clock, vol, root, wt, r, head, out_pkt)
+        }
+    }
+
+    machine collect_old_anc(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let oa: |ws|::AncOutcome = blocks? |ws|::collect_ancestors(engine, gate, clock, vol, root, head.parent);
+        transition oa {
+            |ws|::AncOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |ws|::AncOutcome::Ok { ids, len } -> blocks? collect_new_anc(engine, gate, clock, vol, root, wt, r, head, ids, len, out_pkt)
+        }
+    }
+
+    machine collect_new_anc(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        old_anc: [u64; 16],
+        old_len: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let na: |ws|::AncOutcome = blocks? |ws|::collect_ancestors(engine, gate, clock, vol, root, r.argument);
+        transition na {
+            |ws|::AncOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |ws|::AncOutcome::Ok { ids, len } -> blocks? read_meta_rep(engine, gate, clock, vol, root, wt, r, head, old_anc, old_len, ids, len, out_pkt)
+        }
+    }
+
+    machine read_meta_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        old_anc: [u64; 16],
+        old_len: u64,
+        new_anc: [u64; 16],
+        new_len: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let mr: |db_ops|::MetaReadOutcome = blocks? |db_ops|::read_entry_meta(engine, gate, clock, vol, root, r.object, head.parent);
+        transition mr {
+            |db_ops|::MetaReadOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::MetaReadOutcome::Ok { metadata } ->
+                blocks? load_q_rep(engine, gate, clock, vol, root, wt, r, head, @metadata, old_anc, old_len, new_anc, new_len, out_pkt)
+        }
+    }
+
+    machine load_q_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        meta: @|metadata|::Metadata,
+        old_anc: [u64; 16],
+        old_len: u64,
+        new_anc: [u64; 16],
+        new_len: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let qr: |db_ops|::U64Outcome = blocks? |db_ops|::read_quota(engine, gate, clock, vol, root);
+        transition qr {
+            |db_ops|::U64Outcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::U64Outcome::Ok { value } ->
+                blocks? move_edges(engine, gate, clock, vol, root, wt, r, head, meta, old_anc, old_len, new_anc, new_len, value, out_pkt)
+        }
+    }
+
+    machine move_edges(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        meta: @|metadata|::Metadata,
+        old_anc: [u64; 16],
+        old_len: u64,
+        new_anc: [u64; 16],
+        new_len: u64,
+        q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable charged: |db_ops|::Charged = |db_ops|::Charged { bytes: q };
+        let clr: |db_ops|::UnitOutcome = blocks? |db_ops|::clear_entry_meta(engine, gate, clock, vol, root, r.object, head.parent, @mutable charged);
+        transition clr {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? write_new_edge(engine, gate, clock, vol, root, wt, r, head, meta, old_anc, old_len, new_anc, new_len, @mutable charged, out_pkt)
+        }
+    }
+
+    machine write_new_edge(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        meta: @|metadata|::Metadata,
+        old_anc: [u64; 16],
+        old_len: u64,
+        new_anc: [u64; 16],
+        new_len: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wr: |db_ops|::UnitOutcome = blocks? |db_ops|::insert_entry_meta(engine, gate, clock, vol, root, r.object, r.argument, meta, charged);
+        transition wr {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? update_head_rep(engine, gate, clock, vol, root, wt, r, head, old_anc, old_len, new_anc, new_len, charged, out_pkt)
+        }
+    }
+
+    machine update_head_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        old_anc: [u64; 16],
+        old_len: u64,
+        new_anc: [u64; 16],
+        new_len: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable next_head: |db_rec|::Head = |db_ops|::copy_head(head);
+        next_head.revision = head.revision +% 1u64;
+        next_head.parent = r.argument;
+        let hk: [u8; 10] = |db_rec|::head_key(root, r.object);
+        let hb: [u8; 56] = |db_rec|::encode_head(@next_head);
+        let rh: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @hk[..], @hb[..], charged);
+        transition rh {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? write_event_rep(engine, gate, clock, vol, root, wt, r, head.parent, @next_head, old_anc, old_len, new_anc, new_len, charged, out_pkt)
+        }
+    }
+
+    machine write_event_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        old_parent: u64,
+        next_head: @|db_rec|::Head,
+        old_anc: [u64; 16],
+        old_len: u64,
+        new_anc: [u64; 16],
+        new_len: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ek: [u8; 18] = |db_rec|::event_key(root, r.object, next_head.revision);
+        let hb: [u8; 56] = |db_rec|::encode_head(next_head);
+        let re: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @ek[..], @hb[..], charged);
+        transition re {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? capture_rep(engine, gate, clock, vol, root, wt, r, old_parent, next_head, old_anc, old_len, new_anc, new_len, charged, out_pkt)
+        }
+    }
+
+    machine capture_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        r: @|wire|::Request,
+        old_parent: u64,
+        next_head: @|db_rec|::Head,
+        old_anc: [u64; 16],
+        old_len: u64,
+        new_anc: [u64; 16],
+        new_len: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ch: |ws|::PendingChange = |ws|::PendingChange {
+            kind: |watch_wire|::EV_MOVED,
+            cat_flags: |watch_wire|::EV_FLAG_HIERARCHY,
+            subject: r.object,
+            revision: next_head.revision,
+            old_parent: old_parent,
+            new_parent: r.argument,
+            aux: next_head.len,
+            old_anc: old_anc,
+            old_anc_len: old_len,
+            new_anc: new_anc,
+            new_anc_len: new_len
+        };
+        let cap: |db_ops|::UnitOutcome = blocks? |ws|::capture_change_in_tx(engine, gate, clock, vol, root, wt, @ch, charged);
+        transition cap {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? commit_rep(engine, gate, clock, vol, root, wt, r.object, next_head, @ch, charged.bytes, out_pkt)
+        }
+    }
+
+    machine commit_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        obj_id: u64,
+        next_head: @|db_rec|::Head,
+        ch: @|ws|::PendingChange,
+        final_q: u64,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
+        transition wq {
+            |db_ops|::UnitOutcome::Err { error } -> abort_watch(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? do_commit_rep(engine, gate, clock, vol, root, wt, obj_id, next_head, ch, out_pkt)
+        }
+    }
+
+    machine do_commit_rep(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        wt: @mutable |ws|::WatchTable,
+        obj_id: u64,
+        next_head: @|db_rec|::Head,
+        ch: @|ws|::PendingChange,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
+        transition c {
+            |eng|::TxOutcome::Ok -> after_rep_commit(wt, root, obj_id, next_head, ch, out_pkt),
+            |eng|::TxOutcome::Err { error } -> (WatchReply::Fatal { error: |db_err|::StoreError::Engine })
+        }
+    }
+
+    machine after_rep_commit(
+        wt: @mutable |ws|::WatchTable,
+        root: u8,
+        obj_id: u64,
+        next_head: @|db_rec|::Head,
+        ch: @|ws|::PendingChange,
+        out_pkt: @mutable [u8; 64]
+    ) -> WatchReply
+        reaches none
+    {
+        |ws|::deliver_change_live(wt, root, ch);
+        write_words(out_pkt, 0u64, obj_id, next_head.revision, next_head.len, next_head.parent, 0u64, 0u64, 0u64);
+        WatchReply::Packet
+    }
+}

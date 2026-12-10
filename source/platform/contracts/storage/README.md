@@ -12,5 +12,8 @@ Pure-Omega mirror of `source-rs/platform/contracts/storage.rs` and
 - `deletion.omg`: policy-aware reference deletion and scoped erasure
   (`DELETE`/`DELETE_STATUS`) retention policies, guarantee scopes, and
   reconciliation states.
+- `watch.omg`: object-rooted change watches, durable capture subscriptions,
+  mandatory audit policy, and sealed 4 KiB delivery batch codecs
+  (`WATCH_OPEN`/`WATCH_POLL`/`WATCH_ACK`/`WATCH_POLICY`/`REPARENT`).
 
 This package describes wire boundaries only and imports no implementations.

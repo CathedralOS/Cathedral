@@ -24,6 +24,7 @@ const MAX_U64: u64 = 0xffffffffffffffffu64;
 
 public data BatchReply [copy] {
     case Packet;
+    case PreparedBatch(results: [|db_rec|::BatchResultEntry; 8], mcount: u64);
     case Fatal(error: |db_err|::StoreError);
 }
 
@@ -3250,28 +3251,19 @@ public machine handle_batch(
         let wq: |db_ops|::UnitOutcome = blocks? |db_ops|::write_quota(engine, gate, clock, vol, root, final_q);
         transition wq {
             |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
-            |db_ops|::UnitOutcome::Ok -> blocks? do_commit(engine, gate, clock, vol, request_id, rec, out_pkt)
+            |db_ops|::UnitOutcome::Ok -> finish_prepared(request_id, rec, out_pkt)
         }
     }
 
-    machine do_commit(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
+    machine finish_prepared(
         request_id: u64,
         rec: @|db_rec|::BatchOutcomeRecord,
         out_pkt: @mutable [u8; 64]
     ) -> BatchReply
         reaches none
-        blocks?
-        terminates?
     {
-        let c: |eng|::TxOutcome = blocks? |eng|::engine_commit(engine, gate, clock, vol);
-        transition c {
-            |eng|::TxOutcome::Ok -> reply_batch_committed(out_pkt, request_id, rec),
-            |eng|::TxOutcome::Err { error } -> (BatchReply::Fatal { error: |db_err|::StoreError::Engine })
-        }
+        let ignored: BatchReply = reply_batch_committed(out_pkt, request_id, rec);
+        BatchReply::PreparedBatch { results: rec.results, mcount: rec.mutation_count }
     }
 }
 

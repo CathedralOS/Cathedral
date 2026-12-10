@@ -44,6 +44,7 @@ use {eng}/superblock.omg as superblock;
 use {db_fmt}/records.omg as db_rec;
 use {storage_c}/batch.omg as batch_wire;
 use {storage_c}/deletion.omg as del_wire;
+use {storage_c}/watch.omg as watch_wire;
 
 const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
 
@@ -763,7 +764,7 @@ terminates? {
     sp1[0] = sp1[0] ^ 1u8;
     let sb_neg: bool = |superblock|::superblock_select_into(@sp0, @sp1, @id_one.id, pages, @mutable picked) != 0u64;
 
-    transition parse_ok && hdr_pos && hdr_neg && sb_pos && sb_neg && batch_codec_self_test() && deletion_codec_self_test() && |lab|::lab_self_test() {
+    transition parse_ok && hdr_pos && hdr_neg && sb_pos && sb_neg && batch_codec_self_test() && deletion_codec_self_test() && watch_codec_self_test() && |lab|::lab_self_test() {
         true -> pass_test(),
         _ -> fail("FAIL: volume-cli self-test failed")
     }
@@ -954,6 +955,169 @@ terminates? {
             && ask[1] == |db_rec|::KIND_DELETE_AUDIT_SEQ;
 
         pol_ok && pos_del_out && neg_del_trunc && neg_del_pol && pos_aud && neg_aud_trunc && neg_aud_zero && keys_ok
+    }
+
+    machine watch_codec_self_test() -> bool reaches none {
+        // 6a. WatchEvent wire codec (positive + negative twins).
+        let wev: |watch_wire|::WatchEvent = |watch_wire|::WatchEvent {
+            event_id: 7u64,
+            commit_group: 3u64,
+            kind_flags: |watch_wire|::EV_MOVED | |watch_wire|::EV_FLAG_HIERARCHY,
+            subject: 12u64,
+            revision: 4u64,
+            old_parent: 2u64,
+            new_parent: 5u64,
+            aux: 0u64,
+        };
+        let wev_bytes: [u8; 64] = |watch_wire|::encode_watch_event(@wev);
+        let pos_wev: bool = match |watch_wire|::decode_watch_event(@wev_bytes[..]) {
+            |watch_wire|::WatchEventDecode::Valid { event } -> (
+                event.event_id == 7u64 && event.commit_group == 3u64
+                    && |watch_wire|::event_kind(event.kind_flags) == |watch_wire|::EV_MOVED
+                    && event.subject == 12u64 && event.revision == 4u64
+                    && event.old_parent == 2u64 && event.new_parent == 5u64
+            ),
+            _ -> false
+        };
+        let neg_wev_trunc: bool = match |watch_wire|::decode_watch_event(@wev_bytes[0..63]) {
+            |watch_wire|::WatchEventDecode::Invalid -> true,
+            _ -> false
+        };
+        mutable wev_bad: [u8; 64] = wev_bytes;
+        wev_bad[16] = 9u8; // unknown kind (> EV_KIND_LAST)
+        let neg_wev_kind: bool = match |watch_wire|::decode_watch_event(@wev_bad[..]) {
+            |watch_wire|::WatchEventDecode::Invalid -> true,
+            _ -> false
+        };
+
+        // 6b. WatchBatchHeader wire codec (positive + negative twins).
+        let whdr: |watch_wire|::WatchBatchHeader = |watch_wire|::WatchBatchHeader {
+            magic: |watch_wire|::WATCH_BATCH_MAGIC,
+            watch_id: 42u64,
+            status_flags: |watch_wire|::WATCH_ST_DURABLE | |watch_wire|::WATCH_ST_OVERFLOW,
+            producer_seq: 10u64,
+            consumer_head: 2u64,
+            acked_seq: 1u64,
+            record_count: 5u64,
+            overflow_at_seq: 9u64,
+        };
+        let whdr_bytes: [u8; 64] = |watch_wire|::encode_watch_header(@whdr);
+        let pos_whdr: bool = match |watch_wire|::decode_watch_header(@whdr_bytes[..]) {
+            |watch_wire|::WatchHeaderDecode::Valid { header } -> (
+                header.magic == |watch_wire|::WATCH_BATCH_MAGIC && header.watch_id == 42u64
+                    && header.producer_seq == 10u64 && header.consumer_head == 2u64
+                    && header.acked_seq == 1u64 && header.record_count == 5u64
+                    && header.overflow_at_seq == 9u64
+            ),
+            _ -> false
+        };
+        mutable whdr_bad: [u8; 64] = whdr_bytes;
+        whdr_bad[0] = whdr_bad[0] ^ 1u8;
+        let neg_whdr_magic: bool = match |watch_wire|::decode_watch_header(@whdr_bad[..]) {
+            |watch_wire|::WatchHeaderDecode::Invalid -> true,
+            _ -> false
+        };
+        mutable whdr_big: [u8; 64] = whdr_bytes;
+        whdr_big[48] = 63u8; // > MAX_POLL_RECORDS (62)
+        let neg_whdr_cnt: bool = match |watch_wire|::decode_watch_header(@whdr_big[..]) {
+            |watch_wire|::WatchHeaderDecode::Invalid -> true,
+            _ -> false
+        };
+
+        // 6c. Durable WatchSubRecord codec (positive + negative twins).
+        let srec: |db_rec|::WatchSubRecord = |db_rec|::WatchSubRecord {
+            sub_id: 42u64,
+            target: 1u64,
+            flags: |watch_wire|::WATCH_FLAG_DURABLE | |watch_wire|::WATCH_FLAG_RECURSIVE,
+            scope0: 0u64,
+            scope1: 0u64,
+            next_seq: 5u64,
+            acked_seq: 3u64,
+            min_retained_seq: 4u64,
+            commit_group: 4u64,
+            max_retained: 32u64,
+            overflow_at_seq: 0u64,
+        };
+        let sbytes: [u8; 88] = |db_rec|::encode_watch_sub(@srec);
+        let pos_sub: bool = match |db_rec|::decode_watch_sub(@sbytes[..]) {
+            |db_rec|::WatchSubDecode::Valid { record } -> (
+                record.sub_id == 42u64 && record.target == 1u64
+                    && record.next_seq == 5u64 && record.acked_seq == 3u64
+                    && record.min_retained_seq == 4u64 && record.max_retained == 32u64
+            ),
+            _ -> false
+        };
+        mutable sbytes_bad: [u8; 88] = sbytes;
+        sbytes_bad[48] = 9u8; // acked_seq (9) > next_seq (5) -> corrupt
+        let neg_sub_ack: bool = match |db_rec|::decode_watch_sub(@sbytes_bad[..]) {
+            |db_rec|::WatchSubDecode::Err { error } -> true,
+            _ -> false
+        };
+
+        // 6d. Durable WatchEventRecord codec (positive + negative twins).
+        let erec: |db_rec|::WatchEventRecord = |db_rec|::WatchEventRecord {
+            event_id: 1u64,
+            commit_group: 1u64,
+            kind_flags: |watch_wire|::EV_ARRIVED | |watch_wire|::EV_FLAG_HIERARCHY,
+            subject: 4u64,
+            revision: 2u64,
+            old_parent: 0u64,
+            new_parent: 1u64,
+            aux: 0u64,
+        };
+        let ebytes: [u8; 64] = |db_rec|::encode_watch_event_rec(@erec);
+        let pos_evr: bool = match |db_rec|::decode_watch_event_rec(@ebytes[..]) {
+            |db_rec|::WatchEventRecDecode::Valid { record } -> (
+                record.event_id == 1u64 && record.subject == 4u64 && record.new_parent == 1u64
+            ),
+            _ -> false
+        };
+        let neg_evr_trunc: bool = match |db_rec|::decode_watch_event_rec(@ebytes[0..63]) {
+            |db_rec|::WatchEventRecDecode::Err { error } -> true,
+            _ -> false
+        };
+
+        // 6e. Durable AuditPolicyRecord codec (positive + negative twins).
+        let prec: |db_rec|::AuditPolicyRecord = |db_rec|::AuditPolicyRecord {
+            version: 2u64,
+            flags: |watch_wire|::AUDIT_POLICY_ENABLED | |watch_wire|::AUDIT_POLICY_REQUIRED | |watch_wire|::AUDIT_POLICY_FAIL_CLOSED,
+            target: 0u64,
+            max_retained: 16u64,
+            min_keep_events: 4u64,
+            reserved0: 0u64,
+            reserved1: 0u64,
+        };
+        let pbytes: [u8; 56] = |db_rec|::encode_audit_policy(@prec);
+        let pos_pol: bool = match |db_rec|::decode_audit_policy(@pbytes[..]) {
+            |db_rec|::AuditPolicyDecode::Valid { record } -> (
+                record.version == 2u64 && record.flags == 7u64
+                    && record.max_retained == 16u64 && record.min_keep_events == 4u64
+            ),
+            _ -> false
+        };
+        mutable pbytes_bad: [u8; 56] = pbytes;
+        pbytes_bad[32] = 20u8; // min_keep_events (20) > max_retained (16) -> corrupt
+        let neg_pol_keep: bool = match |db_rec|::decode_audit_policy(@pbytes_bad[..]) {
+            |db_rec|::AuditPolicyDecode::Err { error } -> true,
+            _ -> false
+        };
+
+        // 6f. Key builders shape checks.
+        let wk: [u8; 10] = |db_rec|::watch_sub_key(0u8, 42u64);
+        let ek: [u8; 18] = |db_rec|::watch_event_key(0u8, 42u64, 7u64);
+        let pk: [u8; 2] = |db_rec|::audit_policy_key(0u8);
+        let wkeys_ok: bool = wk[1] == |db_rec|::KIND_WATCH_SUB
+            && ek[1] == |db_rec|::KIND_WATCH_EVENT
+            && pk[1] == |db_rec|::KIND_AUDIT_POLICY
+            && |db_rec|::KIND_WATCH_SUB != |db_rec|::KIND_PIN
+            && |db_rec|::KIND_AUDIT_POLICY != |db_rec|::KIND_PIN;
+
+        pos_wev && neg_wev_trunc && neg_wev_kind
+            && pos_whdr && neg_whdr_magic && neg_whdr_cnt
+            && pos_sub && neg_sub_ack
+            && pos_evr && neg_evr_trunc
+            && pos_pol && neg_pol_keep
+            && wkeys_ok
     }
 
     machine pass_test() -> i32 reaches |process_auth|::StandardOutput {

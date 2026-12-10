@@ -24,10 +24,10 @@ End-to-end pure-Omega profile/user-ELF/`BUNDLE.BIN`/32 MiB guarded volume stagin
 
 - **Pure-Omega host harness staging (`resource-budgets --plan-entries`, `harness/bundle.omg`, `harness/boot.omg`):** builds deduplicated user ELFs via `omega-user-builder`, packs `CATHBND1` v2 `BUNDLE.BIN` via `bundle-v2`, formats 32 MiB guarded CoW volumes via `volume-cli format-guarded`, trims/size-checks programs via `elf-trim` + `qemu-runner --check-program-size`, seeds and cold-verifies volumes via `storage-lab engines volume install`, attaches ATA IDE `CATHEDRAL-LAB-DATA` disks to QEMU, and dispatches every protocol, QMP, and multi-boot desktop workload plus `storage-lab verify-desktop`.
 - **Matrix wake-hint livelock repair (`source/distribution/matrix/process/connections/scene.omg`, `program/main.omg`):** moved the `peer_idle_on_wake` skip guard from `scene::step` to top-of-turn `main::scene_turn` so synchronous callers (`scene::command_object` for `READ_PIXEL` and `selection::transport`) always poll `context.scene` unconditionally.
-- **Verified live under QEMU/OVMF (`-m 256`, TCG) via pure-Omega `cathedral-harness --boot` (22/22 suites PASS, against `Omega:main` `ab36a529` post-`CathedralOS/Omega#10775`):**
+- **Verified live under QEMU/OVMF (`-m 256`, TCG) via pure-Omega `cathedral-harness --boot` (23/23 suites PASS, against `Omega:main` `ab36a529` post-`CathedralOS/Omega#10775`):**
   - Core & desktop suites: `smoke`, `minimal`, `ipc-test`, `admission-test`, `matrix-test` (`--verify-matrix matrix`), `matrix-storage-test` (`--verify-matrix matrix-storage`), `compositor-test` (all 786,432 pixels), `pointer-test`, `session-test` (120 drag reports, 0 lost motion), `matrix-desktop-test` (both cold boots, 315 ms nested key-to-scanout), `omega-desktop`, `desktop` (both cold boots + `storage-lab verify-desktop` on 1,496 records; `type-character` 204.7–208.8 ms, `save-note` 290.9 ms), `desktop-omega-ui` (both cold boots), `desktop-split` (both cold boots on unmodified `Split` with 0 VEX/AVX instructions across all 22 desktop ELFs after `Omega#10775`, `enter-user` 5609.5 ms), `desktop-nested` (depth 3, both cold boots), `desktop-service-imports` (both cold boots with pure-Omega `CTHIMP03` patching), and `desktop-storage-capacity` (default fixture + `volume-cli capacity-fixture` + 2 cold boots + `verify-unchanged` 0 physical bytes differ).
-  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records), `batch-test` (3 cold boots with `FaultGate` crash-before-commit and lost-reply/crash-after-commit + BLAKE3 digest reconciliation + `verify-guards`), and `deletion-test` (3 cold boots with policy capabilities, pre-mutation cryptographic-erasure refusal, retained-pin protection, ordinary vs no-history deletion, CoW copy independence, mandatory audit ring, scope isolation, `FaultGate` crash-before-commit and lost-reply/crash-after-commit reconciliation, and `verify-guards` — **22/22 live QEMU/OVMF suites PASS**).
-  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `resource-budgets --self-test`, `volume-cli --self-test` (including batch and deletion contract/outcome/audit codec twins), `--self-test-all` (27/27 tools), `--source-layout` (`695 Omega package edges (0 Rust)`), and `--check-boundary`.
+  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records), `batch-test` (3 cold boots with `FaultGate` crash-before-commit and lost-reply/crash-after-commit + BLAKE3 digest reconciliation + `verify-guards`), `deletion-test` (3 cold boots with policy capabilities, pre-mutation cryptographic-erasure refusal, retained-pin protection, ordinary vs no-history deletion, CoW copy independence, mandatory audit ring, scope isolation, `FaultGate` crash-before-commit and lost-reply/crash-after-commit reconciliation, and `verify-guards`), and `watch-test` (3 cold boots with live direct/recursive watches, before/after `REPARENT` matching & parent scrubbing, root-move invisibility, hostile counter validation, live overflow without writer backpressure + `RESYNC`, scope isolation, atomic `BATCH` commit grouping, durable subscriptions with separate RAM/disk pagination & duplicate delivery, cold-recovered mandatory always-on audit with fail-closed capacity refusal, ACK retention beyond ack + nonrecursive upkeep, policy edits, and `FaultGate` crash-before-commit / crash-after-commit recovery + `verify-guards` — **23/23 live QEMU/OVMF suites PASS**).
+  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `resource-budgets --self-test`, `volume-cli --self-test` (including batch, deletion, and watch/audit contract & record codec twins), `--self-test-all` (27/27 tools), `--source-layout` (`700 Omega package edges (0 Rust)`), and `--check-boundary`.
 
 ### Current Omega verification (2026-12-09)
 
@@ -5260,40 +5260,22 @@ not prerequisites. No runtime evidence is claimed by this docs ratification.
 
 ## Object-rooted watches and durable capture
 
-**Open; architecture ratified, not an owner blocker.** Implement
-[change watches](wiki/spec/storage/change_watches.md) through the ordinary storage
-service, reusing the transaction engine and shared-memory/notification mechanisms.
-Start at `source-rs/platform/services/storage/service.rs`,
-`source-rs/platform/contracts/storage.rs` and the
-[object library](source-rs/platform/libraries/database-objects/README.md).
-Existing notifications and shared buffers are prerequisites available for reuse,
-not evidence of watch delivery. No global kernel event log or Omega feature is
-required.
+**Implemented and live-verified (2026-12-10, pure Omega).** Exposed
+[change watches](wiki/spec/storage/change_watches.md) through the ordinary pure-Omega
+storage service (`WATCH_OPEN = 23`, `WATCH_POLL = 24`, `WATCH_ACK = 25`,
+`WATCH_POLICY = 26`, `REPARENT = 27`, `operations::LAST = REPARENT`) without adding any
+global kernel event log or Omega compiler feature:
 
-Remaining acceptance:
-
-- Exercise one real consumer watching an authorized object recursively, including
-  parent/child watches, content and metadata edits, independent CoW copies,
-  before/after reparenting, root movement invisibility and subtree arrival/removal.
-  Pair consistent enumeration with a starting change position; neither hidden
-  ancestry nor outside destinations may leak.
-- Deliver self-contained committed records into funded shared buffers; demonstrate
-  adversarial counters, exact backing custody, revocation and close/death races.
-  Full live buffers stop capture with observable overflow, never silent loss.
-  Mere observation authority cannot impose writer backpressure.
-- Carry a durable subscription through mutation commit, crash before delivery,
-  reconnect, duplicate delivery and acknowledgement. Prove recovery keeps events
-  for committed mutations and excludes aborted ones. Disk retention and RAM
-  delivery have separate funding; full rings do not lose durable events.
-- Recover mandatory capture policy before covered writes, with no collector-start
-  race. Exercise capacity exhaustion, authorized refusal/backpressure, retention
-  beyond collector acknowledgement, policy changes and nonrecursive audit upkeep.
-  A missing required policy must not silently disable capture.
-
-Done means the ordinary service and consumer demonstrate live observation and
-durable recovery under these controls, not only a log/queue lab. Summarization is
-library work; historical file-byte retention and replica merging are not required
-for this outcome. This docs ratification claims no runtime implementation.
+- **Wire contract & durable records (`source/platform/contracts/storage/{storage,watch}.omg`, `source/platform/contracts/reference/storage/operations.omg`, `source/platform/libraries/database-objects/format/records.omg`):** sealed 4 KiB `ObjectReply` delivery batches (`WATCH_BATCH_MAGIC = "CTHWTCH1"`, 64-byte `WatchBatchHeader` + up to 62 self-contained 64-byte `WatchEvent`s), explicit live vs durable/audit flags, non-colliding B+tree record tags (`KIND_WATCH_SUB = 'W'`, `KIND_WATCH_EVENT = 'V'`, `KIND_AUDIT_POLICY = 'P'`), and fail-closed encode/decode codecs.
+- **Hierarchy matching, transactional capture, and mandatory audit (`source/platform/services/storage/process/{watch_state,watch,store,store_ops,deletion,batch,dispatch,server}.omg`):**
+  - Unified prepared-transaction handoff (`capture_and_commit_obj`, `capture_and_commit_delete`, `capture_and_commit_batch`, plus `handle_reparent`) with a zero-overhead `has_active_capture` fast path when no watches or audit policy are active.
+  - Exact before/after hierarchy matching for `REPARENT` (`EV_MOVED`, `EV_ARRIVED`, `EV_DEPARTED`), root movement invisibility, outside parent/destination scrubbing (`parent -> 0`), depth-bounded ancestry verification (`within_ancestry`, max 64 hops) + `insert_entry_meta` sibling collision checking, and shared `commit_group` across multi-object `BATCH` mutations.
+  - Live watches deliver post-commit into bounded per-watch rings without writer backpressure, enforce monotonic `consumer_head` (rejecting hostile overshoot/rollback with `INVALID_ARGUMENT`), persist observable `WATCH_ST_OVERFLOW` + `overflow_at_seq` across drain until explicit `WATCH_OPEN(WATCH_FLAG_RESYNC)`, enforce scope isolation, and retire automatically on client disconnect or reboot.
+  - Cold-boot recovery (`recover_watch_state` before advertising ready) restores durable subscriptions and mandatory always-on audit policy before any covered writes execute (eliminating collector-start races and failing closed on missing/corrupt required policy). Transactional capture writes durable/audit events inside the mutating CoW transaction before `engine_commit`, enforces `AUDIT_POLICY_FAIL_CLOSED` (`NO_MEMORY` abort with zero partial mutation), supports separate RAM pagination (`WATCH_ST_MORE`) vs disk retention and duplicate delivery before `WATCH_ACK`, enforces `min_keep_events` retention beyond acknowledgement (`WATCH_FLAG_AUDIT` inspection) with nonrecursive upkeep, records administrative `EV_POLICY_CHANGED` events on policy edits, and refuses `CLOSE_DURABLE` on `AUDIT_SUB_ID`.
+- **Verified (hosted + live 3-boot QEMU/OVMF against `Omega:main` `ab36a529`):**
+  - `tools/volume-cli --self-test` (`PASS: volume-cli self-tests`): positive/negative twins for `WatchEvent`, `WatchBatchHeader`, `WatchSubRecord`, `WatchEventRecord`, `AuditPolicyRecord`, and key builders.
+  - `cathedral-harness --boot ... watch-test` (`source/distribution/lab/watch/`, `tools/boot-harness-rs/profiles/watch.json`): 3 cold boots over a 32 MiB guarded CoW volume proving direct/recursive live watches paired with `ENTRIES`, content/metadata edits, independent CoW copy isolation, failed-write silence, `REPARENT` depart/stay-rooted/arrive/internal-move with scrubbed outside parents and scope-root refusal, hostile counter refusal + live overflow without writer backpressure + `RESYNC`, scope authority checks, atomic 2-object `BATCH` `commit_group`, durable sub + mandatory audit policy + `FaultGate` phase 1 stall before commit (`0` phantom events on cold recovery), zero collector-start race, RAM vs disk pagination + duplicate delivery, fail-closed audit capacity exhaustion (`NO_MEMORY`, zero partial mutation), `WATCH_ACK` retention beyond ack + nonrecursive upkeep, policy edit `EV_POLICY_CHANGED` + `AUDIT_SUB_ID` cancel refusal, `FaultGate` phase 2 stall after commit + cold recovery with stable `event_id`s across reboot, durable sub cancel/cleanup, live watch retirement across reboots, clean `CLOSE` + `Returned(0)` with zero leaked kernel budgets, and `GUARDS OK` after every boot.
+  - Regression checks: `objects-test` (2 cold boots, 24/32 exact live records, `GUARDS OK`), `batch-test` (3 cold boots, `GUARDS OK`), `deletion-test` (3 cold boots, `GUARDS OK`), `matrix-storage-test`, `--source-layout` (`700 Omega package edges (0 Rust)`), `--check-boundary`, and `omega source format --check`.
 
 ## Explicit atomic storage batches
 
