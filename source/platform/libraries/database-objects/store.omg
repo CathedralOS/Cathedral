@@ -1158,7 +1158,7 @@ machine publish_impl(
     {
         transition object_id == 0u64 {
             true ->
-                prepare(
+                prepare_publication_manifest(
                     engine,
                     backing,
                     root_namespace,
@@ -1238,7 +1238,7 @@ machine publish_impl(
         transition current_revision != expected_revision {
             true -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Conflict }),
             _ ->
-                prepare(
+                prepare_publication_manifest(
                     engine,
                     backing,
                     root_namespace,
@@ -1252,57 +1252,83 @@ machine publish_impl(
                 )
         }
     }
-    machine prepare(
+    machine prepare_publication_manifest(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        bytes: @[u8],
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        payload_bytes: @[u8],
         payload_length: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata
+        parent_object_id: u64,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata
     ) -> |ops|::ObjectOutcome
-        requires payload_length <= |records|::MAX_BYTES && payload_length == bytes.length && expected < 0xffffffffffffffffu64
+        requires payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length && expected_revision < 0xffffffffffffffffu64
         reaches none
     {
         mutable manifest_buffer: [u8; 16689];
         transition payload_length <= |records|::INLINE_BYTES {
-            true -> prepare_inline_manifest(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, @mutable manifest_buffer),
-            _ -> prepare_chunked_manifest(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, @mutable manifest_buffer)
+            true ->
+                prepare_inline_manifest(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    payload_bytes,
+                    payload_length,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata,
+                    @mutable manifest_buffer
+                ),
+            _ ->
+                prepare_chunked_manifest(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    payload_bytes,
+                    payload_length,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata,
+                    @mutable manifest_buffer
+                )
         }
     }
     machine prepare_inline_manifest(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        bytes: @[u8],
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        payload_bytes: @[u8],
         payload_length: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
+        parent_object_id: u64,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         manifest_buffer: @mutable [u8; 16689]
     ) -> |ops|::ObjectOutcome
-        requires payload_length <= |records|::INLINE_BYTES && payload_length == bytes.length && expected < 0xffffffffffffffffu64
+        requires payload_length <= |records|::INLINE_BYTES && payload_length == payload_bytes.length && expected_revision < 0xffffffffffffffffu64
         reaches none
     {
-        let manifest_length: u64 = |layout|::encode_inline(4032u32, bytes, @mutable manifest_buffer[..]);
+        let manifest_length: u64 = |layout|::encode_inline(4032u32, payload_bytes, @mutable manifest_buffer[..]);
         transition manifest_length <= |records|::MAX_MANIFEST_BYTES {
             true ->
                 begin_publication_transaction(
                     engine,
                     backing,
-                    root,
-                    id,
-                    expected,
-                    bytes,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    payload_bytes,
                     payload_length,
-                    parent,
-                    has_meta,
-                    meta,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata,
                     manifest_buffer,
                     manifest_length,
                     0u64
@@ -1313,104 +1339,118 @@ machine publish_impl(
     machine prepare_chunked_manifest(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        bytes: @[u8],
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        payload_bytes: @[u8],
         payload_length: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
+        parent_object_id: u64,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         manifest_buffer: @mutable [u8; 16689]
     ) -> |ops|::ObjectOutcome
         requires payload_length > |records|::INLINE_BYTES
             && payload_length <= |records|::MAX_BYTES
-            && payload_length == bytes.length
-            && expected < 0xffffffffffffffffu64
+            && payload_length == payload_bytes.length
+            && expected_revision < 0xffffffffffffffffu64
         reaches none
     {
         let chunk_count: u64 = |layout|::chunk_count(payload_length, 4032u32);
         transition chunk_count >= 1u64 && chunk_count <= 521u64 {
-            true -> encode_chunked_manifest(engine, backing, root, id, expected, bytes, payload_length, parent, has_meta, meta, manifest_buffer, chunk_count),
+            true ->
+                encode_chunked_manifest(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    expected_revision,
+                    payload_bytes,
+                    payload_length,
+                    parent_object_id,
+                    has_explicit_metadata,
+                    publication_metadata,
+                    manifest_buffer,
+                    chunk_count
+                ),
             _ -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine encode_chunked_manifest(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        expected: u64,
-        bytes: @[u8],
+        root_namespace: u8,
+        object_id: u64,
+        expected_revision: u64,
+        payload_bytes: @[u8],
         payload_length: u64,
-        parent: u64,
-        has_meta: bool,
-        meta: |metadata|::Metadata,
+        parent_object_id: u64,
+        has_explicit_metadata: bool,
+        publication_metadata: |metadata|::Metadata,
         manifest_buffer: @mutable [u8; 16689],
         chunk_count: u64
     ) -> |ops|::ObjectOutcome
         requires payload_length > |records|::INLINE_BYTES
             && payload_length <= |records|::MAX_BYTES
-            && payload_length == bytes.length
-            && expected < 0xffffffffffffffffu64
+            && payload_length == payload_bytes.length
+            && expected_revision < 0xffffffffffffffffu64
             && chunk_count >= 1u64
             && chunk_count <= 521u64
         reaches none
     {
         write_manifest_header(manifest_buffer, |layout|::MODE_CHUNKS, payload_length, 4032u32, chunk_count as u32);
-        hash_next_chunk(bytes, payload_length, manifest_buffer, 0u64, chunk_count);
+        hash_next_chunk(payload_bytes, payload_length, manifest_buffer, 0u64, chunk_count);
         let manifest_length: u64 = 17u64 + chunk_count * 32u64;
         begin_publication_transaction(
             engine,
             backing,
-            root,
-            id,
-            expected,
-            bytes,
+            root_namespace,
+            object_id,
+            expected_revision,
+            payload_bytes,
             payload_length,
-            parent,
-            has_meta,
-            meta,
+            parent_object_id,
+            has_explicit_metadata,
+            publication_metadata,
             manifest_buffer,
             manifest_length,
             chunk_count
         )
     }
     machine hash_next_chunk(
-        bytes: @[u8],
+        payload_bytes: @[u8],
         payload_length: u64,
         manifest_buffer: @mutable [u8; 16689],
         chunk_index: u64,
         chunk_count: u64
     )
-        requires chunk_index <= chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == bytes.length
+        requires chunk_index <= chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length
         reaches none
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
         transition chunk_index < chunk_count {
-            true -> check_chunk_start(bytes, payload_length, manifest_buffer, chunk_index, chunk_count),
-            _ -> done()
+            true -> check_chunk_start(payload_bytes, payload_length, manifest_buffer, chunk_index, chunk_count),
+            _ -> finish_chunk_manifest_hashing()
         }
     }
     machine check_chunk_start(
-        bytes: @[u8],
+        payload_bytes: @[u8],
         payload_length: u64,
         manifest_buffer: @mutable [u8; 16689],
         chunk_index: u64,
         chunk_count: u64
     )
-        requires chunk_index < chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == bytes.length
+        requires chunk_index < chunk_count && chunk_count <= 521u64 && payload_length <= |records|::MAX_BYTES && payload_length == payload_bytes.length
         reaches none
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
         let chunk_start_offset: u64 = chunk_index * |records|::CHUNK_BYTES;
         transition chunk_start_offset < payload_length {
-            true -> hash_chunk_and_store_digest(bytes, payload_length, manifest_buffer, chunk_index, chunk_count, chunk_start_offset),
-            _ -> done()
+            true -> hash_chunk_and_store_digest(payload_bytes, payload_length, manifest_buffer, chunk_index, chunk_count, chunk_start_offset),
+            _ -> finish_chunk_manifest_hashing()
         }
     }
     machine hash_chunk_and_store_digest(
-        bytes: @[u8],
+        payload_bytes: @[u8],
         payload_length: u64,
         manifest_buffer: @mutable [u8; 16689],
         chunk_index: u64,
@@ -1420,18 +1460,18 @@ machine publish_impl(
         requires chunk_index < chunk_count
             && chunk_count <= 521u64
             && payload_length <= |records|::MAX_BYTES
-            && payload_length == bytes.length
+            && payload_length == payload_bytes.length
             && chunk_start_offset < payload_length
         reaches none
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
         let remaining_payload_bytes: u64 = payload_length - chunk_start_offset;
-        let chunk_length: u64 = min_chunk(remaining_payload_bytes, |records|::CHUNK_BYTES);
-        let chunk_digest: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @bytes[chunk_start_offset..(chunk_start_offset + chunk_length)]);
+        let chunk_length: u64 = bounded_chunk_length(remaining_payload_bytes, |records|::CHUNK_BYTES);
+        let chunk_digest: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @payload_bytes[chunk_start_offset..(chunk_start_offset + chunk_length)]);
         copy_digest_into(manifest_buffer, 17u64 + chunk_index * 32u64, @chunk_digest);
-        hash_next_chunk(bytes, payload_length, manifest_buffer, chunk_index + 1u64, chunk_count)
+        hash_next_chunk(payload_bytes, payload_length, manifest_buffer, chunk_index + 1u64, chunk_count)
     }
-    machine min_chunk(
+    machine bounded_chunk_length(
         remaining_bytes: u64,
         maximum_chunk_size: u64
     ) -> u64
@@ -1443,7 +1483,7 @@ machine publish_impl(
             _ -> (maximum_chunk_size)
         }
     }
-    machine done()
+    machine finish_chunk_manifest_hashing()
         reaches none
     {
     }
@@ -1971,7 +2011,7 @@ machine publish_impl(
         reaches none
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
-        let chunk_length: u64 = min_chunk(payload_length - chunk_start_offset, |records|::CHUNK_BYTES);
+        let chunk_length: u64 = bounded_chunk_length(payload_length - chunk_start_offset, |records|::CHUNK_BYTES);
         let chunk_digest: [u8; 32] = read_digest_from(manifest_buffer, 17u64 + chunk_index * 32u64);
         let chunk_retention_result: |ops|::UnitOutcome = retain_one_chunk(
             engine,
