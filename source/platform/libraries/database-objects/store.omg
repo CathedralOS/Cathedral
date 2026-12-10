@@ -3124,112 +3124,114 @@ public machine store_copy_tree_named(
 ) -> |ops|::ObjectOutcome
     reaches none
 {
-    let empty_media: [u8; 0] = [];
-    let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media[..]);
-    transition parsed {
+    let empty_media_type: [u8; 0] = [];
+    let copy_name_parse_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media_type[..]);
+    transition copy_name_parse_result {
         |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
-        |metadata|::MetadataOutcome::Valid { value } -> begin_tx(engine, backing, root, source, expected, parent, value.name)
+        |metadata|::MetadataOutcome::Valid { value } -> begin_tree_copy_transaction(engine, backing, root, source, expected, parent, value.name)
     }
-    machine begin_tx(
+    machine begin_tree_copy_transaction(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        expected: u64,
-        parent: u64,
+        source_object_id: u64,
+        expected_revision: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32]
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let tx: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
-        transition tx {
+        let transaction_begin_result: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
+        transition transaction_begin_result {
             |eng|::TxOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::TxOutcome::Ok -> check_src(engine, backing, root, source, expected, parent, copy_name)
+            |eng|::TxOutcome::Ok -> fetch_tree_source_head(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name)
         }
     }
-    machine check_src(
+    machine fetch_tree_source_head(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        expected: u64,
-        parent: u64,
+        source_object_id: u64,
+        expected_revision: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32]
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let hr: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source);
-        transition hr {
+        let source_head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source_object_id);
+        transition source_head_lookup_result {
             |records|::HeadOutcome::Err { error } -> abort_obj(engine, error),
-            |records|::HeadOutcome::Valid { head } -> verify_src(engine, backing, root, source, expected, parent, copy_name, head)
+            |records|::HeadOutcome::Valid { head } ->
+                verify_tree_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, head)
         }
     }
-    machine verify_src(
+    machine verify_tree_source_revision(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        expected: u64,
-        parent: u64,
+        source_object_id: u64,
+        expected_revision: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        transition src.revision != expected {
+        transition source_head.revision != expected_revision {
             true -> abort_obj(engine, |error|::StoreError::Conflict),
-            _ -> check_p(engine, backing, root, source, parent, copy_name, src)
+            _ -> check_tree_destination_parent(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
-    machine check_p(
+    machine check_tree_destination_parent(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
-        transition chk {
+        let destination_parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, destination_parent_id);
+        transition destination_parent_check_result {
             |ops|::UnitOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::UnitOutcome::Ok -> check_self_copy(engine, backing, root, source, parent, copy_name, src)
+            |ops|::UnitOutcome::Ok -> check_destination_ancestry(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
-    machine check_self_copy(
+    machine check_destination_ancestry(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head
+        source_head: |records|::Head
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let w: |ops|::BoolOutcome = |ops|::within_ancestry(engine, backing, root, parent, source);
-        transition w {
+        let destination_ancestry_result: |ops|::BoolOutcome = |ops|::within_ancestry(engine, backing, root, destination_parent_id, source_object_id);
+        transition destination_ancestry_result {
             |ops|::BoolOutcome::Err { error } -> abort_obj(engine, error),
-            |ops|::BoolOutcome::Ok { value } -> guard_self(engine, backing, root, source, parent, copy_name, src, value)
+            |ops|::BoolOutcome::Ok { value } ->
+                reject_copy_into_source_tree(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head, value)
         }
     }
-    machine guard_self(
+    machine reject_copy_into_source_tree(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
         root: u8,
-        source: u64,
-        parent: u64,
+        source_object_id: u64,
+        destination_parent_id: u64,
         copy_name: [u8; 32],
-        src: |records|::Head,
-        inside: bool
+        source_head: |records|::Head,
+        destination_is_in_source_tree: bool
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        transition inside {
+        transition destination_is_in_source_tree {
             true -> abort_obj(engine, |error|::StoreError::Invalid),
-            _ -> enumerate_tree(engine, backing, root, source, parent, copy_name, src)
+            _ -> enumerate_tree(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head)
         }
     }
     machine enumerate_tree(
