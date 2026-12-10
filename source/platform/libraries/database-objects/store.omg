@@ -3584,106 +3584,120 @@ public machine store_copy_tree_named(
         let parent_lookup: |ops|::U64Outcome = find_copy_parent(source_node_ids, copied_node_ids, source_node_head.parent, copy_node_index);
         transition parent_lookup {
             |ops|::U64Outcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value: copied_parent_id } ->
-                check_manifest_and_place(engine, backing, root, source, copy_name, source_node_id, source_node_head, copied_parent_id, charged)
+            |ops|::U64Outcome::Ok { value } ->
+                check_manifest_and_place(engine, backing, root, source, copy_name, source_node_id, source_node_head, value, charged)
         }
     }
     machine check_manifest_and_place(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
+        root_namespace: u8,
+        source_root_id: u64,
         copy_name: [u8; 32],
-        node_id: u64,
-        node_head: |records|::Head,
-        new_parent: u64,
+        source_node_id: u64,
+        source_node_head: |records|::Head,
+        destination_parent_id: u64,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let mk: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @node_head.manifest);
-        let gm: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @mk[..]);
-        transition gm {
+        let manifest_key: [u8; 34] = |records|::digest_key(root_namespace, |records|::KIND_MANIFEST, @source_node_head.manifest);
+        let manifest_lookup: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @manifest_key[..]);
+        transition manifest_lookup {
             |eng|::GetOutcome::NotFound -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> do_place_node(engine, backing, root, source, copy_name, node_id, node_head, new_parent, charged)
+            |eng|::GetOutcome::Found { len } ->
+                place_copied_node(engine, backing, root_namespace, source_root_id, copy_name, source_node_id, source_node_head, destination_parent_id, charged)
         }
     }
-    machine do_place_node(
+    machine place_copied_node(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
+        root_namespace: u8,
+        source_root_id: u64,
         copy_name: [u8; 32],
-        node_id: u64,
-        node_head: |records|::Head,
-        new_parent: u64,
+        source_node_id: u64,
+        source_node_head: |records|::Head,
+        destination_parent_id: u64,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let new_head: |records|::Head = |records|::Head {
+        let copied_node_head: |records|::Head = |records|::Head {
             revision: 1u64,
-            manifest: node_head.manifest,
-            len: node_head.len,
-            parent: new_parent
+            manifest: source_node_head.manifest,
+            len: source_node_head.len,
+            parent: destination_parent_id
         };
-        let pr: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, charged);
-        transition pr {
+        let placement_result: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root_namespace, copied_node_head, charged);
+        transition placement_result {
             |ops|::ObjectOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |ops|::ObjectOutcome::Ok { object } -> copy_node_meta(engine, backing, root, source, copy_name, node_id, node_head, object, charged)
+            |ops|::ObjectOutcome::Ok { object } ->
+                copy_node_metadata(engine, backing, root_namespace, source_root_id, copy_name, source_node_id, source_node_head, object, charged)
         }
     }
-    machine copy_node_meta(
+    machine copy_node_metadata(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
+        root_namespace: u8,
+        source_root_id: u64,
         copy_name: [u8; 32],
-        node_id: u64,
-        node_head: |records|::Head,
-        object: |records|::Object,
+        source_node_id: u64,
+        source_node_head: |records|::Head,
+        copied_object: |records|::Object,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let mr: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, node_id, node_head);
-        transition mr {
+        let source_metadata_result: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root_namespace, source_node_id, source_node_head);
+        transition source_metadata_result {
             |ops|::MetaReadOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |ops|::MetaReadOutcome::Ok { metadata } -> write_node_meta(engine, backing, root, source, copy_name, node_id, object, metadata, charged)
+            |ops|::MetaReadOutcome::Ok { metadata } ->
+                write_copied_node_metadata(engine, backing, root_namespace, source_root_id, copy_name, source_node_id, copied_object, metadata, charged)
         }
     }
-    machine write_node_meta(
+    machine write_copied_node_metadata(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        source: u64,
+        root_namespace: u8,
+        source_root_id: u64,
         copy_name: [u8; 32],
-        node_id: u64,
-        object: |records|::Object,
-        src_meta: |metadata|::Metadata,
+        source_node_id: u64,
+        copied_object: |records|::Object,
+        source_metadata: |metadata|::Metadata,
         charged: @mutable |ops|::Charged
     ) -> |ops|::ObjectOutcome
         reaches none
     {
-        let eff_name: [u8; 32] = pick_name(node_id == source, copy_name, src_meta.name);
-        let new_meta: |metadata|::Metadata = |metadata|::Metadata { name: eff_name, media_type: src_meta.media_type };
-        let wr: |ops|::UnitOutcome = |ops|::write_entry_meta(engine, backing, root, object.id, object.head, new_meta, charged);
-        transition wr {
+        let copied_node_name: [u8; 32] = choose_copied_node_name(source_node_id == source_root_id, copy_name, source_metadata.name);
+        let copied_node_metadata: |metadata|::Metadata = |metadata|::Metadata {
+            name: copied_node_name,
+            media_type: source_metadata.media_type
+        };
+        let metadata_write_result: |ops|::UnitOutcome = |ops|::write_entry_meta(
+            engine,
+            backing,
+            root_namespace,
+            copied_object.id,
+            copied_object.head,
+            copied_node_metadata,
+            charged
+        );
+        transition metadata_write_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::ObjectOutcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: object })
+            |ops|::UnitOutcome::Ok -> (|ops|::ObjectOutcome::Ok { object: copied_object })
         }
     }
-    machine pick_name(
-        is_root: bool,
-        override_name: [u8; 32],
-        orig_name: [u8; 32]
+    machine choose_copied_node_name(
+        is_source_root: bool,
+        requested_root_name: [u8; 32],
+        source_node_name: [u8; 32]
     ) -> [u8; 32]
         reaches none
     {
-        transition is_root {
-            true -> (override_name),
-            _ -> (orig_name)
+        transition is_source_root {
+            true -> (requested_root_name),
+            _ -> (source_node_name)
         }
     }
 
