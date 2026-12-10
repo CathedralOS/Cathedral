@@ -2660,7 +2660,7 @@ public machine store_pin(
 {
     transition slot >= |records|::PIN_SLOTS || revision == 0u64 || id == 0u64 {
         true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
-        _ -> begin_write_transaction(engine, backing, root, id, revision, slot)
+        _ -> begin_pin_transaction(engine, backing, root, id, revision, slot)
     }
     machine abort_pin_transaction(
         engine: @mutable |eng|::Engine,
@@ -2671,169 +2671,187 @@ public machine store_pin(
         _ = |eng|::engine_abort(engine);
         |ops|::UnitOutcome::Err { error: error }
     }
-    machine begin_write_transaction(
+    machine begin_pin_transaction(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         revision: u64,
-        slot: u8
+        pin_slot: u8
     ) -> |ops|::UnitOutcome
         reaches none
     {
         let begin_write_result: |eng|::TxOutcome = |eng|::engine_begin_write(engine);
         transition begin_write_result {
             |eng|::TxOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::TxOutcome::Ok -> check_slot_free(engine, backing, root, id, revision, slot)
+            |eng|::TxOutcome::Ok -> check_pin_slot_available(engine, backing, root_namespace, object_id, revision, pin_slot)
         }
     }
-    machine check_slot_free(
+    machine check_pin_slot_available(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         revision: u64,
-        slot: u8
+        pin_slot: u8
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let pin_key: [u8; 3] = |records|::pin_key(root, slot);
+        let pin_key: [u8; 3] = |records|::pin_key(root_namespace, pin_slot);
         let lookup_result: |eng|::GetOutcome = |eng|::engine_get_len(engine, backing, @pin_key[..]);
         transition lookup_result {
             |eng|::GetOutcome::Found { len } -> abort_pin_transaction(engine, |error|::StoreError::Conflict),
             |eng|::GetOutcome::Err { error } -> abort_pin_transaction(engine, |ops|::map_engine_err(error)),
-            |eng|::GetOutcome::NotFound -> load_event(engine, backing, root, id, revision, slot)
+            |eng|::GetOutcome::NotFound -> load_pinned_revision_event(engine, backing, root_namespace, object_id, revision, pin_slot)
         }
     }
-    machine load_event(
+    machine load_pinned_revision_event(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         revision: u64,
-        slot: u8
+        pin_slot: u8
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let event_key: [u8; 18] = |records|::event_key(root, id, revision);
-        mutable event_bytes: [u8; 56];
-        let lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @event_key[..], @mutable event_bytes[..]);
+        let event_key: [u8; 18] = |records|::event_key(root_namespace, object_id, revision);
+        mutable revision_event_buffer: [u8; 56];
+        let lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @event_key[..], @mutable revision_event_buffer[..]);
         transition lookup_result {
             |eng|::GetOutcome::NotFound -> abort_pin_transaction(engine, |error|::StoreError::Conflict),
             |eng|::GetOutcome::Err { error } -> abort_pin_transaction(engine, |ops|::map_engine_err(error)),
-            |eng|::GetOutcome::Found { len } -> decode_event_record(engine, backing, root, id, revision, slot, @event_bytes, len)
+            |eng|::GetOutcome::Found { len } -> decode_event_record(engine, backing, root_namespace, object_id, revision, pin_slot, @revision_event_buffer, len)
         }
     }
     machine decode_event_record(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         revision: u64,
-        slot: u8,
-        event_bytes: @[u8; 56],
+        pin_slot: u8,
+        revision_event_buffer: @[u8; 56],
         len: u64
     ) -> |ops|::UnitOutcome
         reaches none
     {
         transition len <= 56u64 {
-            true -> check_decoded_event(engine, backing, root, id, revision, slot, |records|::decode_head(@event_bytes[0..len])),
+            true ->
+                check_decoded_revision_event(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    revision,
+                    pin_slot,
+                    |records|::decode_head(@revision_event_buffer[0..len])
+                ),
             _ -> abort_pin_transaction(engine, |error|::StoreError::Corrupt)
         }
     }
-    machine check_decoded_event(
+    machine check_decoded_revision_event(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         revision: u64,
-        slot: u8,
+        pin_slot: u8,
         decoded_head_result: |records|::HeadOutcome
     ) -> |ops|::UnitOutcome
         reaches none
     {
         transition decoded_head_result {
             |records|::HeadOutcome::Err { error } -> abort_pin_transaction(engine, error),
-            |records|::HeadOutcome::Valid { head } -> verify_revision_and_chunks(engine, backing, root, id, revision, slot, head)
+            |records|::HeadOutcome::Valid { head } -> verify_requested_revision(engine, backing, root_namespace, object_id, revision, pin_slot, head)
         }
     }
-    machine verify_revision_and_chunks(
+    machine verify_requested_revision(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
+        root_namespace: u8,
+        object_id: u64,
         revision: u64,
-        slot: u8,
-        head: |records|::Head
+        pin_slot: u8,
+        revision_head: |records|::Head
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition head.revision != revision {
+        transition revision_head.revision != revision {
             true -> abort_pin_transaction(engine, |error|::StoreError::Corrupt),
-            _ -> validate_revision_chunks(engine, backing, root, id, slot, head)
+            _ -> validate_revision_chunks(engine, backing, root_namespace, object_id, pin_slot, revision_head)
         }
     }
     machine validate_revision_chunks(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        slot: u8,
-        head: |records|::Head
+        root_namespace: u8,
+        object_id: u64,
+        pin_slot: u8,
+        revision_head: |records|::Head
     ) -> |ops|::UnitOutcome
         reaches none
     {
         mutable marks: MarkSet = mark_set_new(MAX_MARKS_CAP);
         mutable expanded: ExpandedSet = expanded_set_new(1u64);
         let chunk_index_window: |window|::Window = |window|::window_all(|records|::KIND_CHUNK_INDEX);
-        let mark_result: MarkResult = mark_revision(engine, backing, root, id, head, chunk_index_window, @mutable marks, @mutable expanded);
+        let mark_result: MarkResult = mark_revision(
+            engine,
+            backing,
+            root_namespace,
+            object_id,
+            revision_head,
+            chunk_index_window,
+            @mutable marks,
+            @mutable expanded
+        );
         transition mark_result {
             MarkResult::Overflow -> abort_pin_transaction(engine, |error|::StoreError::Corrupt),
             MarkResult::Err { error } -> abort_pin_transaction(engine, error),
-            MarkResult::Fit -> check_live_chunk_indexes(engine, backing, root, id, slot, head, chunk_index_window, @marks)
+            MarkResult::Fit -> check_live_chunk_indexes(engine, backing, root_namespace, object_id, pin_slot, revision_head, chunk_index_window, @marks)
         }
     }
     machine check_live_chunk_indexes(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        slot: u8,
-        head: |records|::Head,
+        root_namespace: u8,
+        object_id: u64,
+        pin_slot: u8,
+        revision_head: |records|::Head,
         chunk_index_window: |window|::Window,
         marks: @MarkSet
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let validation_result: |ops|::UnitOutcome = validate_chunks_in_window(engine, backing, root, chunk_index_window, marks);
+        let validation_result: |ops|::UnitOutcome = validate_chunks_in_window(engine, backing, root_namespace, chunk_index_window, marks);
         transition validation_result {
             |ops|::UnitOutcome::Err { error } -> abort_pin_transaction(engine, error),
-            |ops|::UnitOutcome::Ok -> load_quota(engine, backing, root, id, slot, head)
+            |ops|::UnitOutcome::Ok -> read_pin_quota(engine, backing, root_namespace, object_id, pin_slot, revision_head)
         }
     }
-    machine load_quota(
+    machine read_pin_quota(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        slot: u8,
-        head: |records|::Head
+        root_namespace: u8,
+        object_id: u64,
+        pin_slot: u8,
+        revision_head: |records|::Head
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let quota_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
-        transition quota_result {
+        let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root_namespace);
+        transition quota_read_result {
             |ops|::U64Outcome::Err { error } -> abort_pin_transaction(engine, error),
-            |ops|::U64Outcome::Ok { value } -> charge_and_put(engine, backing, root, id, slot, head, value)
+            |ops|::U64Outcome::Ok { value } -> charge_pin_record(engine, backing, root_namespace, object_id, pin_slot, revision_head, value)
         }
     }
-    machine charge_and_put(
+    machine charge_pin_record(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        slot: u8,
-        head: |records|::Head,
+        root_namespace: u8,
+        object_id: u64,
+        pin_slot: u8,
+        revision_head: |records|::Head,
         charged_bytes: u64
     ) -> |ops|::UnitOutcome
         reaches none
@@ -2841,44 +2859,44 @@ public machine store_pin(
         let updated_quota_result: |records|::QuotaOutcome = |records|::charge_quota(charged_bytes, 3u64 + |records|::PIN_SIZE);
         transition updated_quota_result {
             |records|::QuotaOutcome::Err { error } -> abort_pin_transaction(engine, error),
-            |records|::QuotaOutcome::Updated { charged } -> put_pin(engine, backing, root, id, slot, head, charged)
+            |records|::QuotaOutcome::Updated { charged } -> write_pin_record(engine, backing, root_namespace, object_id, pin_slot, revision_head, charged)
         }
     }
-    machine put_pin(
+    machine write_pin_record(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
-        id: u64,
-        slot: u8,
-        head: |records|::Head,
+        root_namespace: u8,
+        object_id: u64,
+        pin_slot: u8,
+        revision_head: |records|::Head,
         final_charge_bytes: u64
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let pin_key: [u8; 3] = |records|::pin_key(root, slot);
-        let pinned_object: |records|::Object = |records|::Object { id: id, head: head };
+        let pin_key: [u8; 3] = |records|::pin_key(root_namespace, pin_slot);
+        let pinned_object: |records|::Object = |records|::Object { id: object_id, head: revision_head };
         let pin_bytes: [u8; 64] = |records|::encode_pin(@pinned_object);
-        let pin_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @pin_key[..], @pin_bytes[..]);
-        transition pin_result {
+        let pin_write_result: |eng|::PutOutcome = |eng|::engine_put(engine, backing, @pin_key[..], @pin_bytes[..]);
+        transition pin_write_result {
             |eng|::PutOutcome::Err { error } -> abort_pin_transaction(engine, |ops|::map_engine_err(error)),
-            _ -> write_quota_and_commit(engine, backing, root, final_charge_bytes)
+            _ -> write_pin_quota_and_commit(engine, backing, root_namespace, final_charge_bytes)
         }
     }
-    machine write_quota_and_commit(
+    machine write_pin_quota_and_commit(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8],
-        root: u8,
+        root_namespace: u8,
         final_charge_bytes: u64
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root, final_charge_bytes);
+        let quota_write_result: |ops|::UnitOutcome = |ops|::write_quota(engine, backing, root_namespace, final_charge_bytes);
         transition quota_write_result {
             |ops|::UnitOutcome::Err { error } -> abort_pin_transaction(engine, error),
-            |ops|::UnitOutcome::Ok -> commit_transaction(engine, backing)
+            |ops|::UnitOutcome::Ok -> commit_pin_transaction(engine, backing)
         }
     }
-    machine commit_transaction(
+    machine commit_pin_transaction(
         engine: @mutable |eng|::Engine,
         backing: @mutable [u8]
     ) -> |ops|::UnitOutcome
