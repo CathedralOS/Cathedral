@@ -434,70 +434,70 @@ public machine store_lookup(
 ) -> |ops|::U64Outcome
     reaches none
 {
-    let total: u64 = path.length;
-    transition total == 0u64 || total > |metadata|::PATH_BYTES {
+    let path_length: u64 = path.length;
+    transition path_length == 0u64 || path_length > |metadata|::PATH_BYTES {
         true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
-        _ -> check_leading(engine, backing, root, base, path, total)
+        _ -> check_leading_slash(engine, backing, root, base, path, path_length)
     }
-    machine check_leading(
+    machine check_leading_slash(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        base: u64,
+        base_object_id: u64,
         path: @[u8],
-        total: u64
+        path_length: u64
     ) -> |ops|::U64Outcome
-        requires total >= 1u64 && total <= 256u64 && total == path.length
+        requires path_length >= 1u64 && path_length <= 256u64 && path_length == path.length
         reaches none
     {
         transition path[0] == 47u8 {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
-            _ -> check_base(engine, backing, root, base, path, total)
+            _ -> check_base(engine, backing, root, base_object_id, path, path_length)
         }
     }
     machine check_base(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        base: u64,
+        base_object_id: u64,
         path: @[u8],
-        total: u64
+        path_length: u64
     ) -> |ops|::U64Outcome
-        requires total >= 1u64 && total <= 256u64 && total == path.length
+        requires path_length >= 1u64 && path_length <= 256u64 && path_length == path.length
         reaches none
     {
-        let chk: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, base);
-        transition chk {
+        let base_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, base_object_id);
+        transition base_check_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> walk_seg(engine, backing, root, base, path, 0u64, total)
+            |ops|::UnitOutcome::Ok -> scan_path_segment(engine, backing, root, base_object_id, path, 0u64, path_length)
         }
     }
     machine find_slash(
         path: @[u8],
-        idx: u64,
-        total: u64
+        path_byte_index: u64,
+        path_length: u64
     ) -> u64
-        requires idx <= total && total <= 256u64 && total == path.length
+        requires path_byte_index <= path_length && path_length <= 256u64 && path_length == path.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by path_byte_index -> |nat|::Nat::IncreasingTo(path_length)
     {
-        transition idx < total {
-            true -> check_slash(path, idx, total),
-            _ -> (total)
+        transition path_byte_index < path_length {
+            true -> check_slash(path, path_byte_index, path_length),
+            _ -> (path_length)
         }
     }
     machine check_slash(
         path: @[u8],
-        idx: u64,
-        total: u64
+        path_byte_index: u64,
+        path_length: u64
     ) -> u64
-        requires idx < total && total <= 256u64 && total == path.length
+        requires path_byte_index < path_length && path_length <= 256u64 && path_length == path.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(total)
+        terminates by path_byte_index -> |nat|::Nat::IncreasingTo(path_length)
     {
-        transition path[idx] == 47u8 {
-            true -> (idx),
-            _ -> find_slash(path, idx + 1u64, total)
+        transition path[path_byte_index] == 47u8 {
+            true -> (path_byte_index),
+            _ -> find_slash(path, path_byte_index + 1u64, path_length)
         }
     }
     machine lookup_child_name(
@@ -505,13 +505,13 @@ public machine store_lookup(
         backing: @[u8],
         root: u8,
         parent: u64,
-        seg: @[u8]
+        path_segment: @[u8]
     ) -> |ops|::U64Outcome
         reaches none
     {
         let empty_media: [u8; 0] = [];
-        let parsed: |metadata|::MetadataOutcome = |metadata|::new_metadata(seg, @empty_media[..]);
-        transition parsed {
+        let segment_parse_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(path_segment, @empty_media[..]);
+        transition segment_parse_result {
             |metadata|::MetadataOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
             |metadata|::MetadataOutcome::Valid { value } -> fetch_name(engine, backing, root, parent, @value.name)
         }
@@ -525,118 +525,118 @@ public machine store_lookup(
     ) -> |ops|::U64Outcome
         reaches none
     {
-        let dk: [u8; 42] = |records|::name_key(root, parent, name);
-        mutable buf: [u8; 8];
-        let g: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @dk[..], @mutable buf[..]);
-        transition g {
+        let name_index_key: [u8; 42] = |records|::name_key(root, parent, name);
+        mutable child_id_bytes: [u8; 8];
+        let name_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @name_index_key[..], @mutable child_id_bytes[..]);
+        transition name_lookup_result {
             |eng|::GetOutcome::NotFound -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Missing }),
             |eng|::GetOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> parse_child_id(@buf, len)
+            |eng|::GetOutcome::Found { len } -> parse_child_id(@child_id_bytes, len)
         }
     }
     machine parse_child_id(
-        buf: @[u8; 8],
-        len: u64
+        child_id_bytes: @[u8; 8],
+        encoded_id_length: u64
     ) -> |ops|::U64Outcome
         reaches none
     {
-        transition len == 8u64 {
-            true -> (|ops|::U64Outcome::Ok { value: |ops|::get_u64_be_slice(@buf[..], 0u64) }),
+        transition encoded_id_length == 8u64 {
+            true -> (|ops|::U64Outcome::Ok { value: |ops|::get_u64_be_slice(@child_id_bytes[..], 0u64) }),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
-    machine walk_seg(
+    machine scan_path_segment(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        cur_id: u64,
+        current_object_id: u64,
         path: @[u8],
-        start: u64,
-        total: u64
+        segment_start: u64,
+        path_length: u64
     ) -> |ops|::U64Outcome
-        requires start < total && total <= 256u64 && total == path.length
+        requires segment_start < path_length && path_length <= 256u64 && path_length == path.length
         reaches none
-        terminates by start -> |nat|::Nat::IncreasingTo(total)
+        terminates by segment_start -> |nat|::Nat::IncreasingTo(path_length)
     {
-        let end: u64 = find_slash(path, start, total);
-        transition end > start && end <= total {
-            true -> handle_seg(engine, backing, root, cur_id, path, start, end, total),
+        let segment_end: u64 = find_slash(path, segment_start, path_length);
+        transition segment_end > segment_start && segment_end <= path_length {
+            true -> resolve_path_segment(engine, backing, root, current_object_id, path, segment_start, segment_end, path_length),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid })
         }
     }
-    machine handle_seg(
+    machine resolve_path_segment(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        cur_id: u64,
+        current_object_id: u64,
         path: @[u8],
-        start: u64,
-        end: u64,
-        total: u64
+        segment_start: u64,
+        segment_end: u64,
+        path_length: u64
     ) -> |ops|::U64Outcome
-        requires start < end && end <= total && total <= 256u64 && total == path.length
+        requires segment_start < segment_end && segment_end <= path_length && path_length <= 256u64 && path_length == path.length
         reaches none
-        terminates by start -> |nat|::Nat::IncreasingTo(total)
+        terminates by segment_start -> |nat|::Nat::IncreasingTo(path_length)
     {
-        let seg_len: u64 = end - start;
-        transition seg_len == 1u64 && path[start] == 46u8 {
-            true -> after_seg(engine, backing, root, cur_id, path, end, total),
-            _ -> step_child(engine, backing, root, cur_id, path, start, end, total)
+        let segment_length: u64 = segment_end - segment_start;
+        transition segment_length == 1u64 && path[segment_start] == 46u8 {
+            true -> advance_past_segment(engine, backing, root, current_object_id, path, segment_end, path_length),
+            _ -> resolve_named_child(engine, backing, root, current_object_id, path, segment_start, segment_end, path_length)
         }
     }
-    machine step_child(
+    machine resolve_named_child(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        cur_id: u64,
+        current_object_id: u64,
         path: @[u8],
-        start: u64,
-        end: u64,
-        total: u64
+        segment_start: u64,
+        segment_end: u64,
+        path_length: u64
     ) -> |ops|::U64Outcome
-        requires start < end && end <= total && total <= 256u64 && total == path.length
+        requires segment_start < segment_end && segment_end <= path_length && path_length <= 256u64 && path_length == path.length
         reaches none
-        terminates by start -> |nat|::Nat::IncreasingTo(total)
+        terminates by segment_start -> |nat|::Nat::IncreasingTo(path_length)
     {
-        let r: |ops|::U64Outcome = lookup_child_name(engine, backing, root, cur_id, @path[start..end]);
-        transition r {
+        let child_lookup_result: |ops|::U64Outcome = lookup_child_name(engine, backing, root, current_object_id, @path[segment_start..segment_end]);
+        transition child_lookup_result {
             |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> after_seg(engine, backing, root, value, path, end, total)
+            |ops|::U64Outcome::Ok { value } -> advance_past_segment(engine, backing, root, value, path, segment_end, path_length)
         }
     }
-    machine after_seg(
+    machine advance_past_segment(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        cur_id: u64,
+        current_object_id: u64,
         path: @[u8],
-        end: u64,
-        total: u64
+        segment_end: u64,
+        path_length: u64
     ) -> |ops|::U64Outcome
-        requires end <= total && total <= 256u64 && total == path.length
+        requires segment_end <= path_length && path_length <= 256u64 && path_length == path.length
         reaches none
-        terminates by end -> |nat|::Nat::IncreasingTo(total)
+        terminates by segment_end -> |nat|::Nat::IncreasingTo(path_length)
     {
-        transition end == total {
-            true -> (|ops|::U64Outcome::Ok { value: cur_id }),
-            _ -> check_more(engine, backing, root, cur_id, path, end + 1u64, total)
+        transition segment_end == path_length {
+            true -> (|ops|::U64Outcome::Ok { value: current_object_id }),
+            _ -> check_next_segment(engine, backing, root, current_object_id, path, segment_end + 1u64, path_length)
         }
     }
-    machine check_more(
+    machine check_next_segment(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
-        cur_id: u64,
+        current_object_id: u64,
         path: @[u8],
-        next_start: u64,
-        total: u64
+        next_segment_start: u64,
+        path_length: u64
     ) -> |ops|::U64Outcome
-        requires next_start <= total && total <= 256u64 && total == path.length
+        requires next_segment_start <= path_length && path_length <= 256u64 && path_length == path.length
         reaches none
-        terminates by next_start -> |nat|::Nat::IncreasingTo(total)
+        terminates by next_segment_start -> |nat|::Nat::IncreasingTo(path_length)
     {
-        transition next_start < total {
-            true -> walk_seg(engine, backing, root, cur_id, path, next_start, total),
+        transition next_segment_start < path_length {
+            true -> scan_path_segment(engine, backing, root, current_object_id, path, next_segment_start, path_length),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid })
         }
     }
