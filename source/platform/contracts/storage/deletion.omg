@@ -1,0 +1,87 @@
+// Policy-aware reference deletion and scoped erasure wire contract matching
+// wiki/spec/storage/deletion_and_erasure.md.
+//
+// Wire shape on ordinary DELETE (op = 5):
+//   object:   target object_id
+//   expected: expected_revision
+//   argument: retention policy (0 = ORDINARY, 1 = NO_HISTORY, 2 = CRYPTOGRAPHIC)
+//   len:      optional request_id for durable lost-reply reconciliation (0 = legacy anonymous)
+//
+// Wire shape on DELETE_STATUS (op = 22):
+//   expected == 0, object == 0, argument == 0, len == 0:
+//     query provider's supported retention policies, guarantee scopes, and retention bounds
+//   expected == 0, object == 0, argument == 1, len < DELETE_AUDIT_RETENTION:
+//     inspect one scope-authorized deletion audit record slot (0..31)
+//   expected != 0:
+//     reconcile tracked deletion request_id (expected), optionally verifying
+//     target object (object != 0) and policy (argument)
+use {cathedral_kernel_contracts}/user.omg;
+
+// Retention policies.
+public const DELETE_POLICY_ORDINARY: u64 = 0u64;
+public const DELETE_POLICY_NO_HISTORY: u64 = 1u64;
+public const DELETE_POLICY_CRYPTOGRAPHIC: u64 = 2u64;
+public const DELETE_POLICY_LAST: u64 = DELETE_POLICY_CRYPTOGRAPHIC;
+
+// Policy support capability bitmask.
+public const POLICY_BIT_ORDINARY: u64 = 1u64;
+public const POLICY_BIT_NO_HISTORY: u64 = 2u64;
+public const POLICY_BIT_CRYPTOGRAPHIC: u64 = 4u64;
+// This provider supports ordinary and no-history deletion; cryptographic erasure
+// requires per-reference key machinery and is explicitly unsupported.
+public const PROVIDER_SUPPORTED_POLICIES: u64 = POLICY_BIT_ORDINARY | POLICY_BIT_NO_HISTORY;
+
+// Explicit guarantee scope bitmask returned in deletion completion outcomes.
+public const GUARANTEE_REF_REMOVED: u64 = 1u64;
+public const GUARANTEE_HISTORY_PURGED: u64 = 2u64;
+public const GUARANTEE_AUDIT_RECORDED: u64 = 4u64;
+public const GUARANTEE_CRYPTO_ERASED: u64 = 8u64;
+
+public const ORDINARY_GUARANTEES: u64 = GUARANTEE_REF_REMOVED | GUARANTEE_AUDIT_RECORDED;
+public const NO_HISTORY_GUARANTEES: u64 = GUARANTEE_REF_REMOVED | GUARANTEE_HISTORY_PURGED | GUARANTEE_AUDIT_RECORDED;
+public const CRYPTOGRAPHIC_GUARANTEES: u64 = 0u64;
+
+// Pre-mutation refusal status when a caller requests an unsupported policy
+// (such as cryptographic erasure on a provider lacking key-destruction machinery).
+public const UNSUPPORTED_POLICY: u64 = |user|::UNKNOWN; // -38 (ENOSYS)
+
+// DELETE_STATUS reconciliation states (word 1 of reply packet when word 0 == 0).
+public const DELETE_STATE_COMMITTED: u64 = 1u64;
+public const DELETE_STATE_UNKNOWN: u64 = 2u64;
+public const DELETE_STATE_MISMATCH: u64 = 3u64;
+
+// DELETE_STATUS query sub-modes when expected == 0.
+public const DELETE_QUERY_CAPABILITIES: u64 = 0u64;
+public const DELETE_QUERY_AUDIT_SLOT: u64 = 1u64;
+
+// Bounded per-root funded retention windows.
+public const DELETE_OUTCOME_RETENTION: u64 = 32u64;
+public const DELETE_AUDIT_RETENTION: u64 = 32u64;
+
+public machine is_known_policy(
+    policy: u64
+) -> bool
+    reaches none
+{
+    policy <= DELETE_POLICY_LAST
+}
+
+public machine is_supported_policy(
+    policy: u64
+) -> bool
+    reaches none
+{
+    policy == DELETE_POLICY_ORDINARY || policy == DELETE_POLICY_NO_HISTORY
+}
+
+public machine guarantees_for_policy(
+    policy: u64
+) -> u64
+    reaches none
+{
+    transition {
+        policy == DELETE_POLICY_ORDINARY -> (ORDINARY_GUARANTEES),
+        policy == DELETE_POLICY_NO_HISTORY -> (NO_HISTORY_GUARANTEES),
+        _ -> (0u64)
+    }
+}

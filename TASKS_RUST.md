@@ -24,10 +24,10 @@ End-to-end pure-Omega profile/user-ELF/`BUNDLE.BIN`/32 MiB guarded volume stagin
 
 - **Pure-Omega host harness staging (`resource-budgets --plan-entries`, `harness/bundle.omg`, `harness/boot.omg`):** builds deduplicated user ELFs via `omega-user-builder`, packs `CATHBND1` v2 `BUNDLE.BIN` via `bundle-v2`, formats 32 MiB guarded CoW volumes via `volume-cli format-guarded`, trims/size-checks programs via `elf-trim` + `qemu-runner --check-program-size`, seeds and cold-verifies volumes via `storage-lab engines volume install`, attaches ATA IDE `CATHEDRAL-LAB-DATA` disks to QEMU, and dispatches every protocol, QMP, and multi-boot desktop workload plus `storage-lab verify-desktop`.
 - **Matrix wake-hint livelock repair (`source/distribution/matrix/process/connections/scene.omg`, `program/main.omg`):** moved the `peer_idle_on_wake` skip guard from `scene::step` to top-of-turn `main::scene_turn` so synchronous callers (`scene::command_object` for `READ_PIXEL` and `selection::transport`) always poll `context.scene` unconditionally.
-- **Verified live under QEMU/OVMF (`-m 256`, TCG) via pure-Omega `cathedral-harness --boot` (20/20 suites PASS, against `Omega:main` `ab36a529` post-`CathedralOS/Omega#10775`):**
+- **Verified live under QEMU/OVMF (`-m 256`, TCG) via pure-Omega `cathedral-harness --boot` (22/22 suites PASS, against `Omega:main` `ab36a529` post-`CathedralOS/Omega#10775`):**
   - Core & desktop suites: `smoke`, `minimal`, `ipc-test`, `admission-test`, `matrix-test` (`--verify-matrix matrix`), `matrix-storage-test` (`--verify-matrix matrix-storage`), `compositor-test` (all 786,432 pixels), `pointer-test`, `session-test` (120 drag reports, 0 lost motion), `matrix-desktop-test` (both cold boots, 315 ms nested key-to-scanout), `omega-desktop`, `desktop` (both cold boots + `storage-lab verify-desktop` on 1,496 records; `type-character` 204.7–208.8 ms, `save-note` 290.9 ms), `desktop-omega-ui` (both cold boots), `desktop-split` (both cold boots on unmodified `Split` with 0 VEX/AVX instructions across all 22 desktop ELFs after `Omega#10775`, `enter-user` 5609.5 ms), `desktop-nested` (depth 3, both cold boots), `desktop-service-imports` (both cold boots with pure-Omega `CTHIMP03` patching), and `desktop-storage-capacity` (default fixture + `volume-cli capacity-fixture` + 2 cold boots + `verify-unchanged` 0 physical bytes differ).
-  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records), and `batch-test` (3 cold boots with `FaultGate` crash-before-commit and lost-reply/crash-after-commit + BLAKE3 digest reconciliation + `verify-guards` — **21/21 live QEMU/OVMF suites PASS**).
-  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `resource-budgets --self-test`, `volume-cli --self-test` (including batch descriptor/outcome/ring codec twins), `--self-test-all` (27/27 tools), `--source-layout` (`690 Omega package edges (0 Rust)`), and `--check-boundary`.
+  - Storage & retention lab suites: `database-test` (2 abrupt cold boots + `verify-lab-serial` + `verify-guards` + `verify-guest`), `objects-test` (2 abrupt cold boots + `verify-objects` 24/32 live records), `objects-retention-test` (3 abrupt cold boots + `verify-retention` rev 9/25, 34/24/24 live records), `batch-test` (3 cold boots with `FaultGate` crash-before-commit and lost-reply/crash-after-commit + BLAKE3 digest reconciliation + `verify-guards`), and `deletion-test` (3 cold boots with policy capabilities, pre-mutation cryptographic-erasure refusal, retained-pin protection, ordinary vs no-history deletion, CoW copy independence, mandatory audit ring, scope isolation, `FaultGate` crash-before-commit and lost-reply/crash-after-commit reconciliation, and `verify-guards` — **22/22 live QEMU/OVMF suites PASS**).
+  - Host & policy suites: `cathedral-harness --self-test`, `qemu-runner --self-test`, `resource-budgets --self-test`, `volume-cli --self-test` (including batch and deletion contract/outcome/audit codec twins), `--self-test-all` (27/27 tools), `--source-layout` (`695 Omega package edges (0 Rust)`), and `--check-boundary`.
 
 ### Current Omega verification (2026-12-09)
 
@@ -5311,32 +5311,16 @@ path (`operations::LAST = BATCH_STATUS`):
 
 ## Reference deletion and scoped erasure
 
-**Open; service contract ratified.** Carry the
-[deletion contract](wiki/spec/storage/deletion_and_erasure.md) into the existing
-storage protocol, provider and client API. Start at
-`source-rs/platform/contracts/storage.rs`,
-`source-rs/platform/services/storage/service.rs` and
-`source-rs/platform/libraries/database-objects/`. Do not create a kernel erase
-syscall or expose physical sharing as caller-owned bookkeeping.
+**First usable slice implemented and live-verified in pure Omega (2026-12-10); actual cryptographic erasure remains open.** Carried the [deletion contract](wiki/spec/storage/deletion_and_erasure.md) into the pure-Omega storage protocol, durable CoW engine, and storage service without adding any kernel erase syscall or exposing physical chunk sharing as caller-owned bookkeeping:
 
-- Exercise deletion of one independent CoW reference while another remains usable,
-  with retained-reader custody and funded reclamation. Unauthorized references
-  must reject, and shared content must not broaden authority.
-- Expose the applicable ordinary-history policy and explicit no-history scope;
-  prove covered recovery paths are removed without destroying independently held
-  copies or mandatory retained state. Preserve required deletion audit events.
-- Request cryptographic erasure through that same boundary. Providers lacking the
-  required key machinery must refuse before mutation, never report ordinary
-  deletion as cryptographic success. Carry lost-reply reconciliation and precise
-  completion outcomes through the real service path.
+- **Wire contract & explicit policy capabilities (`source/platform/contracts/storage/{deletion,storage}.omg`, `source/platform/contracts/reference/storage/operations.omg`):** policy-aware `DELETE` (`op = 5`: `DELETE_POLICY_ORDINARY = 0`, `DELETE_POLICY_NO_HISTORY = 1`, `DELETE_POLICY_CRYPTOGRAPHIC = 2`, optional `request_id` in `len`, preserving legacy `(arg=0, len=0)` wire compatibility) and `DELETE_STATUS` (`op = 22`: provider policy/guarantee/retention capability query, scope-authorized audit-slot inspection, and tracked lost-reply reconciliation returning `COMMITTED`, `UNKNOWN` with retention window, or `MISMATCH`). Advertises `PROVIDER_SUPPORTED_POLICIES = ORDINARY | NO_HISTORY` with `CRYPTOGRAPHIC_GUARANTEES = 0` and pre-mutation `UNSUPPORTED_POLICY = -38` (`ENOSYS`).
+- **Durable CoW engine & storage service (`source/platform/libraries/database-objects/format/records.omg`, `source/platform/services/storage/process/{deletion,dispatch}.omg`):** enforces scope-isolated idempotent replay first (so replays succeed after target removal), full scope authority second (rejecting scope roots and returning identical `DENIED` for foreign and missing objects before policy checks, preventing existence leaks), and pre-mutation policy validation third (refusing `CRYPTOGRAPHIC` with `-38` before any write). Executes inside one single CoW B+tree transaction: checks revision/children, refuses `NO_HISTORY` with `BUSY` when an active retained `KIND_PIN` holds the object, removes reference metadata/`KIND_HEAD`, purges all `KIND_EVENT` history records for `NO_HISTORY` without disturbing independent CoW copies or shared chunks/manifests, records a mandatory bounded 32-slot `KIND_DELETE_AUDIT` entry (with zero old file bytes), and persists funded 32-slot ring-retained `KIND_DELETE_OUTCOME`/`KIND_DELETE_RING`/`KIND_DELETE_SEQ` state for tracked requests.
+- **Verified (hosted + live 3-boot QEMU/OVMF against `Omega:main` `ab36a529`):**
+  - `tools/volume-cli --self-test` (`PASS: volume-cli self-tests`): positive/negative twins for deletion policies/guarantees, `DeleteOutcomeRecord`, `DeleteAuditRecord`, and key builders.
+  - `cathedral-harness --boot ... deletion-test` (`source/distribution/lab/deletion/`, `tools/boot-harness-rs/profiles/deletion.json`): 3 cold boots over a 32 MiB guarded CoW volume proving capability discovery, honest pre-mutation `UNSUPPORTED_POLICY` (`-38`) refusal for cryptographic erasure with zero state change, authority-before-policy `DENIED` parity for foreign/missing objects and scope root, active-pin `BUSY` protection under `NO_HISTORY`, `ORDINARY` deletion preserving pinned 8 KiB `BULK_PIN` reader and independent CoW copy before/after `RELEASE`+`COLLECT`, `NO_HISTORY` atomic purge of all 3 uncollected `KIND_EVENT` records while preserving independent CoW copy before/after `COLLECT`, mandatory audit ring entries with cross-scope isolation, idempotent replay vs `request_id` reuse refusal, real `FaultGate` phase 1 abrupt crash before commit (`UNKNOWN`, object untouched), real `FaultGate` phase 2 abrupt lost-reply/crash after commit (`COMMITTED` + exact audit entry + post-reboot replay/reuse checks), clean `CLOSE` + `Returned(0)` with zero leaked kernel budgets, and `GUARDS OK` after every boot.
+  - Regression checks: `objects-test` (2 cold boots, 24/32 exact live records, `GUARDS OK`), `matrix-storage-test` (Matrix scoped storage delegation PASS), `--source-layout` (`695 Omega package edges (0 Rust)`), `--check-boundary`, and `omega source format --check`.
 
-The first usable slice is policy-aware deletion with honest unsupported
-cryptographic-policy refusal and focused positive/invalid service evidence. Actual
-cryptographic erasure remains unimplemented until a provider demonstrates covered
-key/recovery-path destruction across restart, retained snapshots/backups/caches,
-and independent copies. Track that remaining acceptance here; do not close it on
-the refusal control or assume realm encryption already implements it. No encryption
-implementation is claimed by this docs change.
+**Remaining open acceptance (actual cryptographic erasure):** Actual cryptographic erasure remains unimplemented until a storage provider implements per-reference/scoped key machinery and demonstrates covered key/recovery-path destruction across restart, retained snapshots/backups/caches, and independent copies. Do not close this remaining acceptance on the pre-mutation refusal control or assume realm encryption already implements it.
 
 ## Drawing, images and resource availability
 

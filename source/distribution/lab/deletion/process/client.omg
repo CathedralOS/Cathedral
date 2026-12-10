@@ -1,0 +1,1176 @@
+// Client for policy-aware reference deletion, scoped erasure refusal, mandatory
+// deletion audit, and crash-recovery verification across three cold boots.
+use {omega}/language/core/math/nat.omg;
+use {abi}/user.omg as abi_user;
+use {wire}/storage.omg as wire;
+use {wire}/metadata.omg;
+use {wire}/deletion.omg as del_wire;
+use {runtime}/kernel.omg;
+use {runtime}/link.omg;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/connection/call.omg;
+use {runtime}/time.omg;
+
+data Client {
+    peer: |conn|::Peer;
+    clock: u64;
+    ctrl_recv: u64;
+    ctrl_send: u64;
+}
+
+data ExchangeResult [copy] {
+    case Ok(words: [u64; 8]);
+    case Failed(code: u64);
+}
+
+machine copy_into_32(
+    dst: @mutable [u8; 32],
+    src: @[u8]
+)
+    requires src.length <= 32u64
+    reaches none
+{
+    loop_cp(dst, src, 0u64, src.length)
+    machine loop_cp(
+        dst: @mutable [u8; 32],
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n == src.length && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(dst, src, i, n),
+            _ -> done()
+        }
+    }
+    machine step(
+        dst: @mutable [u8; 32],
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i < n && n == src.length && n <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[i] = src[i];
+        loop_cp(dst, src, i + 1u64, n)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine copy_into_page(
+    page: @mutable [u8; 4096],
+    off: u64,
+    src: @[u8]
+)
+    requires src.length <= 4096u64 && off <= 4096u64 - src.length
+    reaches none
+{
+    loop_cp(page, off, src, 0u64, src.length)
+    machine loop_cp(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(page, off, src, i, n),
+            _ -> done()
+        }
+    }
+    machine step(
+        page: @mutable [u8; 4096],
+        off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires i < n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        page[off + i] = src[i];
+        loop_cp(page, off, src, i + 1u64, n)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine fill_page(
+    page: @mutable [u8; 4096],
+    val: u8
+)
+    reaches none
+{
+    loop_f(page, val, 0u64)
+    machine loop_f(
+        page: @mutable [u8; 4096],
+        val: u8,
+        i: u64
+    )
+        requires i <= 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> step(page, val, i),
+            _ -> done()
+        }
+    }
+    machine step(
+        page: @mutable [u8; 4096],
+        val: u8,
+        i: u64
+    )
+        requires i < 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        page[i] = val;
+        loop_f(page, val, i + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine page_all_eq(
+    page: @[u8; 4096],
+    val: u8
+) -> bool
+    reaches none
+{
+    loop_c(page, val, 0u64)
+    machine loop_c(
+        page: @[u8; 4096],
+        val: u8,
+        i: u64
+    ) -> bool
+        requires i <= 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> step(page, val, i),
+            _ -> (true)
+        }
+    }
+    machine step(
+        page: @[u8; 4096],
+        val: u8,
+        i: u64
+    ) -> bool
+        requires i < 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition page[i] == val {
+            true -> loop_c(page, val, i + 1u64),
+            _ -> (false)
+        }
+    }
+}
+
+machine make_meta(
+    name: @[u8],
+    media_type: @[u8]
+) -> [u8; 64]
+    requires name.length <= 32u64 && media_type.length <= 32u64
+    reaches none
+{
+    mutable m: |metadata|::Metadata;
+    copy_into_32(@mutable m.name, name);
+    copy_into_32(@mutable m.media_type, media_type);
+    |metadata|::encode(@m)
+}
+
+machine seal_page(
+    gate: @|kernel|::Gate,
+    page: @[u8; 4096],
+    len: u64
+) -> u64
+    requires len >= 1u64 && len <= 4096u64
+    reaches none
+    blocks?
+{
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition h > 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_it(gate, h, page, len),
+        _ -> (0u64)
+    }
+    machine write_it(
+        gate: @|kernel|::Gate,
+        h: u64,
+        page: @[u8; 4096],
+        len: u64
+    ) -> u64
+        requires len >= 1u64 && len <= 4096u64
+        reaches none
+        blocks?
+    {
+        let s: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, page, len);
+        transition s == 0u64 {
+            true -> blocks? freeze_it(gate, h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine freeze_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let s: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition s == 0u64 {
+            true -> (h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine drop_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        0u64
+    }
+}
+
+machine seal_two_pages(
+    gate: @|kernel|::Gate,
+    fill0: u8,
+    fill1: u8
+) -> u64
+    reaches none
+    blocks?
+{
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 2u64);
+    transition h > 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_p0(gate, h, fill0, fill1),
+        _ -> (0u64)
+    }
+    machine write_p0(
+        gate: @|kernel|::Gate,
+        h: u64,
+        fill0: u8,
+        fill1: u8
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable p: [u8; 4096];
+        fill_page(@mutable p, fill0);
+        let s0: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, @p, 4096u64);
+        transition s0 == 0u64 {
+            true -> blocks? write_p1(gate, h, @mutable p, fill1),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine write_p1(
+        gate: @|kernel|::Gate,
+        h: u64,
+        p: @mutable [u8; 4096],
+        fill1: u8
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        fill_page(p, fill1);
+        let s1: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 4096u64, p, 4096u64);
+        transition s1 == 0u64 {
+            true -> blocks? freeze_it(gate, h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine freeze_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let s: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition s == 0u64 {
+            true -> (h),
+            _ -> blocks? drop_it(gate, h)
+        }
+    }
+    machine drop_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        0u64
+    }
+}
+
+machine call_inline(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    op: u64,
+    obj: u64,
+    exp: u64,
+    arg: u64,
+    len: u64,
+    s0: u64,
+    s1: u64
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
+    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
+    transition rep {
+        |call|::CallReply::Received { frame, notification } -> check_frame(frame),
+        |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
+        _ -> (ExchangeResult::Failed { code: 900u64 })
+    }
+    machine check_frame(
+        frame: |conn|::Frame
+    ) -> ExchangeResult
+        reaches none
+    {
+        transition frame.bytes == 64u64 {
+            true -> (ExchangeResult::Ok { words: frame.payload }),
+            _ -> (ExchangeResult::Failed { code: 901u64 })
+        }
+    }
+}
+
+machine call_with_obj(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    op: u64,
+    obj: u64,
+    exp: u64,
+    arg: u64,
+    len: u64,
+    s0: u64,
+    s1: u64,
+    handle: u64
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
+    let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable c.peer, c.clock, @req, handle);
+    let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+    transition rep {
+        |call|::CallReply::Received { frame, notification } -> check_frame(frame),
+        |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
+        _ -> (ExchangeResult::Failed { code: 902u64 })
+    }
+    machine check_frame(
+        frame: |conn|::Frame
+    ) -> ExchangeResult
+        reaches none
+    {
+        transition frame.bytes == 64u64 {
+            true -> (ExchangeResult::Ok { words: frame.payload }),
+            _ -> (ExchangeResult::Failed { code: 903u64 })
+        }
+    }
+}
+
+machine verify_bulk_8k(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    op: u64,
+    obj: u64,
+    exp: u64,
+    arg: u64,
+    fill0: u8,
+    fill1: u8
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [op, obj, exp, arg, 8192u64, 0u64, 0u64, 0u64];
+    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
+    transition rep {
+        |call|::CallReply::Object { frame, object } -> blocks? check_obj(gate, frame, object, obj, exp, fill0, fill1),
+        _ -> (false)
+    }
+    machine check_obj(
+        gate: @|kernel|::Gate,
+        frame: |conn|::Frame,
+        handle: u64,
+        obj: u64,
+        exp: u64,
+        fill0: u8,
+        fill1: u8
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let hdr_ok: bool = frame.bytes == 64u64 && frame.payload[0u64] == 0u64 && frame.payload[1u64] == obj && frame.payload[2u64] == exp && frame.payload[3u64] == 8192u64
+            && frame.payload[4u64] == 8192u64;
+        let data_ok: bool = blocks? read_and_check(gate, handle, hdr_ok, fill0, fill1);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
+        data_ok
+    }
+    machine read_and_check(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        hdr_ok: bool,
+        fill0: u8,
+        fill1: u8
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition hdr_ok {
+            true -> blocks? check_pages(gate, handle, fill0, fill1),
+            _ -> (false)
+        }
+    }
+    machine check_pages(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        fill0: u8,
+        fill1: u8
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable p: [u8; 4096];
+        let s0: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 0u64, @mutable p, 4096u64);
+        let ok0: bool = s0 == 0u64 && page_all_eq(@p, fill0);
+        let s1: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 4096u64, @mutable p, 4096u64);
+        let ok1: bool = s1 == 0u64 && page_all_eq(@p, fill1);
+        ok0 && ok1
+    }
+}
+
+machine publish_8k(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    obj: u64,
+    exp: u64,
+    fill0: u8,
+    fill1: u8
+) -> ExchangeResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let h: u64 = blocks? seal_two_pages(gate, fill0, fill1);
+    transition h != 0u64 {
+        true -> blocks? call_with_obj(gate, c, |wire|::PUBLISH, obj, exp, 0u64, 8192u64, 0u64, 0u64, h),
+        _ -> (ExchangeResult::Failed { code: 904u64 })
+    }
+}
+
+machine publish_small(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    obj: u64,
+    exp: u64,
+    payload: @[u8]
+) -> ExchangeResult
+    requires payload.length >= 1u64 && payload.length <= 4096u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable p: [u8; 4096];
+    copy_into_page(@mutable p, 0u64, payload);
+    let h: u64 = blocks? seal_page(gate, @p, payload.length);
+    transition h != 0u64 {
+        true -> blocks? call_with_obj(gate, c, |wire|::PUBLISH, obj, exp, 0u64, payload.length, 0u64, 0u64, h),
+        _ -> (ExchangeResult::Failed { code: 905u64 })
+    }
+}
+
+machine create_named(
+    gate: @|kernel|::Gate,
+    c: @mutable Client,
+    parent: u64,
+    name: @[u8],
+    media: @[u8],
+    body: @[u8]
+) -> ExchangeResult
+    requires name.length <= 32u64 && media.length <= 32u64 && body.length <= 4032u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable p: [u8; 4096];
+    let hdr: [u8; 64] = make_meta(name, media);
+    copy_into_page(@mutable p, 0u64, @hdr[..]);
+    copy_into_page(@mutable p, 64u64, body);
+    let total: u64 = 64u64 + body.length;
+    let h: u64 = blocks? seal_page(gate, @p, total);
+    transition h != 0u64 {
+        true -> blocks? call_with_obj(gate, c, |wire|::CREATE_NAMED, 0u64, 0u64, parent, total, 0u64, 0u64, h),
+        _ -> (ExchangeResult::Failed { code: 906u64 })
+    }
+}
+
+machine is_ok(
+    r: ExchangeResult
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } -> (words[0u64] == 0u64),
+        _ -> (false)
+    }
+}
+
+machine is_err(
+    r: ExchangeResult,
+    expected_code: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } -> (words[0u64] == expected_code),
+        _ -> (false)
+    }
+}
+
+machine check_head(
+    r: ExchangeResult,
+    obj: u64,
+    rev: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } -> (words[0u64] == 0u64 && words[1u64] == obj && words[2u64] == rev),
+        _ -> (false)
+    }
+}
+
+machine check_read16(
+    r: ExchangeResult,
+    obj: u64,
+    rev: u64,
+    w4: u64,
+    w5: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } ->
+            (words[0u64] == 0u64 && words[1u64] == obj && words[2u64] == rev && words[3u64] == 16u64 && words[4u64] == w4 && words[5u64] == w5),
+        _ -> (false)
+    }
+}
+
+machine check_del_ok(
+    r: ExchangeResult,
+    req_id: u64,
+    policy: u64,
+    obj: u64,
+    rev: u64,
+    events_rem: u64,
+    audit_seq: u64,
+    guarantees: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } ->
+            (words[0u64] == 0u64 && words[1u64] == req_id && words[2u64] == policy && words[3u64] == obj && words[4u64] == rev && words[5u64] == events_rem
+                && words[6u64] == audit_seq && words[7u64] == guarantees),
+        _ -> (false)
+    }
+}
+
+machine check_del_committed(
+    r: ExchangeResult,
+    policy: u64,
+    obj: u64,
+    rev: u64,
+    events_rem: u64,
+    audit_seq: u64,
+    guarantees: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } ->
+            (words[0u64] == 0u64 && words[1u64] == |del_wire|::DELETE_STATE_COMMITTED && words[2u64] == policy && words[3u64] == obj && words[4u64] == rev
+                && words[5u64] == events_rem && words[6u64] == audit_seq && words[7u64] == guarantees),
+        _ -> (false)
+    }
+}
+
+machine check_del_unknown(
+    r: ExchangeResult,
+    cur_seq: u64,
+    min_ret: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } ->
+            (words[0u64] == 0u64 && words[1u64] == |del_wire|::DELETE_STATE_UNKNOWN && words[2u64] == cur_seq && words[3u64] == min_ret && words[4u64] == |del_wire|::DELETE_OUTCOME_RETENTION),
+        _ -> (false)
+    }
+}
+
+machine check_audit_slot(
+    r: ExchangeResult,
+    audit_seq: u64,
+    obj: u64,
+    rev: u64,
+    policy: u64,
+    events_rem: u64
+) -> bool
+    reaches none
+{
+    transition r {
+        ExchangeResult::Ok { words } ->
+            (words[0u64] == 0u64 && words[1u64] == audit_seq && words[2u64] == obj && words[3u64] == rev && words[4u64] == policy && words[5u64] == events_rem),
+        _ -> (false)
+    }
+}
+
+machine signal_and_wait_arm(
+    gate: @|kernel|::Gate,
+    c: @Client,
+    phase: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let msg: [u64; 8] = [phase, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let st: u64 = |ipc_main|::send(gate, c.ctrl_send, @msg, 8u64);
+    transition st == 8u64 {
+        true -> blocks? wait_ack(gate, c, phase),
+        _ -> (false)
+    }
+    machine wait_ack(
+        gate: @|kernel|::Gate,
+        c: @Client,
+        phase: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable reply: [u64; 8];
+        let rx: |ipc_main|::Received = blocks? |ipc_main|::receive(gate, c.ctrl_recv, @mutable reply);
+        transition rx {
+            |ipc_main|::Received::Message { bytes } -> (bytes == 8u64 && reply[0u64] == phase),
+            _ -> (false)
+        }
+    }
+}
+
+// "hist-payload-v03" as two little-endian u64 words:
+// h(68) i(69) s(73) t(74) -(2d) p(70) a(61) y(79) -> 0x7961702d74736968
+// l(6c) o(6f) a(61) d(64) -(2d) v(76) 0(30) 3(33) -> 0x3330762d64616f6c
+const HIST3_W4: u64 = 0x7961702d74736968u64;
+const HIST3_W5: u64 = 0x3330762d64616f6cu64;
+
+machine run_boot1(
+    gate: @|kernel|::Gate,
+    c: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // 1. Query policy capabilities & guarantee scopes on empty root.
+    let caps: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_CAPABILITIES, 0u64, 0u64, 0u64);
+    let caps_ok: bool = match caps {
+        ExchangeResult::Ok { words } ->
+            (words[0u64] == 0u64 && words[1u64] == |del_wire|::PROVIDER_SUPPORTED_POLICIES && words[2u64] == |del_wire|::ORDINARY_GUARANTEES && words[3u64] == |del_wire|::NO_HISTORY_GUARANTEES
+                && words[4u64] == |del_wire|::CRYPTOGRAPHIC_GUARANTEES && words[5u64] == |del_wire|::DELETE_OUTCOME_RETENTION && words[6u64] == |del_wire|::DELETE_AUDIT_RETENTION
+                && words[7u64] == 0u64),
+        _ -> false
+    };
+    transition caps_ok {
+        true -> blocks? seed_objects(gate, c),
+        _ -> (20u64)
+    }
+
+    machine seed_objects(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Object 1: 8 KiB chunked object across 3 revisions (3 KIND_EVENT records).
+        let p1: ExchangeResult = blocks? publish_8k(gate, c, 0u64, 0u64, 0x11u8, 0x22u8);
+        let p2: ExchangeResult = blocks? publish_8k(gate, c, 1u64, 1u64, 0x33u8, 0x44u8);
+        let p3: ExchangeResult = blocks? publish_8k(gate, c, 1u64, 2u64, 0x55u8, 0x66u8);
+        // Object 2: independent CoW copy of object 1 rev 3.
+        let cp1: ExchangeResult = blocks? call_inline(gate, c, |wire|::COPY, 1u64, 3u64, 0u64, 0u64, 0u64, 0u64);
+        // Object 3: scope root; Object 4: child under scope 3; Object 5: foreign object.
+        let n_scope: [u8; 5] = "scope";
+        let n_dir: [u8; 3] = "dir";
+        let empty: [u8; 0] = [];
+        let o3: ExchangeResult = blocks? create_named(gate, c, 0u64, @n_scope[..], @n_dir[..], @empty[..]);
+        let n_child: [u8; 5] = "child";
+        let n_txt: [u8; 4] = "text";
+        let b_child: [u8; 8] = "child-v1";
+        let o4: ExchangeResult = blocks? create_named(gate, c, 3u64, @n_child[..], @n_txt[..], @b_child[..]);
+        let n_for: [u8; 7] = "foreign";
+        let b_for: [u8; 8] = "other-v1";
+        let o5: ExchangeResult = blocks? create_named(gate, c, 0u64, @n_for[..], @n_txt[..], @b_for[..]);
+
+        let ok: bool = check_head(p1, 1u64, 1u64) && check_head(p2, 1u64, 2u64) && check_head(p3, 1u64, 3u64) && check_head(cp1, 2u64, 1u64) && check_head(
+            o3,
+            3u64,
+            1u64
+        ) && check_head(o4, 4u64, 1u64) && check_head(o5, 5u64, 1u64);
+        transition ok {
+            true -> blocks? test_refusals(gate, c),
+            _ -> (21u64)
+        }
+    }
+
+    machine test_refusals(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Cryptographic erasure requested -> honest pre-mutation refusal UNSUPPORTED_POLICY (-38).
+        let r_cry: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 1u64, 3u64, |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC, 501u64, 0u64, 0u64);
+        // Verify zero mutation: object 1 still rev 3, req 501 UNKNOWN, audit_seq still 0.
+        let h1: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let st501: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 501u64, 0u64, 0u64, 0u64, 0u64);
+        let caps0: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_CAPABILITIES, 0u64, 0u64, 0u64);
+        let aud0: bool = match caps0 {
+            ExchangeResult::Ok { words } -> (words[0u64] == 0u64 && words[7u64] == 0u64),
+            _ -> false
+        };
+        // Authority checked before policy: foreign object (5) & missing object (999) both return DENIED.
+        let r_for: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 5u64, 1u64, |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC, 502u64, 3u64, 0u64);
+        let r_mis: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 999u64, 1u64, |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC, 502u64, 3u64, 0u64);
+        // Scoped caller cannot delete scope root (3).
+        let r_root: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 3u64, 1u64, |del_wire|::DELETE_POLICY_ORDINARY, 502u64, 3u64, 0u64);
+        // Unknown policy (99) rejected with INVALID_ARGUMENT.
+        let r_unk: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 1u64, 3u64, 99u64, 502u64, 0u64, 0u64);
+
+        let ok: bool = is_err(r_cry, |del_wire|::UNSUPPORTED_POLICY) && check_head(h1, 1u64, 3u64) && check_del_unknown(st501, 0u64, 0u64) && aud0
+            && is_err(r_for, |abi_user|::DENIED) && is_err(r_mis, |abi_user|::DENIED) && is_err(r_root, |abi_user|::DENIED) && is_err(
+            r_unk,
+            |abi_user|::INVALID_ARGUMENT
+        );
+        transition ok {
+            true -> blocks? test_pin_and_ordinary(gate, c),
+            _ -> (22u64)
+        }
+    }
+
+    machine test_pin_and_ordinary(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Pin object 1 rev 3 in slot 0.
+        let pin1: ExchangeResult = blocks? call_inline(gate, c, |wire|::PIN, 1u64, 3u64, 0u64, 0u64, 0u64, 0u64);
+        // NO_HISTORY delete refused with BUSY while active pin holds object 1.
+        let nh_busy: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 1u64, 3u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 503u64, 0u64, 0u64);
+        let h1_still: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        // ORDINARY delete succeeds (events_removed=0, audit_seq=1, guarantees=ORDINARY_GUARANTEES).
+        let del1: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 1u64, 3u64, |del_wire|::DELETE_POLICY_ORDINARY, 504u64, 0u64, 0u64);
+        // HEAD(1) is now MISSING, yet pinned reader (BULK_PIN) & CoW copy 2 (BULK) both read exact 8 KiB!
+        let h1_gone: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let pin_ok: bool = blocks? verify_bulk_8k(gate, c, |wire|::BULK_PIN, 1u64, 3u64, 0u64, 0x55u8, 0x66u8);
+        let cp2_pre: bool = blocks? verify_bulk_8k(gate, c, |wire|::BULK, 2u64, 1u64, 0u64, 0x55u8, 0x66u8);
+        // Release pin + COLLECT -> independent CoW copy 2 STILL reads exact 8 KiB!
+        let rel1: ExchangeResult = blocks? call_inline(gate, c, |wire|::RELEASE, 1u64, 3u64, 0u64, 0u64, 0u64, 0u64);
+        let col1: ExchangeResult = blocks? call_inline(gate, c, |wire|::COLLECT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let cp2_post: bool = blocks? verify_bulk_8k(gate, c, |wire|::BULK, 2u64, 1u64, 0u64, 0x55u8, 0x66u8);
+
+        let ok: bool = is_ok(pin1) && is_err(nh_busy, |abi_user|::BUSY) && check_head(h1_still, 1u64, 3u64) && check_del_ok(
+            del1,
+            504u64,
+            |del_wire|::DELETE_POLICY_ORDINARY,
+            1u64,
+            3u64,
+            0u64,
+            1u64,
+            |del_wire|::ORDINARY_GUARANTEES
+        ) && is_err(h1_gone, |wire|::MISSING) && pin_ok && cp2_pre && is_ok(rel1) && is_ok(col1) && cp2_post;
+        transition ok {
+            true -> blocks? test_no_history_and_audit(gate, c),
+            _ -> (23u64)
+        }
+    }
+
+    machine test_no_history_and_audit(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Seed Object 6 (3 revisions -> 3 uncollected KIND_EVENT records) and CoW copy 7 after col1.
+        let h1: [u8; 16] = "hist-payload-v01";
+        let h2: [u8; 16] = "hist-payload-v02";
+        let h3: [u8; 16] = "hist-payload-v03";
+        let o6a: ExchangeResult = blocks? publish_small(gate, c, 0u64, 0u64, @h1[..]);
+        let o6b: ExchangeResult = blocks? publish_small(gate, c, 6u64, 1u64, @h2[..]);
+        let o6c: ExchangeResult = blocks? publish_small(gate, c, 6u64, 2u64, @h3[..]);
+        let cp6: ExchangeResult = blocks? call_inline(gate, c, |wire|::COPY, 6u64, 3u64, 0u64, 0u64, 0u64, 0u64);
+        // NO_HISTORY delete on object 6 (3 revisions -> 3 events purged, audit_seq=2, guarantees=NO_HISTORY_GUARANTEES).
+        let del6: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 6u64, 3u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 505u64, 0u64, 0u64);
+        let h6_gone: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 6u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        // Independent CoW copy 7 survives before & after COLLECT.
+        let r7_pre: ExchangeResult = blocks? call_inline(gate, c, |wire|::READ, 7u64, 1u64, 0u64, 16u64, 0u64, 0u64);
+        let col2: ExchangeResult = blocks? call_inline(gate, c, |wire|::COLLECT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let r7_post: ExchangeResult = blocks? call_inline(gate, c, |wire|::READ, 7u64, 1u64, 0u64, 16u64, 0u64, 0u64);
+        // Verify mandatory audit slots 0 and 1, and empty slot 2.
+        let a0: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_AUDIT_SLOT, 0u64, 0u64, 0u64);
+        let a1: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_AUDIT_SLOT, 1u64, 0u64, 0u64);
+        let a2: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_AUDIT_SLOT, 2u64, 0u64, 0u64);
+
+        let ok: bool = check_head(o6a, 6u64, 1u64) && check_head(o6b, 6u64, 2u64) && check_head(o6c, 6u64, 3u64) && check_head(cp6, 7u64, 1u64)
+            && check_del_ok(del6, 505u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 6u64, 3u64, 3u64, 2u64, |del_wire|::NO_HISTORY_GUARANTEES) && is_err(
+            h6_gone,
+            |wire|::MISSING
+        ) && check_read16(r7_pre, 7u64, 1u64, HIST3_W4, HIST3_W5) && is_ok(col2) && check_read16(r7_post, 7u64, 1u64, HIST3_W4, HIST3_W5) && check_audit_slot(
+            a0,
+            1u64,
+            1u64,
+            3u64,
+            |del_wire|::DELETE_POLICY_ORDINARY,
+            0u64
+        ) && check_audit_slot(a1, 2u64, 6u64, 3u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 3u64) && is_err(a2, |wire|::MISSING);
+        transition ok {
+            true -> blocks? test_replay_and_scope(gate, c),
+            _ -> (24u64)
+        }
+    }
+
+    machine test_replay_and_scope(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Idempotent replay of req 505 succeeds even though object 6 is gone.
+        let rep505: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 6u64, 3u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 505u64, 0u64, 0u64);
+        // Reusing req 505 for object 4 is refused INVALID_ARGUMENT and leaves object 4 alive.
+        let reuse505: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 4u64, 1u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 505u64, 0u64, 0u64);
+        let h4_alive: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        // DELETE_STATUS reconciliation: exact match -> COMMITTED; wrong target -> MISMATCH.
+        let st_ok: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 6u64, 505u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 0u64, 0u64, 0u64);
+        let st_mis: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 4u64, 505u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 0u64, 0u64, 0u64);
+        let mis_ok: bool = match st_mis {
+            ExchangeResult::Ok { words } -> (words[0u64] == 0u64 && words[1u64] == |del_wire|::DELETE_STATE_MISMATCH && words[2u64] == 2u64),
+            _ -> false
+        };
+        // Cross-scope isolation: scoped caller [3,0] sees UNKNOWN for unscoped req 505 and MISSING for audit slot 1.
+        let st_iso: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 505u64, 0u64, 0u64, 3u64, 0u64);
+        let a_iso: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_AUDIT_SLOT, 1u64, 3u64, 0u64);
+
+        let ok: bool = check_del_ok(rep505, 505u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 6u64, 3u64, 3u64, 2u64, |del_wire|::NO_HISTORY_GUARANTEES)
+            && is_err(reuse505, |abi_user|::INVALID_ARGUMENT) && check_head(h4_alive, 4u64, 1u64) && check_del_committed(
+            st_ok,
+            |del_wire|::DELETE_POLICY_NO_HISTORY,
+            6u64,
+            3u64,
+            3u64,
+            2u64,
+            |del_wire|::NO_HISTORY_GUARANTEES
+        ) && mis_ok && check_del_unknown(st_iso, 2u64, 1u64) && is_err(a_iso, |wire|::MISSING);
+        transition ok {
+            true -> blocks? stall_before_commit(gate, c),
+            _ -> (25u64)
+        }
+    }
+
+    machine stall_before_commit(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let armed: bool = blocks? signal_and_wait_arm(gate, c, 1u64);
+        transition armed {
+            true -> blocks? submit_stalled(gate, c),
+            _ -> (26u64)
+        }
+        machine submit_stalled(
+            gate: @|kernel|::Gate,
+            c: @mutable Client
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            // FaultGate phase 1 stalls this DELETE(4, 1, NO_HISTORY, req_id=600) BEFORE commit.
+            let ignored: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 4u64, 1u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 600u64, 0u64, 0u64);
+            27u64
+        }
+    }
+}
+
+machine run_boot2(
+    gate: @|kernel|::Gate,
+    c: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Reconcile req 600 (crashed before commit) -> UNKNOWN, object 4 still rev 1.
+    let st600: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 600u64, 0u64, 0u64, 0u64, 0u64);
+    let h4: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    // Boot 1 committed outcome (505) & audit slot 1 survive cold reboot.
+    let st505: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 6u64, 505u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 0u64, 0u64, 0u64);
+    let a1: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_AUDIT_SLOT, 1u64, 0u64, 0u64);
+    // CoW copies 2 (8 KiB) and 7 (16 bytes) survive cold reboot.
+    let cp2_ok: bool = blocks? verify_bulk_8k(gate, c, |wire|::BULK, 2u64, 1u64, 0u64, 0x55u8, 0x66u8);
+    let r7: ExchangeResult = blocks? call_inline(gate, c, |wire|::READ, 7u64, 1u64, 0u64, 16u64, 0u64, 0u64);
+
+    let ok: bool = check_del_unknown(st600, 2u64, 1u64) && check_head(h4, 4u64, 1u64) && check_del_committed(
+        st505,
+        |del_wire|::DELETE_POLICY_NO_HISTORY,
+        6u64,
+        3u64,
+        3u64,
+        2u64,
+        |del_wire|::NO_HISTORY_GUARANTEES
+    ) && check_audit_slot(a1, 2u64, 6u64, 3u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 3u64) && cp2_ok && check_read16(r7, 7u64, 1u64, HIST3_W4, HIST3_W5);
+    transition ok {
+        true -> blocks? stall_after_commit(gate, c),
+        _ -> (30u64)
+    }
+
+    machine stall_after_commit(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let armed: bool = blocks? signal_and_wait_arm(gate, c, 2u64);
+        transition armed {
+            true -> blocks? submit_stalled(gate, c),
+            _ -> (31u64)
+        }
+        machine submit_stalled(
+            gate: @|kernel|::Gate,
+            c: @mutable Client
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            // FaultGate phase 2 commits DELETE(4, 1, NO_HISTORY, req_id=601) then stalls BEFORE reply.
+            let ignored: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 4u64, 1u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 601u64, 0u64, 0u64);
+            32u64
+        }
+    }
+}
+
+machine run_boot3(
+    gate: @|kernel|::Gate,
+    c: @mutable Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    // Reconcile req 601 (committed before crash/lost-reply) -> COMMITTED (events=1, audit_seq=3).
+    let st601: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 4u64, 601u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 0u64, 0u64, 0u64);
+    let h4_gone: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let a2: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 0u64, |del_wire|::DELETE_QUERY_AUDIT_SLOT, 2u64, 0u64, 0u64);
+    // Idempotent replay of req 601 after reboot succeeds with exact committed fields.
+    let rep601: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 4u64, 1u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 601u64, 0u64, 0u64);
+    // Reusing req 601 for object 5 is refused INVALID_ARGUMENT, leaving object 5 alive.
+    let reuse601: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE, 5u64, 1u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 601u64, 0u64, 0u64);
+    let h5_alive: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 5u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    // Independent CoW copies 2 (8 KiB) & 7 (16 bytes) remain intact after all deletions & cold reboots.
+    let cp2_ok: bool = blocks? verify_bulk_8k(gate, c, |wire|::BULK, 2u64, 1u64, 0u64, 0x55u8, 0x66u8);
+    let r7: ExchangeResult = blocks? call_inline(gate, c, |wire|::READ, 7u64, 1u64, 0u64, 16u64, 0u64, 0u64);
+
+    let ok: bool = check_del_committed(st601, |del_wire|::DELETE_POLICY_NO_HISTORY, 4u64, 1u64, 1u64, 3u64, |del_wire|::NO_HISTORY_GUARANTEES)
+        && is_err(h4_gone, |wire|::MISSING) && check_audit_slot(a2, 3u64, 4u64, 1u64, |del_wire|::DELETE_POLICY_NO_HISTORY, 1u64) && check_del_ok(
+        rep601,
+        601u64,
+        |del_wire|::DELETE_POLICY_NO_HISTORY,
+        4u64,
+        1u64,
+        1u64,
+        3u64,
+        |del_wire|::NO_HISTORY_GUARANTEES
+    ) && is_err(reuse601, |abi_user|::INVALID_ARGUMENT) && check_head(h5_alive, 5u64, 1u64) && cp2_ok && check_read16(r7, 7u64, 1u64, HIST3_W4, HIST3_W5);
+    transition ok {
+        true -> blocks? finish_clean(gate, c),
+        _ -> (40u64)
+    }
+
+    machine finish_clean(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |conn|::close(gate, @mutable c.peer);
+        let done_msg: [u64; 8] = [3u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let st: u64 = |ipc_main|::send(gate, c.ctrl_send, @done_msg, 8u64);
+        let i0: u64 = |kernel|::Kernel::close(gate, c.ctrl_recv);
+        let i1: u64 = |kernel|::Kernel::close(gate, c.ctrl_send);
+        transition st == 8u64 {
+            true -> (0u64),
+            _ -> (41u64)
+        }
+    }
+}
+
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let cr: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let cs: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let lnk: u64 = |link|::at(gate, 0u64);
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    transition cr < |kernel|::ERROR_BASE && cs < |kernel|::ERROR_BASE && lnk < |kernel|::ERROR_BASE && clock < |kernel|::ERROR_BASE {
+        true -> blocks? read_tick(gate, cr, cs, lnk, clock),
+        _ -> (1u64)
+    }
+
+    machine read_tick(
+        gate: @|kernel|::Gate,
+        cr: u64,
+        cs: u64,
+        lnk: u64,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let t: |time|::Tick = |time|::read(gate, clock);
+        transition t {
+            |time|::Tick::Failed { code } -> (2u64),
+            |time|::Tick::Read { value } -> blocks? connect_link(gate, cr, cs, lnk, clock, |time|::after(value, 300u64))
+        }
+    }
+
+    machine connect_link(
+        gate: @|kernel|::Gate,
+        cr: u64,
+        cs: u64,
+        lnk: u64,
+        clock: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let opened: |ipc_main|::Opened = |link|::connect(gate, lnk);
+        transition opened {
+            |ipc_main|::Opened::Failed { code } -> (3u64),
+            |ipc_main|::Opened::Ready { channel } -> blocks? connect_peer(gate, cr, cs, clock, channel.sender, channel.receiver, deadline)
+        }
+    }
+
+    machine connect_peer(
+        gate: @|kernel|::Gate,
+        cr: u64,
+        cs: u64,
+        clock: u64,
+        sender: u64,
+        receiver: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable c: Client;
+        c.clock = clock;
+        c.ctrl_recv = cr;
+        c.ctrl_send = cs;
+        let st: u64 = blocks? |conn|::connect(gate, @mutable c.peer, sender, receiver, deadline);
+        transition st == 0u64 {
+            true -> blocks? detect_boot(gate, @mutable c),
+            _ -> (4u64)
+        }
+    }
+
+    machine detect_boot(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Boot 3: req 601 is COMMITTED.
+        let st601: ExchangeResult = blocks? call_inline(gate, c, |wire|::DELETE_STATUS, 0u64, 601u64, 0u64, 0u64, 0u64, 0u64);
+        let is_b3: bool = match st601 {
+            ExchangeResult::Ok { words } -> (words[0u64] == 0u64 && words[1u64] == |del_wire|::DELETE_STATE_COMMITTED),
+            _ -> false
+        };
+        transition is_b3 {
+            true -> blocks? run_boot3(gate, c),
+            _ -> blocks? detect_b1_or_b2(gate, c)
+        }
+    }
+
+    machine detect_b1_or_b2(
+        gate: @|kernel|::Gate,
+        c: @mutable Client
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Boot 2: object 4 exists (Boot 1 seeded it and stalled before deleting it).
+        let h4: ExchangeResult = blocks? call_inline(gate, c, |wire|::HEAD, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        transition check_head(h4, 4u64, 1u64) {
+            true -> blocks? run_boot2(gate, c),
+            _ -> blocks? run_boot1(gate, c)
+        }
+    }
+}

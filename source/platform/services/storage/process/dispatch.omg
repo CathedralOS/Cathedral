@@ -18,6 +18,7 @@ use store_ops.omg as db_ops;
 use store.omg as db_store;
 use collection.omg as db_coll;
 use batch.omg as db_batch;
+use deletion.omg as db_del;
 use log.omg;
 
 public data TraceFlags [copy] {
@@ -1387,7 +1388,6 @@ machine dispatch_core(
                 blocks? do_publish(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
             r.op == |wire|::COPY && plain && r.len == 0u64 -> blocks? do_copy(engine, gate, clock, vol, root, r, out_pkt, flags),
             r.op == |wire|::COPY_TREE && plain && r.len == 0u64 -> blocks? do_copy_tree(engine, gate, clock, vol, root, r, out_pkt, flags),
-            r.op == |wire|::DELETE && plain && r.argument == 0u64 && r.len == 0u64 -> blocks? do_delete(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::LIST && plain && r.expected == 0u64 && r.len == 0u64 -> blocks? do_list(engine, gate, clock, vol, root, r, out_pkt),
             (r.op == |wire|::PIN || r.op == |wire|::RELEASE) && plain && r.len == 0u64 && r.argument < |wire|::PIN_SLOTS ->
                 blocks? do_pin_release(engine, gate, clock, vol, root, r, out_pkt),
@@ -1665,25 +1665,6 @@ machine dispatch_core(
                 wrap_obj(out_pkt, blocks? |db_store|::store_copy_tree(engine, gate, clock, vol, root, r.object, r.expected, r.argument))
         }
     }
-    machine do_delete(
-        engine: @mutable |eng|::Engine,
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        root: u8,
-        r: @|wire|::Request,
-        out_pkt: @mutable [u8; 64]
-    ) -> |db_ops|::UnitOutcome
-        reaches none
-        blocks?
-        terminates?
-    {
-        let dr: |db_ops|::UnitOutcome = blocks? |db_store|::store_delete(engine, gate, clock, vol, root, r.object, r.expected);
-        transition dr {
-            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
-            |db_ops|::UnitOutcome::Ok -> zero_pkt(out_pkt)
-        }
-    }
     machine do_list(
         engine: @|eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1826,6 +1807,26 @@ public machine handle_request(
         blocks?
         terminates?
     {
+        transition r.op == |wire|::DELETE {
+            true -> wrap_del(blocks? |db_del|::handle_delete(engine, gate, clock, vol, root, r, obj_handle, out_pkt)),
+            _ -> blocks? check_and_route(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
+        }
+    }
+    machine check_and_route(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        obj_handle: u64,
+        out_pkt: @mutable [u8; 64],
+        flags: TraceFlags
+    ) -> DispatchReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let sc: ScopeOutcome = blocks? check_scope(engine, gate, clock, vol, root, r);
         transition sc {
             ScopeOutcome::Refused { status } -> set_err(out_pkt, status),
@@ -1853,6 +1854,7 @@ public machine handle_request(
             r.op == |wire|::ENTRIES && obj_handle == 0u64 -> blocks? handle_entries(engine, gate, clock, vol, root, r, out_pkt),
             r.op == |wire|::BATCH -> blocks? run_batch(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags),
             r.op == |wire|::BATCH_STATUS -> wrap_batch(blocks? |db_batch|::handle_batch_status(engine, gate, clock, vol, root, r, obj_handle, out_pkt)),
+            r.op == |wire|::DELETE_STATUS -> wrap_del(blocks? |db_del|::handle_delete_status(engine, gate, clock, vol, root, r, obj_handle, out_pkt)),
             _ -> blocks? run_core(engine, gate, clock, vol, root, r, obj_handle, out_pkt, flags)
         }
     }
@@ -1885,6 +1887,16 @@ public machine handle_request(
         transition br {
             |db_batch|::BatchReply::Packet -> (DispatchReply::Packet),
             |db_batch|::BatchReply::Fatal { error } -> (DispatchReply::Fatal { error: error })
+        }
+    }
+    machine wrap_del(
+        dr: |db_del|::DeleteReply
+    ) -> DispatchReply
+        reaches none
+    {
+        transition dr {
+            |db_del|::DeleteReply::Packet -> (DispatchReply::Packet),
+            |db_del|::DeleteReply::Fatal { error } -> (DispatchReply::Fatal { error: error })
         }
     }
     machine run_core(

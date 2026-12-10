@@ -34,6 +34,15 @@ public const KIND_BATCH_SEQ: u8 = 115u8; // 's'
 public const BATCH_OUTCOME_SIZE: u64 = 192u64;
 public const BATCH_RING_SIZE: u64 = 24u64;
 public const BATCH_OUTCOME_RETENTION: u64 = 32u64;
+public const KIND_DELETE_OUTCOME: u8 = 68u8; // 'D'
+public const KIND_DELETE_RING: u8 = 82u8; // 'R'
+public const KIND_DELETE_SEQ: u8 = 83u8; // 'S'
+public const KIND_DELETE_AUDIT: u8 = 120u8; // 'x'
+public const KIND_DELETE_AUDIT_SEQ: u8 = 88u8; // 'X'
+public const DELETE_OUTCOME_SIZE: u64 = 72u64;
+public const DELETE_AUDIT_SIZE: u64 = 56u64;
+public const DELETE_OUTCOME_RETENTION: u64 = 32u64;
+public const DELETE_AUDIT_RETENTION: u64 = 32u64;
 
 public data Head [copy] {
     revision: u64;
@@ -883,5 +892,199 @@ public machine decode_batch_outcome(
     machine done()
         reaches none
     {
+    }
+}
+
+public data DeleteOutcomeRecord [copy] {
+    seq: u64;
+    object: u64;
+    revision: u64;
+    policy: u64;
+    events_removed: u64;
+    audit_seq: u64;
+    guarantees: u64;
+    scope0: u64;
+    scope1: u64;
+}
+
+public data DeleteOutcomeDecode [copy] {
+    case Valid(record: DeleteOutcomeRecord);
+    case Err(error: |error|::StoreError);
+}
+
+public data DeleteAuditRecord [copy] {
+    audit_seq: u64;
+    object: u64;
+    deleted_revision: u64;
+    policy: u64;
+    events_removed: u64;
+    scope0: u64;
+    scope1: u64;
+}
+
+public data DeleteAuditDecode [copy] {
+    case Valid(record: DeleteAuditRecord);
+    case Err(error: |error|::StoreError);
+}
+
+public machine delete_seq_key(
+    root: u8
+) -> [u8; 2]
+    reaches none
+{
+    [root, KIND_DELETE_SEQ]
+}
+
+public machine delete_ring_key(
+    root: u8,
+    slot: u8
+) -> [u8; 3]
+    reaches none
+{
+    [root, KIND_DELETE_RING, slot]
+}
+
+public machine delete_outcome_key(
+    root: u8,
+    scope0: u64,
+    scope1: u64,
+    request_id: u64
+) -> [u8; 26]
+    reaches none
+{
+    mutable out: [u8; 26];
+    out[0] = root;
+    out[1] = KIND_DELETE_OUTCOME;
+    put_u64_be(@mutable out[..], 2u64, scope0);
+    put_u64_be(@mutable out[..], 10u64, scope1);
+    put_u64_be(@mutable out[..], 18u64, request_id);
+    out
+}
+
+public machine delete_audit_seq_key(
+    root: u8
+) -> [u8; 2]
+    reaches none
+{
+    [root, KIND_DELETE_AUDIT_SEQ]
+}
+
+public machine delete_audit_key(
+    root: u8,
+    slot: u8
+) -> [u8; 3]
+    reaches none
+{
+    [root, KIND_DELETE_AUDIT, slot]
+}
+
+public machine encode_delete_outcome(
+    rec: @DeleteOutcomeRecord
+) -> [u8; 72]
+    reaches none
+{
+    mutable out: [u8; 72];
+    put_u64_le(@mutable out[..], 0u64, rec.seq);
+    put_u64_le(@mutable out[..], 8u64, rec.object);
+    put_u64_le(@mutable out[..], 16u64, rec.revision);
+    put_u64_le(@mutable out[..], 24u64, rec.policy);
+    put_u64_le(@mutable out[..], 32u64, rec.events_removed);
+    put_u64_le(@mutable out[..], 40u64, rec.audit_seq);
+    put_u64_le(@mutable out[..], 48u64, rec.guarantees);
+    put_u64_le(@mutable out[..], 56u64, rec.scope0);
+    put_u64_le(@mutable out[..], 64u64, rec.scope1);
+    out
+}
+
+public machine decode_delete_outcome(
+    bytes: @[u8]
+) -> DeleteOutcomeDecode
+    reaches none
+{
+    transition bytes.length == DELETE_OUTCOME_SIZE {
+        true -> parse_exact(bytes),
+        _ -> (DeleteOutcomeDecode::Err { error: |error|::StoreError::Corrupt })
+    }
+    machine parse_exact(
+        bytes: @[u8]
+    ) -> DeleteOutcomeDecode
+        requires bytes.length == 72u64
+        reaches none
+    {
+        let seq: u64 = get_u64_le(bytes, 0u64);
+        let obj: u64 = get_u64_le(bytes, 8u64);
+        let rev: u64 = get_u64_le(bytes, 16u64);
+        let pol: u64 = get_u64_le(bytes, 24u64);
+        let aseq: u64 = get_u64_le(bytes, 40u64);
+        transition seq == 0u64 || obj == 0u64 || rev == 0u64 || pol > 2u64 || aseq == 0u64 {
+            true -> (DeleteOutcomeDecode::Err { error: |error|::StoreError::Corrupt }),
+            _ ->
+                (DeleteOutcomeDecode::Valid {
+                    record: DeleteOutcomeRecord {
+                        seq: seq,
+                        object: obj,
+                        revision: rev,
+                        policy: pol,
+                        events_removed: get_u64_le(bytes, 32u64),
+                        audit_seq: aseq,
+                        guarantees: get_u64_le(bytes, 48u64),
+                        scope0: get_u64_le(bytes, 56u64),
+                        scope1: get_u64_le(bytes, 64u64)
+                    }
+                })
+        }
+    }
+}
+
+public machine encode_delete_audit(
+    rec: @DeleteAuditRecord
+) -> [u8; 56]
+    reaches none
+{
+    mutable out: [u8; 56];
+    put_u64_le(@mutable out[..], 0u64, rec.audit_seq);
+    put_u64_le(@mutable out[..], 8u64, rec.object);
+    put_u64_le(@mutable out[..], 16u64, rec.deleted_revision);
+    put_u64_le(@mutable out[..], 24u64, rec.policy);
+    put_u64_le(@mutable out[..], 32u64, rec.events_removed);
+    put_u64_le(@mutable out[..], 40u64, rec.scope0);
+    put_u64_le(@mutable out[..], 48u64, rec.scope1);
+    out
+}
+
+public machine decode_delete_audit(
+    bytes: @[u8]
+) -> DeleteAuditDecode
+    reaches none
+{
+    transition bytes.length == DELETE_AUDIT_SIZE {
+        true -> parse_exact(bytes),
+        _ -> (DeleteAuditDecode::Err { error: |error|::StoreError::Corrupt })
+    }
+    machine parse_exact(
+        bytes: @[u8]
+    ) -> DeleteAuditDecode
+        requires bytes.length == 56u64
+        reaches none
+    {
+        let aseq: u64 = get_u64_le(bytes, 0u64);
+        let obj: u64 = get_u64_le(bytes, 8u64);
+        let rev: u64 = get_u64_le(bytes, 16u64);
+        let pol: u64 = get_u64_le(bytes, 24u64);
+        transition aseq == 0u64 || obj == 0u64 || rev == 0u64 || pol > 2u64 {
+            true -> (DeleteAuditDecode::Err { error: |error|::StoreError::Corrupt }),
+            _ ->
+                (DeleteAuditDecode::Valid {
+                    record: DeleteAuditRecord {
+                        audit_seq: aseq,
+                        object: obj,
+                        deleted_revision: rev,
+                        policy: pol,
+                        events_removed: get_u64_le(bytes, 32u64),
+                        scope0: get_u64_le(bytes, 40u64),
+                        scope1: get_u64_le(bytes, 48u64)
+                    }
+                })
+        }
     }
 }
