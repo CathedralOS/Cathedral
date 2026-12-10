@@ -891,15 +891,22 @@ machine handle_shared_open(
     sh_rx: u64,
     rep_tx: u64,
     is_ctrl: bool
-)
+) -> bool
     reaches none
     blocks?
 {
     mutable pkt: [u64; 10];
     let rc: u64 = blocks? |kernel|::Kernel::shared_receive(gate, sh_rx, @mutable pkt);
-    transition is_err(rc) {
-        true -> done(),
-        _ -> blocks? process_open(gate, rt, rep_tx, is_ctrl, @pkt)
+    transition {
+        is_err(rc) -> (rt.routes.desktop),
+        pkt[0] != 64u64 -> {
+            blocks? reject_open(gate, rep_tx, pkt[1], |uabi|::INVALID_ARGUMENT);
+            false
+        },
+        _ -> {
+            blocks? process_open(gate, rt, rep_tx, is_ctrl, @pkt);
+            false
+        }
     }
 
     machine process_open(
@@ -1022,11 +1029,6 @@ machine handle_shared_open(
             _ = reply_err(gate, ep, code);
         }
     }
-
-    machine done()
-        reaches none
-    {
-    }
 }
 
 // Returns true when AUDIO_SHUTDOWN was requested on control link.
@@ -1043,7 +1045,7 @@ machine handle_ipc_req(
     mutable words: [u64; 8];
     let rc: u64 = blocks? |kernel|::Kernel::receive(gate, req_rx, @mutable words);
     transition {
-        is_err(rc) -> (rt.routes.desktop && rc == |uabi|::PEER_CLOSED),
+        is_err(rc) -> (rt.routes.desktop),
         rc != 64u64 -> send_err_false(gate, rep_tx, |uabi|::INVALID_ARGUMENT),
         rt.routes.desktop && is_ctrl && words[0] != |aproto|::AUDIO_POLICY_SET && words[0] != |aproto|::AUDIO_POLICY_REVOKE ->
             send_err_false(gate, rep_tx, |uabi|::DENIED),
@@ -1695,22 +1697,9 @@ public machine run_service(
             routes.desktop && is_err(wres) && wres != |uabi|::TIMED_OUT -> (true),
             wres == 0u64 -> blocks? handle_ipc_req(gate, rt, routes.policy.receive, routes.policy.reply, true),
             wres == 1u64 -> blocks? handle_ipc_req(gate, rt, routes.commands.receive, routes.commands.reply, false),
-            wres == 2u64 -> blocks? open_and_cont(gate, rt, routes.rings.receive, routes.rings.reply, false),
-            wres == 3u64 && !routes.desktop -> blocks? open_and_cont(gate, rt, routes.system_ring_rx, routes.policy.reply, true),
+            wres == 2u64 -> blocks? handle_shared_open(gate, rt, routes.rings.receive, routes.rings.reply, false),
+            wres == 3u64 && !routes.desktop -> blocks? handle_shared_open(gate, rt, routes.system_ring_rx, routes.policy.reply, true),
             _ -> (false)
-        }
-        machine open_and_cont(
-            gate: @|kernel|::Gate,
-            rt: @mutable ServiceRuntime,
-            sh_rx: u64,
-            rep_tx: u64,
-            is_ctrl: bool
-        ) -> bool
-            reaches none
-            blocks?
-        {
-            blocks? handle_shared_open(gate, rt, sh_rx, rep_tx, is_ctrl);
-            false
         }
     }
 
