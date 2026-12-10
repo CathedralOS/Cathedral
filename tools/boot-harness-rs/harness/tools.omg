@@ -5,6 +5,9 @@
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {omega}/language/core/collections/byte_observation.omg as byte_obs;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
 use util.omg as u;
 
 public const SELF_TEST_TOOL_COUNT: u64 = 27;
@@ -329,6 +332,63 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     }
 }
 
+// Exercise the OS-specific desktop commands shipped to VS Code. The reviewed
+// OVMF environment in omega-kernel/omginst1.omg uses a 256 MiB machine.
+machine f5_launch_memory(repo: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable path: |u|::PathBuf;
+    transition |u|::p_join(repo, ".vscode/launch.json", @mutable path) {
+        true -> blocks? checked(|u|::pslice(@path)),
+        false -> false
+    }
+
+    machine checked(path: @[u8]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        transition path.length > 0 && |byte_obs|::no_nul(path) {
+            true -> blocks? read_commands(path),
+            false -> false
+        }
+    }
+
+    machine read_commands(path: @[u8]) -> bool
+    requires |byte_obs|::no_nul(path)
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable text: [u8; 16384];
+        match blocks? |fs|::Filesystem::read_all(path as + |paths|::Path, @mutable text[..], 16384) {
+            |fs|::IoResult::Ok { count } -> {
+                let commands: @[u8] = @text[..|u|::clamp_u64(count, 16384)];
+                qualified(commands, "windows_x86_64 interactive ", 0)
+                    && qualified(commands, "linux_x86_64 interactive-stage ", 0)
+                    && qualified(commands, "macos_arm64 interactive-stage ", 0)
+            },
+            _ -> false
+        }
+    }
+
+    // --boot ... <target> <mode> <timeout> <memory-mib> <qemu> ...
+    machine qualified(text: @[u8], prefix: @[u8], pos: u64) -> bool
+    requires pos <= text.length
+    terminates by text.length - pos {
+        transition {
+            prefix.length > text.length - pos || pos >= text.length -> false,
+            |u|::starts_with(@text[pos..], prefix) -> {
+                let end: u64 = |u|::find_byte(text, pos + prefix.length, 32);
+                match end < text.length {
+                    true -> |u|::starts_with(@text[end..], " 256 "),
+                    false -> false
+                }
+            },
+            _ -> qualified(text, prefix, pos + 1)
+        }
+    }
+}
+
 public machine cmd_self_test_all(
     repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8]
 ) -> i32
@@ -336,10 +396,16 @@ blocks? terminates?
 reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
       + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-    // Warm `omega-kernel` first (idx 10) so digest-tree caching is active for all 27 tools.
-    mutable ok_bin: |u|::PathBuf;
-    _ = blocks? ensure_tool(repo, compiler, target, lib_root, 10, @mutable ok_bin);
-    blocks? walk(repo, compiler, target, lib_root, 0, SELF_TEST_TOOL_COUNT)
+    transition blocks? f5_launch_memory(repo) {
+        true -> {
+            |u|::info("[PASS] F5 desktop guest memory on Windows, Linux and macOS");
+            // Warm omega-kernel first so digest-tree caching is active for all 27 tools.
+            mutable ok_bin: |u|::PathBuf;
+            _ = blocks? ensure_tool(repo, compiler, target, lib_root, 10, @mutable ok_bin);
+            blocks? walk(repo, compiler, target, lib_root, 0, SELF_TEST_TOOL_COUNT)
+        },
+        false -> |u|::fail("[FAIL] F5 desktop launch commands must specify the qualified 256 MiB guest")
+    }
     machine walk(repo: @[u8], compiler: @[u8], target: @[u8], lib_root: @[u8], i: u64, fuel: u64) -> i32
     requires i <= SELF_TEST_TOOL_COUNT
     blocks? terminates?

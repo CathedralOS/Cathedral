@@ -1,17 +1,31 @@
 use server/attachments.omg;
-// Join a mailbox frame and optional sealed reader by ID, in either arrival order.
+// Join a mailbox frame and optional object or shared reader by ID and kind, in either arrival order.
 // The server owns the reader until reply/retirement. There is no copied fallback.
 use kernel.omg;
 use server/main.omg;
 use connection/mailbox.omg;
 use time.omg;
-public machine poll(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64) -> |main|::Event reaches none blocks? {
+public machine poll(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64
+) -> |main|::Event
+    reaches none
+    blocks?
+{
     transition listener.peer.partial && |time|::reached(now, listener.peer.partial_deadline) {
         true -> (|main|::Event::Failed { code: |kernel|::TIMED_OUT }),
         _ -> blocks? drain(gate, listener, now)
     }
 }
-machine drain(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64) -> |main|::Event reaches none blocks? {
+machine drain(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64
+) -> |main|::Event
+    reaches none
+    blocks?
+{
     mutable interests: [u64; 8];
     interests[0] = 0u64;
     interests[1] = listener.peer.receiver;
@@ -25,11 +39,25 @@ machine drain(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64
         ready == |kernel|::PEER_CLOSED -> blocks? frame(gate, listener, now, 0u64, |kernel|::PEER_CLOSED),
         _ -> blocks? fallback(gate, listener, now)
     }
-    machine bell_only(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64) -> |main|::Event reaches none blocks? {
+    machine bell_only(
+        gate: @|kernel|::Gate,
+        listener: @mutable |main|::Server,
+        now: u64
+    ) -> |main|::Event
+        reaches none
+        blocks?
+    {
         let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, listener.peer.bell.wait, now, 1u64);
         blocks? frame(gate, listener, now, hint, |kernel|::TIMED_OUT)
     }
-    machine ipc_ready(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64) -> |main|::Event reaches none blocks? {
+    machine ipc_ready(
+        gate: @|kernel|::Gate,
+        listener: @mutable |main|::Server,
+        now: u64
+    ) -> |main|::Event
+        reaches none
+        blocks?
+    {
         let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, listener.peer.bell.wait, now, 1u64);
         let transfer: u64 = blocks? |attachments|::receive_packet(gate, listener);
         transition transfer == 0u64 || transfer == |kernel|::TIMED_OUT || transfer == |kernel|::PEER_CLOSED {
@@ -37,7 +65,14 @@ machine drain(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64
             _ -> (|main|::Event::Failed { code: transfer })
         }
     }
-    machine fallback(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64) -> |main|::Event reaches none blocks? {
+    machine fallback(
+        gate: @|kernel|::Gate,
+        listener: @mutable |main|::Server,
+        now: u64
+    ) -> |main|::Event
+        reaches none
+        blocks?
+    {
         let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, listener.peer.bell.wait, now, 1u64);
         let transfer: u64 = blocks? |attachments|::receive(gate, listener, now);
         transition transfer == 0u64 || transfer == |kernel|::TIMED_OUT || transfer == |kernel|::PEER_CLOSED {
@@ -46,12 +81,30 @@ machine drain(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64
         }
     }
 }
-machine frame(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64, hint: u64, transfer: u64) -> |main|::Event reaches none blocks? {
+machine frame(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64,
+    hint: u64,
+    transfer: u64
+) -> |main|::Event
+    reaches none
+    blocks?
+{
     transition listener.peer.has_frame {
         true -> reconcile(gate, listener, now, hint, transfer),
         _ -> blocks? receive(gate, listener, now, hint, transfer)
     }
-    machine receive(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64, hint: u64, transfer: u64) -> |main|::Event reaches none blocks? {
+    machine receive(
+        gate: @|kernel|::Gate,
+        listener: @mutable |main|::Server,
+        now: u64,
+        hint: u64,
+        transfer: u64
+    ) -> |main|::Event
+        reaches none
+        blocks?
+    {
         let status: u64 = blocks? |mailbox|::receive(gate, @mutable listener.peer);
         transition status == 0u64 || status == |kernel|::WOULD_BLOCK {
             true -> reconcile(gate, listener, now, hint, transfer),
@@ -59,38 +112,81 @@ machine frame(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64
         }
     }
 }
-machine reconcile(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64, hint: u64, transfer: u64) -> |main|::Event reaches none {
+machine reconcile(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64,
+    hint: u64,
+    transfer: u64
+) -> |main|::Event
+    reaches none
+{
     transition listener.peer.has_frame {
         true -> identified(gate, listener, now, hint, transfer),
         _ -> incomplete(listener, now, hint, transfer)
     }
 }
-machine identified(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64, hint: u64, transfer: u64) -> |main|::Event reaches none {
+machine identified(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64,
+    hint: u64,
+    transfer: u64
+) -> |main|::Event
+    reaches none
+{
     transition listener.peer.frame.id > listener.last {
         true -> attachment(gate, listener, now, hint, transfer),
         _ -> (|main|::Event::Failed { code: |kernel|::IO_ERROR })
     }
 }
-machine attachment(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64, hint: u64, transfer: u64) -> |main|::Event reaches none {
+machine attachment(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64,
+    hint: u64,
+    transfer: u64
+) -> |main|::Event
+    reaches none
+{
     transition {
         listener.peer.frame.attachment == 0u64 && listener.peer.grant == 0u64 -> accepted(gate, listener),
-        listener.peer.frame.attachment == 1u64 && listener.objects -> object(gate, listener, now, hint, transfer),
+        (listener.peer.frame.attachment == |mailbox|::OBJECT && listener.objects || listener.peer.frame.attachment == |mailbox|::SHARED_READER && listener.shared_readers) ->
+            object(gate, listener, now, hint, transfer),
         _ -> (|main|::Event::Failed { code: |kernel|::IO_ERROR })
     }
 }
-machine object(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64, hint: u64, transfer: u64) -> |main|::Event reaches none {
+machine object(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64,
+    hint: u64,
+    transfer: u64
+) -> |main|::Event
+    reaches none
+{
     transition listener.peer.grant != 0u64 {
         true -> matched(gate, listener),
         _ -> incomplete(listener, now, hint, transfer)
     }
-    machine matched(gate: @|kernel|::Gate, listener: @mutable |main|::Server) -> |main|::Event reaches none {
-        transition listener.peer.grant_id == listener.peer.frame.id {
+    machine matched(
+        gate: @|kernel|::Gate,
+        listener: @mutable |main|::Server
+    ) -> |main|::Event
+        reaches none
+    {
+        transition listener.peer.grant_id == listener.peer.frame.id && listener.peer.grant_kind == listener.peer.frame.attachment {
             true -> accepted(gate, listener),
             _ -> (|main|::Event::Failed { code: |kernel|::IO_ERROR })
         }
     }
 }
-machine accepted(gate: @|kernel|::Gate, listener: @mutable |main|::Server) -> |main|::Event reaches none {
+machine accepted(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server
+) -> |main|::Event
+    reaches none
+{
     listener.last = listener.peer.frame.id;
     listener.pending = listener.last;
     listener.object = listener.peer.grant;
@@ -105,18 +201,29 @@ machine accepted(gate: @|kernel|::Gate, listener: @mutable |main|::Server) -> |m
         _ -> (|main|::Event::Failed { code: status })
     }
 }
-machine incomplete(listener: @mutable |main|::Server, now: u64, hint: u64, transfer: u64) -> |main|::Event {
+machine incomplete(
+    listener: @mutable |main|::Server,
+    now: u64,
+    hint: u64,
+    transfer: u64
+) -> |main|::Event {
     transition hint > 1u64 || transfer == |kernel|::PEER_CLOSED {
         true -> (|main|::Event::Failed { code: |kernel|::PEER_CLOSED }),
         _ -> partial(listener, now)
     }
 }
-machine partial(listener: @mutable |main|::Server, now: u64) -> |main|::Event {
+machine partial(
+    listener: @mutable |main|::Server,
+    now: u64
+) -> |main|::Event {
     transition !listener.peer.partial && (listener.peer.has_frame || listener.peer.grant != 0u64) {
         true -> armed(listener, now),
         _ -> (|main|::Event::Pending)
     }
-    machine armed(listener: @mutable |main|::Server, now: u64) -> |main|::Event {
+    machine armed(
+        listener: @mutable |main|::Server,
+        now: u64
+    ) -> |main|::Event {
         listener.peer.partial = true;
         listener.peer.partial_deadline = |time|::after(now, 300u64);
         |main|::Event::Pending

@@ -7,6 +7,8 @@ use qmp.omg as qmp;
 use qmp_colors_suites.omg as qcs;
 use qmp_matrix_lifecycle.omg as qml;
 use qmp_omega_desktop.omg as qod;
+use qmp_desktop_audio.omg as desktop_audio;
+use tone_wav.omg;
 use qmp_pointer_session.omg as qps;
 use qmp_provider_settings.omg as qpset;
 use qmp_recovery_mgmt.omg as qrm;
@@ -34,6 +36,9 @@ use {system}/time_host.omg as time_host;
 const ARG_SLAB_CAP: u64 = 16384;
 const MAX_ARGS: u64     = 64;
 const CHILD_MAX_ARGS: u64 = 48;
+// One NUL after each argument lets the interactive runner hand the exact
+// argv to a graphical terminal, including empty arguments and paths with spaces.
+const CHILD_SLAB_CAP: u64 = 16432;
 
 data ArgSlab {
     bytes: [u8; 16384];
@@ -44,7 +49,7 @@ data ArgSlab {
 }
 
 data ChildArgSlab {
-    bytes: [u8; 16384];
+    bytes: [u8; 16432];
     len: u64;
     starts: [u64; 48];
     ends: [u64; 48];
@@ -133,23 +138,24 @@ reaches none {
 
 machine child_push_arg(slab: @mutable ChildArgSlab, src: @[u8]) -> bool
 reaches none {
-    transition slab.count < CHILD_MAX_ARGS && slab.len <= ARG_SLAB_CAP && src.length <= ARG_SLAB_CAP - slab.len {
+    transition slab.count < CHILD_MAX_ARGS && slab.len < CHILD_SLAB_CAP && src.length < CHILD_SLAB_CAP - slab.len {
         true -> {
             let start: u64 = slab.len;
             copy_bytes(src, @mutable slab.bytes, start, 0, src.length);
             let end: u64 = start + src.length;
             slab.starts[slab.count] = start;
             slab.ends[slab.count] = end;
-            slab.len = end;
+            slab.bytes[end] = 0;
+            slab.len = end + 1;
             slab.count = slab.count + 1;
             true
         },
         false -> false
     }
 
-    machine copy_bytes(src: @[u8], dst: @mutable [u8; 16384], dst_i: u64, src_i: u64, rem: u64)
+    machine copy_bytes(src: @[u8], dst: @mutable [u8; 16432], dst_i: u64, src_i: u64, rem: u64)
     terminates by rem {
-        transition rem > 0 && src_i < src.length && dst_i < ARG_SLAB_CAP {
+        transition rem > 0 && src_i < src.length && dst_i < CHILD_SLAB_CAP {
             true -> {
                 dst[dst_i] = src[src_i];
                 copy_bytes(src, dst, dst_i + 1, src_i + 1, rem - 1)
@@ -162,11 +168,11 @@ reaches none {
 machine child_arg_at<'p>(slab: @'p ChildArgSlab, idx: u64) -> @'p [u8]
 reaches none {
     let raw_lo: u64 = match idx < slab.count && idx < CHILD_MAX_ARGS {
-        true -> |qmp|::clamp_u64(slab.starts[idx], ARG_SLAB_CAP),
+        true -> |qmp|::clamp_u64(slab.starts[idx], CHILD_SLAB_CAP),
         false -> 0
     };
     let raw_hi: u64 = match idx < slab.count && idx < CHILD_MAX_ARGS {
-        true -> |qmp|::clamp_u64(slab.ends[idx], ARG_SLAB_CAP),
+        true -> |qmp|::clamp_u64(slab.ends[idx], CHILD_SLAB_CAP),
         false -> 0
     };
     let lo: u64 = match raw_lo <= raw_hi { true -> raw_lo, false -> 0 };
@@ -928,12 +934,13 @@ terminates? {
         + |net_auth|::NetworkReceive
         + |time_host|::TimeHost
     terminates? {
-        transition mode == 1 {
-            true -> {
+        transition {
+            mode == 21 -> blocks? |desktop_audio|::run(flow, qb, serial_s, out_dir, extra, sbuf),
+            mode == 1 -> {
                 let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
                 blocks? |qs|::run_compositor_suite(flow, qb, @sbuf.bytes[0..n], out_dir, extra)
             },
-            false -> match mode == 2 {
+            _ -> match mode == 2 {
                 true -> {
                     let n: u64 = |qmp|::clamp_u64(sbuf.len, |qmp|::SERIAL_CAP);
                     blocks? |qs|::run_matrix_desktop_boot1(flow, qb, @sbuf.bytes[0..n], serial_s, out_dir, |qmp|::bytes_eq(extra, "1"))
@@ -1417,7 +1424,7 @@ terminates? {
     }
 }
 
-machine run_omega_desktop_test(slab: @ArgSlab) -> i32
+machine run_desktop_suite(slab: @ArgSlab, mode: u8) -> i32
 blocks?
 reaches |proc_auth|::StandardInput
     + |proc_auth|::StandardOutput
@@ -1436,7 +1443,7 @@ terminates? {
     transition slab.count >= 7 && |qmp|::bytes_eq(arg_at(slab, 5), "--") {
         true -> blocks? run_capture_core(
             slab,
-            7,
+            mode,
             arg_at(slab, 2),
             |qmp|::parse_u64(arg_at(slab, 3)),
             false,
@@ -1445,7 +1452,7 @@ terminates? {
             6
         ),
         false -> {
-            |stderr|::ErrorConsole::write_line("qemu-runner: usage: --run-omega-desktop-test <out-dir> <timeout-ms> <font.hex> -- <qemu...>");
+            |stderr|::ErrorConsole::write_line("qemu-runner: desktop suite requires <out-dir> <timeout-ms> <font.hex> -- <qemu...>");
             2
         }
     }
@@ -2158,7 +2165,9 @@ reaches |launch_auth|::ProgramLaunch {
 
 machine run_interactive(slab: @ArgSlab) -> i32
 blocks?
-reaches |proc_auth|::StandardOutput
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
+    + |proc_auth|::StandardOutput
     + |proc_auth|::StandardError
     + |launch_auth|::ProgramLaunch
 terminates? {
@@ -2173,8 +2182,15 @@ terminates? {
                 && child_push_arg(@mutable cargs, "stdio,id=serial0,logfile=serial.log,logappend=off")
                 && child_push_arg(@mutable cargs, "-serial")
                 && child_push_arg(@mutable cargs, "chardev:serial0");
-            transition ok_args {
-                true -> {
+            transition {
+                !ok_args -> { |stderr|::ErrorConsole::write_line("qemu-runner: too many QEMU arguments"); 1 },
+                |qmp|::bytes_eq(arg_at(slab, 1), "--stage-interactive") -> {
+                    mutable path: PathBuf;
+                    let saved: bool = join_path(out_dir, "qemu.args", @mutable path)
+                        && (blocks? write_file_bytes(@path.bytes[..|qmp|::clamp_u64(path.len, 1024)], @cargs.bytes[..|qmp|::clamp_u64(cargs.len, CHILD_SLAB_CAP)]));
+                    match saved { true -> 0, false -> { |stderr|::ErrorConsole::write_line("qemu-runner: failed to write qemu.args"); 1 } }
+                },
+                _ -> {
                     |console|::Console::write("Booting; serial log: ");
                     |console|::Console::write(out_dir);
                     |console|::Console::write_line("/serial.log; Ctrl+C stops QEMU.");
@@ -2186,10 +2202,6 @@ terminates? {
                             1
                         }
                     }
-                },
-                false -> {
-                    |stderr|::ErrorConsole::write_line("qemu-runner --interactive: too many QEMU arguments");
-                    1
                 }
             }
         },
@@ -2311,7 +2323,7 @@ terminates? {
             true -> {
                 let cmd: @[u8] = arg_at(slab, 1);
                 match |qmp|::bytes_eq(cmd, "--self-test") {
-                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test() && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() && |qwit|::witness_self_test() && |qcs|::colors_suites_self_test() && |qml|::matrix_lifecycle_self_test() && |qpset|::provider_settings_self_test() && |qrm|::recovery_mgmt_self_test() {
+                    true -> match |qmp|::self_test() && |png|::png_self_test() && |stg|::stage_self_test() && |scn|::scanout_self_test() && |qry|::query_self_test() && |qs|::qmp_suites_self_test() && |qps|::pointer_session_self_test() && |qod|::omega_desktop_self_test() && |tone_wav|::self_test() && |qwit|::witness_self_test() && |qcs|::colors_suites_self_test() && |qml|::matrix_lifecycle_self_test() && |qpset|::provider_settings_self_test() && |qrm|::recovery_mgmt_self_test() {
                         true -> { |console|::Console::write_line("self-test ok"); 0 },
                         false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
                     },
@@ -2321,7 +2333,7 @@ terminates? {
                             true -> blocks? run_capture(slab),
                             false -> match |qmp|::bytes_eq(cmd, "--save-png") {
                                 true -> blocks? run_save_png(slab),
-                                false -> match |qmp|::bytes_eq(cmd, "--interactive") {
+                                false -> match |qmp|::bytes_eq(cmd, "--interactive") || |qmp|::bytes_eq(cmd, "--stage-interactive") {
                                     true -> blocks? run_interactive(slab),
                                     false -> match |qmp|::bytes_eq(cmd, "--verify-smoke") {
                                         true -> match slab.count == 3 {
@@ -2397,8 +2409,8 @@ terminates? {
                     true -> blocks? run_pointer_test(slab),
                     false -> match |qmp|::bytes_eq(cmd, "--run-session-test") {
                         true -> blocks? run_session_test(slab),
-                        false -> match |qmp|::bytes_eq(cmd, "--run-omega-desktop-test") {
-                            true -> blocks? run_omega_desktop_test(slab),
+                        false -> match |qmp|::bytes_eq(cmd, "--run-omega-desktop-test") || |qmp|::bytes_eq(cmd, "--run-desktop-audio-test") {
+                            true -> blocks? run_desktop_suite(slab, match |qmp|::bytes_eq(cmd, "--run-desktop-audio-test") { true -> 21, false -> 7 }),
                             false -> match |qmp|::bytes_eq(cmd, "--run-witness") {
                                 true -> blocks? run_witness(slab),
                                 false -> match |qmp|::bytes_eq(cmd, "--run-colors-test") {
@@ -2516,7 +2528,7 @@ terminates? {
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --run-compositor-test ... | --run-matrix-desktop-test ... | --run-pointer-test ... | --run-session-test ... | --run-omega-desktop-test ... | --run-witness ... | --run-colors-test ... | --run-hierarchy-test ... | --run-startup-test ... | --run-bootstrap-test ... | --run-matrix-db-test ... | --run-notes-db-test ... | --run-lifecycle-test ... | --run-provider-startup-test ... | --run-settings-test ... | --run-provider-live-test ... | --run-launcher-recovery-test ... | --run-management-test ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm ... | --verify-pointer-ppm ... | --verify-session-ppm ... | --check-ppm <ppm> <font|-> <png|-> <op...> | --diff-ppm <a.ppm> <b.ppm> <equal|x,y,w,h> [x,y,w,h] | --check-failed-children <serial.log> | --verify-matrix-desktop-serial ...");
+        |stderr|::ErrorConsole::write_line("usage: qemu-runner --self-test | --protocol ... | --capture ... | --run-compositor-test ... | --run-matrix-desktop-test ... | --run-pointer-test ... | --run-session-test ... | --run-omega-desktop-test ... | --run-desktop-audio-test ... | --run-witness ... | --run-colors-test ... | --run-hierarchy-test ... | --run-startup-test ... | --run-bootstrap-test ... | --run-matrix-db-test ... | --run-notes-db-test ... | --run-lifecycle-test ... | --run-provider-startup-test ... | --run-settings-test ... | --run-provider-live-test ... | --run-launcher-recovery-test ... | --run-management-test ... | --save-png ... | --interactive ... | --verify-smoke <log> | --verify-matrix <mode> <log> | --stage-ovmf ... | --resolve-ovmf ... | --stage-esp ... | --check-program-size <elf> | --verify-compositor-ppm ... | --verify-pointer-ppm ... | --verify-session-ppm ... | --check-ppm <ppm> <font|-> <png|-> <op...> | --diff-ppm <a.ppm> <b.ppm> <equal|x,y,w,h> [x,y,w,h] | --check-failed-children <serial.log> | --verify-matrix-desktop-serial ...");
         2
     }
 }

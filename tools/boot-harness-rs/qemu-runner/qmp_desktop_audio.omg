@@ -1,0 +1,95 @@
+// Exercise the installed F5 image through the ordinary picker, chooser and media key.
+use qmp.omg;
+use qmp_suites.omg as qs;
+use qmp_omega_desktop.omg as desktop;
+use qmp_pointer_session.omg as input;
+use query.omg;
+use tone_wav.omg;
+use {omega}/language/core/authority/filesystem_authority.omg as fa;
+use {omega}/language/core/authority/network_authority.omg as na;
+use {omega}/language/core/authority/process_authority.omg as pa;
+use {system}/network.omg as net;
+use {system}/time_host.omg as clock;
+use {system}/console.omg as console;
+use {system}/stderr.omg as stderr;
+
+public machine run(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, serial: @[u8], dir: @[u8], font: @[u8], sbuf: @mutable |qmp|::SerialBuf) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    mutable path: |qmp|::SmallBuf;
+    let valid: bool = |qs|::join_suite_path(dir, "desktop-audio.ppm", @mutable path);
+    let ppm: @[u8] = @path.bytes[0..|qmp|::clamp_u64(path.len, 1024)];
+    valid && blocks? |desktop|::phase_picker_and_launcher(flow, qb, serial, ppm, font, sbuf)
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 275, 720)
+        && blocks? pixel(flow, qb, serial, ppm, font, "px:34,727,eeb46a", "Tone music note on the next chooser page")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? pixel(flow, qb, serial, ppm, font, "px:500,330,faf2e0", "Tone window opened")
+        && blocks? capture(flow, qb, dir, "tone-open.wav", true)
+        && blocks? |input|::tap_key(flow, qb, "audiomute", 100)
+        && blocks? capture(flow, qb, dir, "tone-muted.wav", false)
+        && blocks? |input|::tap_key(flow, qb, "audiomute", 100)
+        && blocks? capture(flow, qb, dir, "tone-unmuted.wav", true)
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 512, 340)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral matrix: child 1 0000000000000001 0000000000000000", 30000, sbuf)
+        && blocks? pixel(flow, qb, serial, ppm, font, "nepx:500,330,faf2e0", "Tone window closed")
+        && blocks? capture(flow, qb, dir, "tone-closed.wav", false)
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? pixel(flow, qb, serial, ppm, font, "px:500,330,faf2e0", "Tone window reopened")
+        && blocks? capture(flow, qb, dir, "tone-reopened.wav", true)
+}
+
+machine pixel(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, serial: @[u8], ppm: @[u8], font: @[u8], spec: @[u8], description: @[u8]) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    mutable q: |query|::QueryList;
+    |query|::query_init(@mutable q);
+    |query|::query_push_op(@mutable q, spec)
+        && blocks? |desktop|::expect_query(flow, qb, serial, ppm, font, "-", @q, description, 40000)
+}
+
+// QMP accepts an HMP command even when HMP reports an error as return text.
+// Both wavcapture and stopcapture return an empty string on success.
+machine hmp(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, line: @[u8]) -> bool
+blocks? terminates?
+reaches |na|::NetworkSend + |na|::NetworkReceive + |pa|::StandardError {
+    mutable cmd: |qmp|::SmallBuf;
+    let ok: bool = |qmp|::buf_append(@mutable cmd, "{\"execute\":\"human-monitor-command\",\"arguments\":{\"command-line\":\"")
+        && |qmp|::buf_append_json_escaped(@mutable cmd, line) && |qmp|::buf_append(@mutable cmd, "\"}}\n");
+    mutable reply: |qs|::LineBuf;
+    let exchange: |qs|::QmpExchangeStatus = match ok {
+        true -> blocks? |qs|::qmp_exchange(flow, qb, @cmd.bytes[0..|qmp|::clamp_u64(cmd.len, 1024)], @mutable reply),
+        false -> |qs|::QmpExchangeStatus::Disconnected
+    };
+    let text: @[u8] = @reply.bytes[0..|qmp|::clamp_u64(reply.len, 8192)];
+    transition exchange in |qs|::QmpExchangeStatus::Ok && (|qmp|::contains(text, "\"return\": \"\"") || |qmp|::contains(text, "\"return\":\"\"")) {
+        true -> true,
+        false -> { |stderr|::ErrorConsole::write_line(text); false }
+    }
+}
+
+machine capture(flow: @|net|::ConnectedFlow, qb: @mutable |qs|::QmpConnBuf, dir: @[u8], name: @[u8], audible: bool) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    mutable path: |qmp|::SmallBuf;
+    mutable command: |qmp|::SmallBuf;
+    let joined: bool = |qs|::join_suite_path(dir, name, @mutable path);
+    let wav: @[u8] = @path.bytes[0..|qmp|::clamp_u64(path.len, 1024)];
+    let ready: bool = joined && |qmp|::buf_append(@mutable command, "wavcapture \"")
+        && |qmp|::buf_append_json_escaped(@mutable command, wav) && |qmp|::buf_append(@mutable command, "\" snd0 48000 16 2");
+    blocks? |clock|::TimeHost::sleep(750);
+    let begin: bool = ready && blocks? hmp(flow, qb, @command.bytes[0..|qmp|::clamp_u64(command.len, 1024)]);
+    transition begin {
+        true -> {
+            blocks? |clock|::TimeHost::sleep(2500);
+            let ok: bool = blocks? hmp(flow, qb, "stopcapture 0") && blocks? |tone_wav|::verify(wav, audible);
+            transition ok {
+                true -> { |console|::Console::write("Verified "); |console|::Console::write_line(wav); true },
+                false -> { |stderr|::ErrorConsole::write("Unexpected 375 Hz signature or invalid recording in "); |stderr|::ErrorConsole::write_line(wav); false }
+            }
+        },
+        false -> false
+    }
+}

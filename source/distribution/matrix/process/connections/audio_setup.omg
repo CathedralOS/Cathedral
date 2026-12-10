@@ -1,0 +1,209 @@
+// The shell passes one private setup sender to the root and its receiver to
+// the mixer. Move the mixer-facing halves of command, stream-open and policy
+// channels over it, so playback uses no extra boot link reservations.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {shared}/state.omg as shared_state;
+
+public machine open(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+) -> u64
+    reaches none
+    blocks?
+{
+    let setup: u64 = context.audio_setup;
+    transition setup != 0u64 {
+        true -> blocks? start(gate, context, setup),
+        _ -> (|kernel|::PEER_CLOSED)
+    }
+    machine start(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        setup: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        context.audio_setup = 0u64;
+        let status: u64 = blocks? next(gate, context, setup, 0u64);
+        // Closing the sender leaves the last queued grant for its receiver.
+        _ = |kernel|::Kernel::close(gate, setup);
+        transition status == 0u64 {
+            true -> (0u64),
+            _ -> failed(gate, context, status, 0u64)
+        }
+    }
+}
+machine next(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    setup: u64,
+    index: u64
+) -> u64
+    requires index <= 6u64
+    reaches none
+    blocks?
+    terminates by index -> |nat|::Nat::IncreasingTo(6u64)
+{
+    transition index < 6u64 {
+        true -> blocks? open_port(gate, context, setup, index),
+        _ -> (0u64)
+    }
+}
+machine open_port(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    setup: u64,
+    index: u64
+) -> u64
+    requires index < 6u64
+    reaches none
+    blocks?
+    terminates by index -> |nat|::Nat::IncreasingTo(6u64)
+{
+    transition |ipc|::open(gate) {
+        |ipc|::Opened::Ready { channel } -> blocks? opened(gate, context, setup, index, channel),
+        |ipc|::Opened::Failed { code } -> (code)
+    }
+}
+machine opened(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    setup: u64,
+    index: u64,
+    channel: |ipc|::Channel
+) -> u64
+    requires index < 6u64
+    reaches none
+    blocks?
+    terminates by index -> |nat|::Nat::IncreasingTo(6u64)
+{
+    let lane: u64 = index / 2u64;
+    let remote: u64 = match (index & 1u64) == 0u64 {
+        true -> {
+            context.audio_senders[lane] = channel.sender;
+            channel.receiver
+        },
+        _ -> {
+            context.audio_receivers[lane] = channel.receiver;
+            channel.sender
+        }
+    };
+    let status: u64 = blocks? give(gate, context.clock, setup, remote, index);
+    transition status == 0u64 {
+        true -> blocks? next(gate, context, setup, index + 1u64),
+        _ -> (status)
+    }
+}
+machine give(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    setup: u64,
+    port: u64,
+    index: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let grant: [u64; 10] = [8u64, port, index, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let status: u64 = blocks? attempt(gate, clock, setup, @grant, 0u64);
+    transition status == 0u64 {
+        true -> (0u64),
+        _ -> {
+            _ = |kernel|::Kernel::close(gate, port);
+            status
+        }
+    }
+}
+machine attempt(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    setup: u64,
+    grant: @[u64; 10],
+    attempts: u64
+) -> u64
+    requires attempts <= 300u64
+    reaches none
+    blocks?
+    terminates by attempts -> |nat|::Nat::IncreasingTo(300u64)
+{
+    let sent: u64 = |kernel|::Kernel::endpoint_send(gate, setup, grant);
+    transition {
+        sent == 8u64 -> (0u64),
+        sent == |kernel|::WOULD_BLOCK && attempts < 300u64 -> blocks? wait_for_space(gate, clock, setup, grant, attempts),
+        _ -> (sent)
+    }
+}
+machine wait_for_space(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    setup: u64,
+    grant: @[u64; 10],
+    attempts: u64
+) -> u64
+    requires attempts < 300u64
+    reaches none
+    blocks?
+    terminates by attempts -> |nat|::Nat::IncreasingTo(300u64)
+{
+    transition |time|::read(gate, clock) {
+        |time|::Tick::Read { value } -> {
+            _ = blocks? |time|::park_until(gate, |time|::after(value, 1u64));
+            blocks? attempt(gate, clock, setup, grant, attempts + 1u64)
+        },
+        |time|::Tick::Failed { code } -> (code)
+    }
+}
+machine failed(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    code: u64,
+    lane: u64
+) -> u64
+    requires lane <= 3u64
+    reaches none
+    terminates by lane -> |nat|::Nat::IncreasingTo(3u64)
+{
+    transition lane < 3u64 {
+        true -> clear(gate, context, code, lane),
+        _ -> (code)
+    }
+    machine clear(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        code: u64,
+        lane: u64
+    ) -> u64
+        requires lane < 3u64
+        reaches none
+        terminates by lane -> |nat|::Nat::IncreasingTo(3u64)
+    {
+        let tx: u64 = context.audio_senders[lane];
+        let rx: u64 = context.audio_receivers[lane];
+        context.audio_senders[lane] = 0u64;
+        context.audio_receivers[lane] = 0u64;
+        context.audio_failed[lane] = true;
+        close(gate, tx);
+        close(gate, rx);
+        transition {
+            _ -> failed(gate, context, code, lane + 1u64)
+        }
+    }
+}
+machine close(
+    gate: @|kernel|::Gate,
+    handle: u64
+)
+    reaches none
+{
+    transition handle != 0u64 {
+        true -> {
+            _ = |kernel|::Kernel::close(gate, handle);
+        },
+        _ -> {
+        }
+    }
+}

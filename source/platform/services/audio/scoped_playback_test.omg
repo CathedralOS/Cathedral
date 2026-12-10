@@ -1,0 +1,86 @@
+use mixer.omg;
+use {audio_contracts}/format.omg;
+
+public trait ScopedPlaybackTests {
+    machine run()
+        crashes? Trap
+        terminates?;
+}
+
+// Reusing a Matrix slot after a child exits must not inherit that child's
+// mute. Parent rules and unrelated streams keep their policy and custody.
+public machine retired_child_policy_is_removed()
+    satisfies ScopedPlaybackTests::run
+    crashes? Trap
+    terminates?
+{
+    mutable state: |mixer|::MixerState;
+    |mixer|::mixer_init(@mutable state);
+    let parent: u64 = |mixer|::mixer_policy_set(@mutable state, 1u64, 15u64, 32768u64, false);
+    let mute: u64 = |mixer|::mixer_policy_set(@mutable state, 33u64, 255u64, |format|::GAIN_UNITY, true);
+    let other: u64 = |mixer|::mixer_policy_set(@mutable state, 49u64, 255u64, |format|::GAIN_UNITY, true);
+    require(parent == 0u64 && mute == 0u64 && other == 0u64);
+    let child: u64 = open_slot(@mutable state, 33u64, 101u64);
+    let sibling: u64 = open_slot(@mutable state, 49u64, 102u64);
+    check_policy(@state, child, true);
+    check_policy(@state, sibling, true);
+    mutable released: [u64; 8];
+    let count: u64 = |mixer|::mixer_policy_revoke(@mutable state, 33u64, 255u64, @mutable released);
+    require(count == 1u64 && released[0] == 101u64);
+    let next: u64 = open_slot(@mutable state, 33u64, 103u64);
+    check_policy(@state, next, false);
+    check_policy(@state, sibling, true);
+}
+machine open_slot(
+    state: @mutable |mixer|::MixerState,
+    scope: u64,
+    handle: u64
+) -> u64
+    crashes? Trap
+{
+    let result: |mixer|::OpenOutcome = |mixer|::mixer_open(state, scope, false, handle, 5u64, |format|::GAIN_UNITY);
+    transition result {
+        |mixer|::OpenOutcome::Ok { stream_id, slot_idx } -> (slot_idx),
+        _ -> {
+            crash Trap;
+        }
+    }
+}
+machine check_policy(
+    state: @|mixer|::MixerState,
+    index: u64,
+    muted: bool
+)
+    crashes? Trap
+{
+    transition index < |mixer|::MAX_STREAMS {
+        true -> checked(state, index, muted),
+        _ -> {
+            crash Trap;
+        }
+    }
+    machine checked(
+        state: @|mixer|::MixerState,
+        index: u64,
+        muted: bool
+    )
+        requires index < |mixer|::MAX_STREAMS
+        crashes? Trap
+    {
+        let policy: |mixer|::EffectivePolicy = |mixer|::mixer_effective_policy(state, index);
+        require(policy.gain_q16 == 32768u64 && policy.muted == muted);
+    }
+}
+machine require(
+    ok: bool
+)
+    crashes? Trap
+{
+    transition ok {
+        true -> {
+        },
+        _ -> {
+            crash Trap;
+        }
+    }
+}

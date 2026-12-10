@@ -1,0 +1,141 @@
+use {runtime}/entry.omg;
+use {runtime}/kernel.omg;
+use {runtime}/main.omg as runtime;
+use {runtime}/server/owner.omg;
+use {runtime}/server/main.omg as server;
+use {runtime}/services/main.omg as services;
+use {runtime}/time.omg;
+use session.omg;
+use playback.omg;
+use view.omg;
+
+public data Context {
+    service: |services|::Services;
+    owner: |server|::Server;
+    clock: u64;
+    stream: |playback|::Stream;
+    window: |view|::Window;
+}
+
+public ProgramProvider satisfies |entry|::Program {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable context: Context;
+        context.clock = |kernel|::Kernel::clock(gate);
+        let status: u64 = blocks? start(gate, @mutable context);
+        blocks? |playback|::close(gate, @mutable context.service, context.clock, @mutable context.stream);
+        blocks? |services|::close(gate, @mutable context.service);
+        blocks? |server|::close(gate, @mutable context.owner);
+        status
+    }
+}
+
+machine start(
+    gate: @|kernel|::Gate,
+    context: @mutable Context
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition |runtime|::start(gate) {
+        |runtime|::Startup::Ready { environment } -> blocks? open_owner(gate, context, environment),
+        |runtime|::Startup::Failed { code } -> (code),
+        |runtime|::Startup::InvalidEnvironment -> (|kernel|::INVALID_ARGUMENT)
+    }
+    machine open_owner(
+        gate: @|kernel|::Gate,
+        context: @mutable Context,
+        env: |runtime|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::read(gate, context.clock) {
+            |time|::Tick::Read { value } -> blocks? connect_owner(gate, context, env, value),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+    machine connect_owner(
+        gate: @|kernel|::Gate,
+        context: @mutable Context,
+        env: |runtime|::Environment,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |owner|::open(gate, @mutable context.owner, |time|::after(now, 300u64));
+        transition status == 0u64 {
+            true -> blocks? open_services(gate, context, env),
+            _ -> (status)
+        }
+    }
+    machine open_services(
+        gate: @|kernel|::Gate,
+        context: @mutable Context,
+        env: |runtime|::Environment
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::read(gate, context.clock) {
+            |time|::Tick::Read { value } -> blocks? connect_services(gate, context, env, value),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+    machine connect_services(
+        gate: @|kernel|::Gate,
+        context: @mutable Context,
+        env: |runtime|::Environment,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |services|::open(gate, @mutable context.service, @env, |time|::after(now, 300u64));
+        transition status == 0u64 {
+            true -> blocks? interaction(gate, context),
+            _ -> (status)
+        }
+    }
+    machine interaction(
+        gate: @|kernel|::Gate,
+        context: @mutable Context
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |services|::interaction(gate, @mutable context.service, context.clock, 1u64, 1u64);
+        transition status == 0u64 {
+            true -> blocks? play(gate, context),
+            _ -> (status)
+        }
+    }
+    machine play(
+        gate: @|kernel|::Gate,
+        context: @mutable Context
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |playback|::open(gate, @mutable context.service, context.clock, @mutable context.stream);
+        transition status == 0u64 {
+            true -> blocks? |session|::run(gate, context),
+            _ -> (status)
+        }
+    }
+}

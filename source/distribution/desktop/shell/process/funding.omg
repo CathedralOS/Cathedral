@@ -4,6 +4,7 @@ use {omega}/language/core/math/nat.omg;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use protocol.omg;
+use audio.omg;
 
 public data Snapshot [copy] {
     values: [u64; 12];
@@ -14,35 +15,59 @@ public data SnapshotResult [copy] {
     case Failed(code: u64);
 }
 
+machine root_channels(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
+    match |audio|::configured(gate) {
+        true -> |protocol|::ROOT_CHANNELS + |protocol|::AUDIO_CHANNELS,
+        false -> |protocol|::ROOT_CHANNELS
+    }
+}
+
 // Subdivide the owner's conserved resource budget into the root matrix launch
 // and allow the boot-bundled recovery executable (index 0).
-public machine assign(gate: @|kernel|::Gate, root_launch: u64) -> u64 reaches none {
+public machine assign(
+    gate: @|kernel|::Gate,
+    root_launch: u64
+) -> u64
+    reaches none
+{
     let capacity: u64 = |kernel|::Kernel::pool_available(gate);
+    let expected: u64 = match |audio|::configured(gate) {
+        true -> |protocol|::ROOT_CAPACITY_WITH_AUDIO,
+        false -> |protocol|::ROOT_CAPACITY
+    };
     transition {
         capacity >= |kernel|::ERROR_BASE -> (capacity),
-        capacity != |protocol|::ROOT_CAPACITY -> (|kernel|::IO_ERROR),
+        capacity != expected || capacity > |protocol|::ROOT_CAPACITY -> (|kernel|::IO_ERROR),
         _ -> assign_limits(gate, root_launch, capacity)
     }
 
-    machine assign_limits(gate: @|kernel|::Gate, root_launch: u64, capacity: u64) -> u64
-    requires capacity == |protocol|::ROOT_CAPACITY
-    reaches none {
-        let s1: u64 = |task|::assign_limits(
-            gate,
-            root_launch,
-            |protocol|::ROOT_PRIVATE_PAGES,
-            |protocol|::ROOT_READER_PAGES,
-            |protocol|::ROOT_CHANNELS
-        );
+    machine assign_limits(
+        gate: @|kernel|::Gate,
+        root_launch: u64,
+        capacity: u64
+    ) -> u64
+        requires capacity <= |protocol|::ROOT_CAPACITY
+        reaches none
+    {
+        let s1: u64 = |task|::assign_limits(gate, root_launch, |protocol|::ROOT_PRIVATE_PAGES, |protocol|::ROOT_READER_PAGES, root_channels(gate));
         transition s1 == 0u64 {
             true -> assign_slots(gate, root_launch, capacity),
             _ -> (s1)
         }
     }
 
-    machine assign_slots(gate: @|kernel|::Gate, root_launch: u64, capacity: u64) -> u64
-    requires capacity == |protocol|::ROOT_CAPACITY
-    reaches none {
+    machine assign_slots(
+        gate: @|kernel|::Gate,
+        root_launch: u64,
+        capacity: u64
+    ) -> u64
+        requires capacity <= |protocol|::ROOT_CAPACITY
+        reaches none
+    {
         let s2: u64 = |task|::assign_slots(gate, root_launch, capacity);
         transition s2 == 0u64 {
             true -> assign_memory(gate, root_launch, capacity),
@@ -50,9 +75,14 @@ public machine assign(gate: @|kernel|::Gate, root_launch: u64) -> u64 reaches no
         }
     }
 
-    machine assign_memory(gate: @|kernel|::Gate, root_launch: u64, capacity: u64) -> u64
-    requires capacity == |protocol|::ROOT_CAPACITY
-    reaches none {
+    machine assign_memory(
+        gate: @|kernel|::Gate,
+        root_launch: u64,
+        capacity: u64
+    ) -> u64
+        requires capacity <= |protocol|::ROOT_CAPACITY
+        reaches none
+    {
         let frames: u64 = (capacity + 1u64) * |kernel|::ADMISSION_ALLOWANCE_FRAMES + |protocol|::ROOT_PRIVATE_PAGES;
         let s3: u64 = |task|::assign_frames(gate, root_launch, frames);
         transition s3 == 0u64 {
@@ -61,7 +91,12 @@ public machine assign(gate: @|kernel|::Gate, root_launch: u64) -> u64 reaches no
         }
     }
 
-    machine allow_recovery_image(gate: @|kernel|::Gate, root_launch: u64) -> u64 reaches none {
+    machine allow_recovery_image(
+        gate: @|kernel|::Gate,
+        root_launch: u64
+    ) -> u64
+        reaches none
+    {
         let image: u64 = |task|::image_at(gate, 0u64);
         transition image < |kernel|::ERROR_BASE {
             true -> (|task|::allow_image(gate, root_launch, image)),
@@ -72,14 +107,23 @@ public machine assign(gate: @|kernel|::Gate, root_launch: u64) -> u64 reaches no
 
 // Return dynamic slots and physical frames from an idle root launch and restore
 // its fixed limits before snapshotting baseline conservation.
-public machine reset(gate: @|kernel|::Gate) -> u64 reaches none {
+public machine reset(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
     let root: u64 = |task|::launch(gate, |protocol|::STAGE_ROOT);
     transition root < |kernel|::ERROR_BASE {
         true -> zero_slots(gate, root),
         _ -> (root)
     }
 
-    machine zero_slots(gate: @|kernel|::Gate, root: u64) -> u64 reaches none {
+    machine zero_slots(
+        gate: @|kernel|::Gate,
+        root: u64
+    ) -> u64
+        reaches none
+    {
         let s1: u64 = |task|::assign_slots(gate, root, 0u64);
         transition s1 == 0u64 {
             true -> zero_frames(gate, root),
@@ -87,7 +131,12 @@ public machine reset(gate: @|kernel|::Gate) -> u64 reaches none {
         }
     }
 
-    machine zero_frames(gate: @|kernel|::Gate, root: u64) -> u64 reaches none {
+    machine zero_frames(
+        gate: @|kernel|::Gate,
+        root: u64
+    ) -> u64
+        reaches none
+    {
         let s2: u64 = |task|::assign_frames(gate, root, 0u64);
         transition s2 == 0u64 {
             true -> restore_limits(gate, root),
@@ -95,18 +144,21 @@ public machine reset(gate: @|kernel|::Gate) -> u64 reaches none {
         }
     }
 
-    machine restore_limits(gate: @|kernel|::Gate, root: u64) -> u64 reaches none {
-        |task|::assign_limits(
-            gate,
-            root,
-            |protocol|::ROOT_PRIVATE_PAGES,
-            |protocol|::ROOT_READER_PAGES,
-            |protocol|::ROOT_CHANNELS
-        )
+    machine restore_limits(
+        gate: @|kernel|::Gate,
+        root: u64
+    ) -> u64
+        reaches none
+    {
+        |task|::assign_limits(gate, root, |protocol|::ROOT_PRIVATE_PAGES, |protocol|::ROOT_READER_PAGES, root_channels(gate))
     }
 }
 
-public machine snapshot(gate: @|kernel|::Gate) -> SnapshotResult reaches none {
+public machine snapshot(
+    gate: @|kernel|::Gate
+) -> SnapshotResult
+    reaches none
+{
     mutable res: [u64; 8];
     mutable phys: [u64; 8];
     mutable notif: [u64; 8];
@@ -122,44 +174,60 @@ public machine snapshot(gate: @|kernel|::Gate) -> SnapshotResult reaches none {
         s3 >= |kernel|::ERROR_BASE -> (SnapshotResult::Failed { code: s3 }),
         s4 >= |kernel|::ERROR_BASE -> (SnapshotResult::Failed { code: s4 }),
         slots >= |kernel|::ERROR_BASE -> (SnapshotResult::Failed { code: slots }),
-        _ -> (SnapshotResult::Ok {
-            snapshot: Snapshot {
-                values: [
-                    slots,
-                    phys[0],
-                    phys[1],
-                    res[0],
-                    res[1],
-                    res[2],
-                    res[5],
-                    res[3],
-                    res[4],
-                    ipc[3],
-                    notif[1],
-                    notif[3]
-                ]
-            }
-        })
+        _ ->
+            (SnapshotResult::Ok {
+                snapshot: Snapshot {
+                    values: [
+                        slots,
+                        phys[0],
+                        phys[1],
+                        res[0],
+                        res[1],
+                        res[2],
+                        res[5],
+                        res[3],
+                        res[4],
+                        ipc[3],
+                        notif[1],
+                        notif[3]
+                    ]
+                }
+            })
     }
 }
 
-public machine snapshots_equal(a: @Snapshot, b: @Snapshot) -> bool reaches none {
+public machine snapshots_equal(
+    a: @Snapshot,
+    b: @Snapshot
+) -> bool
+    reaches none
+{
     compare(a, b, 0u64)
 
-    machine compare(a: @Snapshot, b: @Snapshot, idx: u64) -> bool
-    requires idx <= 12u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(12u64) {
+    machine compare(
+        a: @Snapshot,
+        b: @Snapshot,
+        idx: u64
+    ) -> bool
+        requires idx <= 12u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(12u64)
+    {
         transition idx < 12u64 {
             true -> check_one(a, b, idx),
             _ -> (true)
         }
     }
 
-    machine check_one(a: @Snapshot, b: @Snapshot, idx: u64) -> bool
-    requires idx < 12u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(12u64) {
+    machine check_one(
+        a: @Snapshot,
+        b: @Snapshot,
+        idx: u64
+    ) -> bool
+        requires idx < 12u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(12u64)
+    {
         transition a.values[idx] == b.values[idx] {
             true -> compare(a, b, idx + 1u64),
             _ -> (false)

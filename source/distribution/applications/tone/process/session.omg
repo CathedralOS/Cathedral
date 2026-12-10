@@ -1,0 +1,173 @@
+use main.omg;
+use playback.omg;
+use view.omg;
+use {matrix}/matrix.omg;
+use {runtime}/kernel.omg;
+use {runtime}/server/main.omg as server;
+use {runtime}/services/main.omg as services;
+use {runtime}/time.omg;
+
+public machine run(
+    gate: @|kernel|::Gate,
+    ctx: @mutable |main|::Context
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition |time|::read(gate, ctx.clock) {
+        |time|::Tick::Read { value } -> blocks? owner(gate, ctx, value),
+        |time|::Tick::Failed { code } -> (code)
+    }
+    machine owner(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |server|::poll(gate, @mutable ctx.owner, now) {
+            |server|::Event::Failed { code } -> (code),
+            |server|::Event::Request { frame } -> blocks? command(gate, ctx, frame.bytes, frame.payload),
+            |server|::Event::Pending -> blocks? poll_view(gate, ctx)
+        }
+    }
+    machine command(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context,
+        bytes: u64,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let valid: bool = bytes == 64u64 && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64
+            && words[7] == 0u64;
+        let stop: bool = valid && words[0] == |matrix|::STOP;
+        let status: u64 = match stop || (valid && (words[0] == |matrix|::HEALTH || words[0] == |matrix|::LOSS)) {
+            true -> 0u64,
+            _ -> |kernel|::DENIED
+        };
+        let reply: [u64; 8] = [status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let rc: u64 = blocks? |server|::reply(gate, @mutable ctx.owner, @reply);
+        transition {
+            rc != 0u64 -> (rc),
+            stop -> (0u64),
+            _ -> blocks? poll_view(gate, ctx)
+        }
+    }
+    machine poll_view(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let packet: [u64; 8] = [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        transition blocks? |services|::exchange(gate, @mutable ctx.service, ctx.clock, @packet) {
+            |services|::Reply::Failed { code } -> (code),
+            |services|::Reply::Received { words } -> blocks? update(gate, ctx, words)
+        }
+    }
+    machine update(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |view|::stop_pressed(words) {
+            true -> (0u64),
+            _ -> blocks? display(gate, ctx, words)
+        }
+    }
+    machine display(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context,
+        words: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rc: u64 = blocks? |view|::draw(gate, @mutable ctx.service, ctx.clock, @mutable ctx.window, words);
+        transition rc == 0u64 {
+            true -> blocks? refill(gate, ctx),
+            _ -> (rc)
+        }
+    }
+    machine refill(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let status: u64 = blocks? |playback|::replenish(gate, @mutable ctx.service, ctx.clock, @mutable ctx.stream);
+        transition status == 0u64 {
+            true -> blocks? sleep(gate, ctx),
+            _ -> (status)
+        }
+    }
+    machine sleep(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::read(gate, ctx.clock) {
+            |time|::Tick::Read { value } -> blocks? drain(gate, ctx, value),
+            |time|::Tick::Failed { code } -> (code)
+        }
+    }
+    machine drain(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, ctx.service.wake, now, 1u64);
+        transition {
+            hint == |kernel|::NOTIFY_SIGNALED -> blocks? run(gate, ctx),
+            hint == |kernel|::NOTIFY_TIMED_OUT -> blocks? park(gate, ctx, now),
+            _ -> (hint)
+        }
+    }
+    machine park(
+        gate: @|kernel|::Gate,
+        ctx: @mutable |main|::Context,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let interests: [u64; 8] = [
+            2u64,
+            ctx.service.wake,
+            2u64,
+            ctx.owner.peer.bell.wait,
+            0u64,
+            ctx.owner.peer.receiver,
+            0u64,
+            0u64
+        ];
+        let code: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 3u64, |time|::after(now, 2u64));
+        transition code < |kernel|::ERROR_BASE || code == |kernel|::TIMED_OUT {
+            true -> blocks? run(gate, ctx),
+            _ -> (code)
+        }
+    }
+}

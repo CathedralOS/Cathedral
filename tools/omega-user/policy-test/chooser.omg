@@ -3,6 +3,8 @@ use {chooser_app}/state.omg as local_state;
 use {chooser_app}/operations.omg;
 use {chooser_app}/rendering/tiles.omg;
 use {decisions}/interaction/model.omg;
+use {decisions}/interaction/pointer.omg;
+use {decisions}/catalogue/catalogue.omg;
 use {decisions}/interaction/keyboard.omg;
 use {protocol}/main.omg as protocol;
 use assertion.omg;
@@ -10,7 +12,7 @@ use assertion.omg;
 // Left from the first normal tile wraps to the last visible tile.
 public machine cycle() crashes? Trap {
     let context: |model|::Context = |model|::Context {
-        picker: false, count: 4u64, width: 640u64, height: 480u64,
+        paged: false, picker: false, count: 4u64, width: 640u64, height: 480u64,
         selected: 1u64, managed: false, retry: false
     };
     let left: |model|::Selection = |keyboard|::select_key(@context, |protocol|::LEFT, true);
@@ -44,4 +46,44 @@ public machine named_icon() crashes? Trap {
     active.image_index = 1u64;
     let other: u64 = |tiles|::icon(@active, 15u64, 9u64);
     |assertion|::require(other == 0x202d43u64);
+}
+
+// Keep the first five launch targets stable, offer the next real object on the
+// following page, and cycle back. Hidden entries may straddle the boundary.
+public machine app_pages() crashes? Trap {
+    mutable request: |catalogue|::Request;
+    mutable entries: |catalogue|::Catalogue;
+    request.own = 101u64;
+    request.background = 102u64;
+    request.ids[0] = 101u64;
+    request.ids[1] = 21u64;
+    request.ids[2] = 22u64;
+    request.ids[3] = 23u64;
+    request.ids[4] = 24u64;
+    request.ids[5] = 25u64;
+    request.ids[6] = 102u64;
+    request.ids[7] = 26u64;
+    request.count = 7u64;
+    let fit: bool = |catalogue|::catalogue(@request, @mutable entries);
+    |assertion|::require(fit && entries.count == 6u64 && entries.ids[5] == 25u64 && entries.next_start == 0u64);
+    request.count = 8u64;
+    let first: bool = |catalogue|::catalogue(@request, @mutable entries);
+    |assertion|::require(first && entries.ids[0] == 101u64 && entries.ids[1] == 21u64 && entries.ids[5] == 25u64 && entries.next_start == 7u64);
+    request.start = entries.next_start;
+    let second: bool = |catalogue|::catalogue(@request, @mutable entries);
+    |assertion|::require(second && entries.count == 2u64 && entries.ids[1] == 26u64 && entries.next_start == 0u64);
+    request.picker = true;
+    request.template = 101u64;
+    let picker: bool = |catalogue|::catalogue(@request, @mutable entries);
+    |assertion|::require(picker && entries.count == 4u64 && entries.ids[1] == 21u64 && entries.ids[3] == 23u64 && entries.next_start == 0u64);
+    let context: |model|::Context = |model|::Context {
+        paged: true, picker: false, count: 6u64, width: 1024u64, height: 96u64,
+        selected: 5u64, managed: false, retry: false
+    };
+    let app: |model|::Selection = |pointer|::select_pointer(@context, 256u64, 48u64, true);
+    |assertion|::require(app.activate && app.selected == 5u64);
+    let more: |model|::Selection = |pointer|::select_pointer(@context, 275u64, 48u64, true);
+    |assertion|::require(more.activate && more.selected == |model|::NEXT_PAGE);
+    let key: |model|::Selection = |keyboard|::select_key(@context, |protocol|::RIGHT, true);
+    |assertion|::require(key.activate && key.selected == |model|::NEXT_PAGE);
 }

@@ -1,0 +1,221 @@
+// The desktop owner holds the two launch grants. Only the driver receives a
+// device lease; the mixer receives the complementary halves of two private
+// channels and the private setup receiver paired with the root Matrix.
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use protocol.omg;
+use {runtime}/time.omg;
+
+public data Children {
+    driver: u64;
+    mixer: u64;
+    next_check: u64;
+}
+
+public machine configured(
+    gate: @|kernel|::Gate
+) -> bool
+    reaches none
+{
+    |task|::launch(gate, |protocol|::STAGE_AUDIO_DRIVER) < |kernel|::ERROR_BASE && |task|::launch(gate, |protocol|::STAGE_AUDIO_MIXER) < |kernel|::ERROR_BASE
+}
+
+public machine start(
+    gate: @|kernel|::Gate,
+    children: @mutable Children,
+    setup_receiver: @mutable u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let driver: u64 = |task|::launch(gate, |protocol|::STAGE_AUDIO_DRIVER);
+    let mixer: u64 = |task|::launch(gate, |protocol|::STAGE_AUDIO_MIXER);
+    let setup: u64 = $setup_receiver;
+    $setup_receiver = 0u64;
+    let started: bool = setup != 0u64 && driver < |kernel|::ERROR_BASE && mixer < |kernel|::ERROR_BASE && (blocks? open_pair(
+        gate,
+        children,
+        setup,
+        driver,
+        mixer
+    ));
+    match !started && setup != 0u64 {
+        true -> {
+            _ = |kernel|::Kernel::close(gate, setup);
+        },
+        _ -> {
+        }
+    };
+    started
+}
+
+machine open_pair(
+    gate: @|kernel|::Gate,
+    children: @mutable Children,
+    setup: u64,
+    driver: u64,
+    mixer: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition |ipc|::open(gate) {
+        |ipc|::Opened::Ready { channel } -> blocks? open_reply(gate, children, setup, driver, mixer, channel),
+        _ -> false
+    }
+}
+
+machine open_reply(
+    gate: @|kernel|::Gate,
+    children: @mutable Children,
+    setup: u64,
+    driver: u64,
+    mixer: u64,
+    request: |ipc|::Channel
+) -> bool
+    reaches none
+    blocks?
+{
+    transition |ipc|::open(gate) {
+        |ipc|::Opened::Ready { channel } -> blocks? launch(gate, children, setup, driver, mixer, request, channel),
+        _ -> {
+            _ = |ipc|::close(gate, request);
+            false
+        }
+    }
+}
+
+machine launch(
+    gate: @|kernel|::Gate,
+    children: @mutable Children,
+    setup: u64,
+    driver: u64,
+    mixer: u64,
+    request: |ipc|::Channel,
+    reply: |ipc|::Channel
+) -> bool
+    reaches none
+    blocks?
+{
+    let loans: [u64; 14];
+    let driver_ports: [u64; 5] = [request.receiver, reply.sender, 0u64, 0u64, 0u64];
+    let driver_ticket: u64 = blocks? |task|::spawn(gate, driver, 0u64, @driver_ports, 2u64, @loans, 0u64);
+    transition driver_ticket < |kernel|::ERROR_BASE {
+        true -> blocks? start_mixer(gate, children, setup, driver_ticket, mixer, request.sender, reply.receiver, @loans),
+        _ -> {
+            _ = |ipc|::close(gate, request);
+            _ = |ipc|::close(gate, reply);
+            false
+        }
+    }
+}
+
+machine start_mixer(
+    gate: @|kernel|::Gate,
+    children: @mutable Children,
+    setup: u64,
+    driver_ticket: u64,
+    mixer: u64,
+    sender: u64,
+    receiver: u64,
+    loans: @[u64; 14]
+) -> bool
+    reaches none
+    blocks?
+{
+    let ports: [u64; 5] = [sender, receiver, setup, 0u64, 0u64];
+    let ticket: u64 = blocks? |task|::spawn(gate, mixer, 0u64, @ports, 3u64, loans, 0u64);
+    transition ticket < |kernel|::ERROR_BASE {
+        true -> {
+            children.driver = driver_ticket;
+            children.mixer = ticket;
+            true
+        },
+        _ -> {
+            _ = |kernel|::Kernel::close(gate, sender);
+            _ = |kernel|::Kernel::close(gate, receiver);
+            blocks? retire(gate, driver_ticket);
+            false
+        }
+    }
+}
+
+machine retire(
+    gate: @|kernel|::Gate,
+    child: u64
+)
+    reaches none
+    blocks?
+{
+    _ = blocks? |task|::cancel(gate, child);
+    _ = blocks? |task|::wait(gate, child);
+}
+
+public machine stop(
+    gate: @|kernel|::Gate,
+    children: @mutable Children
+)
+    reaches none
+    blocks?
+{
+    match children.mixer != 0u64 {
+        true -> {
+            blocks? retire(gate, children.mixer);
+            children.mixer = 0u64;
+        },
+        _ -> {
+        }
+    };
+    match children.driver != 0u64 {
+        true -> {
+            blocks? retire(gate, children.driver);
+            children.driver = 0u64;
+        },
+        _ -> {
+        }
+    }
+}
+
+// Observe the hardware-facing pair together. A driver that started without a
+// device can exit before its first command; reclaim both tickets and leave
+// the rest of the desktop running.
+public machine observe(
+    gate: @|kernel|::Gate,
+    children: @mutable Children,
+    now: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition children.mixer != 0u64 && |time|::reached(now, children.next_check) {
+        true -> {
+            children.next_check = |time|::after(now, 100u64);
+            let driver_gone: bool = finished(gate, @mutable children.driver);
+            let mixer_gone: bool = finished(gate, @mutable children.mixer);
+            match driver_gone || mixer_gone {
+                true -> {
+                    blocks? stop(gate, children);
+                    false
+                },
+                _ -> true
+            }
+        },
+        _ -> true
+    }
+}
+
+machine finished(
+    gate: @|kernel|::Gate,
+    ticket: @mutable u64
+) -> bool
+    reaches none
+{
+    transition |task|::try_wait(gate, $ticket) {
+        |task|::Completion::Ready { outcome } -> {
+            $ticket = 0u64;
+            true
+        },
+        _ -> false
+    }
+}

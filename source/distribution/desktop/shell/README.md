@@ -1,7 +1,7 @@
 # Cathedral desktop shell
 
 Standalone pure-Omega initial session supervisor for the F5 desktop composition
-in `source-rs/distribution/profile.json`.
+in `source/distribution/profile.json`.
 
 Boot enters [native/main.omg](native/main.omg), which forwards the kernel gate
 table into [process/main.omg](process/main.omg) and [process/session.omg](process/session.omg):
@@ -11,6 +11,14 @@ table into [process/main.omg](process/main.omg) and [process/session.omg](proces
   physical input service, verifying zero resource leaks via
   [process/funding.omg](process/funding.omg) and rendering a display-only
   restart screen when root or input admission exhausts its retries.
+- [process/audio.omg](process/audio.omg) starts the AC'97 driver and mixer with
+  a private pair of command and reply channels. The desktop profile grants the
+  device only to the driver, with `device_if_present` set so a machine without
+  AC'97 still boots. The shell reaps both children if either leaves. The fifth startup endpoint given to the root Matrix lets it
+  delegate six channel halves to the mixer on its first playback request.
+  Separate channels carry stream commands, read-only ring attachments and
+  scoped policy requests. Six static service launches leave 24 dynamic task
+  slots.
 - [process/control.omg](process/control.omg) owns the retained v4 shared
   control connection to the root matrix and bounded synchronous exchanges.
 - [process/provider.omg](process/provider.omg) and

@@ -1,7 +1,15 @@
-// Receive only a sealed object. Retain before validation so every error refunds it.
+// A listener can explicitly accept shared readers as well as sealed objects. Retain before validation so every error refunds it.
 use kernel.omg;
+use connection/mailbox.omg;
 use server/main.omg;
-public machine receive(gate: @|kernel|::Gate, listener: @mutable |main|::Server, now: u64) -> u64 reaches none blocks? {
+public machine receive(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+{
     mutable interests: [u64; 8];
     interests[1] = listener.peer.receiver;
     let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
@@ -10,34 +18,91 @@ public machine receive(gate: @|kernel|::Gate, listener: @mutable |main|::Server,
         _ -> (status)
     }
 }
-public machine receive_packet(gate: @|kernel|::Gate, listener: @mutable |main|::Server) -> u64 reaches none blocks? {
+public machine receive_packet(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server
+) -> u64
+    reaches none
+    blocks?
+{
     mutable packet: [u64; 10];
     let status: u64 = blocks? |kernel|::Kernel::object_receive(gate, listener.peer.receiver, @mutable packet);
+    transition status == |kernel|::TOO_SMALL && listener.shared_readers {
+        true -> blocks? receive_shared(gate, listener),
+        _ -> blocks? result(gate, listener, status, packet, |mailbox|::OBJECT)
+    }
+}
+machine receive_shared(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable packet: [u64; 10];
+    let status: u64 = blocks? |kernel|::Kernel::shared_receive(gate, listener.peer.receiver, @mutable packet);
+    blocks? result(gate, listener, status, packet, |mailbox|::SHARED_READER)
+}
+machine result(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    status: u64,
+    packet: [u64; 10],
+    kind: u64
+) -> u64
+    reaches none
+    blocks?
+{
     transition status < |kernel|::ERROR_BASE {
-        true -> blocks? received(gate, listener, status, packet),
+        true -> blocks? received(gate, listener, status, packet, kind),
         _ -> rejected(status)
     }
 }
 // A different packet family is not a request payload fallback.
-machine rejected(status: u64) -> u64 {
-    transition status == |kernel|::TOO_SMALL { true -> (|kernel|::IO_ERROR), _ -> (status) }
-}
-machine received(gate: @|kernel|::Gate, listener: @mutable |main|::Server, status: u64, packet: [u64; 10]) -> u64 reaches none blocks? {
-    transition listener.peer.grant != 0u64 {
-        true -> blocks? duplicate(gate, packet[1]),
-        _ -> retained(listener, status, packet)
+machine rejected(
+    status: u64
+) -> u64 {
+    transition status == |kernel|::TOO_SMALL {
+        true -> (|kernel|::IO_ERROR),
+        _ -> (status)
     }
 }
-machine retained(listener: @mutable |main|::Server, status: u64, packet: [u64; 10]) -> u64 {
+machine received(
+    gate: @|kernel|::Gate,
+    listener: @mutable |main|::Server,
+    status: u64,
+    packet: [u64; 10],
+    kind: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    transition listener.peer.grant != 0u64 {
+        true -> blocks? duplicate(gate, packet[1]),
+        _ -> retained(listener, status, packet, kind)
+    }
+}
+machine retained(
+    listener: @mutable |main|::Server,
+    status: u64,
+    packet: [u64; 10],
+    kind: u64
+) -> u64 {
     listener.peer.grant = packet[1];
-    listener.peer.grant_kind = 1u64;
+    listener.peer.grant_kind = kind;
     listener.peer.grant_id = packet[2];
     transition listener.objects && status == 8u64 && packet[0] == 8u64 && packet[1] != 0u64 && packet[2] > listener.last {
         true -> (0u64),
         _ -> (|kernel|::IO_ERROR)
     }
 }
-machine duplicate(gate: @|kernel|::Gate, object: u64) -> u64 reaches none blocks? {
+machine duplicate(
+    gate: @|kernel|::Gate,
+    object: u64
+) -> u64
+    reaches none
+    blocks?
+{
     let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
     |kernel|::IO_ERROR
 }

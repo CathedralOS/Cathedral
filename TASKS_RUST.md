@@ -11,6 +11,37 @@ supplies a missing mechanism needed by that migration.
 
 Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host tooling.** Every shipping layer of Cathedral — the UEFI x86-64 93-syscall multi-task kernel (`source/kernel/`), all platform services/drivers/libraries (`source/platform/`), the complete desktop distribution (`source/distribution/`: shell, stock and independent matrices, installed apps, probes, and kernel labs), and all host tooling (`tools/boot-harness/harness-cli/`, `tools/boot-harness-rs/harness/`, `tools/omega-user/builder/`, and all 28 pure-Omega tools) — now builds and runs in pure Omega with zero Rust, zero Python, zero shell, and zero PowerShell scripts remaining anywhere in the repository. The entire `source-rs/` workspace, `tools/ports/`, `tools/source-layout/format-rust/`, and all legacy Python/shell host scripts have been deleted. Earlier migration entries below are historical milestones.
 
+### Stock desktop playback verification
+
+The stock audio profile leaves 24 dynamic task slots. Its two audio services
+occupy two of the former 26. The root uses a fifth startup endpoint to set up
+three private runtime channels on first use.
+
+The installed Tone program declares playback import 32. The stock Matrix admits a
+shared read-only PCM ring for a granted child, forwards descendant requests under
+the child's actual slot, and revokes streams and stored policy when the child
+retires. The physical mute key preserves the owner’s acknowledged gain. The
+ordinary chooser pages through installed programs using its trailing arrow or
+keyboard navigation.
+
+The Matrix scope and owner-policy tests passed on both native and Psi. They cover
+two-hop opens, denied requests, retained gain after a refused mute update, and
+slot reuse. With the compiler fix in Omega #11426, the registered mixer
+retirement test passed both native and checked Psi execution. A separate
+checked Psi run against the real mixer observed gain 24,576 and mute flags
+0, 1, 1, 0 across an update, mute, refusal and unmute. The source-layout
+check found 762 Omega package edges and zero Rust edges.
+
+The stock `desktop-audio` harness passed in QEMU 8.2.2 with OVMF and
+256 MiB. It launched Tone from the ordinary chooser, recorded 375 Hz on
+both channels, muted and unmuted the focused subtree, stopped the child
+and reopened it. The mute and close recordings contained 120,249 and
+120,491 silent stereo frames. Three nested desktops passed on fresh and
+cold boots with 24 dynamic task slots. Without an optional AC97 device or
+its grant, the desktop reached the chooser. Requiring an absent device
+refused boot. A saved user also gained Tone on reinstall and kept their
+custom executable, saved Colors data, app order and object identities.
+
 Latest-main reconciliation: `origin/work/omega-segment-selectors` at `ed9f8924` has two commit
 IDs outside main's ancestry, but their content is already squash-merged as
 `d57af8b9` (PR #11). Direct tree comparison of `source/kernel/`,

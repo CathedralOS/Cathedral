@@ -1,0 +1,86 @@
+// Hand a child only its own playback subtree. A host may further subdivide it.
+use {omega}/language/core/math/nat.omg;
+use {audio_contracts}/protocol.omg as wire;
+use {protocol}/services.omg;
+use {runtime}/kernel.omg;
+public machine is_open(
+    op: u64
+) -> bool {
+    op == |wire|::AUDIO_OPEN_STREAM
+}
+public machine is_control(
+    op: u64
+) -> bool {
+    op == |wire|::AUDIO_STREAM_STATUS || op == |wire|::AUDIO_STREAM_CONTROL || op == |wire|::AUDIO_NOTIFY_WRITE || op == |wire|::AUDIO_STREAM_CLOSE
+        || op == |wire|::AUDIO_POLICY_SET || op == |wire|::AUDIO_POLICY_REVOKE
+}
+public machine stamp(
+    granted: u64,
+    active: bool,
+    host: bool,
+    slot: u64,
+    reader: bool,
+    words: @mutable [u64; 8]
+) -> u64
+    requires slot < 5u64
+{
+    let op: u64 = words[0];
+    let opens: bool = is_open(op);
+    let policy: bool = op == |wire|::AUDIO_POLICY_SET || op == |wire|::AUDIO_POLICY_REVOKE;
+    let controls: bool = op == |wire|::AUDIO_STREAM_CONTROL;
+    let index: u64 = match {
+        opens -> 3u64,
+        controls -> 4u64,
+        policy -> 1u64,
+        _ -> 2u64
+    };
+    let inner: u64 = words[index];
+    let mask: u64 = words[2];
+    transition {
+        !active || (granted & |services|::AUDIO_PLAYBACK) == 0u64 || !opens && !is_control(op) -> (|kernel|::DENIED),
+        reader != opens -> (|kernel|::INVALID_ARGUMENT),
+        !host && (inner != 0u64 || policy) -> (|kernel|::DENIED),
+        inner > 0x0fffffffffffffffu64 -> (|kernel|::INVALID_ARGUMENT),
+        policy && (inner == 0u64 || !canonical_subtree(inner, mask, 0u64)) -> (|kernel|::DENIED),
+        _ -> stamped(words, index, inner, slot, policy, mask)
+    }
+}
+machine stamped(
+    words: @mutable [u64; 8],
+    index: u64,
+    inner: u64,
+    slot: u64,
+    policy: bool,
+    mask: u64
+) -> u64
+    requires index < 8u64 && slot < 5u64
+{
+    words[index] = |wire|::scope_push(inner, slot + 1u64);
+    transition policy {
+        true -> stamped_mask(words, mask),
+        _ -> (0u64)
+    }
+    machine stamped_mask(
+        words: @mutable [u64; 8],
+        mask: u64
+    ) -> u64 {
+        words[2] = |wire|::scope_push_mask(mask);
+        0u64
+    }
+}
+// Each hop in a nested policy names a child and masks that whole slot nibble.
+// Leave one nibble available for this Matrix's own authenticated hop.
+machine canonical_subtree(
+    inner: u64,
+    mask: u64,
+    depth: u64
+) -> bool
+    requires depth <= 15u64
+    terminates by depth -> |nat|::Nat::IncreasingTo(15u64)
+{
+    transition {
+        inner == 0u64 -> (mask == 0u64),
+        depth < 15u64 && (inner & 15u64) != 0u64 && (mask & 15u64) == 15u64 -> canonical_subtree(inner >> 4u64, mask >> 4u64, depth + 1u64),
+        _ -> (false)
+    }
+}
