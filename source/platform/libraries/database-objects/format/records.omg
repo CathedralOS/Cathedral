@@ -729,11 +729,11 @@ public machine encode_batch_ring(
 ) -> [u8; 24]
     reaches none
 {
-    mutable out: [u8; 24];
-    put_u64_le(@mutable out[..], 0u64, entry.scope0);
-    put_u64_le(@mutable out[..], 8u64, entry.scope1);
-    put_u64_le(@mutable out[..], 16u64, entry.request_id);
-    out
+    mutable encoded_ring_entry: [u8; 24];
+    put_u64_le(@mutable encoded_ring_entry[..], 0u64, entry.scope0);
+    put_u64_le(@mutable encoded_ring_entry[..], 8u64, entry.scope1);
+    put_u64_le(@mutable encoded_ring_entry[..], 16u64, entry.request_id);
+    encoded_ring_entry
 }
 
 public machine decode_batch_ring(
@@ -766,41 +766,41 @@ public machine encode_batch_outcome(
 ) -> [u8; 192]
     reaches none
 {
-    mutable out: [u8; 192];
-    put_u64_le(@mutable out[..], 0u64, rec.seq);
-    put_u64_le(@mutable out[..], 8u64, rec.mutation_count);
-    copy_32_bytes(@mutable out[..], 16u64, @rec.digest);
-    put_u64_le(@mutable out[..], 48u64, rec.scope0);
-    put_u64_le(@mutable out[..], 56u64, rec.scope1);
-    write_results(@mutable out, rec, 0u64);
-    out
+    mutable encoded_outcome: [u8; 192];
+    put_u64_le(@mutable encoded_outcome[..], 0u64, rec.seq);
+    put_u64_le(@mutable encoded_outcome[..], 8u64, rec.mutation_count);
+    copy_32_bytes(@mutable encoded_outcome[..], 16u64, @rec.digest);
+    put_u64_le(@mutable encoded_outcome[..], 48u64, rec.scope0);
+    put_u64_le(@mutable encoded_outcome[..], 56u64, rec.scope1);
+    write_results(@mutable encoded_outcome, rec, 0u64);
+    encoded_outcome
     machine write_results(
-        out: @mutable [u8; 192],
+        encoded_outcome: @mutable [u8; 192],
         rec: @BatchOutcomeRecord,
-        idx: u64
+        result_index: u64
     )
-        requires idx <= 8u64
+        requires result_index <= 8u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by result_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition idx < 8u64 {
-            true -> step(out, rec, idx),
+        transition result_index < 8u64 {
+            true -> write_result_entry(encoded_outcome, rec, result_index),
             _ -> done()
         }
     }
-    machine step(
-        out: @mutable [u8; 192],
+    machine write_result_entry(
+        encoded_outcome: @mutable [u8; 192],
         rec: @BatchOutcomeRecord,
-        idx: u64
+        result_index: u64
     )
-        requires idx < 8u64
+        requires result_index < 8u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by result_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        let base: u64 = 64u64 + idx * 16u64;
-        put_u64_le(@mutable out[..], base, rec.results[idx].object);
-        put_u64_le(@mutable out[..], base + 8u64, rec.results[idx].revision);
-        write_results(out, rec, idx + 1u64)
+        let result_byte_offset: u64 = 64u64 + result_index * 16u64;
+        put_u64_le(@mutable encoded_outcome[..], result_byte_offset, rec.results[result_index].object);
+        put_u64_le(@mutable encoded_outcome[..], result_byte_offset + 8u64, rec.results[result_index].revision);
+        write_results(encoded_outcome, rec, result_index + 1u64)
     }
     machine done()
         reaches none
@@ -823,85 +823,85 @@ public machine decode_batch_outcome(
         requires bytes.length == 192u64
         reaches none
     {
-        let seq: u64 = get_u64_le(bytes, 0u64);
-        let mcount: u64 = get_u64_le(bytes, 8u64);
-        transition seq == 0u64 || mcount == 0u64 || mcount > 8u64 {
+        let sequence_number: u64 = get_u64_le(bytes, 0u64);
+        let mutation_count: u64 = get_u64_le(bytes, 8u64);
+        transition sequence_number == 0u64 || mutation_count == 0u64 || mutation_count > 8u64 {
             true -> (BatchOutcomeDecode::Err { error: |error|::StoreError::Corrupt }),
-            _ -> extract(bytes, seq, mcount)
+            _ -> extract(bytes, sequence_number, mutation_count)
         }
     }
     machine extract(
         bytes: @[u8],
-        seq: u64,
-        mcount: u64
+        sequence_number: u64,
+        mutation_count: u64
     ) -> BatchOutcomeDecode
-        requires bytes.length == 192u64 && seq >= 1u64 && mcount >= 1u64 && mcount <= 8u64
+        requires bytes.length == 192u64 && sequence_number >= 1u64 && mutation_count >= 1u64 && mutation_count <= 8u64
         reaches none
     {
-        mutable rec: BatchOutcomeRecord;
-        rec.seq = seq;
-        rec.mutation_count = mcount;
-        copy_digest(@mutable rec.digest, bytes, 0u64);
-        rec.scope0 = get_u64_le(bytes, 48u64);
-        rec.scope1 = get_u64_le(bytes, 56u64);
-        read_results(@mutable rec, bytes, 0u64);
-        BatchOutcomeDecode::Valid { record: rec }
+        mutable outcome_record: BatchOutcomeRecord;
+        outcome_record.seq = sequence_number;
+        outcome_record.mutation_count = mutation_count;
+        copy_digest(@mutable outcome_record.digest, bytes, 0u64);
+        outcome_record.scope0 = get_u64_le(bytes, 48u64);
+        outcome_record.scope1 = get_u64_le(bytes, 56u64);
+        read_results(@mutable outcome_record, bytes, 0u64);
+        BatchOutcomeDecode::Valid { record: outcome_record }
     }
     machine copy_digest(
-        dst: @mutable [u8; 32],
+        outcome_digest: @mutable [u8; 32],
         bytes: @[u8],
-        idx: u64
+        digest_byte_index: u64
     )
-        requires idx <= 32u64 && bytes.length == 192u64
+        requires digest_byte_index <= 32u64 && bytes.length == 192u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by digest_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition idx < 32u64 {
-            true -> step_d(dst, bytes, idx),
+        transition digest_byte_index < 32u64 {
+            true -> copy_digest_byte(outcome_digest, bytes, digest_byte_index),
             _ -> done()
         }
     }
-    machine step_d(
-        dst: @mutable [u8; 32],
+    machine copy_digest_byte(
+        outcome_digest: @mutable [u8; 32],
         bytes: @[u8],
-        idx: u64
+        digest_byte_index: u64
     )
-        requires idx < 32u64 && bytes.length == 192u64
+        requires digest_byte_index < 32u64 && bytes.length == 192u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by digest_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        dst[idx] = bytes[16u64 + idx];
-        copy_digest(dst, bytes, idx + 1u64)
+        outcome_digest[digest_byte_index] = bytes[16u64 + digest_byte_index];
+        copy_digest(outcome_digest, bytes, digest_byte_index + 1u64)
     }
     machine read_results(
-        rec: @mutable BatchOutcomeRecord,
+        outcome_record: @mutable BatchOutcomeRecord,
         bytes: @[u8],
-        idx: u64
+        result_index: u64
     )
-        requires idx <= 8u64 && bytes.length == 192u64
+        requires result_index <= 8u64 && bytes.length == 192u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by result_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition idx < 8u64 {
-            true -> step_r(rec, bytes, idx),
+        transition result_index < 8u64 {
+            true -> read_result_entry(outcome_record, bytes, result_index),
             _ -> done()
         }
     }
-    machine step_r(
-        rec: @mutable BatchOutcomeRecord,
+    machine read_result_entry(
+        outcome_record: @mutable BatchOutcomeRecord,
         bytes: @[u8],
-        idx: u64
+        result_index: u64
     )
-        requires idx < 8u64 && bytes.length == 192u64
+        requires result_index < 8u64 && bytes.length == 192u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by result_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        let base: u64 = 64u64 + idx * 16u64;
-        rec.results[idx] = BatchResultEntry {
-            object: get_u64_le(bytes, base),
-            revision: get_u64_le(bytes, base + 8u64)
+        let result_byte_offset: u64 = 64u64 + result_index * 16u64;
+        outcome_record.results[result_index] = BatchResultEntry {
+            object: get_u64_le(bytes, result_byte_offset),
+            revision: get_u64_le(bytes, result_byte_offset + 8u64)
         };
-        read_results(rec, bytes, idx + 1u64)
+        read_results(outcome_record, bytes, result_index + 1u64)
     }
     machine done()
         reaches none
