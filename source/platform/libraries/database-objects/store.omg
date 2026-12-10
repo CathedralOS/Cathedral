@@ -2448,50 +2448,58 @@ machine read_contents(
     }
     machine check_inline_read_range(
         object_length: u64,
-        manifest_buffer: @[u8; 16689],
-        inline_payload_offset: u64,
+        revision_manifest_bytes: @[u8; 16689],
+        payload_offset_in_manifest: u64,
         inline_payload_length: u64,
-        read_offset: u64,
+        requested_object_offset: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        let read_length: u64 = destination_bytes.length;
-        transition read_offset > object_length || read_length > object_length - read_offset {
+        let requested_read_byte_count: u64 = destination_bytes.length;
+        transition requested_object_offset > object_length || requested_read_byte_count > object_length - requested_object_offset {
             true -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Invalid }),
-            _ -> validate_and_copy_inline_payload(manifest_buffer, inline_payload_offset, inline_payload_length, read_offset, read_length, destination_bytes)
+            _ ->
+                validate_and_copy_inline_payload(
+                    revision_manifest_bytes,
+                    payload_offset_in_manifest,
+                    inline_payload_length,
+                    requested_object_offset,
+                    requested_read_byte_count,
+                    destination_bytes
+                )
         }
     }
     machine validate_and_copy_inline_payload(
-        manifest_buffer: @[u8; 16689],
-        inline_payload_offset: u64,
+        revision_manifest_bytes: @[u8; 16689],
+        payload_offset_in_manifest: u64,
         inline_payload_length: u64,
-        read_offset: u64,
-        read_length: u64,
+        requested_object_offset: u64,
+        requested_read_byte_count: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires read_length == destination_bytes.length
+        requires requested_read_byte_count == destination_bytes.length
         reaches none
     {
-        transition inline_payload_offset == 17u64 && inline_payload_length <= |records|::INLINE_BYTES && read_offset <= inline_payload_length
-                && read_length <= inline_payload_length - read_offset {
-            true -> copy_inline_payload_range(manifest_buffer, 17u64 + read_offset, read_length, destination_bytes),
+        transition payload_offset_in_manifest == 17u64 && inline_payload_length <= |records|::INLINE_BYTES && requested_object_offset <= inline_payload_length
+                && requested_read_byte_count <= inline_payload_length - requested_object_offset {
+            true -> copy_inline_payload_range(revision_manifest_bytes, 17u64 + requested_object_offset, requested_read_byte_count, destination_bytes),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine copy_inline_payload_range(
-        manifest_buffer: @[u8; 16689],
-        manifest_read_offset: u64,
-        read_length: u64,
+        revision_manifest_bytes: @[u8; 16689],
+        read_offset_in_manifest: u64,
+        requested_read_byte_count: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires read_length == destination_bytes.length
-            && read_length <= 128u64
-            && manifest_read_offset <= 145u64
-            && manifest_read_offset <= 16689u64 - read_length
+        requires requested_read_byte_count == destination_bytes.length
+            && requested_read_byte_count <= 128u64
+            && read_offset_in_manifest <= 145u64
+            && read_offset_in_manifest <= 16689u64 - requested_read_byte_count
         reaches none
     {
-        |ops|::copy_bytes(destination_bytes, 0u64, @manifest_buffer[..], manifest_read_offset, read_length);
+        |ops|::copy_bytes(destination_bytes, 0u64, @revision_manifest_bytes[..], read_offset_in_manifest, requested_read_byte_count);
         |ops|::UnitOutcome::Ok
     }
     machine check_chunked_read_range(
