@@ -686,9 +686,9 @@ machine expanded_try_insert(
 machine mark_revision(
     engine: @|eng|::Engine,
     backing: @[u8],
-    root: u8,
+    root_namespace: u8,
     object_id: u64,
-    head: |records|::Head,
+    revision_head: |records|::Head,
     collection_window: |window|::Window,
     marks: @mutable MarkSet,
     expanded: @mutable ExpandedSet
@@ -696,42 +696,42 @@ machine mark_revision(
     reaches none
 {
     transition {
-        collection_window.kind == |records|::KIND_EVENT -> mark_event(engine, backing, root, object_id, head, collection_window, marks),
-        collection_window.kind == |records|::KIND_MANIFEST -> mark_manifest(head, collection_window, marks),
-        _ -> mark_chunks(engine, backing, root, head, collection_window, marks, expanded)
+        collection_window.kind == |records|::KIND_EVENT -> mark_event(engine, backing, root_namespace, object_id, revision_head, collection_window, marks),
+        collection_window.kind == |records|::KIND_MANIFEST -> mark_manifest(revision_head, collection_window, marks),
+        _ -> mark_revision_chunks(engine, backing, root_namespace, revision_head, collection_window, marks, expanded)
     }
     machine mark_event(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
+        root_namespace: u8,
         object_id: u64,
-        head: |records|::Head,
+        revision_head: |records|::Head,
         collection_window: |window|::Window,
         marks: @mutable MarkSet
     ) -> MarkResult
         reaches none
     {
-        let event_key: [u8; 18] = |records|::event_key(root, object_id, head.revision);
-        mutable event_bytes: [u8; 56];
-        let event_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @event_key[..], @mutable event_bytes[..]);
-        transition event_lookup_result {
+        let event_key: [u8; 18] = |records|::event_key(root_namespace, object_id, revision_head.revision);
+        mutable stored_revision_event: [u8; 56];
+        let revision_event_lookup: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @event_key[..], @mutable stored_revision_event[..]);
+        transition revision_event_lookup {
             |eng|::GetOutcome::NotFound -> (MarkResult::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (MarkResult::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> verify_event_record(head, @event_key, @event_bytes, len, collection_window, marks)
+            |eng|::GetOutcome::Found { len } -> verify_event_record(revision_head, @event_key, @stored_revision_event, len, collection_window, marks)
         }
     }
     machine verify_event_record(
-        head: |records|::Head,
+        revision_head: |records|::Head,
         event_key: @[u8; 18],
-        event_bytes: @[u8; 56],
-        event_length: u64,
+        stored_revision_event: @[u8; 56],
+        revision_event_length: u64,
         collection_window: |window|::Window,
         marks: @mutable MarkSet
     ) -> MarkResult
         reaches none
     {
-        let expected_event_bytes: [u8; 56] = |records|::encode_head(@head);
-        transition event_length == 56u64 && |ops|::slices_equal(@event_bytes[..], @expected_event_bytes[..]) {
+        let expected_revision_event: [u8; 56] = |records|::encode_head(@revision_head);
+        transition revision_event_length == 56u64 && |ops|::slices_equal(@stored_revision_event[..], @expected_revision_event[..]) {
             true -> mark_event_in_window(event_key, collection_window, marks),
             _ -> (MarkResult::Err { error: |error|::StoreError::Corrupt })
         }
@@ -761,14 +761,14 @@ machine mark_revision(
         }
     }
     machine mark_manifest(
-        head: |records|::Head,
+        revision_head: |records|::Head,
         collection_window: |window|::Window,
         marks: @mutable MarkSet
     ) -> MarkResult
         reaches none
     {
-        transition |window|::window_covers(@collection_window, @head.manifest[..]) {
-            true -> insert_manifest_mark(@head.manifest, marks),
+        transition |window|::window_covers(@collection_window, @revision_head.manifest[..]) {
+            true -> insert_manifest_mark(@revision_head.manifest, marks),
             _ -> (MarkResult::Fit)
         }
     }
@@ -784,45 +784,45 @@ machine mark_revision(
             MarkInsert::Overflow -> (MarkResult::Overflow)
         }
     }
-    machine mark_chunks(
+    machine mark_revision_chunks(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        head: |records|::Head,
+        root_namespace: u8,
+        revision_head: |records|::Head,
         collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        transition expanded_contains(expanded, @head.manifest) {
+        transition expanded_contains(expanded, @revision_head.manifest) {
             true -> (MarkResult::Fit),
-            _ -> fetch_manifest(engine, backing, root, head, collection_window, marks, expanded)
+            _ -> fetch_live_revision_manifest(engine, backing, root_namespace, revision_head, collection_window, marks, expanded)
         }
     }
-    machine fetch_manifest(
+    machine fetch_live_revision_manifest(
         engine: @|eng|::Engine,
         backing: @[u8],
-        root: u8,
-        head: |records|::Head,
+        root_namespace: u8,
+        revision_head: |records|::Head,
         collection_window: |window|::Window,
         marks: @mutable MarkSet,
         expanded: @mutable ExpandedSet
     ) -> MarkResult
         reaches none
     {
-        let manifest_key: [u8; 34] = |records|::digest_key(root, |records|::KIND_MANIFEST, @head.manifest);
-        mutable manifest_bytes: [u8; 16689];
-        let manifest_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @manifest_key[..], @mutable manifest_bytes[..]);
+        let manifest_key: [u8; 34] = |records|::digest_key(root_namespace, |records|::KIND_MANIFEST, @revision_head.manifest);
+        mutable revision_manifest_bytes: [u8; 16689];
+        let manifest_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @manifest_key[..], @mutable revision_manifest_bytes[..]);
         transition manifest_lookup_result {
             |eng|::GetOutcome::NotFound -> (MarkResult::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (MarkResult::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> check_manifest_length(head, @manifest_bytes, len, collection_window, marks, expanded)
+            |eng|::GetOutcome::Found { len } -> check_manifest_length(revision_head, @revision_manifest_bytes, len, collection_window, marks, expanded)
         }
     }
     machine check_manifest_length(
-        head: |records|::Head,
-        manifest_bytes: @[u8; 16689],
+        revision_head: |records|::Head,
+        revision_manifest_bytes: @[u8; 16689],
         manifest_length: u64,
         collection_window: |window|::Window,
         marks: @mutable MarkSet,
@@ -831,13 +831,13 @@ machine mark_revision(
         reaches none
     {
         transition manifest_length <= |records|::MAX_MANIFEST_BYTES {
-            true -> validate_manifest_and_mark_chunks(head, manifest_bytes, manifest_length, collection_window, marks, expanded),
+            true -> validate_manifest_and_mark_chunks(revision_head, revision_manifest_bytes, manifest_length, collection_window, marks, expanded),
             _ -> (MarkResult::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine validate_manifest_and_mark_chunks(
-        head: |records|::Head,
-        manifest_bytes: @[u8; 16689],
+        revision_head: |records|::Head,
+        revision_manifest_bytes: @[u8; 16689],
         manifest_length: u64,
         collection_window: |window|::Window,
         marks: @mutable MarkSet,
@@ -846,12 +846,12 @@ machine mark_revision(
         requires manifest_length <= |records|::MAX_MANIFEST_BYTES
         reaches none
     {
-        let manifest_kind: |records|::ManifestKind = |records|::validate_manifest(@head, @manifest_bytes[0..manifest_length]);
+        let manifest_kind: |records|::ManifestKind = |records|::validate_manifest(@revision_head, @revision_manifest_bytes[0..manifest_length]);
         transition manifest_kind {
             |records|::ManifestKind::Err { error } -> (MarkResult::Err { error: error }),
-            |records|::ManifestKind::Inline { payload_offset, payload_len } -> remember_expanded_manifest(@head.manifest, expanded),
+            |records|::ManifestKind::Inline { payload_offset, payload_len } -> remember_expanded_manifest(@revision_head.manifest, expanded),
             |records|::ManifestKind::Chunks { digests_offset, chunk_count } ->
-                walk_chunks(@head.manifest, manifest_bytes, digests_offset, chunk_count, collection_window, marks, expanded)
+                walk_chunks(@revision_head.manifest, revision_manifest_bytes, digests_offset, chunk_count, collection_window, marks, expanded)
         }
     }
     machine remember_expanded_manifest(
@@ -865,7 +865,7 @@ machine mark_revision(
     }
     machine walk_chunks(
         manifest_digest: @[u8; 32],
-        manifest_bytes: @[u8; 16689],
+        revision_manifest_bytes: @[u8; 16689],
         digests_offset: u64,
         chunk_count: u64,
         collection_window: |window|::Window,
@@ -875,13 +875,13 @@ machine mark_revision(
         reaches none
     {
         transition digests_offset == 17u64 && chunk_count <= 521u64 {
-            true -> mark_remaining_chunks(manifest_digest, manifest_bytes, 0u64, chunk_count, collection_window, marks, expanded),
+            true -> mark_remaining_chunks(manifest_digest, revision_manifest_bytes, 0u64, chunk_count, collection_window, marks, expanded),
             _ -> (MarkResult::Err { error: |error|::StoreError::Corrupt })
         }
     }
     machine mark_remaining_chunks(
         manifest_digest: @[u8; 32],
-        manifest_bytes: @[u8; 16689],
+        revision_manifest_bytes: @[u8; 16689],
         chunk_index: u64,
         chunk_count: u64,
         collection_window: |window|::Window,
@@ -893,13 +893,13 @@ machine mark_revision(
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
         transition chunk_index < chunk_count {
-            true -> check_chunk_window(manifest_digest, manifest_bytes, chunk_index, chunk_count, collection_window, marks, expanded),
+            true -> check_chunk_window(manifest_digest, revision_manifest_bytes, chunk_index, chunk_count, collection_window, marks, expanded),
             _ -> remember_expanded_manifest(manifest_digest, expanded)
         }
     }
     machine check_chunk_window(
         manifest_digest: @[u8; 32],
-        manifest_bytes: @[u8; 16689],
+        revision_manifest_bytes: @[u8; 16689],
         chunk_index: u64,
         chunk_count: u64,
         collection_window: |window|::Window,
@@ -911,15 +911,15 @@ machine mark_revision(
         terminates by chunk_index -> |nat|::Nat::IncreasingTo(chunk_count)
     {
         let digest_offset: u64 = 17u64 + chunk_index * 32u64;
-        let chunk_digest: @[u8] = @manifest_bytes[digest_offset..(digest_offset + 32u64)];
+        let chunk_digest: @[u8] = @revision_manifest_bytes[digest_offset..(digest_offset + 32u64)];
         transition |window|::window_covers(@collection_window, chunk_digest) {
-            true -> insert_chunk(manifest_digest, manifest_bytes, chunk_index, chunk_count, collection_window, chunk_digest, marks, expanded),
-            _ -> mark_remaining_chunks(manifest_digest, manifest_bytes, chunk_index + 1u64, chunk_count, collection_window, marks, expanded)
+            true -> insert_chunk(manifest_digest, revision_manifest_bytes, chunk_index, chunk_count, collection_window, chunk_digest, marks, expanded),
+            _ -> mark_remaining_chunks(manifest_digest, revision_manifest_bytes, chunk_index + 1u64, chunk_count, collection_window, marks, expanded)
         }
     }
     machine insert_chunk(
         manifest_digest: @[u8; 32],
-        manifest_bytes: @[u8; 16689],
+        revision_manifest_bytes: @[u8; 16689],
         chunk_index: u64,
         chunk_count: u64,
         collection_window: |window|::Window,
@@ -934,7 +934,8 @@ machine mark_revision(
         let insert_result: MarkInsert = mark_insert(marks, chunk_digest);
         transition insert_result {
             MarkInsert::Overflow -> (MarkResult::Overflow),
-            MarkInsert::Ok -> mark_remaining_chunks(manifest_digest, manifest_bytes, chunk_index + 1u64, chunk_count, collection_window, marks, expanded)
+            MarkInsert::Ok ->
+                mark_remaining_chunks(manifest_digest, revision_manifest_bytes, chunk_index + 1u64, chunk_count, collection_window, marks, expanded)
         }
     }
 }
