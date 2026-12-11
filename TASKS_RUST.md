@@ -21,8 +21,8 @@ The installed Tone program declares playback import 32. The stock Matrix admits 
 shared read-only PCM ring for a granted child, forwards descendant requests under
 the child's actual slot, and revokes streams and stored policy when the child
 retires. The physical mute key preserves the owner’s acknowledged gain. The
-ordinary chooser pages through installed programs using its trailing arrow or
-keyboard navigation.
+ordinary chooser pages through installed programs using its trailing arrow.
+Left and Right traverse the full list in either direction across page boundaries.
 
 The Matrix scope and owner-policy tests passed on both native and Psi. They cover
 two-hop opens, denied requests, retained gain after a refused mute update, and
