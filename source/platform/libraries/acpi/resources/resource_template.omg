@@ -3,63 +3,193 @@
 use {omega}/language/core/math/nat.omg;
 use resource_model.omg;
 use resource_parse.omg;
-data TemplateWalk [copy] {result:|resource_model|::Template;ended:bool;}
-public machine validate_template(input:@[u8;4096],length:u64)->|resource_model|::Template {
- transition length<=4096 {true -> scan(input,length), _ -> (|resource_model|::Template { outcome: |resource_model|::Outcome::InvalidState, next: 0, count: 0, unsupported: 0, checksum: 0 })}
- machine scan(input:@[u8;4096],length:u64) -> |resource_model|::Template {
-  mutable walk:TemplateWalk=TemplateWalk { result: |resource_model|::Template { outcome: |resource_model|::Outcome::Success, next: 0, count: 0, unsupported: 0, checksum: 0 }, ended: false };
-  let completed:u64=template_scan(input,0,length,@mutable walk);
-  transition walk.result.outcome==|resource_model|::Outcome::Success && !walk.ended {
-   true -> (|resource_model|::Template { outcome: |resource_model|::Outcome::MissingEndTag, next: walk.result.next, count: walk.result.count, unsupported: walk.result.unsupported, checksum: 0 }),
-   _ -> (walk.result)
-  }
- }
+data TemplateWalk [copy] {
+    result: |resource_model|::Template;
+    ended: bool;
 }
-machine template_scan(input:@[u8;4096],index:u64,limit:u64,walk:@mutable TemplateWalk) ->u64 
-terminates by (index,limit)->|nat|::Nat::BoundedDistance {
- let progressed:u64=template_step(input,index,limit,walk);
- transition index<limit {true -> template_scan(input,index+1,limit,walk), _ -> (0)}
+public machine validate_template(
+    input: @[u8; 4096],
+    length: u64
+) -> |resource_model|::Template {
+    transition length <= 4096 {
+        true -> scan(input, length),
+        _ -> (|resource_model|::Template { outcome: |resource_model|::Outcome::InvalidState, next: 0, count: 0, unsupported: 0, checksum: 0 })
+    }
+    machine scan(
+        input: @[u8; 4096],
+        length: u64
+    ) -> |resource_model|::Template {
+        mutable walk: TemplateWalk = TemplateWalk {
+            result: |resource_model|::Template {
+                outcome: |resource_model|::Outcome::Success,
+                next: 0,
+                count: 0,
+                unsupported: 0,
+                checksum: 0
+            },
+            ended: false
+        };
+        let completed: u64 = scan_template_bytes(input, 0, length, @mutable walk);
+        transition walk.result.outcome == |resource_model|::Outcome::Success && !walk.ended {
+            true ->
+                (|resource_model|::Template {
+                    outcome: |resource_model|::Outcome::MissingEndTag,
+                    next: walk.result.next,
+                    count: walk.result.count,
+                    unsupported: walk.result.unsupported,
+                    checksum: 0
+                }),
+            _ -> (walk.result)
+        }
+    }
 }
-machine template_step(input:@[u8;4096],index:u64,limit:u64,walk:@mutable TemplateWalk)->u64 {
- transition index<limit && walk.result.outcome==|resource_model|::Outcome::Success && !walk.ended && index==walk.result.next {
-  true -> parse(input,index,limit,walk), _ -> (0)
- }
- machine parse(input:@[u8;4096],index:u64,limit:u64,walk:@mutable TemplateWalk)->u64 {
-  let parsed:|resource_model|::Parsed=|resource_parse|::parse_one(input,limit,index);
-  transition parsed.outcome==|resource_model|::Outcome::Success {true -> item(input,limit,parsed,walk), _ -> failed(parsed.outcome,index,walk)}
- }
- machine failed(outcome:|resource_model|::Outcome,index:u64,walk:@mutable TemplateWalk)->u64 {walk.result.outcome=outcome;walk.result.next=index;0}
- machine item(input:@[u8;4096],limit:u64,parsed:|resource_model|::Parsed,walk:@mutable TemplateWalk)->u64 {
-  transition parsed.resource {
-   |resource_model|::Resource::EndTag{checksum} -> terminal(input,limit,parsed.next,checksum,walk),
-   |resource_model|::Resource::Unsupported{large,tag,encoding} -> unsupported(parsed.next,walk),
-   _ -> ordinary(parsed.next,walk)
-  }
- }
- machine ordinary(next:u64,walk:@mutable TemplateWalk)->u64 {
-  let count:u64=walk.result.count;
-  transition count<4096 {true -> stored(next,count+1,walk), _ -> failed(|resource_model|::Outcome::InvalidState,next,walk)}
- }
- machine stored(next:u64,count:u64,walk:@mutable TemplateWalk)->u64 {walk.result.next=next;walk.result.count=count;0}
- machine unsupported(next:u64,walk:@mutable TemplateWalk)->u64 {
-  let count:u64=walk.result.count;let unknown:u64=walk.result.unsupported;
-  transition count<4096 && unknown<4096 {true -> unknown_stored(next,count+1,unknown+1,walk), _ -> failed(|resource_model|::Outcome::InvalidState,next,walk)}
- }
- machine unknown_stored(next:u64,count:u64,unknown:u64,walk:@mutable TemplateWalk)->u64 {walk.result.next=next;walk.result.count=count;walk.result.unsupported=unknown;0}
- machine terminal(input:@[u8;4096],limit:u64,next:u64,checksum:u8,walk:@mutable TemplateWalk)->u64 {
-  walk.ended=true;walk.result.next=next;walk.result.checksum=checksum;
-  transition next==limit {true -> check_checksum(input,limit,checksum,walk), _ -> failed(|resource_model|::Outcome::TrailingData,next,walk)}
- }
- machine check_checksum(input:@[u8;4096],limit:u64,checksum:u8,walk:@mutable TemplateWalk)->u64 {
-  let sum:u64=checksum_scan(input,0,limit,0);
-  transition checksum==0 || sum==0 {true -> (0), _ -> failed(|resource_model|::Outcome::BadChecksum,limit,walk)}
- }
+machine scan_template_bytes(
+    input: @[u8; 4096],
+    index: u64,
+    limit: u64,
+    walk: @mutable TemplateWalk
+) -> u64
+    terminates by (index, limit) -> |nat|::Nat::BoundedDistance
+{
+    let progressed: u64 = parse_resource_at_boundary(input, index, limit, walk);
+    transition index < limit {
+        true -> scan_template_bytes(input, index + 1, limit, walk),
+        _ -> (0)
+    }
 }
-machine checksum_scan(input:@[u8;4096],index:u64,limit:u64,sum:u64) ->u64 
-terminates by (index,limit)->|nat|::Nat::BoundedDistance {
- let next:u64=checksum_byte(input,index,sum);
- transition index<limit {true -> checksum_scan(input,index+1,limit,next), _ -> (sum)}
+machine parse_resource_at_boundary(
+    input: @[u8; 4096],
+    index: u64,
+    limit: u64,
+    walk: @mutable TemplateWalk
+) -> u64 {
+    transition index < limit && walk.result.outcome == |resource_model|::Outcome::Success && !walk.ended && index == walk.result.next {
+        true -> parse(input, index, limit, walk),
+        _ -> (0)
+    }
+    machine parse(
+        input: @[u8; 4096],
+        index: u64,
+        limit: u64,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        let parsed: |resource_model|::Parsed = |resource_parse|::parse_one(input, limit, index);
+        transition parsed.outcome == |resource_model|::Outcome::Success {
+            true -> item(input, limit, parsed, walk),
+            _ -> failed(parsed.outcome, index, walk)
+        }
+    }
+    machine failed(
+        outcome: |resource_model|::Outcome,
+        index: u64,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        walk.result.outcome = outcome;
+        walk.result.next = index;
+        0
+    }
+    machine item(
+        input: @[u8; 4096],
+        limit: u64,
+        parsed: |resource_model|::Parsed,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        transition parsed.resource {
+            |resource_model|::Resource::EndTag { checksum } -> terminal(input, limit, parsed.next, checksum, walk),
+            |resource_model|::Resource::Unsupported { large, tag, encoding } -> unsupported(parsed.next, walk),
+            _ -> ordinary(parsed.next, walk)
+        }
+    }
+    machine ordinary(
+        next: u64,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        let count: u64 = walk.result.count;
+        transition count < 4096 {
+            true -> record_supported_resource(next, count + 1, walk),
+            _ -> failed(|resource_model|::Outcome::InvalidState, next, walk)
+        }
+    }
+    machine record_supported_resource(
+        next: u64,
+        count: u64,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        walk.result.next = next;
+        walk.result.count = count;
+        0
+    }
+    machine unsupported(
+        next: u64,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        let count: u64 = walk.result.count;
+        let unknown: u64 = walk.result.unsupported;
+        transition count < 4096 && unknown < 4096 {
+            true -> record_unsupported_resource(next, count + 1, unknown + 1, walk),
+            _ -> failed(|resource_model|::Outcome::InvalidState, next, walk)
+        }
+    }
+    machine record_unsupported_resource(
+        next: u64,
+        count: u64,
+        unknown: u64,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        walk.result.next = next;
+        walk.result.count = count;
+        walk.result.unsupported = unknown;
+        0
+    }
+    machine terminal(
+        input: @[u8; 4096],
+        limit: u64,
+        next: u64,
+        checksum: u8,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        walk.ended = true;
+        walk.result.next = next;
+        walk.result.checksum = checksum;
+        transition next == limit {
+            true -> check_checksum(input, limit, checksum, walk),
+            _ -> failed(|resource_model|::Outcome::TrailingData, next, walk)
+        }
+    }
+    machine check_checksum(
+        input: @[u8; 4096],
+        limit: u64,
+        checksum: u8,
+        walk: @mutable TemplateWalk
+    ) -> u64 {
+        let sum: u64 = sum_template_bytes(input, 0, limit, 0);
+        transition checksum == 0 || sum == 0 {
+            true -> (0),
+            _ -> failed(|resource_model|::Outcome::BadChecksum, limit, walk)
+        }
+    }
 }
-machine checksum_byte(input:@[u8;4096],index:u64,sum:u64)->u64 {
- transition index<4096 && sum<=255 {true -> ((sum+(input[index]as u64))&255), _ -> (sum)}
+machine sum_template_bytes(
+    input: @[u8; 4096],
+    index: u64,
+    limit: u64,
+    sum: u64
+) -> u64
+    terminates by (index, limit) -> |nat|::Nat::BoundedDistance
+{
+    let next: u64 = add_checksum_byte(input, index, sum);
+    transition index < limit {
+        true -> sum_template_bytes(input, index + 1, limit, next),
+        _ -> (sum)
+    }
+}
+machine add_checksum_byte(
+    input: @[u8; 4096],
+    index: u64,
+    sum: u64
+) -> u64 {
+    transition index < 4096 && sum <= 255 {
+        true -> ((sum + (input[index] as u64)) & 255),
+        _ -> (sum)
+    }
 }
