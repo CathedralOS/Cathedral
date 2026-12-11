@@ -1,0 +1,45 @@
+use {omega}/language/core/memory/layout.omg;
+use {system}/calling.omg;
+use {uefi_calling}/services.omg;
+use {raw}/tables.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+public data Fields {
+    signature: u64;
+    revision: u32;
+    size: u32;
+    crc_and_reserved: u64;
+    earlier: [u64; 3];
+    free_pages: address;
+    later: [u64; 40];
+}
+public data Table = |c_layout|::CLayout<Fields>;
+
+// Only the exported foreign entry may introduce a table supplied by the loader.
+public domain Fields::Supplied access TableIssuance;
+TableIssuance satisfies |layout|::AccessPolicy {
+    machine plan(schema: |reflect|::TypeSchema) -> |layout|::AccessPlan reaches none {
+        |access|::new_plan(@schema, |layout|::Issuance::Only { routes: [] })
+    }
+}
+
+public boundary trait Services: |calling|::Calling<|services|::TableServiceCalling> {
+    machine free_pages(table: @Table in Fields::Supplied, base: u64, count: u64) -> u64 reaches none;
+}
+
+// Called only with the live exported fixture table held by the host loader.
+public machine cathedral_boot_check(table: @Table in Fields::Supplied) -> u64 reaches none {
+    transition table.signature == |tables|::BOOT_SERVICES_SIGNATURE && table.revision == 0x20064 && table.size == size_of::<Table>()
+        && table.earlier[2] == 0 && table.later[0] == 0 && table.later[39] == 0 {
+        true -> exercise(table),
+        false -> 1
+    }
+    machine exercise(table: @Table in Fields::Supplied) -> u64 reaches none {
+        let ok: u64 = Services::free_pages(table, 0x34567000, 2);
+        let bad: u64 = Services::free_pages(table, 0x34567000, 3);
+        let swapped: u64 = Services::free_pages(table, 2, 0x34567000);
+        match ok == 0 && bad == 0x8000000000000002 && swapped == bad { true -> 0, false -> 2 }
+    }
+}

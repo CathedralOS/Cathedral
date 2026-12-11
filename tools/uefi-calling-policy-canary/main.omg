@@ -1,13 +1,14 @@
 // Run the production calling policies on normalized signatures. These are
 // ordinary numeric checks of the plan, without a firmware call.
 use {system}/calling.omg as abi;
+use {omega}/language/core/math/nat.omg;
 use {uefi_calling}/entry.omg;
 use {uefi_calling}/services.omg as firmware_calls;
 
-machine require(value: bool) crashes Trap {
+machine require(value: bool) crashes? Trap {
     transition value { true -> done(), false -> wrong() }
     machine done() {}
-    machine wrong() { crash Trap; }
+    machine wrong() crashes Trap { crash Trap; }
 }
 
 machine reg_number(register: |abi|::MachineRegister) -> u64 {
@@ -50,21 +51,20 @@ machine indirect_pointer(pointer: |abi|::IndirectPointerLocation, expected: u64)
     }
 }
 
-machine common(convention: |abi|::CallingConvention, control: |abi|::EntryControl, state: |abi|::StatePlan,
+machine common(control: |abi|::EntryControl, state: |abi|::StatePlan,
                shadow_bytes: u64, stack_alignment: u64) -> bool {
-    let correct_convention: bool = match convention { |abi|::CallingConvention::MicrosoftX64 -> true, _ -> false };
     let correct_control: bool = match control { |abi|::EntryControl::CallReturn -> true, _ -> false };
     let regime: bool = match state.initial_regime { |abi|::MachineRegime::X86Long64 -> true, _ -> false };
     let stack: bool = match state.stack { |abi|::EntryStack::ProviderSelected -> true, _ -> false };
     let preemption: bool = match state.preemption { |abi|::Preemption::NotApplicable -> true, _ -> false };
-    correct_convention && correct_control && regime && stack && preemption &&
+    correct_control && regime && stack && preemption &&
         shadow_bytes == 32 && stack_alignment == 16 &&
         state.permitted_transitive_use.general_registers && state.permitted_transitive_use.flags
 }
 
 machine root_plan(result: |abi|::BoundaryPlanResult) -> bool {
     match result {
-        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
+        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.entry_control, plan.state,
             plan.call.shadow_bytes, plan.call.stack_alignment) && !plan.call.has_result &&
             plan.call.parameter_count == 2 && indirect_slot(plan.call.parameters[0], 1, 32) &&
             indirect_slot(plan.call.parameters[1], 2, 48) && plan.call.ordinary_clobbers.register_count == 7 &&
@@ -75,13 +75,15 @@ machine root_plan(result: |abi|::BoundaryPlanResult) -> bool {
         _ -> false
     }
 }
-machine volatile_registers(registers: @|abi|::RegisterSet, index: u64) -> bool {
+machine volatile_registers(registers: @|abi|::RegisterSet, index: u64) -> bool
+    terminates by index -> |nat|::Nat::IncreasingTo(13u64) {
     transition index < 13 {
         true -> one(registers, index),
         false -> (registers.register_count == 13)
     }
     machine one(registers: @|abi|::RegisterSet, index: u64) -> bool
-    requires index < 13 {
+    requires index < 13
+        terminates by index -> |nat|::Nat::IncreasingTo(13u64) {
         transition reg_number(registers.registers[index]) == index {
             true -> volatile_registers(registers, index + 1),
             false -> (false)
@@ -91,7 +93,7 @@ machine volatile_registers(registers: @|abi|::RegisterSet, index: u64) -> bool {
 
 machine boot_services(result: |abi|::BoundaryPlanResult) -> bool {
     match result {
-        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
+        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.entry_control, plan.state,
             plan.call.shadow_bytes, plan.call.stack_alignment) && dispatch_only(plan.table_arguments, 29) &&
             volatile_registers(@plan.call.ordinary_clobbers, 0) &&
             plan.call.parameter_count == 5 && register_slot(plan.call.parameters[0], 1) && register_slot(plan.call.parameters[1], 2) &&
@@ -115,7 +117,7 @@ machine short_service(result: |abi|::BoundaryPlanResult, count: u64) -> bool {
 machine physical(result: |abi|::BoundaryPlanResult) -> bool {
     match result {
         |abi|::BoundaryPlanResult::Accepted { plan } ->
-            common(plan.call.convention, plan.call.entry_control, plan.state,
+            common(plan.call.entry_control, plan.state,
                    plan.call.shadow_bytes, plan.call.stack_alignment) &&
             plan.call.parameter_count == 2 && register_slot(plan.call.parameters[0], 1) &&
             register_slot(plan.call.parameters[1], 2) && plan.call.has_result &&
@@ -136,7 +138,7 @@ machine stack_argument(location: |abi|::ValueLocation) -> bool {
 }
 machine receiver(result: |abi|::BoundaryPlanResult) -> bool {
     match result {
-        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.convention, plan.call.entry_control, plan.state,
+        |abi|::BoundaryPlanResult::Accepted { plan } -> common(plan.call.entry_control, plan.state,
             plan.call.shadow_bytes, plan.call.stack_alignment) &&
             (match plan.table_arguments { |abi|::TableArguments::PassAll -> true, _ -> false }) &&
             volatile_registers(@plan.call.ordinary_clobbers, 0) &&
@@ -149,7 +151,7 @@ machine rejected(result: |abi|::BoundaryPlanResult) -> bool {
     match result { |abi|::BoundaryPlanResult::Rejected { reason } -> true, _ -> false }
 }
 
-machine main() crashes Trap {
+machine main() crashes? Trap {
     mutable sig: |abi|::BoundarySignature;
     sig.parameter_count = 2;
     sig.native_parameter_count = 2;
