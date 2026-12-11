@@ -293,9 +293,9 @@ public machine send_msg(
 ) -> bool
     reaches none
 {
-    let words: [u64; 8] = [w0, w1, w2, w3, w4, w5, w6, w7];
-    let st: u64 = |kernel|::Kernel::send(gate, ep, @words, 64u64);
-    st == 64u64
+    let message_words: [u64; 8] = [w0, w1, w2, w3, w4, w5, w6, w7];
+    let send_result: u64 = |kernel|::Kernel::send(gate, ep, @message_words, 64u64);
+    send_result == 64u64
 }
 
 public machine recv_msg(
@@ -305,22 +305,22 @@ public machine recv_msg(
     reaches none
     blocks?
 {
-    mutable words: [u64; 8];
-    let st: u64 = blocks? |kernel|::Kernel::receive(gate, ep, @mutable words);
-    transition is_ok(st) {
+    mutable message_words: [u64; 8];
+    let receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, ep, @mutable message_words);
+    transition is_ok(receive_result) {
         true ->
             (Msg {
                 ok: true,
-                w0: words[0u64],
-                w1: words[1u64],
-                w2: words[2u64],
-                w3: words[3u64],
-                w4: words[4u64],
-                w5: words[5u64],
-                w6: words[6u64],
-                w7: words[7u64]
+                w0: message_words[0u64],
+                w1: message_words[1u64],
+                w2: message_words[2u64],
+                w3: message_words[3u64],
+                w4: message_words[4u64],
+                w5: message_words[5u64],
+                w6: message_words[6u64],
+                w7: message_words[7u64]
             }),
-        _ -> (Msg { ok: false, w0: st, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
+        _ -> (Msg { ok: false, w0: receive_result, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
     }
 }
 
@@ -332,13 +332,13 @@ public machine send_ep_cap(
     reaches none
     blocks?
 {
-    let pkt: [u64; 10] = [0u64, moved_ep, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    blocks? retry(gate, channel_ep, @pkt, 4096u64)
+    let transfer_packet: [u64; 10] = [0u64, moved_ep, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    blocks? retry(gate, channel_ep, @transfer_packet, 4096u64)
 
     machine retry(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
+        transfer_packet: @[u64; 10],
         fuel: u64
     ) -> bool
         reaches none
@@ -347,14 +347,14 @@ public machine send_ep_cap(
     {
         transition fuel == 0u64 {
             true -> (false),
-            _ -> blocks? step(gate, ep, pkt, fuel)
+            _ -> blocks? step(gate, ep, transfer_packet, fuel)
         }
     }
 
     machine step(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
+        transfer_packet: @[u64; 10],
         fuel: u64
     ) -> bool
         requires fuel > 0u64
@@ -362,10 +362,10 @@ public machine send_ep_cap(
         blocks?
         terminates by fuel
     {
-        let st: u64 = |kernel|::Kernel::endpoint_send(gate, ep, pkt);
+        let send_status: u64 = |kernel|::Kernel::endpoint_send(gate, ep, transfer_packet);
         transition {
-            st == 0u64 -> (true),
-            st == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, pkt, fuel - 1u64),
+            send_status == 0u64 -> (true),
+            send_status == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, transfer_packet, fuel - 1u64),
             _ -> (false)
         }
     }
@@ -373,15 +373,15 @@ public machine send_ep_cap(
     machine wait_next(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
-        rem: u64
+        transfer_packet: @[u64; 10],
+        retries_remaining: u64
     ) -> bool
         reaches none
         blocks?
-        terminates by rem
+        terminates by retries_remaining
     {
         _ = blocks? |kernel|::Kernel::yield_now(gate);
-        blocks? retry(gate, ep, pkt, rem)
+        blocks? retry(gate, ep, transfer_packet, retries_remaining)
     }
 }
 
@@ -393,7 +393,7 @@ public machine send_obj_cap(
     reaches none
     blocks?
 {
-    let pkt: [u64; 10] = [
+    let transfer_packet: [u64; 10] = [
         0u64,
         obj_handle,
         0u64,
@@ -405,12 +405,12 @@ public machine send_obj_cap(
         0u64,
         0u64
     ];
-    blocks? retry(gate, channel_ep, @pkt, 4096u64)
+    blocks? retry(gate, channel_ep, @transfer_packet, 4096u64)
 
     machine retry(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
+        transfer_packet: @[u64; 10],
         fuel: u64
     ) -> bool
         reaches none
@@ -419,14 +419,14 @@ public machine send_obj_cap(
     {
         transition fuel == 0u64 {
             true -> (false),
-            _ -> blocks? step(gate, ep, pkt, fuel)
+            _ -> blocks? step(gate, ep, transfer_packet, fuel)
         }
     }
 
     machine step(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
+        transfer_packet: @[u64; 10],
         fuel: u64
     ) -> bool
         requires fuel > 0u64
@@ -434,10 +434,10 @@ public machine send_obj_cap(
         blocks?
         terminates by fuel
     {
-        let st: u64 = |kernel|::Kernel::object_send(gate, ep, pkt);
+        let send_status: u64 = |kernel|::Kernel::object_send(gate, ep, transfer_packet);
         transition {
-            st == 0u64 -> (true),
-            st == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, pkt, fuel - 1u64),
+            send_status == 0u64 -> (true),
+            send_status == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, transfer_packet, fuel - 1u64),
             _ -> (false)
         }
     }
@@ -445,15 +445,15 @@ public machine send_obj_cap(
     machine wait_next(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
-        rem: u64
+        transfer_packet: @[u64; 10],
+        retries_remaining: u64
     ) -> bool
         reaches none
         blocks?
-        terminates by rem
+        terminates by retries_remaining
     {
         _ = blocks? |kernel|::Kernel::yield_now(gate);
-        blocks? retry(gate, ep, pkt, rem)
+        blocks? retry(gate, ep, transfer_packet, retries_remaining)
     }
 }
 
@@ -465,7 +465,7 @@ public machine send_shared_cap(
     reaches none
     blocks?
 {
-    let pkt: [u64; 10] = [
+    let transfer_packet: [u64; 10] = [
         0u64,
         sh_handle,
         0u64,
@@ -477,12 +477,12 @@ public machine send_shared_cap(
         0u64,
         0u64
     ];
-    blocks? retry(gate, channel_ep, @pkt, 4096u64)
+    blocks? retry(gate, channel_ep, @transfer_packet, 4096u64)
 
     machine retry(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
+        transfer_packet: @[u64; 10],
         fuel: u64
     ) -> bool
         reaches none
@@ -491,14 +491,14 @@ public machine send_shared_cap(
     {
         transition fuel == 0u64 {
             true -> (false),
-            _ -> blocks? step(gate, ep, pkt, fuel)
+            _ -> blocks? step(gate, ep, transfer_packet, fuel)
         }
     }
 
     machine step(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
+        transfer_packet: @[u64; 10],
         fuel: u64
     ) -> bool
         requires fuel > 0u64
@@ -506,10 +506,10 @@ public machine send_shared_cap(
         blocks?
         terminates by fuel
     {
-        let st: u64 = |kernel|::Kernel::shared_send(gate, ep, pkt);
+        let send_status: u64 = |kernel|::Kernel::shared_send(gate, ep, transfer_packet);
         transition {
-            st == 0u64 -> (true),
-            st == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, pkt, fuel - 1u64),
+            send_status == 0u64 -> (true),
+            send_status == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, transfer_packet, fuel - 1u64),
             _ -> (false)
         }
     }
@@ -517,15 +517,15 @@ public machine send_shared_cap(
     machine wait_next(
         gate: @|kernel|::Gate,
         ep: u64,
-        pkt: @[u64; 10],
-        rem: u64
+        transfer_packet: @[u64; 10],
+        retries_remaining: u64
     ) -> bool
         reaches none
         blocks?
-        terminates by rem
+        terminates by retries_remaining
     {
         _ = blocks? |kernel|::Kernel::yield_now(gate);
-        blocks? retry(gate, ep, pkt, rem)
+        blocks? retry(gate, ep, transfer_packet, retries_remaining)
     }
 }
 

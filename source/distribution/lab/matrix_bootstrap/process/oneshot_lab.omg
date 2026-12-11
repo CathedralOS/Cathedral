@@ -14,38 +14,38 @@ public machine run_oneshot_client(
     reaches none
     blocks?
 {
-    mutable env: [u64; 8];
-    let est: u64 = |kernel|::Kernel::environment(gate, @mutable env);
-    let ep: u64 = env[1u64];
-    transition est == 0u64 && env[0u64] == 1u64 && ep != 0u64 {
-        true -> blocks? check_three(gate, ep),
+    mutable environment_words: [u64; 8];
+    let environment_status: u64 = |kernel|::Kernel::environment(gate, @mutable environment_words);
+    let receive_endpoint: u64 = environment_words[1u64];
+    transition environment_status == 0u64 && environment_words[0u64] == 1u64 && receive_endpoint != 0u64 {
+        true -> blocks? check_three(gate, receive_endpoint),
         _ -> (50u64)
     }
 
     machine check_three(
         gate: @|kernel|::Gate,
-        ep: u64
+        receive_endpoint: u64
     ) -> u64
         reaches none
         blocks?
     {
         // 1. Valid sealed immutable payload.
-        mutable p1: [u64; 10];
-        let s1: u64 = blocks? |kernel|::Kernel::object_receive(gate, ep, @mutable p1);
-        let ok1: bool = blocks? validate_sealed_obj(gate, s1 == 0u64, p1[1u64], true);
+        mutable valid_object_packet: [u64; 10];
+        let valid_object_receive_status: u64 = blocks? |kernel|::Kernel::object_receive(gate, receive_endpoint, @mutable valid_object_packet);
+        let valid_object_accepted: bool = blocks? validate_sealed_obj(gate, valid_object_receive_status == 0u64, valid_object_packet[1u64], true);
 
         // 2. Corrupted sealed immutable payload (bad checksum).
-        mutable p2: [u64; 10];
-        let s2: u64 = blocks? |kernel|::Kernel::object_receive(gate, ep, @mutable p2);
-        let ok2: bool = blocks? validate_sealed_obj(gate, s2 == 0u64, p2[1u64], false);
+        mutable corrupt_object_packet: [u64; 10];
+        let corrupt_object_receive_status: u64 = blocks? |kernel|::Kernel::object_receive(gate, receive_endpoint, @mutable corrupt_object_packet);
+        let corrupt_object_rejected: bool = blocks? validate_sealed_obj(gate, corrupt_object_receive_status == 0u64, corrupt_object_packet[1u64], false);
 
         // 3. Mutable shared page (NOT sealed) -> object_read must return DENIED!
-        mutable p3: [u64; 10];
-        let s3: u64 = blocks? |kernel|::Kernel::shared_receive(gate, ep, @mutable p3);
-        let ok3: bool = blocks? reject_mutable_obj(gate, s3 == 0u64, p3[1u64]);
+        mutable mutable_page_packet: [u64; 10];
+        let mutable_page_receive_status: u64 = blocks? |kernel|::Kernel::shared_receive(gate, receive_endpoint, @mutable mutable_page_packet);
+        let mutable_page_rejected: bool = blocks? reject_mutable_obj(gate, mutable_page_receive_status == 0u64, mutable_page_packet[1u64]);
 
-        _ = |kernel|::Kernel::close(gate, ep);
-        transition ok1 && ok2 && ok3 {
+        _ = |kernel|::Kernel::close(gate, receive_endpoint);
+        transition valid_object_accepted && corrupt_object_rejected && mutable_page_rejected {
             true -> (0u64),
             _ -> (51u64)
         }
@@ -53,18 +53,18 @@ public machine run_oneshot_client(
 
     machine validate_sealed_obj(
         gate: @|kernel|::Gate,
-        recv_ok: bool,
+        received: bool,
         handle: u64,
         expect_valid: bool
     ) -> bool
         reaches none
         blocks?
     {
-        transition recv_ok && handle != 0u64 {
-            true -> blocks? do_val(gate, handle, expect_valid),
+        transition received && handle != 0u64 {
+            true -> blocks? read_and_validate_object(gate, handle, expect_valid),
             _ -> (false)
         }
-        machine do_val(
+        machine read_and_validate_object(
             gate: @|kernel|::Gate,
             handle: u64,
             expect_valid: bool
@@ -73,30 +73,30 @@ public machine run_oneshot_client(
             blocks?
         {
             mutable words: [u64; 8];
-            let rd: u64 = blocks? |kernel|::Kernel::object_read(gate, handle, 0u64, @mutable words, 8u64);
-            let valid: bool = rd == 0u64 && |proto|::validate_oneshot(@words, |proto|::CONTRACT_ONESHOT_DATA);
+            let object_read_status: u64 = blocks? |kernel|::Kernel::object_read(gate, handle, 0u64, @mutable words, 8u64);
+            let valid: bool = object_read_status == 0u64 && |proto|::validate_oneshot(@words, |proto|::CONTRACT_ONESHOT_DATA);
             let payload_ok: bool = words[3u64] == 7u64 && words[4u64] == 0x1010u64 && words[5u64] == 0x2020u64 && words[6u64] == 0x3030u64;
             _ = blocks? |kernel|::Kernel::memory_release(gate, handle);
             match expect_valid {
                 true -> (valid && payload_ok),
-                _ -> (rd == 0u64 && !valid)
+                _ -> (object_read_status == 0u64 && !valid)
             }
         }
     }
 
     machine reject_mutable_obj(
         gate: @|kernel|::Gate,
-        recv_ok: bool,
+        received: bool,
         handle: u64
     ) -> bool
         reaches none
         blocks?
     {
-        transition recv_ok && handle != 0u64 {
-            true -> blocks? do_rej(gate, handle),
+        transition received && handle != 0u64 {
+            true -> blocks? check_object_read_denied(gate, handle),
             _ -> (false)
         }
-        machine do_rej(
+        machine check_object_read_denied(
             gate: @|kernel|::Gate,
             handle: u64
         ) -> bool
@@ -104,9 +104,9 @@ public machine run_oneshot_client(
             blocks?
         {
             mutable words: [u64; 8];
-            let rd: u64 = blocks? |kernel|::Kernel::object_read(gate, handle, 0u64, @mutable words, 8u64);
+            let object_read_status: u64 = blocks? |kernel|::Kernel::object_read(gate, handle, 0u64, @mutable words, 8u64);
             _ = blocks? |kernel|::Kernel::memory_release(gate, handle);
-            rd == |kernel|::DENIED
+            object_read_status == |kernel|::DENIED
         }
     }
 }
