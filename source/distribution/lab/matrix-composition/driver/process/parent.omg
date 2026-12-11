@@ -194,8 +194,19 @@ machine start_child(
         loans[1] = l2;
         loans[2] = l3;
         |level|::disconnected(@mutable p.world, 0u64);
-        let st: u64 = blocks? |admission_main|::admit(gate, @mutable p.child, l0, 0u64, @loans, 3u64, |services|::INTERACTION, p.clock, 300u64, false);
-        transition st == 0u64 {
+        let matrix_admission_status: u64 = blocks? |admission_main|::admit(
+            gate,
+            @mutable p.child,
+            l0,
+            0u64,
+            @loans,
+            3u64,
+            |services|::INTERACTION,
+            p.clock,
+            300u64,
+            false
+        );
+        transition matrix_admission_status == 0u64 {
             true -> blocks? connect_owner(gate, p, l1),
             _ -> (|util|::fail(gate, 7005u64))
         }
@@ -221,7 +232,7 @@ machine start_child(
     }
     machine handshake(
         gate: @|kernel|::Gate,
-        p: @mutable Parent,
+        parent_state: @mutable Parent,
         l1: u64,
         sender: u64,
         receiver: u64,
@@ -232,14 +243,14 @@ machine start_child(
         terminates?
     {
         let empty: |connection_main|::Peer;
-        p.owner = empty;
-        let st: u64 = blocks? |connection_main|::connect(gate, @mutable p.owner, sender, receiver, deadline);
-        let eps: [u64; 5];
+        parent_state.owner = empty;
+        let owner_connect_status: u64 = blocks? |connection_main|::connect(gate, @mutable parent_state.owner, sender, receiver, deadline);
+        let endpoint_words: [u64; 5];
         let no_loans: [u64; 14];
-        let cant_spawn: bool = blocks? |task_main|::spawn(gate, l1, 0u64, @eps, 0u64, @no_loans, 0u64) >= |kernel|::ERROR_BASE;
-        let placed: bool = place(p, 240u64, 450u64, 16u64);
-        let lim: u64 = |surfaces|::limit(@mutable p.world, 0u64, 4u64);
-        transition st == 0u64 && cant_spawn && placed && lim == 0u64 {
+        let spawn_refused: bool = blocks? |task_main|::spawn(gate, l1, 0u64, @endpoint_words, 0u64, @no_loans, 0u64) >= |kernel|::ERROR_BASE;
+        let placed: bool = place(parent_state, 240u64, 450u64, 16u64);
+        let surface_limit_status: u64 = |surfaces|::limit(@mutable parent_state.world, 0u64, 4u64);
+        transition owner_connect_status == 0u64 && spawn_refused && placed && surface_limit_status == 0u64 {
             true -> (0u64),
             _ -> (|util|::fail(gate, 7007u64))
         }
@@ -263,30 +274,30 @@ machine stop_child(
         _ -> (|util|::fail(gate, 7008u64))
     }
     machine drain_owed(
-        w: @mutable |level|::World,
-        i: u64
+        world: @mutable |level|::World,
+        release_index: u64
     )
-        requires i <= 64u64
+        requires release_index <= 64u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by release_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition i < 64u64 {
-            true -> step_drain(w, i),
+        transition release_index < 64u64 {
+            true -> release_next_retained(world, release_index),
             _ -> done()
         }
     }
-    machine step_drain(
-        w: @mutable |level|::World,
-        i: u64
+    machine release_next_retained(
+        world: @mutable |level|::World,
+        release_index: u64
     )
-        requires i < 64u64
+        requires release_index < 64u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by release_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        let taken: |surfaces|::Retained = |surfaces|::take_owed(w);
+        let taken: |surfaces|::Retained = |surfaces|::take_owed(world);
         transition taken {
             |surfaces|::Retained::Nothing -> done(),
-            _ -> drain_owed(w, i + 1u64)
+            _ -> drain_owed(world, release_index + 1u64)
         }
     }
     machine done()

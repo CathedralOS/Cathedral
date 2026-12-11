@@ -425,45 +425,46 @@ machine relay_loop(
     gate: @|kernel|::Gate,
     bindings: @mutable |services_main|::Services,
     clock: u64,
-    rx: u64,
-    tx: u64
+    request_receiver: u64,
+    reply_sender: u64
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    mutable req: [u64; 8];
-    let len: u64 = blocks? |kernel|::Kernel::receive(gate, rx, @mutable req);
-    transition len <= 64u64 {
-        true -> blocks? forward(gate, bindings, clock, rx, tx, @req, len),
+    mutable request_words: [u64; 8];
+    let request_byte_count: u64 = blocks? |kernel|::Kernel::receive(gate, request_receiver, @mutable request_words);
+    transition request_byte_count <= 64u64 {
+        true -> blocks? forward_request(gate, bindings, clock, request_receiver, reply_sender, @request_words, request_byte_count),
         _ -> (|util|::fail(gate, 1018u64))
     }
-    machine forward(
+    machine forward_request(
         gate: @|kernel|::Gate,
         bindings: @mutable |services_main|::Services,
         clock: u64,
-        rx: u64,
-        tx: u64,
-        req: @[u64; 8],
-        len: u64
+        request_receiver: u64,
+        reply_sender: u64,
+        request_words: @[u64; 8],
+        request_byte_count: u64
     ) -> u64
-        requires len <= 64u64
+        requires request_byte_count <= 64u64
         reaches none
         blocks?
         terminates?
     {
-        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable bindings.broker, clock, req, len);
+        let reply: |call|::CallReply = blocks? |call|::exchange_bytes(gate, @mutable bindings.broker, clock, request_words, request_byte_count);
         transition reply {
-            |call|::CallReply::Received { frame, notification } -> blocks? send_back(gate, bindings, clock, rx, tx, frame.payload, frame.bytes),
+            |call|::CallReply::Received { frame, notification } ->
+                blocks? return_reply(gate, bindings, clock, request_receiver, reply_sender, frame.payload, frame.bytes),
             _ -> (|util|::fail(gate, 1019u64))
         }
     }
-    machine send_back(
+    machine return_reply(
         gate: @|kernel|::Gate,
         bindings: @mutable |services_main|::Services,
         clock: u64,
-        rx: u64,
-        tx: u64,
+        request_receiver: u64,
+        reply_sender: u64,
         payload: [u64; 8],
         bytes: u64
     ) -> u64
@@ -472,16 +473,16 @@ machine relay_loop(
         terminates?
     {
         transition bytes <= 64u64 {
-            true -> blocks? sent(gate, bindings, clock, rx, tx, @payload, bytes),
+            true -> blocks? send_reply(gate, bindings, clock, request_receiver, reply_sender, @payload, bytes),
             _ -> (|util|::fail(gate, 1020u64))
         }
     }
-    machine sent(
+    machine send_reply(
         gate: @|kernel|::Gate,
         bindings: @mutable |services_main|::Services,
         clock: u64,
-        rx: u64,
-        tx: u64,
+        request_receiver: u64,
+        reply_sender: u64,
         payload: @[u64; 8],
         bytes: u64
     ) -> u64
@@ -490,9 +491,9 @@ machine relay_loop(
         blocks?
         terminates?
     {
-        let st: u64 = |kernel|::Kernel::send(gate, tx, payload, bytes);
-        transition st < |kernel|::ERROR_BASE {
-            true -> blocks? relay_loop(gate, bindings, clock, rx, tx),
+        let send_result: u64 = |kernel|::Kernel::send(gate, reply_sender, payload, bytes);
+        transition send_result < |kernel|::ERROR_BASE {
+            true -> blocks? relay_loop(gate, bindings, clock, request_receiver, reply_sender),
             _ -> (|util|::fail(gate, 1021u64))
         }
     }
