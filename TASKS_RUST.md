@@ -10755,11 +10755,14 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   handoffs reclaim retained rights. Optional/undeclared/incompatible imports and
   cached bindings have host, real-IPC and disposable desktop coverage. This does
   not yet start providers lazily or grant new services after launch.
-- [ ] **Bring storage write latency down.** Collection scans metadata before
-  each write and durable commit writes through ATA PIO. Use explicit tick-to-time
-  conversion and separate CPU time from elapsed time. Measure with
-  `--trace-storage` before changing either; the small sample below is not a
-  benchmark or a latency guarantee.
+- [ ] **Bring storage write latency down.** Measure a Notes save on fresh and
+  cold boots with `desktop-storage-latency`. The provider reads the quota
+  ledger before eligible writes. In the ordinary profile automatic collection
+  starts at 4 MiB charged against an 8 MiB root quota. Check the
+  `collect-pass` sample before attributing a collection span to a scan. Compare
+  monotonic elapsed time, provider CPU, sectors and flushes for the collection
+  and durable commit phases. [Collection policy](source/platform/libraries/database-objects/format/window.omg)
+  and [provider trace](source/platform/services/storage/process/dispatch.omg).
 - [ ] **Let the lab desktops run from the store too.** The probe desktop and
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store
