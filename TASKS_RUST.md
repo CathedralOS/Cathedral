@@ -10782,6 +10782,15 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   kernel used Omega `c7cc604068e` with a local fix that verifies the exact
   alignment padding in installed handler symbols. The runner retained both
   per-step JSON reports and the cold serial log.
+  Resuming BLAKE3's direct block path after the 25-byte page domain reduced
+  instruction-counted EFI guest ticks by 19.4% for 4,096 distinct page seals
+  with the same digest aggregate. Four interleaved fresh/cold pairs compared
+  the original and revised storage ELF on the same seeded media, guest kernel
+  and program images (original, revised, revised, original). All eight boots
+  completed the 43 or 39 desktop steps. Across 16 saves per build, median
+  provider elapsed time was 74.8 vs 75.7 ms and CPU time was 65.7 vs 65.3 ms.
+  Each depth wrote the same sectors and flushed twice in both variants.
+  The full Notes workload has yet to show a repeatable latency reduction.
 - [ ] **Let the lab desktops run from the store too.** The probe desktop and
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store

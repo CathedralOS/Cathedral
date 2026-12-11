@@ -1,0 +1,205 @@
+// Independent BLAKE3 vectors for split updates that fill the buffered block.
+use {blake3}/blake3.omg;
+
+public machine check(
+) -> bool {
+    mutable bytes: [u8; 2065];
+    fill(@mutable bytes, 0);
+    let expected_128: [u8; 32] = [
+        0xf1,
+        0x7e,
+        0x57,
+        0x05,
+        0x64,
+        0xb2,
+        0x65,
+        0x78,
+        0xc3,
+        0x3b,
+        0xb7,
+        0xf4,
+        0x46,
+        0x43,
+        0xf5,
+        0x39,
+        0x62,
+        0x4b,
+        0x05,
+        0xdf,
+        0x1a,
+        0x76,
+        0xc8,
+        0x1f,
+        0x30,
+        0xac,
+        0xd5,
+        0x48,
+        0xc4,
+        0x4b,
+        0x45,
+        0xef
+    ];
+    let expected_129: [u8; 32] = [
+        0x68,
+        0x3a,
+        0xaa,
+        0xe9,
+        0xf3,
+        0xc5,
+        0xba,
+        0x37,
+        0xea,
+        0xaf,
+        0x07,
+        0x2a,
+        0xed,
+        0x0f,
+        0x9e,
+        0x30,
+        0xba,
+        0xc0,
+        0x86,
+        0x51,
+        0x37,
+        0xba,
+        0xe6,
+        0x8b,
+        0x1f,
+        0xde,
+        0x4c,
+        0xa2,
+        0xae,
+        0xbd,
+        0xcb,
+        0x12
+    ];
+    let expected_1024: [u8; 32] = [
+        0x42,
+        0x21,
+        0x47,
+        0x39,
+        0xf0,
+        0x95,
+        0xa4,
+        0x06,
+        0xf3,
+        0xfc,
+        0x83,
+        0xde,
+        0xb8,
+        0x89,
+        0x74,
+        0x4a,
+        0xc0,
+        0x0d,
+        0xf8,
+        0x31,
+        0xc1,
+        0x0d,
+        0xaa,
+        0x55,
+        0x18,
+        0x9b,
+        0x5d,
+        0x12,
+        0x1c,
+        0x85,
+        0x5a,
+        0xf7
+    ];
+    let expected_2065: [u8; 32] = [
+        0x78,
+        0x0b,
+        0xe0,
+        0xd3,
+        0x09,
+        0x05,
+        0x41,
+        0xcf,
+        0x26,
+        0x4a,
+        0x3e,
+        0xe7,
+        0x22,
+        0x57,
+        0x12,
+        0x98,
+        0x25,
+        0x31,
+        0x7b,
+        0xd8,
+        0x69,
+        0x4a,
+        0xb2,
+        0x90,
+        0xb5,
+        0x14,
+        0xb4,
+        0x63,
+        0xa9,
+        0x18,
+        0xbf,
+        0x50
+    ];
+    split(@bytes[0..128], 25, @expected_128) && split(@bytes[0..129], 64, @expected_129) && split(@bytes[0..1024], 25, @expected_1024) && split(
+        @bytes[0..2065],
+        25,
+        @expected_2065
+    )
+}
+
+machine fill(
+    bytes: @mutable [u8; 2065],
+    i: u64
+)
+    requires i <= 2065
+    terminates by 2065 - i
+{
+    transition i < 2065 {
+        true -> {
+            bytes[i] = (i % 251) as u8;
+            fill(bytes, i + 1)
+        },
+        false -> {
+        }
+    }
+}
+
+machine split(
+    input: @[u8],
+    cut: u64,
+    expected: @[u8; 32]
+) -> bool
+    requires cut <= input.length
+{
+    mutable hasher: |blake3|::Hasher = |blake3|::init();
+    |blake3|::update_slice(@mutable hasher, @input[0..cut]);
+    transition hasher.block_len <= 64 && hasher.blocks_compressed < 16 && hasher.stack_len < 33 && hasher.chunk_counter < 0xffffffff {
+        true -> {
+            |blake3|::update_slice(@mutable hasher, @input[cut..input.length]);
+            transition hasher.block_len <= 64 && hasher.stack_len <= 33 {
+                true -> {
+                    let digest: [u8; 32] = |blake3|::finalize(@hasher);
+                    equal(@digest, expected, 0)
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+}
+
+machine equal(
+    actual: @[u8; 32],
+    expected: @[u8; 32],
+    i: u64
+) -> bool
+    requires i <= 32
+    terminates by 32 - i
+{
+    transition {
+        i >= 32 -> true,
+        actual[i] != expected[i] -> false,
+        _ -> equal(actual, expected, i + 1)
+    }
+}
