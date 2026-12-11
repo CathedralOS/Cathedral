@@ -52,8 +52,8 @@ public machine run_zero_priv(
 
     // 2. Retrieve launch-established Matrix connector with zero main-arg handle.
     mutable mc: |conn|::MatrixClient = |conn|::client_empty();
-    let lk: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, @mutable mc);
-    let lk_ok: bool = match lk {
+    let lookup_outcome: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, @mutable mc);
+    let lookup_handles_valid: bool = match lookup_outcome {
         |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } ->
             (handles.version == |proto|::PROTOCOL_VERSION && handles.writer != 0u64 && handles.reader != 0u64 && handles.wait != 0u64 && handles.signal != 0u64
                 && handles.grant_tx != 0u64 && handles.grant_rx != 0u64 && handles.flags == 0xCAFEu64 && next_req_id == 1u64 && lookup_count == 1u64),
@@ -65,7 +65,7 @@ public machine run_zero_priv(
     let w_reader_st: u64 = blocks? |kernel|::Kernel::shared_write(gate, mc.handles.reader, 0u64, @bad_w, 1u64);
     let iso_ok: bool = w_reader_st == |kernel|::DENIED;
 
-    transition est == 0u64 && env[0u64] == 0u64 && no_alloc && lk_ok && iso_ok {
+    transition est == 0u64 && env[0u64] == 0u64 && no_alloc && lookup_handles_valid && iso_ok {
         true -> blocks? acquire_allocator(gate, @mutable mc),
         _ -> blocks? fail_close(gate, @mutable mc, 20u64)
     }
@@ -77,17 +77,17 @@ public machine run_zero_priv(
         reaches none
         blocks?
     {
-        let sr: |conn|::SendOutcome = blocks? |conn|::client_send(gate, mc, |proto|::OP_ACQUIRE, |proto|::CONTRACT_ALLOCATOR, 0u64, 0u64, 0u64, 0u64);
-        let send_ok: bool = match sr {
+        let send_outcome: |conn|::SendOutcome = blocks? |conn|::client_send(gate, mc, |proto|::OP_ACQUIRE, |proto|::CONTRACT_ALLOCATOR, 0u64, 0u64, 0u64, 0u64);
+        let send_ok: bool = match send_outcome {
             |conn|::SendOutcome::Ok { req_id } -> (req_id == 1u64),
             _ -> (false)
         };
-        let rr: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
-        let resp_ok: bool = match rr {
+        let receive_outcome: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+        let allocator_response_valid: bool = match receive_outcome {
             |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w0 == 1u64 && w1 == |proto|::ST_OK && w2 == |proto|::OFFER_KIND_ALLOCATOR),
             _ -> (false)
         };
-        transition send_ok && resp_ok {
+        transition send_ok && allocator_response_valid {
             true -> blocks? accept_and_use(gate, mc),
             _ -> blocks? fail_close(gate, mc, 21u64)
         }
@@ -100,8 +100,14 @@ public machine run_zero_priv(
         reaches none
         blocks?
     {
-        let acc: |conn|::AcceptDuplexOutcome = blocks? |conn|::accept_duplex_offer(gate, mc.handles.grant_rx, |proto|::CONTRACT_ALLOCATOR, true, false);
-        transition acc {
+        let accept_outcome: |conn|::AcceptDuplexOutcome = blocks? |conn|::accept_duplex_offer(
+            gate,
+            mc.handles.grant_rx,
+            |proto|::CONTRACT_ALLOCATOR,
+            true,
+            false
+        );
+        transition accept_outcome {
             |conn|::AcceptDuplexOutcome::Ok { sub } -> blocks? use_alloc(gate, mc, sub),
             _ -> blocks? fail_close(gate, mc, 22u64)
         }
@@ -232,16 +238,16 @@ public machine run_client_ceilings(
         reaches none
         blocks?
     {
-        let sr: |conn|::SendOutcome = blocks? |conn|::client_send(gate, mc, |proto|::OP_ACQUIRE, contract_id, friendly_hint, 0u64, 0u64, 0u64);
-        let sok: bool = match sr {
+        let send_outcome: |conn|::SendOutcome = blocks? |conn|::client_send(gate, mc, |proto|::OP_ACQUIRE, contract_id, friendly_hint, 0u64, 0u64, 0u64);
+        let request_sent: bool = match send_outcome {
             |conn|::SendOutcome::Ok { req_id } -> (req_id == expect_rid),
             _ -> (false)
         };
-        transition sok {
-            true -> blocks? recv_st(gate, mc, expect_rid),
+        transition request_sent {
+            true -> blocks? receive_acquire_status(gate, mc, expect_rid),
             _ -> (|proto|::ST_INVALID)
         }
-        machine recv_st(
+        machine receive_acquire_status(
             gate: @|kernel|::Gate,
             mc: @mutable |conn|::MatrixClient,
             expect_rid: u64
@@ -249,8 +255,8 @@ public machine run_client_ceilings(
             reaches none
             blocks?
         {
-            let rr: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
-            match rr {
+            let receive_outcome: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+            match receive_outcome {
                 |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } ->
                     (
                         match w0 == expect_rid {
