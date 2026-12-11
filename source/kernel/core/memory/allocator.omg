@@ -176,55 +176,57 @@ public machine frame_allocator_allocated(
 }
 
 machine address_at(
-    a: @FrameAllocator,
-    idx: u64
+    allocator: @FrameAllocator,
+    frame_index: u64
 ) -> AllocOutcome
     reaches none
 {
-    let lim: u64 = clamp_regions(a.memory.len);
-    scan(a, idx, 0u64, lim)
+    let region_count: u64 = clamp_regions(allocator.memory.len);
+    scan(allocator, frame_index, 0u64, region_count)
     machine scan(
-        a: @FrameAllocator,
-        rem: u64,
-        i: u64,
-        lim: u64
+        allocator: @FrameAllocator,
+        remaining_frame_index: u64,
+        region_index: u64,
+        region_count: u64
     ) -> AllocOutcome
-        requires i <= lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        requires region_index <= region_count && region_count <= |inventory|::MAX_MEMORY_REGIONS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+        terminates by region_index -> |nat|::Nat::IncreasingTo(region_count)
     {
-        transition i < lim {
-            true -> step(a, rem, i, lim),
+        transition region_index < region_count {
+            true -> step(allocator, remaining_frame_index, region_index, region_count),
             _ -> (AllocOutcome::None)
         }
     }
     machine step(
-        a: @FrameAllocator,
-        rem: u64,
-        i: u64,
-        lim: u64
+        allocator: @FrameAllocator,
+        remaining_frame_index: u64,
+        region_index: u64,
+        region_count: u64
     ) -> AllocOutcome
-        requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        requires region_index < region_count && region_count <= |inventory|::MAX_MEMORY_REGIONS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+        terminates by region_index -> |nat|::Nat::IncreasingTo(region_count)
     {
-        let sp: UsableSpan = usable_span(a.memory.regions[i]);
+        let usable_region: UsableSpan = usable_span(allocator.memory.regions[region_index]);
         transition {
-            sp.valid && rem < sp.count && rem <= |inventory|::MAX_PAGES_PER_REGION -> make_addr(sp.base, rem),
-            sp.valid && rem >= sp.count -> scan(a, rem - sp.count, i + 1u64, lim),
-            _ -> scan(a, rem, i + 1u64, lim)
+            usable_region.valid && remaining_frame_index < usable_region.count && remaining_frame_index <= |inventory|::MAX_PAGES_PER_REGION ->
+                make_frame_address(usable_region.base, remaining_frame_index),
+            usable_region.valid && remaining_frame_index >= usable_region.count ->
+                scan(allocator, remaining_frame_index - usable_region.count, region_index + 1u64, region_count),
+            _ -> scan(allocator, remaining_frame_index, region_index + 1u64, region_count)
         }
     }
-    machine make_addr(
+    machine make_frame_address(
         base: u64,
-        rem: u64
+        remaining_frame_index: u64
     ) -> AllocOutcome
-        requires rem <= |inventory|::MAX_PAGES_PER_REGION
+        requires remaining_frame_index <= |inventory|::MAX_PAGES_PER_REGION
         reaches none
     {
-        let off: u64 = rem * |inventory|::PAGE_SIZE;
-        transition base <= |inventory|::MAX_U64 - off {
-            true -> (AllocOutcome::Some { frame: PhysicalFrame { address: base +% off } }),
+        let byte_offset: u64 = remaining_frame_index * |inventory|::PAGE_SIZE;
+        transition base <= |inventory|::MAX_U64 - byte_offset {
+            true -> (AllocOutcome::Some { frame: PhysicalFrame { address: base +% byte_offset } }),
             _ -> (AllocOutcome::None)
         }
     }
@@ -303,64 +305,64 @@ public machine frame_allocator_allocate(
     }
 
     machine alloc_reclaim(
-        a: @mutable FrameAllocator
+        allocator: @mutable FrameAllocator
     ) -> AllocOutcome
         reaches none
     {
-        let tot: u64 = a.total;
-        let cur: u64 = a.cursor;
-        transition tot > 0u64 && tot <= MAX_RECLAIM_FRAMES {
-            true -> scan_bitmap(a, cur, tot, 0u64),
+        let frame_count: u64 = allocator.total;
+        let starting_frame_index: u64 = allocator.cursor;
+        transition frame_count > 0u64 && frame_count <= MAX_RECLAIM_FRAMES {
+            true -> scan_bitmap(allocator, starting_frame_index, frame_count, 0u64),
             _ -> (AllocOutcome::None)
         }
     }
     machine scan_bitmap(
-        a: @mutable FrameAllocator,
-        cur: u64,
-        tot: u64,
-        off: u64
+        allocator: @mutable FrameAllocator,
+        starting_frame_index: u64,
+        frame_count: u64,
+        probe_offset: u64
     ) -> AllocOutcome
-        requires tot > 0u64 && tot <= MAX_RECLAIM_FRAMES && off <= tot
+        requires frame_count > 0u64 && frame_count <= MAX_RECLAIM_FRAMES && probe_offset <= frame_count
         reaches none
-        terminates by off -> |nat|::Nat::IncreasingTo(tot)
+        terminates by probe_offset -> |nat|::Nat::IncreasingTo(frame_count)
     {
-        transition off < tot {
-            true -> probe_bit(a, cur, tot, off),
+        transition probe_offset < frame_count {
+            true -> probe_bit(allocator, starting_frame_index, frame_count, probe_offset),
             _ -> (AllocOutcome::None)
         }
     }
     machine probe_bit(
-        a: @mutable FrameAllocator,
-        cur: u64,
-        tot: u64,
-        off: u64
+        allocator: @mutable FrameAllocator,
+        starting_frame_index: u64,
+        frame_count: u64,
+        probe_offset: u64
     ) -> AllocOutcome
-        requires tot > 0u64 && tot <= MAX_RECLAIM_FRAMES && off < tot
+        requires frame_count > 0u64 && frame_count <= MAX_RECLAIM_FRAMES && probe_offset < frame_count
         reaches none
-        terminates by off -> |nat|::Nat::IncreasingTo(tot)
+        terminates by probe_offset -> |nat|::Nat::IncreasingTo(frame_count)
     {
-        let frame_index: u64 = (cur +% off) % tot;
+        let frame_index: u64 = (starting_frame_index +% probe_offset) % frame_count;
         let bitmap_word_index: u64 = frame_index / 64u64;
         let frame_bit_mask: u64 = 1u64 << (frame_index % 64u64);
-        transition (a.used[bitmap_word_index] & frame_bit_mask) == 0u64 {
-            true -> claim_bit(a, frame_index, bitmap_word_index, frame_bit_mask, tot),
-            _ -> scan_bitmap(a, cur, tot, off + 1u64)
+        transition (allocator.used[bitmap_word_index] & frame_bit_mask) == 0u64 {
+            true -> claim_bit(allocator, frame_index, bitmap_word_index, frame_bit_mask, frame_count),
+            _ -> scan_bitmap(allocator, starting_frame_index, frame_count, probe_offset + 1u64)
         }
     }
     machine claim_bit(
-        a: @mutable FrameAllocator,
+        allocator: @mutable FrameAllocator,
         frame_index: u64,
         bitmap_word_index: u64,
         frame_bit_mask: u64,
-        tot: u64
+        frame_count: u64
     ) -> AllocOutcome
-        requires tot > 0u64 && frame_index < tot && bitmap_word_index < MAX_RECLAIM_WORDS
+        requires frame_count > 0u64 && frame_index < frame_count && bitmap_word_index < MAX_RECLAIM_WORDS
         reaches none
     {
-        a.used[bitmap_word_index] = a.used[bitmap_word_index] | frame_bit_mask;
-        a.cursor = (frame_index + 1u64) % tot;
-        a.allocated = a.allocated +% 1u64;
-        address_at(a, frame_index)
+        allocator.used[bitmap_word_index] = allocator.used[bitmap_word_index] | frame_bit_mask;
+        allocator.cursor = (frame_index + 1u64) % frame_count;
+        allocator.allocated = allocator.allocated +% 1u64;
+        address_at(allocator, frame_index)
     }
 
     // Bootstrap bump scan: at most MAX_MEMORY_REGIONS advances plus 1 skip for physical page 0.
