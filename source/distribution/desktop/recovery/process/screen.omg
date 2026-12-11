@@ -91,9 +91,9 @@ public machine button(
 ) -> bool
     reaches none
 {
-    let h: u64 = card_height(launcher);
+    let height: u64 = card_height(launcher);
     let left: u64 = origin_coord(view[2u64], WIDTH);
-    let top: u64 = origin_coord(view[3u64], h);
+    let top: u64 = origin_coord(view[3u64], height);
     let btop: u64 = button_top(launcher);
     transition x >= left && y >= top {
         true -> check_local(x - left, y - top, btop),
@@ -346,11 +346,11 @@ machine write_one_band(
         reaches none
         terminates by pair_x -> |nat|::Nat::IncreasingTo(144u64)
     {
-        let px0: u64 = pair_x * 2u64;
-        let px1: u64 = px0 + 1u64;
-        let c0: u64 = pixel_color(px0, py, failed, launcher);
-        let c1: u64 = pixel_color(px1, py, failed, launcher);
-        chunk[row_word_base + pair_x] = (c0 & 0xffffffffu64) | ((c1 & 0xffffffffu64) << 32u64);
+        let first_pixel_x: u64 = pair_x * 2u64;
+        let second_pixel_x: u64 = first_pixel_x + 1u64;
+        let first_pixel_color: u64 = pixel_color(first_pixel_x, py, failed, launcher);
+        let second_pixel_color: u64 = pixel_color(second_pixel_x, py, failed, launcher);
+        chunk[row_word_base + pair_x] = (first_pixel_color & 0xffffffffu64) | ((second_pixel_color & 0xffffffffu64) << 32u64);
         fill_pairs(chunk, py, row_word_base, pair_x + 1u64, failed, launcher)
     }
 
@@ -420,12 +420,12 @@ public machine paint(
     blocks?
     terminates?
 {
-    let h: u64 = card_height(launcher);
+    let height: u64 = card_height(launcher);
     let bands: u64 = band_count(launcher);
     let total_bytes: u64 = bands * BAND_BYTES;
     let allocated: |staging|::Allocation = blocks? |staging|::allocate(gate, total_bytes);
     transition allocated {
-        |staging|::Allocation::Ready { buffer } -> blocks? render(gate, services, clock, view, surface, h, bands, failed, launcher, buffer),
+        |staging|::Allocation::Ready { buffer } -> blocks? render(gate, services, clock, view, surface, height, bands, failed, launcher, buffer),
         |staging|::Allocation::Failed { code } -> (code)
     }
 
@@ -435,7 +435,7 @@ public machine paint(
         clock: u64,
         view: [u64; 8],
         surface: u64,
-        h: u64,
+        height: u64,
         bands: u64,
         failed: bool,
         launcher: bool,
@@ -446,11 +446,11 @@ public machine paint(
         blocks?
         terminates?
     {
-        mutable cur: |staging|::Buffer = buffer;
-        let filled: u64 = blocks? write_bands(gate, @cur, 0u64, bands, failed, launcher);
-        transition filled == 0u64 {
-            true -> blocks? seal_and_submit(gate, services, clock, view, surface, h, launcher, @mutable cur),
-            _ -> blocks? abort_buffer(gate, @mutable cur, filled)
+        mutable staging_buffer: |staging|::Buffer = buffer;
+        let write_bands_status: u64 = blocks? write_bands(gate, @staging_buffer, 0u64, bands, failed, launcher);
+        transition write_bands_status == 0u64 {
+            true -> blocks? seal_and_submit(gate, services, clock, view, surface, height, launcher, @mutable staging_buffer),
+            _ -> blocks? abort_buffer(gate, @mutable staging_buffer, write_bands_status)
         }
     }
 
@@ -472,7 +472,7 @@ public machine paint(
         clock: u64,
         view: [u64; 8],
         surface: u64,
-        h: u64,
+        height: u64,
         launcher: bool,
         buffer: @mutable |staging|::Buffer
     ) -> u64
@@ -482,7 +482,7 @@ public machine paint(
     {
         let sealed: |object|::Creation = blocks? |staging|::seal(gate, buffer);
         transition sealed {
-            |object|::Creation::Ready { object } -> blocks? submit(gate, services, clock, view, surface, h, launcher, object.handle),
+            |object|::Creation::Ready { object } -> blocks? submit(gate, services, clock, view, surface, height, launcher, object.handle),
             |object|::Creation::Failed { code } -> (code)
         }
     }
@@ -493,7 +493,7 @@ public machine paint(
         clock: u64,
         view: [u64; 8],
         surface: u64,
-        h: u64,
+        height: u64,
         launcher: bool,
         image_handle: u64
     ) -> u64
@@ -502,7 +502,7 @@ public machine paint(
         terminates?
     {
         let x: u64 = origin_coord(view[2u64], WIDTH);
-        let y: u64 = origin_coord(view[3u64], h);
+        let y: u64 = origin_coord(view[3u64], height);
         let words: [u64; 8] = [
             |matrix|::SURFACE_IMAGE,
             view[1u64],
@@ -510,7 +510,7 @@ public machine paint(
             x,
             y,
             WIDTH,
-            h,
+            height,
             WIDTH
         ];
         let reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable services.broker, clock, @words, image_handle);
