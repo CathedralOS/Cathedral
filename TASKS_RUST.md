@@ -10785,7 +10785,13 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
 - [ ] **Let the lab desktops run from the store too.** The probe desktop and
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store
-  equivalents, retire RUN by catalogue image from the matrix.
+  equivalents, retire RUN by catalogue image from the matrix. In
+  `matrix-storage-test`, an owner twice attempted to launch the same stored
+  executable into the same slot with insufficient physical funding. Both
+  attempts returned `NO_MEMORY`. Restaging four private and four reader pages
+  admitted the image, and the guest verified its scoped reads, writes and
+  sibling isolation through provider replacement. This boot passed on q35
+  with QEMU 8.2.2 and stock Omega `f57df1e5d5c`.
 - [x] **Choose the next kernel/device milestone.** Extend the existing
   [UART driver lifecycle witness](source/distribution/lab/devices/process/supervisor.omg)
   with a second userspace driver for the QEMU EDU PCI function. Its liveness
