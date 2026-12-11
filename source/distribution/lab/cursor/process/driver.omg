@@ -834,84 +834,94 @@ machine start_display(
 
 machine leaf_call(
     gate: @|kernel|::Gate,
-    st: @mutable LabState,
-    words: [u64; 8]
+    lab_state: @mutable LabState,
+    request_words: [u64; 8]
 ) -> |wire|::CallResult
     reaches none
     blocks?
     terminates?
 {
-    let req: [u64; 8] = |wire|::route(|wire|::route(words, 0u64), 0u64);
-    blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @req)
+    let routed_request_words: [u64; 8] = |wire|::route(|wire|::route(request_words, 0u64), 0u64);
+    blocks? |wire|::call64(gate, @mutable lab_state.matrix, lab_state.clock, @routed_request_words)
 }
 
 machine move_physical(
     gate: @|kernel|::Gate,
-    st: @mutable LabState,
-    x: u64,
-    y: u64,
+    lab_state: @mutable LabState,
+    pointer_x: u64,
+    pointer_y: u64,
     buttons: u64
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [
+    let pointer_request_words: [u64; 8] = [
         |matrix|::POINTER_SOURCE,
-        x,
-        y,
+        pointer_x,
+        pointer_y,
         buttons,
         0u64,
         0u64,
         0u64,
         0u64
     ];
-    blocks? |wire|::owner_ok(gate, @mutable st.source, st.clock, req)
+    blocks? |wire|::owner_ok(gate, @mutable lab_state.source, lab_state.clock, pointer_request_words)
 }
 
 machine wait_pixel(
     gate: @|kernel|::Gate,
-    st: @mutable LabState,
-    x: u64,
-    y: u64,
-    expected: u64
+    lab_state: @mutable LabState,
+    pixel_x: u64,
+    pixel_y: u64,
+    expected_pixel: u64
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    let tick: |time|::Tick = |time|::read(gate, st.clock);
+    let tick: |time|::Tick = |time|::read(gate, lab_state.clock);
     transition tick {
-        |time|::Tick::Read { value } -> blocks? poll(gate, st, x, y, expected, |time|::after(value, 1500u64)),
+        |time|::Tick::Read { value } -> blocks? poll_pixel(gate, lab_state, pixel_x, pixel_y, expected_pixel, |time|::after(value, 1500u64)),
         |time|::Tick::Failed { code } -> (false)
     }
 
-    machine poll(
+    machine poll_pixel(
         gate: @|kernel|::Gate,
-        st: @mutable LabState,
-        x: u64,
-        y: u64,
-        expected: u64,
+        lab_state: @mutable LabState,
+        pixel_x: u64,
+        pixel_y: u64,
+        expected_pixel: u64,
         deadline: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [|matrix|::READ_PIXEL, x, y, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let r: |wire|::CallResult = blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @req);
-        transition r {
-            |wire|::CallResult::Ok { frame } -> blocks? check(gate, st, x, y, expected, deadline, frame.payload[0], frame.payload[1]),
+        let pixel_request_words: [u64; 8] = [
+            |matrix|::READ_PIXEL,
+            pixel_x,
+            pixel_y,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let pixel_reply: |wire|::CallResult = blocks? |wire|::call64(gate, @mutable lab_state.matrix, lab_state.clock, @pixel_request_words);
+        transition pixel_reply {
+            |wire|::CallResult::Ok { frame } ->
+                blocks? check_pixel(gate, lab_state, pixel_x, pixel_y, expected_pixel, deadline, frame.payload[0], frame.payload[1]),
             |wire|::CallResult::Failed { code } -> (false)
         }
     }
 
-    machine check(
+    machine check_pixel(
         gate: @|kernel|::Gate,
-        st: @mutable LabState,
-        x: u64,
-        y: u64,
-        expected: u64,
+        lab_state: @mutable LabState,
+        pixel_x: u64,
+        pixel_y: u64,
+        expected_pixel: u64,
         deadline: u64,
         status: u64,
         observed_pixel: u64
@@ -920,37 +930,37 @@ machine wait_pixel(
         blocks?
         terminates?
     {
-        transition status == 0u64 && observed_pixel == expected {
+        transition status == 0u64 && observed_pixel == expected_pixel {
             true -> (true),
-            _ -> blocks? retry(gate, st, x, y, expected, deadline)
+            _ -> blocks? retry(gate, lab_state, pixel_x, pixel_y, expected_pixel, deadline)
         }
     }
 
     machine retry(
         gate: @|kernel|::Gate,
-        st: @mutable LabState,
-        x: u64,
-        y: u64,
-        expected: u64,
+        lab_state: @mutable LabState,
+        pixel_x: u64,
+        pixel_y: u64,
+        expected_pixel: u64,
         deadline: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let tick: |time|::Tick = |time|::read(gate, st.clock);
+        let tick: |time|::Tick = |time|::read(gate, lab_state.clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? check_time(gate, st, x, y, expected, deadline, value),
+            |time|::Tick::Read { value } -> blocks? check_time(gate, lab_state, pixel_x, pixel_y, expected_pixel, deadline, value),
             |time|::Tick::Failed { code } -> (false)
         }
     }
 
     machine check_time(
         gate: @|kernel|::Gate,
-        st: @mutable LabState,
-        x: u64,
-        y: u64,
-        expected: u64,
+        lab_state: @mutable LabState,
+        pixel_x: u64,
+        pixel_y: u64,
+        expected_pixel: u64,
         deadline: u64,
         now: u64
     ) -> bool
@@ -960,7 +970,7 @@ machine wait_pixel(
     {
         transition |time|::reached(now, deadline) {
             true -> (false),
-            _ -> blocks? poll(gate, st, x, y, expected, deadline)
+            _ -> blocks? poll_pixel(gate, lab_state, pixel_x, pixel_y, expected_pixel, deadline)
         }
     }
 }

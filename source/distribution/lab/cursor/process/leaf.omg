@@ -238,15 +238,15 @@ machine err_words(
 
 machine exchange_parent(
     gate: @|kernel|::Gate,
-    st: @mutable LeafState,
-    req: [u64; 8]
+    leaf_state: @mutable LeafState,
+    request_words: [u64; 8]
 ) -> [u64; 8]
     reaches none
     blocks?
     terminates?
 {
-    let r: |services|::Reply = blocks? |services|::exchange(gate, @mutable st.parent, st.clock, @req);
-    transition r {
+    let parent_reply: |services|::Reply = blocks? |services|::exchange(gate, @mutable leaf_state.parent, leaf_state.clock, @request_words);
+    transition parent_reply {
         |services|::Reply::Received { words } -> (words),
         |services|::Reply::Failed { code } -> (err_words(code))
     }
@@ -254,64 +254,90 @@ machine exchange_parent(
 
 machine do_paint(
     gate: @|kernel|::Gate,
-    st: @mutable LeafState
+    leaf_state: @mutable LeafState
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let v: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    transition v[0] == 0u64 && v[2] > 0u64 && v[3] > 0u64 {
-        true -> blocks? create_surf(gate, st, v[1], v[2], v[3]),
-        _ -> blocks? reply_done(gate, st, v)
+    let view_reply_words: [u64; 8] = blocks? exchange_parent(gate, leaf_state, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition view_reply_words[0] == 0u64 && view_reply_words[2] > 0u64 && view_reply_words[3] > 0u64 {
+        true -> blocks? create_surface(gate, leaf_state, view_reply_words[1], view_reply_words[2], view_reply_words[3]),
+        _ -> blocks? reply_done(gate, leaf_state, view_reply_words)
     }
 
-    machine create_surf(
+    machine create_surface(
         gate: @|kernel|::Gate,
-        st: @mutable LeafState,
+        leaf_state: @mutable LeafState,
         epoch: u64,
-        w: u64,
-        h: u64
+        width: u64,
+        height: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let cr: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::SURFACE_CREATE, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        transition cr[0] == 0u64 {
-            true -> blocks? paint_surf(gate, st, epoch, cr[1], w, h),
-            _ -> blocks? reply_done(gate, st, cr)
+        let surface_create_reply_words: [u64; 8] = blocks? exchange_parent(
+            gate,
+            leaf_state,
+            [
+                |matrix|::SURFACE_CREATE,
+                epoch,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ]
+        );
+        transition surface_create_reply_words[0] == 0u64 {
+            true -> blocks? paint_surface(gate, leaf_state, epoch, surface_create_reply_words[1], width, height),
+            _ -> blocks? reply_done(gate, leaf_state, surface_create_reply_words)
         }
     }
 
-    machine paint_surf(
+    machine paint_surface(
         gate: @|kernel|::Gate,
-        st: @mutable LeafState,
+        leaf_state: @mutable LeafState,
         epoch: u64,
-        surf: u64,
-        w: u64,
-        h: u64
+        surface_id: u64,
+        width: u64,
+        height: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let pr: [u64; 8] = blocks? exchange_parent(gate, st, [|matrix|::PAINT, epoch, surf, 0u64, 0u64, w, h, |wire|::LEAF_GREEN]);
-        blocks? reply_done(gate, st, pr)
+        let paint_reply_words: [u64; 8] = blocks? exchange_parent(
+            gate,
+            leaf_state,
+            [
+                |matrix|::PAINT,
+                epoch,
+                surface_id,
+                0u64,
+                0u64,
+                width,
+                height,
+                |wire|::LEAF_GREEN
+            ]
+        );
+        blocks? reply_done(gate, leaf_state, paint_reply_words)
     }
 
     machine reply_done(
         gate: @|kernel|::Gate,
-        st: @mutable LeafState,
+        leaf_state: @mutable LeafState,
         words: [u64; 8]
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let rs: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
+        let rs: u64 = blocks? |server|::reply(gate, @mutable leaf_state.control, @words);
         transition rs == 0u64 {
-            true -> blocks? serve(gate, st),
+            true -> blocks? serve(gate, leaf_state),
             _ -> (11u64)
         }
     }
