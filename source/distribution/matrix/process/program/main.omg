@@ -191,7 +191,7 @@ machine turn(
     |maintenance|::pointer(context);
     blocks? |transfer|::step(gate, context);
     |lifecycle|::settle(gate, context);
-    transition (context.has_parent || context.has_scene || context.headless_root) && polled == 0u64 && settled == 0u64 && commanded == 0u64 && relayed == 0u64
+    transition (context.has_parent || context.scene_root || context.headless_root) && polled == 0u64 && settled == 0u64 && commanded == 0u64 && relayed == 0u64
             && sourced == 0u64 && children == 0u64 && stored == 0u64 && context.launch.failure == 0u64 && context.retirement_failure == 0u64 && flushed == 0u64
             && pointed == 0u64 {
         true -> blocks? parked(gate, context, now),
@@ -264,10 +264,11 @@ machine park_ticks(
 ) -> u64
     ensures result <= IDLE_TICKS
 {
+    let scene_online: bool = context.has_parent || context.has_scene;
     transition {
-        context.presentation_work.active && !context.presentation_work.submitted -> (1u64),
-        context.presentation_work.active -> (OWED_TICKS),
-        context.stopping.active || context.scene_owner.active || queued_children(context, 0u64) -> (1u64),
+        scene_online && context.presentation_work.active && !context.presentation_work.submitted -> (1u64),
+        scene_online && context.presentation_work.active -> (OWED_TICKS),
+        context.stopping.active || (scene_online && (context.scene_owner.active || queued_children(context, 0u64))) -> (1u64),
         context.probe.recovery_holding || context.probe.launch_hold_until != 0u64 || context.probe.binding_hold_until != 0u64 || context.probe.scene_hold_until != 0u64 || |host_probe|::HostProbe::active(context) ->
             (1u64),
         |bounds|::frame_count(context.frame_count) != 0u64 || context.configure_queued || context.launch.phase != 0u64 || context.owner_launch.phase != 0u64 || |funding|::pending(context) || |recovery|::pending(context) || context.startup.picker_pending || context.startup.background_pending ->
@@ -395,12 +396,35 @@ machine cleanup(
     blocks? |storage|::close(gate, context);
     blocks? |presentation|::release_images(gate, context, 0u64);
     blocks? |presentation|::release_all_cursors(gate, context, 0u64);
+    close_staged(gate, context.rebind_source_recv);
+    close_staged(gate, context.rebind_scene_send);
+    close_staged(gate, context.rebind_scene_recv);
+    close_staged(gate, context.rebind_scene_ep2);
+    context.rebind_source_recv = 0u64;
+    context.rebind_scene_send = 0u64;
+    context.rebind_scene_recv = 0u64;
+    context.rebind_scene_ep2 = 0u64;
     blocks? |main|::close(gate, @mutable context.source);
     blocks? |main|::close(gate, @mutable context.owner);
     blocks? |upstream|::close(gate, context);
     transition context.has_scene {
         true -> blocks? scene_closed(gate, context, exit_code(status)),
         _ -> (exit_code(status))
+    }
+
+    machine close_staged(
+        gate: @|kernel|::Gate,
+        handle: u64
+    )
+        reaches none
+    {
+        match handle != 0u64 {
+            true -> {
+                let ignored: u64 = |kernel|::Kernel::close(gate, handle);
+            },
+            false -> {
+            }
+        }
     }
 }
 machine exit_code(

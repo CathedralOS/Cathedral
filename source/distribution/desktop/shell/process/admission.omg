@@ -1516,8 +1516,308 @@ machine input_start(
     }
 }
 
+// Restart the physical input service live using fresh source endpoints minted
+// by Root Matrix via REBIND_SOURCE. Always consumes source_send and source_recv.
+public machine restart_input(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    admitted: @mutable Admitted,
+    source_send: u64,
+    source_recv: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    admitted.source_send = source_send;
+    admitted.source_recv = source_recv;
+    let clean_probe: |probes|::ProbeConfig = |probes|::none();
+    let status: u64 = blocks? input_start(gate, clock, admitted, @clean_probe, 0u64);
+    transition status == 0u64 {
+        true -> (0u64),
+        false -> blocks? rollback_input(gate, admitted, status)
+    }
+
+    machine rollback_input(
+        gate: @|kernel|::Gate,
+        admitted: @mutable Admitted,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let label: [u8; 25] = "live-input-restart-failed";
+        |diagnostic|::sample_2(gate, @label[..], code, admitted.input_task);
+        match admitted.input_task != 0u64 {
+            true -> {
+                let child: u64 = admitted.input_task;
+                admitted.input_task = 0u64;
+                blocks? retire_task(gate, child);
+            },
+            false -> {
+            }
+        };
+        match admitted.source_send != 0u64 {
+            true -> {
+                let i1: u64 = |kernel|::Kernel::close(gate, admitted.source_send);
+                admitted.source_send = 0u64;
+            },
+            false -> {
+            }
+        };
+        match admitted.source_recv != 0u64 {
+            true -> {
+                let i2: u64 = |kernel|::Kernel::close(gate, admitted.source_recv);
+                admitted.source_recv = 0u64;
+            },
+            false -> {
+            }
+        };
+        code
+    }
+}
+
+// Restart the display compositor live using fresh presentation endpoints minted
+// by Root Matrix via REBIND_SCENE. Always consumes input_ep and output_ep.
+public machine restart_display(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    admitted: @mutable Admitted,
+    input_ep: u64,
+    output_ep: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let launch0: u64 = |task|::launch(gate, |protocol|::STAGE_DISPLAY);
+    transition launch0 < |kernel|::ERROR_BASE {
+        true -> blocks? spawn_disp(gate, clock, admitted, launch0, input_ep, output_ep),
+        false -> {
+            let i1: u64 = |kernel|::Kernel::close(gate, input_ep);
+            let i2: u64 = |kernel|::Kernel::close(gate, output_ep);
+            launch0
+        }
+    }
+
+    machine spawn_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        launch0: u64,
+        input_ep: u64,
+        output_ep: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let moved: [u64; 5] = [input_ep, output_ep, 0u64, 0u64, 0u64];
+        let empty_loans: [u64; 14] = [
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let child: u64 = blocks? |task|::spawn(gate, launch0, 0u64, @moved, 2u64, @empty_loans, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> blocks? connect_disp(gate, clock, admitted, launch0, child),
+            false -> {
+                let i1: u64 = |kernel|::Kernel::close(gate, input_ep);
+                let i2: u64 = |kernel|::Kernel::close(gate, output_ep);
+                child
+            }
+        }
+    }
+
+    machine connect_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        launch0: u64,
+        child: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: |time|::Tick = |time|::read(gate, clock);
+        transition tick {
+            |time|::Tick::Read { value } -> blocks? open_port(gate, clock, admitted, launch0, child, |time|::after(value, |protocol|::READY_TICKS)),
+            |time|::Tick::Failed { code } -> blocks? fail_child(gate, child, code)
+        }
+    }
+
+    machine open_port(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        launch0: u64,
+        child: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let port: |task|::Control = |task|::control(gate, launch0);
+        transition port {
+            |task|::Control::Ready { channel } -> blocks? handshake_disp(gate, clock, admitted, child, channel, deadline),
+            |task|::Control::Failed { code } -> blocks? fail_child(gate, child, code)
+        }
+    }
+
+    machine handshake_disp(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        child: u64,
+        channel: |ipc|::Channel,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable disp_ctrl: |conn|::Peer;
+        let status: u64 = blocks? |conn|::connect(gate, @mutable disp_ctrl, channel.sender, channel.receiver, deadline);
+        transition status == 0u64 {
+            true -> blocks? query_info(gate, clock, admitted, child, @mutable disp_ctrl, deadline),
+            false -> blocks? fail_child(gate, child, status)
+        }
+    }
+
+    machine query_info(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let request_words: [u64; 8] = [|disp|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::CallResult = blocks? |control|::call_until(gate, disp_ctrl, clock, @request_words, |disp|::REQUEST_BYTES, deadline);
+        transition reply {
+            |control|::CallResult::Ok { frame } -> blocks? check_info(gate, clock, admitted, child, disp_ctrl, frame),
+            |control|::CallResult::Failed { code } -> blocks? fail_peer_child(gate, disp_ctrl, child, code)
+        }
+    }
+
+    machine check_info(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ok: bool = frame.bytes == |disp|::REQUEST_BYTES && frame.payload[0] == 0u64 && frame.payload[1] == admitted.width && frame.payload[2] == admitted.height;
+        transition ok {
+            true -> blocks? configure_bg(gate, clock, admitted, child, disp_ctrl),
+            false -> blocks? fail_peer_child(gate, disp_ctrl, child, |kernel|::IO_ERROR)
+        }
+    }
+
+    machine configure_bg(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let bg: [u64; 8] = [
+            |disp_comp|::BACKGROUND,
+            |protocol|::BACKGROUND,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s1: u64 = blocks? display_request(gate, clock, disp_ctrl, @bg);
+        transition s1 == 0u64 {
+            true -> blocks? enable_ptr(gate, clock, admitted, child, disp_ctrl),
+            false -> blocks? fail_peer_child(gate, disp_ctrl, child, s1)
+        }
+    }
+
+    machine enable_ptr(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        admitted: @mutable Admitted,
+        child: u64,
+        disp_ctrl: @mutable |conn|::Peer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ptr: [u64; 8] = [|disp_ptr|::ENABLE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s2: u64 = blocks? display_request(gate, clock, disp_ctrl, @ptr);
+        let ignored: u64 = blocks? |conn|::close(gate, disp_ctrl);
+        transition s2 == 0u64 {
+            true -> {
+                admitted.display_task = child;
+                0u64
+            },
+            false -> blocks? fail_child(gate, child, s2)
+        }
+    }
+
+    machine fail_peer_child(
+        gate: @|kernel|::Gate,
+        disp_ctrl: @mutable |conn|::Peer,
+        child: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |conn|::close(gate, disp_ctrl);
+        blocks? fail_child(gate, child, code)
+    }
+
+    machine fail_child(
+        gate: @|kernel|::Gate,
+        child: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let label: [u8; 27] = "live-display-restart-failed";
+        |diagnostic|::sample_2(gate, @label[..], code, child);
+        blocks? retire_task(gate, child);
+        code
+    }
+}
+
 // Re-admit display alone to render the static restart screen when root or input
-// admission exhausts both pre-user bootstrap attempts.
+// admission exhausts both pre-user bootstrap attempts, or when root dies live.
 machine display_failure_screen(
     gate: @|kernel|::Gate,
     clock: u64,
@@ -1527,10 +1827,35 @@ machine display_failure_screen(
     blocks?
     terminates?
 {
+    blocks? display_static_restart_screen(gate, clock, probe, false)
+}
+
+public machine show_session_ended(
+    gate: @|kernel|::Gate,
+    clock: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    let clean_probe: |probes|::ProbeConfig = |probes|::none();
+    blocks? display_static_restart_screen(gate, clock, @clean_probe, true)
+}
+
+machine display_static_restart_screen(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    probe: @|probes|::ProbeConfig,
+    session_ended: bool
+)
+    reaches none
+    blocks?
+    terminates?
+{
     mutable attempt: Attempt;
     let started: DisplayStart = blocks? display_start(gate, clock, @mutable attempt, probe, 0u64);
     transition started {
-        DisplayStart::Ok { send, recv, width, height } -> blocks? paint_restart(gate, clock, @mutable attempt, width, height),
+        DisplayStart::Ok { send, recv, width, height } -> blocks? paint_restart(gate, clock, @mutable attempt, width, height, session_ended),
         DisplayStart::Failed { code } -> blocks? retire_attempt(gate, @mutable attempt)
     }
 
@@ -1539,7 +1864,8 @@ machine display_failure_screen(
         clock: u64,
         attempt: @mutable Attempt,
         width: u64,
-        height: u64
+        height: u64,
+        session_ended: bool
     )
         reaches none
         blocks?
@@ -1548,7 +1874,7 @@ machine display_failure_screen(
         let disable_ptr: [u64; 8] = [|disp_ptr|::ENABLE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let s1: u64 = blocks? display_request(gate, clock, @mutable attempt.display_control, @disable_ptr);
         transition s1 == 0u64 {
-            true -> blocks? paint_line1(gate, clock, attempt, width, height),
+            true -> blocks? paint_line1(gate, clock, attempt, width, height, session_ended),
             _ -> blocks? retire_attempt(gate, attempt)
         }
     }
@@ -1558,16 +1884,27 @@ machine display_failure_screen(
         clock: u64,
         attempt: @mutable Attempt,
         width: u64,
-        height: u64
+        height: u64,
+        session_ended: bool
     )
         reaches none
         blocks?
         terminates?
     {
-        let line1: [u8; 15] = "COULD NOT START";
-        let x1: u64 = sat_sub(width, 15u64 * 12u64) / 2u64;
-        let y1: u64 = sat_sub(height / 2u64, 24u64);
-        let s2: u64 = blocks? send_text_label(gate, clock, @mutable attempt.display_control, x1, y1, @line1[..]);
+        let s2: u64 = match session_ended {
+            true -> {
+                let ended: [u8; 13] = "SESSION ENDED";
+                let x_e: u64 = sat_sub(width, 13u64 * 12u64) / 2u64;
+                let y_e: u64 = sat_sub(height / 2u64, 24u64);
+                blocks? send_text_label(gate, clock, @mutable attempt.display_control, x_e, y_e, @ended[..])
+            },
+            false -> {
+                let line1: [u8; 15] = "COULD NOT START";
+                let x1: u64 = sat_sub(width, 15u64 * 12u64) / 2u64;
+                let y1: u64 = sat_sub(height / 2u64, 24u64);
+                blocks? send_text_label(gate, clock, @mutable attempt.display_control, x1, y1, @line1[..])
+            }
+        };
         transition s2 == 0u64 {
             true -> blocks? paint_line2(gate, clock, attempt, width, height),
             _ -> blocks? retire_attempt(gate, attempt)
