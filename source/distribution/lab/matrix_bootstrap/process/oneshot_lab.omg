@@ -151,42 +151,48 @@ public machine phase4_oneshot_immutable(
         blocks?
     {
         // 1. Valid sealed immutable object.
-        let valid_rec: [u64; 8] = |proto|::pack_oneshot(|proto|::CONTRACT_ONESHOT_DATA, 7u64, 0x1010u64, 0x2020u64, 0x3030u64);
-        mutable buf: [u64; 2048];
-        buf[0u64] = valid_rec[0u64];
-        buf[1u64] = valid_rec[1u64];
-        buf[2u64] = valid_rec[2u64];
-        buf[3u64] = valid_rec[3u64];
-        buf[4u64] = valid_rec[4u64];
-        buf[5u64] = valid_rec[5u64];
-        buf[6u64] = valid_rec[6u64];
-        buf[7u64] = valid_rec[7u64];
-        let o1: u64 = blocks? |kernel|::Kernel::object_create(gate, @buf, 64u64);
-        let s1: bool = |cmn|::is_ok(o1) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, o1));
-        _ = blocks? |kernel|::Kernel::memory_release(gate, o1);
+        let valid_descriptor_words: [u64; 8] = |proto|::pack_oneshot(|proto|::CONTRACT_ONESHOT_DATA, 7u64, 0x1010u64, 0x2020u64, 0x3030u64);
+        mutable descriptor_words: [u64; 2048];
+        descriptor_words[0u64] = valid_descriptor_words[0u64];
+        descriptor_words[1u64] = valid_descriptor_words[1u64];
+        descriptor_words[2u64] = valid_descriptor_words[2u64];
+        descriptor_words[3u64] = valid_descriptor_words[3u64];
+        descriptor_words[4u64] = valid_descriptor_words[4u64];
+        descriptor_words[5u64] = valid_descriptor_words[5u64];
+        descriptor_words[6u64] = valid_descriptor_words[6u64];
+        descriptor_words[7u64] = valid_descriptor_words[7u64];
+        let valid_object_handle: u64 = blocks? |kernel|::Kernel::object_create(gate, @descriptor_words, 64u64);
+        let valid_object_sent: bool = |cmn|::is_ok(valid_object_handle) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, valid_object_handle));
+        _ = blocks? |kernel|::Kernel::memory_release(gate, valid_object_handle);
 
         // 2. Corrupted sealed immutable object (flip checksum).
-        buf[7u64] = valid_rec[7u64] ^ 0xFFu64;
-        let o2: u64 = blocks? |kernel|::Kernel::object_create(gate, @buf, 64u64);
-        let s2: bool = |cmn|::is_ok(o2) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, o2));
-        _ = blocks? |kernel|::Kernel::memory_release(gate, o2);
+        descriptor_words[7u64] = valid_descriptor_words[7u64] ^ 0xFFu64;
+        let corrupt_object_handle: u64 = blocks? |kernel|::Kernel::object_create(gate, @descriptor_words, 64u64);
+        let corrupt_object_sent: bool = |cmn|::is_ok(corrupt_object_handle) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, corrupt_object_handle));
+        _ = blocks? |kernel|::Kernel::memory_release(gate, corrupt_object_handle);
 
         // 3. Mutable shared page (NOT sealed!).
-        let m3: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-        let sh3: bool = |cmn|::is_ok(m3) && (blocks? |kernel|::Kernel::memory_share(gate, m3)) == 0u64;
-        let w3: bool = sh3 && (blocks? |kernel|::Kernel::shared_write(gate, m3, 0u64, @valid_rec, 8u64)) == 0u64;
-        let s3: bool = w3 && (blocks? |cmn|::send_shared_cap(gate, parent_ep, m3));
-        _ = blocks? |kernel|::Kernel::memory_release(gate, m3);
+        let mutable_page_handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        let mutable_page_shared: bool = |cmn|::is_ok(mutable_page_handle) && (blocks? |kernel|::Kernel::memory_share(gate, mutable_page_handle)) == 0u64;
+        let mutable_page_written: bool = mutable_page_shared && (blocks? |kernel|::Kernel::shared_write(
+            gate,
+            mutable_page_handle,
+            0u64,
+            @valid_descriptor_words,
+            8u64
+        )) == 0u64;
+        let mutable_page_sent: bool = mutable_page_written && (blocks? |cmn|::send_shared_cap(gate, parent_ep, mutable_page_handle));
+        _ = blocks? |kernel|::Kernel::memory_release(gate, mutable_page_handle);
 
-        let ex: bool = blocks? |cmn|::wait_child_zero(gate, child);
+        let child_exited_cleanly: bool = blocks? |cmn|::wait_child_zero(gate, child);
         _ = |kernel|::Kernel::close(gate, parent_ep);
-        let rel: bool = |kernel|::Kernel::task_release(gate, launch) == 0u64;
+        let launch_released: bool = |kernel|::Kernel::task_release(gate, launch) == 0u64;
         transition {
-            !s1 -> fail_p4(gate, "p4: fail s1\n"),
-            !s2 -> fail_p4(gate, "p4: fail s2\n"),
-            !s3 -> fail_p4(gate, "p4: fail s3\n"),
-            !ex -> fail_p4(gate, "p4: fail ex\n"),
-            !rel -> fail_p4(gate, "p4: fail rel\n"),
+            !valid_object_sent -> fail_p4(gate, "p4: fail s1\n"),
+            !corrupt_object_sent -> fail_p4(gate, "p4: fail s2\n"),
+            !mutable_page_sent -> fail_p4(gate, "p4: fail s3\n"),
+            !child_exited_cleanly -> fail_p4(gate, "p4: fail ex\n"),
+            !launch_released -> fail_p4(gate, "p4: fail rel\n"),
             _ -> (true)
         }
     }
