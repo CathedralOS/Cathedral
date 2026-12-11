@@ -112,16 +112,16 @@ public machine quota(
         blocks?
     {
         mutable bells: [u64; 96];
-        mutable ch_s: [u64; 24];
-        mutable ch_r: [u64; 24];
-        let b_ok: bool = alloc_bells(gate, @mutable bells, 0u64, bell_count);
-        let c_ok: bool = alloc_chans(gate, @mutable ch_s, @mutable ch_r, 0u64, limit);
+        mutable send_handles: [u64; 24];
+        mutable receive_handles: [u64; 24];
+        let b_ok: bool = allocate_bells(gate, @mutable bells, 0u64, bell_count);
+        let c_ok: bool = allocate_channels(gate, @mutable send_handles, @mutable receive_handles, 0u64, limit);
         mutable full: [u64; 8];
         _ = |kernel|::Kernel::ipc_budget(gate, @mutable full);
         mutable dummy: [u64; 8];
         let over: u64 = |kernel|::Kernel::channel(gate, @mutable dummy);
-        let msg_ok: bool = blocks? test_slot0(gate, ch_s[0], ch_r[0], limit);
-        close_chans(gate, @ch_s, @ch_r, 0u64, limit);
+        let msg_ok: bool = blocks? test_slot0(gate, send_handles[0], receive_handles[0], limit);
+        close_channels(gate, @send_handles, @receive_handles, 0u64, limit);
         drop_bells(gate, @bells, 0u64, bell_count);
         mutable after: [u64; 8];
         _ = |kernel|::Kernel::ipc_budget(gate, @mutable after);
@@ -132,72 +132,72 @@ public machine quota(
         }
     }
 
-    machine alloc_bells(
+    machine allocate_bells(
         gate: @|kernel|::Gate,
         bells: @mutable [u64; 96],
-        i: u64,
-        n: u64
+        bell_index: u64,
+        bell_count: u64
     ) -> bool
-        requires i <= n && n <= 96u64
-        terminates by n - i -> |nat|::Nat::Descending
+        requires bell_index <= bell_count && bell_count <= 96u64
+        terminates by bell_count - bell_index -> |nat|::Nat::Descending
         reaches none
     {
-        transition i < n {
-            true -> step(gate, bells, i, n),
+        transition bell_index < bell_count {
+            true -> step(gate, bells, bell_index, bell_count),
             _ -> true
         }
         machine step(
             gate: @|kernel|::Gate,
             bells: @mutable [u64; 96],
-            i: u64,
-            n: u64
+            bell_index: u64,
+            bell_count: u64
         ) -> bool
-            requires i < n && n <= 96u64
-            terminates by n - i -> |nat|::Nat::Descending
+            requires bell_index < bell_count && bell_count <= 96u64
+            terminates by bell_count - bell_index -> |nat|::Nat::Descending
             reaches none
         {
             let b: |helpers|::Bell = |helpers|::notify_new(gate);
             _ = |kernel|::Kernel::notify_drop(gate, b.signal);
             _ = |kernel|::Kernel::notify_drop(gate, b.control);
-            bells[i] = b.wait;
+            bells[bell_index] = b.wait;
             transition b.status == 0u64 {
-                true -> alloc_bells(gate, bells, i + 1u64, n),
+                true -> allocate_bells(gate, bells, bell_index + 1u64, bell_count),
                 _ -> false
             }
         }
     }
 
-    machine alloc_chans(
+    machine allocate_channels(
         gate: @|kernel|::Gate,
-        cs: @mutable [u64; 24],
-        cr: @mutable [u64; 24],
-        i: u64,
-        n: u64
+        send_handles: @mutable [u64; 24],
+        receive_handles: @mutable [u64; 24],
+        channel_index: u64,
+        channel_count: u64
     ) -> bool
-        requires i <= n && n <= 24u64
-        terminates by n - i -> |nat|::Nat::Descending
+        requires channel_index <= channel_count && channel_count <= 24u64
+        terminates by channel_count - channel_index -> |nat|::Nat::Descending
         reaches none
     {
-        transition i < n {
-            true -> step(gate, cs, cr, i, n),
+        transition channel_index < channel_count {
+            true -> step(gate, send_handles, receive_handles, channel_index, channel_count),
             _ -> true
         }
         machine step(
             gate: @|kernel|::Gate,
-            cs: @mutable [u64; 24],
-            cr: @mutable [u64; 24],
-            i: u64,
-            n: u64
+            send_handles: @mutable [u64; 24],
+            receive_handles: @mutable [u64; 24],
+            channel_index: u64,
+            channel_count: u64
         ) -> bool
-            requires i < n && n <= 24u64
-            terminates by n - i -> |nat|::Nat::Descending
+            requires channel_index < channel_count && channel_count <= 24u64
+            terminates by channel_count - channel_index -> |nat|::Nat::Descending
             reaches none
         {
             let p: |helpers|::Pair = |helpers|::channel(gate);
-            cs[i] = p.send;
-            cr[i] = p.recv;
+            send_handles[channel_index] = p.send;
+            receive_handles[channel_index] = p.recv;
             transition p.send != 0u64 {
-                true -> alloc_chans(gate, cs, cr, i + 1u64, n),
+                true -> allocate_channels(gate, send_handles, receive_handles, channel_index + 1u64, channel_count),
                 _ -> false
             }
         }
@@ -232,66 +232,66 @@ public machine quota(
         }
     }
 
-    machine close_chans(
+    machine close_channels(
         gate: @|kernel|::Gate,
-        cs: @[u64; 24],
-        cr: @[u64; 24],
-        i: u64,
-        n: u64
+        send_handles: @[u64; 24],
+        receive_handles: @[u64; 24],
+        channel_index: u64,
+        channel_count: u64
     )
-        requires i <= n && n <= 24u64
-        terminates by n - i -> |nat|::Nat::Descending
+        requires channel_index <= channel_count && channel_count <= 24u64
+        terminates by channel_count - channel_index -> |nat|::Nat::Descending
         reaches none
     {
-        transition i < n {
-            true -> step(gate, cs, cr, i, n),
+        transition channel_index < channel_count {
+            true -> step(gate, send_handles, receive_handles, channel_index, channel_count),
             _ -> {
             }
         }
         machine step(
             gate: @|kernel|::Gate,
-            cs: @[u64; 24],
-            cr: @[u64; 24],
-            i: u64,
-            n: u64
+            send_handles: @[u64; 24],
+            receive_handles: @[u64; 24],
+            channel_index: u64,
+            channel_count: u64
         )
-            requires i < n && n <= 24u64
-            terminates by n - i -> |nat|::Nat::Descending
+            requires channel_index < channel_count && channel_count <= 24u64
+            terminates by channel_count - channel_index -> |nat|::Nat::Descending
             reaches none
         {
-            _ = |kernel|::Kernel::close(gate, cs[i]);
-            _ = |kernel|::Kernel::close(gate, cr[i]);
-            close_chans(gate, cs, cr, i + 1u64, n);
+            _ = |kernel|::Kernel::close(gate, send_handles[channel_index]);
+            _ = |kernel|::Kernel::close(gate, receive_handles[channel_index]);
+            close_channels(gate, send_handles, receive_handles, channel_index + 1u64, channel_count);
         }
     }
 
     machine drop_bells(
         gate: @|kernel|::Gate,
         bells: @[u64; 96],
-        i: u64,
-        n: u64
+        bell_index: u64,
+        bell_count: u64
     )
-        requires i <= n && n <= 96u64
-        terminates by n - i -> |nat|::Nat::Descending
+        requires bell_index <= bell_count && bell_count <= 96u64
+        terminates by bell_count - bell_index -> |nat|::Nat::Descending
         reaches none
     {
-        transition i < n {
-            true -> step(gate, bells, i, n),
+        transition bell_index < bell_count {
+            true -> step(gate, bells, bell_index, bell_count),
             _ -> {
             }
         }
         machine step(
             gate: @|kernel|::Gate,
             bells: @[u64; 96],
-            i: u64,
-            n: u64
+            bell_index: u64,
+            bell_count: u64
         )
-            requires i < n && n <= 96u64
-            terminates by n - i -> |nat|::Nat::Descending
+            requires bell_index < bell_count && bell_count <= 96u64
+            terminates by bell_count - bell_index -> |nat|::Nat::Descending
             reaches none
         {
-            _ = |kernel|::Kernel::notify_drop(gate, bells[i]);
-            drop_bells(gate, bells, i + 1u64, n);
+            _ = |kernel|::Kernel::notify_drop(gate, bells[bell_index]);
+            drop_bells(gate, bells, bell_index + 1u64, bell_count);
         }
     }
 }
