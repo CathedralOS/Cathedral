@@ -209,6 +209,7 @@ reaches none {
         || |u|::bytes_eq(mode, "desktop-lifecycle")
         || |u|::bytes_eq(mode, "desktop-launcher-recovery")
         || |u|::bytes_eq(mode, "desktop-management")
+        || |u|::bytes_eq(mode, "desktop-colors")
         || protocol_marker(mode).length > 0
         || desktop_workload_name(mode).length > 0
 }
@@ -748,12 +749,18 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                                             repo, compiler, target, qr_bin, out_dir, timeout_ms,
                                                             memory_mib, qemu_exe, lib_root, llvm_dir, oa, staged, disk_arg
                                                         ),
-                                                        false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") {
-                                                            true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                                                            false -> blocks? dispatch_desktop(
-                                                                repo, compiler, target, mode, timeout_ms, memory_mib,
-                                                                qemu_exe, lib_root, out_dir, oa, staged, disk_arg
-                                                            )
+                                                        false -> match |u|::bytes_eq(mode, "desktop-colors") {
+                                                            true -> blocks? run_colors_boots(
+                                                                repo, compiler, target, qr_bin, out_dir, timeout_ms,
+                                                                memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
+                                                            ),
+                                                            false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") {
+                                                                true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                                                                false -> blocks? dispatch_desktop(
+                                                                    repo, compiler, target, mode, timeout_ms, memory_mib,
+                                                                    qemu_exe, lib_root, out_dir, oa, staged, disk_arg
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -2186,6 +2193,72 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         }
     }
 
+    machine run_colors_boots<'a>(
+        repo: @[u8], compiler: @[u8], target: @[u8], qr_bin: @[u8],
+        out_dir: @'a [u8], timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8],
+        lib_root: @[u8], oa: @'a OvmfArgs, staged: @|bnd|::StageResult, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable dr_bin: |u|::PathBuf;
+        mutable vcli: |u|::PathBuf;
+        mutable font_hex: |u|::PathBuf;
+        mutable exp_p: |u|::PathBuf;
+        let ok_t: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 5, @mutable dr_bin))
+            && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli))
+            && |u|::p_join(repo, "source/platform/libraries/bitmap-font/font.hex", @mutable font_hex)
+            && |u|::p_join(out_dir, "expected.raw", @mutable exp_p);
+        transition ok_t {
+            true -> blocks? run_all(
+                repo, |u|::pslice(@dr_bin), qr_bin, |u|::pslice(@vcli),
+                out_dir, timeout_ms, |u|::pslice(@font_hex), memory_mib, qemu_exe, oa,
+                staged.has_disk, |u|::pslice(@staged.disk_path), disk_arg, |u|::pslice(@exp_p)
+            ),
+            false -> |u|::fail("boot: failed building desktop-runner or volume-cli for desktop-colors")
+        }
+
+        machine run_all<'b>(
+            repo: @[u8], dr_bin: @[u8], qr_bin: @[u8], vcli: @[u8],
+            out_dir: @'b [u8], timeout_ms: @'b [u8], font_hex: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            has_disk: bool, disk_p: @'b [u8], disk_arg: @'b [u8], exp_p: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |launch_auth|::ProgramLaunch {
+            let env: [@'b [u8]; 0] = [];
+            // Boot 0: establish a real 1-user desktop fixture (toggles Colors blue 315ca8 -> amber d18b35).
+            let pre0: [@'b [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, "-", "default", "0,1,0,8,80,0,0,0||"];
+            let rc0: i32 = blocks? spawn_with_qemu(dr_bin, @pre0[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+            transition rc0 == 0 {
+                true -> {
+                    // Boot 1: launch Colors on User 1, toggle amber (d18b35) -> blue (315ca8), close & reopen.
+                    let pre1: [@'b [u8]; 4] = ["--run-colors-test", out_dir, timeout_ms, "1,1,-,0"];
+                    let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                    transition rc1 == 0 {
+                        true -> {
+                            // Boot 2: cold reboot and verify saved blue (315ca8) persists across reopen.
+                            let pre2: [@'b [u8]; 4] = ["--run-colors-test", out_dir, timeout_ms, "1,1,315ca8,0"];
+                            let rc2: i32 = blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                            transition rc2 == 0 {
+                                true -> {
+                                    let av_g: [@'b [u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                                    blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..])
+                                },
+                                false -> rc2
+                            }
+                        },
+                        false -> rc1
+                    }
+                },
+                false -> rc0
+            }
+        }
+    }
+
     machine run_qmp_suite<'a>(
         repo: @[u8], qr_bin: @[u8], mode: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
         memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
@@ -2433,6 +2506,7 @@ reaches none {
         && is_valid_boot_mode("desktop-lifecycle")
         && is_valid_boot_mode("desktop-launcher-recovery")
         && is_valid_boot_mode("desktop-management")
+        && is_valid_boot_mode("desktop-colors")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-audio"), "source/distribution/profile.json")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-settings"), "source/distribution/profile.json")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-hierarchy"), "source/distribution/profile.json")
@@ -2440,6 +2514,7 @@ reaches none {
         && |u|::bytes_eq(profile_rel_for_mode("desktop-lifecycle"), "source/distribution/profile.json")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-launcher-recovery"), "source/distribution/profile.json")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-management"), "source/distribution/profile.json")
+        && |u|::bytes_eq(profile_rel_for_mode("desktop-colors"), "source/distribution/profile.json")
         && is_valid_boot_mode("desktop")
         && is_valid_boot_mode("desktop-soak")
         && is_valid_boot_mode("desktop-service-imports")
