@@ -31,6 +31,30 @@ These observations came from QEMU's device model before running Cathedral.
 PCI interrupt line 255 supplies no usable route. Guest integration needs the
 platform's PCI interrupt routing information for the enumerated function.
 
+### Delivery to the local APIC
+
+The 120-byte MADT for these q35 boots described I/O APIC 0 at `0xfec00000`,
+GSI base 0 and enabled CPU APIC ID 0. The controller returned `0x00170020`
+from IOAPICVER (24 inputs). A native canary checks the board's physical
+fixed-delivery entry encoding, GSI bounds, polarity and trigger bits, and the
+status checks needed before replacing an existing masked entry.
+
+| EDU slot | Firmware GSI | IOREGSEL low / high | CPU interrupt request |
+| ---: | ---: | --- | --- |
+| 1 | 21 | 0x3a / 0x3b | 81, level |
+| 2 | 22 | 0x3c / 0x3d | 81, level |
+| 3 | 23 | 0x3e / 0x3f | 81, level |
+
+With the isolated VM stopped, qtest masked the existing entry, programmed
+destination 0 and a masked level-triggered vector 81, then unmasked it.
+Raising EDU IRQ bit 0 produced low word `0xc051` and QMP `info lapic` showed
+`IRR 81(level)` on CPU 0 in each slot. Acknowledging the device cleared its
+status while remote IRR stayed set. A directed EOI carrying vector 81 at
+I/O APIC offset `0x40` cleared remote IRR and left `0x8051`. This last write
+lets the stopped-CPU fixture observe controller completion. Guest delivery
+still requires a live interrupt handler, local APIC EOI and an authorized
+waiter.
+
 ### Firmware routing data
 
 The q35 DSDT from the first slot test was 8,309 bytes (SHA-256

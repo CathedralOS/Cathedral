@@ -9,3 +9,9 @@ leaves. [root.omg](timer/root.omg) settles an interrupt through the PIC after
 using the x86 arrival contract. Preparation does not install an IDT, publish a
 stack, unmask the IRQ or enable interrupts. These remain staged prototypes;
 see the [recorded frontier](../../FRONTIER.md).
+
+The [I/O APIC redirection helpers](ioapic.omg) encode fixed physical delivery
+from a controller's GSI base and observed version, a firmware route, a
+caller-allocated vector and one destination APIC ID. The caller masks and
+re-reads an existing entry before retargeting, writes the high destination and
+masked low word, then unmasks after interrupt ownership is established.
