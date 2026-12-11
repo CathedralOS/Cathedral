@@ -420,7 +420,9 @@ ACPI-001 evidence: [bounded header parser](source/platform/libraries/acpi/header
 checks RSDP revisions 0/2 and SDT/root entries in a 4096-byte input profile,
 with strict lengths and checksums and raw OEM bytes. All 65 semantic scenarios
 and three body-mutating controls pass; 88 wire vectors and 65 pinned signatures
-are audited. Larger inputs, native layouts and firmware mapping are outside this slice.
+are audited. The native slice API now validates the complete 8,309-byte q35 DSDT,
+including its checksum, before the EDU routing queries. Native layouts and
+firmware mapping remain separate.
 
 ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md) cover GAS,
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and
