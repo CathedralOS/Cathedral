@@ -36,40 +36,40 @@ data PollResult [copy] {
 }
 
 machine copy_into_32(
-    dst: @mutable [u8; 32],
-    src: @[u8]
+    destination_bytes: @mutable [u8; 32],
+    source_bytes: @[u8]
 )
-    requires src.length <= 32u64
+    requires source_bytes.length <= 32u64
     reaches none
 {
-    loop_cp(dst, src, 0u64, src.length)
-    machine loop_cp(
-        dst: @mutable [u8; 32],
-        src: @[u8],
-        i: u64,
-        n: u64
+    copy_bytes(destination_bytes, source_bytes, 0u64, source_bytes.length)
+    machine copy_bytes(
+        destination_bytes: @mutable [u8; 32],
+        source_bytes: @[u8],
+        byte_index: u64,
+        byte_count: u64
     )
-        requires i <= n && n == src.length && n <= 32u64
+        requires byte_index <= byte_count && byte_count == source_bytes.length && byte_count <= 32u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        transition i < n {
-            true -> step(dst, src, i, n),
+        transition byte_index < byte_count {
+            true -> copy_byte(destination_bytes, source_bytes, byte_index, byte_count),
             _ -> done()
         }
     }
-    machine step(
-        dst: @mutable [u8; 32],
-        src: @[u8],
-        i: u64,
-        n: u64
+    machine copy_byte(
+        destination_bytes: @mutable [u8; 32],
+        source_bytes: @[u8],
+        byte_index: u64,
+        byte_count: u64
     )
-        requires i < n && n == src.length && n <= 32u64
+        requires byte_index < byte_count && byte_count == source_bytes.length && byte_count <= 32u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        dst[i] = src[i];
-        loop_cp(dst, src, i + 1u64, n)
+        destination_bytes[byte_index] = source_bytes[byte_index];
+        copy_bytes(destination_bytes, source_bytes, byte_index + 1u64, byte_count)
     }
     machine done()
         reaches none
@@ -79,42 +79,50 @@ machine copy_into_32(
 
 machine copy_into_page(
     page: @mutable [u8; 4096],
-    off: u64,
-    src: @[u8]
+    page_byte_offset: u64,
+    source_bytes: @[u8]
 )
-    requires src.length <= 4096u64 && off <= 4096u64 - src.length
+    requires source_bytes.length <= 4096u64 && page_byte_offset <= 4096u64 - source_bytes.length
     reaches none
 {
-    loop_cp(page, off, src, 0u64, src.length)
-    machine loop_cp(
+    copy_bytes(page, page_byte_offset, source_bytes, 0u64, source_bytes.length)
+    machine copy_bytes(
         page: @mutable [u8; 4096],
-        off: u64,
-        src: @[u8],
-        i: u64,
-        n: u64
+        page_byte_offset: u64,
+        source_bytes: @[u8],
+        byte_index: u64,
+        byte_count: u64
     )
-        requires i <= n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        requires byte_index <= byte_count
+            && byte_count == source_bytes.length
+            && byte_count <= 4096u64
+            && page_byte_offset <= 4096u64
+            && page_byte_offset <= 4096u64 - byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        transition i < n {
-            true -> step(page, off, src, i, n),
+        transition byte_index < byte_count {
+            true -> copy_byte(page, page_byte_offset, source_bytes, byte_index, byte_count),
             _ -> done()
         }
     }
-    machine step(
+    machine copy_byte(
         page: @mutable [u8; 4096],
-        off: u64,
-        src: @[u8],
-        i: u64,
-        n: u64
+        page_byte_offset: u64,
+        source_bytes: @[u8],
+        byte_index: u64,
+        byte_count: u64
     )
-        requires i < n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        requires byte_index < byte_count
+            && byte_count == source_bytes.length
+            && byte_count <= 4096u64
+            && page_byte_offset <= 4096u64
+            && page_byte_offset <= 4096u64 - byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        page[off + i] = src[i];
-        loop_cp(page, off, src, i + 1u64, n)
+        page[page_byte_offset + byte_index] = source_bytes[byte_index];
+        copy_bytes(page, page_byte_offset, source_bytes, byte_index + 1u64, byte_count)
     }
     machine done()
         reaches none
@@ -425,57 +433,57 @@ machine poll_watch(
         out.status = 0u64;
         out.hdr = hdr;
         out.ev_count = hdr.record_count;
-        let dec_ok: bool = dec_loop(page, @mutable out.evs, 0u64, hdr.record_count);
+        let dec_ok: bool = decode_events(page, @mutable out.evs, 0u64, hdr.record_count);
         transition dec_ok {
             true -> (out),
             _ -> err_poll(925u64)
         }
     }
-    machine dec_loop(
+    machine decode_events(
         page: @[u8; 4096],
-        evs: @mutable [|watch_wire|::WatchEvent; 8],
-        i: u64,
-        n: u64
+        events: @mutable [|watch_wire|::WatchEvent; 8],
+        event_index: u64,
+        event_count: u64
     ) -> bool
-        requires i <= n && n <= 8u64
+        requires event_index <= event_count && event_count <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by event_index -> |nat|::Nat::IncreasingTo(event_count)
     {
-        transition i < n {
-            true -> dec_one(page, evs, i, n),
+        transition event_index < event_count {
+            true -> decode_event(page, events, event_index, event_count),
             _ -> (true)
         }
     }
-    machine dec_one(
+    machine decode_event(
         page: @[u8; 4096],
-        evs: @mutable [|watch_wire|::WatchEvent; 8],
-        i: u64,
-        n: u64
+        events: @mutable [|watch_wire|::WatchEvent; 8],
+        event_index: u64,
+        event_count: u64
     ) -> bool
-        requires i < n && n <= 8u64
+        requires event_index < event_count && event_count <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by event_index -> |nat|::Nat::IncreasingTo(event_count)
     {
-        let off: u64 = 64u64 + i * 64u64;
-        let de: |watch_wire|::WatchEventDecode = |watch_wire|::decode_watch_event(@page[off..off + 64u64]);
-        transition de {
+        let event_byte_offset: u64 = 64u64 + event_index * 64u64;
+        let decode_result: |watch_wire|::WatchEventDecode = |watch_wire|::decode_watch_event(@page[event_byte_offset..event_byte_offset + 64u64]);
+        transition decode_result {
             |watch_wire|::WatchEventDecode::Invalid -> (false),
-            |watch_wire|::WatchEventDecode::Valid { event } -> store_ev(page, evs, i, n, event)
+            |watch_wire|::WatchEventDecode::Valid { event } -> store_event(page, events, event_index, event_count, event)
         }
     }
-    machine store_ev(
+    machine store_event(
         page: @[u8; 4096],
-        evs: @mutable [|watch_wire|::WatchEvent; 8],
-        i: u64,
-        n: u64,
-        ev: |watch_wire|::WatchEvent
+        events: @mutable [|watch_wire|::WatchEvent; 8],
+        event_index: u64,
+        event_count: u64,
+        event: |watch_wire|::WatchEvent
     ) -> bool
-        requires i < n && n <= 8u64
+        requires event_index < event_count && event_count <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by event_index -> |nat|::Nat::IncreasingTo(event_count)
     {
-        evs[i] = ev;
-        dec_loop(page, evs, i + 1u64, n)
+        events[event_index] = event;
+        decode_events(page, events, event_index + 1u64, event_count)
     }
 }
 
