@@ -17,14 +17,30 @@ public data Control {
 }
 
 // Index into this task's own and lent launches, in kernel order.
-public machine launch(gate: @|kernel|::Gate, index: u64) -> u64 reaches none {
+public machine launch(
+    gate: @|kernel|::Gate,
+    index: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::launch_at(gate, index)
 }
 // Startup bundle: at most five endpoints move into the child; at most fourteen
 // idle launches are lent until the child's subtree is reclaimed. Entries beyond
 // each count must be zero. Returns the child ticket, or an error with nothing moved.
-public machine spawn(gate: @|kernel|::Gate, launch: u64, argument: u64, endpoints: @[u64; 5], endpoint_count: u64,
-    loans: @[u64; 14], loan_count: u64) -> u64 requires endpoint_count <= 5u64 && loan_count <= 14u64 reaches none blocks? {
+public machine spawn(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    argument: u64,
+    endpoints: @[u64; 5],
+    endpoint_count: u64,
+    loans: @[u64; 14],
+    loan_count: u64
+) -> u64
+    requires endpoint_count <= 5u64 && loan_count <= 14u64
+    reaches none
+    blocks?
+{
     let record: [u64; 22] = spawn_record(argument, endpoints, endpoint_count, loans, loan_count);
     blocks? |kernel|::Kernel::spawn_tree(gate, launch, @record)
 }
@@ -32,8 +48,18 @@ public machine spawn(gate: @|kernel|::Gate, launch: u64, argument: u64, endpoint
 // Submit the same startup bundle without parking the parent. Until completion,
 // keep endpoint/loan names valid or the kernel may refuse their final transfer.
 // The receipt is owner-scoped and single-use; a failed begin moves nothing.
-public machine begin_spawn(gate: @|kernel|::Gate, launch: u64, argument: u64, endpoints: @[u64; 5], endpoint_count: u64,
-    loans: @[u64; 14], loan_count: u64) -> u64 requires endpoint_count <= 5u64 && loan_count <= 14u64 reaches none {
+public machine begin_spawn(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    argument: u64,
+    endpoints: @[u64; 5],
+    endpoint_count: u64,
+    loans: @[u64; 14],
+    loan_count: u64
+) -> u64
+    requires endpoint_count <= 5u64 && loan_count <= 14u64
+    reaches none
+{
     let record: [u64; 22] = spawn_record(argument, endpoints, endpoint_count, loans, loan_count);
     |kernel|::Kernel::spawn_begin(gate, launch, @record)
 }
@@ -48,7 +74,13 @@ public data Admission [copy] {
 // A cancellation request prevents a still-private child from committing. Keep
 // polling until rollback finishes. If commit already won, Started returns the
 // real child; cancelling/collecting it remains the caller's responsibility.
-public machine poll_spawn(gate: @|kernel|::Gate, receipt: u64, cancel: bool) -> Admission reaches none {
+public machine poll_spawn(
+    gate: @|kernel|::Gate,
+    receipt: u64,
+    cancel: bool
+) -> Admission
+    reaches none
+{
     mutable record: [u64; 8];
     let status: u64 = |kernel|::Kernel::spawn_result(gate, receipt, @mutable record, cancel_word(cancel));
     transition {
@@ -59,11 +91,25 @@ public machine poll_spawn(gate: @|kernel|::Gate, receipt: u64, cancel: bool) -> 
         _ -> (Admission::Failed { code: |kernel|::IO_ERROR })
     }
 }
-machine cancel_word(cancel: bool) -> u64 ensures result <= 1u64 {
-    transition cancel { true -> (1u64), _ -> (0u64) }
+machine cancel_word(
+    cancel: bool
+) -> u64
+    ensures result <= 1u64
+{
+    transition cancel {
+        true -> (1u64),
+        _ -> (0u64)
+    }
 }
-machine spawn_record(argument: u64, endpoints: @[u64; 5], endpoint_count: u64,
-    loans: @[u64; 14], loan_count: u64) -> [u64; 22] requires endpoint_count <= 5u64 && loan_count <= 14u64 {
+machine spawn_record(
+    argument: u64,
+    endpoints: @[u64; 5],
+    endpoint_count: u64,
+    loans: @[u64; 14],
+    loan_count: u64
+) -> [u64; 22]
+    requires endpoint_count <= 5u64 && loan_count <= 14u64
+{
     mutable record: [u64; 22];
     record[0] = argument;
     record[1] = endpoint_count;
@@ -91,20 +137,36 @@ machine spawn_record(argument: u64, endpoints: @[u64; 5], endpoint_count: u64,
 }
 // The owner-side control pair for this launch's current child: a request sender
 // and a reply receiver. Connecting accepts the kernel-installed pair exactly once.
-public machine control(gate: @|kernel|::Gate, launch: u64) -> Control reaches none {
+public machine control(
+    gate: @|kernel|::Gate,
+    launch: u64
+) -> Control
+    reaches none
+{
     let port: u64 = |kernel|::Kernel::launch_port(gate, launch);
     transition port < |kernel|::ERROR_BASE {
         true -> connect(gate, port),
         _ -> (Control::Failed { code: port })
     }
-    machine connect(gate: @|kernel|::Gate, port: u64) -> Control reaches none {
+    machine connect(
+        gate: @|kernel|::Gate,
+        port: u64
+    ) -> Control
+        reaches none
+    {
         let first: u64 = |kernel|::Kernel::task_connect(gate, port);
         transition first < |kernel|::ERROR_BASE {
             true -> named(gate, first, first + 1u64),
             _ -> (Control::Failed { code: first })
         }
     }
-    machine named(gate: @|kernel|::Gate, first: u64, second: u64) -> Control reaches none {
+    machine named(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> Control
+        reaches none
+    {
         let sender: u64 = |kernel|::Kernel::bootstrap(gate, first);
         let receiver: u64 = |kernel|::Kernel::bootstrap(gate, second);
         transition sender < |kernel|::ERROR_BASE && receiver < |kernel|::ERROR_BASE {
@@ -114,11 +176,42 @@ public machine control(gate: @|kernel|::Gate, launch: u64) -> Control reaches no
     }
 }
 // Stop and reclaim this exact child before returning; its outcome stays collectible.
-public machine cancel(gate: @|kernel|::Gate, child: u64) -> u64 reaches none blocks? {
+public machine cancel(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> u64
+    reaches none
+    blocks?
+{
     blocks? |kernel|::Kernel::task_cancel(gate, child)
 }
+// Owner-controlled subtree execution gate: suspending blocks the child and all
+// its owned descendants without relying on cooperation; resuming lifts only this
+// gate, preserving descendant gates, ancestor gates, and CPU budget accounting.
+public machine suspend_subtree(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::task_suspend(gate, child)
+}
+public machine resume_subtree(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> u64
+    reaches none
+{
+    |kernel|::Kernel::task_resume(gate, child)
+}
 // Returns only after address-space reclamation and consumes the outcome.
-public machine wait(gate: @|kernel|::Gate, child: u64) -> Exit reaches none blocks? {
+public machine wait(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> Exit
+    reaches none
+    blocks?
+{
     mutable record: [u64; 8];
     let status: u64 = blocks? |kernel|::Kernel::task_wait(gate, child, @mutable record);
     transition status < |kernel|::ERROR_BASE {
@@ -130,21 +223,47 @@ public machine wait(gate: @|kernel|::Gate, child: u64) -> Exit reaches none bloc
 // Code authority and funded reservations for children this task funds itself.
 // An image grant comes from the owner's catalogue by index, or from a sealed
 // object the task can read, entered with `role` as its first argument.
-public machine image_at(gate: @|kernel|::Gate, index: u64) -> u64 reaches none {
+public machine image_at(
+    gate: @|kernel|::Gate,
+    index: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::image_at(gate, index)
 }
-public machine image_from_object(gate: @|kernel|::Gate, object: u64, role: u64) -> u64 reaches none {
+public machine image_from_object(
+    gate: @|kernel|::Gate,
+    object: u64,
+    role: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::image_from_object(gate, object, role)
 }
 // Drop an unused object image grant; a reservation consumes it instead.
-public machine image_release(gate: @|kernel|::Gate, image: u64) -> u64 reaches none {
+public machine image_release(
+    gate: @|kernel|::Gate,
+    image: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::image_release(gate, image)
 }
 // Reserve a launch for an image: private pages, reader pages, channels, child
 // slots, the per-load admission ceiling and the physical frames behind it all.
 // Returns the launch ticket, or an error with nothing reserved.
-public machine reserve(gate: @|kernel|::Gate, executable: u64, private_pages: u64, reader_pages: u64, channels: u64,
-    slots: u64, admission_frames: u64, physical_frames: u64) -> u64 reaches none {
+public machine reserve(
+    gate: @|kernel|::Gate,
+    executable: u64,
+    private_pages: u64,
+    reader_pages: u64,
+    channels: u64,
+    slots: u64,
+    admission_frames: u64,
+    physical_frames: u64
+) -> u64
+    reaches none
+{
     mutable request: [u64; 6];
     request[0] = private_pages;
     request[1] = reader_pages;
@@ -155,16 +274,33 @@ public machine reserve(gate: @|kernel|::Gate, executable: u64, private_pages: u6
     |kernel|::Kernel::task_reserve(gate, executable, @request)
 }
 // Only idle dynamic launches; fails while retained backing pins their funding.
-public machine release(gate: @|kernel|::Gate, launch: u64) -> u64 reaches none {
+public machine release(
+    gate: @|kernel|::Gate,
+    launch: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::task_release(gate, launch)
 }
-public machine assign_slots(gate: @|kernel|::Gate, launch: u64, count: u64) -> u64 reaches none {
+public machine assign_slots(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    count: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::pool_assign(gate, launch, count)
 }
 // Grow a launch, live or idle, by five increments (private pages, reader
 // pages, channels, descendant slots, physical frames) out of this account's
 // own; all or nothing.
-public machine grow(gate: @|kernel|::Gate, launch: u64, delta: [u64; 5]) -> u64 reaches none {
+public machine grow(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    delta: [u64; 5]
+) -> u64
+    reaches none
+{
     let amounts: [u64; 5] = delta;
     |kernel|::Kernel::resource_grow(gate, launch, @amounts)
 }
@@ -173,7 +309,11 @@ public data Spare [copy] {
     case Known(amounts: [u64; 5]);
     case Failed(code: u64);
 }
-public machine spare(gate: @|kernel|::Gate) -> Spare reaches none {
+public machine spare(
+    gate: @|kernel|::Gate
+) -> Spare
+    reaches none
+{
     mutable budget: [u64; 8];
     mutable physical: [u64; 8];
     let budgeted: u64 = |kernel|::Kernel::resource_budget(gate, @mutable budget);
@@ -183,26 +323,66 @@ public machine spare(gate: @|kernel|::Gate) -> Spare reaches none {
         budgeted >= 0x8000000000000000u64 -> (Spare::Failed { code: budgeted }),
         measured >= 0x8000000000000000u64 -> (Spare::Failed { code: measured }),
         slots >= 0x8000000000000000u64 -> (Spare::Failed { code: slots }),
-        _ -> (Spare::Known { amounts: [left(budget[0], budget[3]), left(budget[1], budget[4]), left(budget[2], budget[5]), slots,
-            left(physical[0], physical[1])] })
+        _ ->
+            (Spare::Known {
+                amounts: [
+                    left(budget[0], budget[3]),
+                    left(budget[1], budget[4]),
+                    left(budget[2], budget[5]),
+                    slots,
+                    left(physical[0], physical[1])
+                ]
+            })
     }
 }
-machine left(limit: u64, used: u64) -> u64 {
-    transition limit > used { true -> (limit - used), _ -> (0u64) }
+machine left(
+    limit: u64,
+    used: u64
+) -> u64 {
+    transition limit > used {
+        true -> (limit - used),
+        _ -> (0u64)
+    }
 }
 // Stage an executable the child may run from its own catalogue.
-public machine allow_image(gate: @|kernel|::Gate, launch: u64, image: u64) -> u64 reaches none {
+public machine allow_image(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    image: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::image_allow(gate, launch, image)
 }
-public machine assign_cpu(gate: @|kernel|::Gate, launch: u64, limit: u64) -> u64 reaches none {
+public machine assign_cpu(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    limit: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::cpu_assign(gate, launch, limit)
 }
-public machine assign_frames(gate: @|kernel|::Gate, launch: u64, frames: u64) -> u64 reaches none {
+public machine assign_frames(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    frames: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::physical_assign(gate, launch, frames)
 }
 // Absolute child limits: private pages, reader pages, channels. Unused
 // capacity moves between owner and child atomically, never minted.
-public machine assign_limits(gate: @|kernel|::Gate, launch: u64, private_pages: u64, reader_pages: u64, channels: u64) -> u64 reaches none {
+public machine assign_limits(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    private_pages: u64,
+    reader_pages: u64,
+    channels: u64
+) -> u64
+    reaches none
+{
     mutable limits: [u64; 3];
     limits[0] = private_pages;
     limits[1] = reader_pages;
@@ -217,10 +397,20 @@ public data Completion [copy] {
     case Ready(outcome: Exit);
     case Failed(code: u64);
 }
-public machine cancel_begin(gate: @|kernel|::Gate, child: u64) -> u64 reaches none {
+public machine cancel_begin(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::task_cancel_begin(gate, child)
 }
-public machine try_wait(gate: @|kernel|::Gate, child: u64) -> Completion reaches none {
+public machine try_wait(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> Completion
+    reaches none
+{
     mutable record: [u64; 8];
     let status: u64 = |kernel|::Kernel::task_try_wait(gate, child, @mutable record);
     transition {
@@ -229,7 +419,9 @@ public machine try_wait(gate: @|kernel|::Gate, child: u64) -> Completion reaches
         _ -> (Completion::Failed { code: status })
     }
 }
-machine decode_exit(record: [u64; 8]) -> Exit {
+machine decode_exit(
+    record: [u64; 8]
+) -> Exit {
     transition record[0] {
         0u64 -> (Exit::Returned { status: record[1] }),
         1u64 -> (Exit::Fault { vector: record[1], error: record[2], address: record[3], instruction: record[4] }),

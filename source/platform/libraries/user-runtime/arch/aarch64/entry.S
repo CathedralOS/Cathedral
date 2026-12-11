@@ -135,6 +135,8 @@ cathedral_kernel_gate:
     .quad cathedral_legacy_spawn_tree
     .quad cathedral_matrix_install
     .quad cathedral_matrix_connector
+    .quad cathedral_task_suspend
+    .quad cathedral_task_resume
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 
@@ -1095,6 +1097,20 @@ cathedral_matrix_connector:
     mov x8, #94                      // TASK_MATRIX_CONNECTOR
     svc #0
     finish_buffer 1
+
+cathedral_task_suspend:
+    mov x1, xzr
+    mov x2, xzr
+    mov x8, #95                      // TASK_SUSPEND
+    svc #0
+    ret
+
+cathedral_task_resume:
+    mov x1, xzr
+    mov x2, xzr
+    mov x8, #96                      // TASK_RESUME
+    svc #0
+    ret
 
 cathedral_channels_probe:
 cathedral_legacy_spawn_tree:

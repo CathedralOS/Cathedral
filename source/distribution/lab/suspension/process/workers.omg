@@ -1,0 +1,805 @@
+// Child (P->C), Grandchild (C->G), Sibling Service (P->S), and Reuse-Check
+// worker roles for the owner-controlled subtree suspension witness lab.
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as mem;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/task/main.omg as task;
+use common.omg as c;
+
+// --- Child role (ROLE_CHILD): owns grandchild G, serves P's commands --------
+
+public machine run_child(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable env: [u64; 8];
+    let env_rc: u64 = |kernel|::Kernel::environment(gate, @mutable env);
+    let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    let rev_ep: u64 = env[1u64];
+    let g_launch: u64 = |task|::launch(gate, 0u64);
+    transition env_rc == 0u64 && env[0u64] >= 1u64 && |c|::is_ok(rx) && |c|::is_ok(tx) && |c|::is_ok(g_launch) {
+        true -> blocks? accept_parent_cmd(gate, rx, tx, rev_ep, g_launch),
+        _ -> fail_c(gate, "child fail: init\n", 10u64)
+    }
+
+    machine fail_c(
+        gate: @|kernel|::Gate,
+        msg: @[u8],
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        let _ok: bool = |c|::write_line(gate, msg);
+        code
+    }
+
+    machine accept_parent_cmd(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_launch: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |mem|::accept(gate, rx) {
+            |mem|::Acceptance::Ready { reader } -> blocks? recv_init(gate, rx, tx, rev_ep, g_launch, reader),
+            _ -> fail_c(gate, "child fail: accept p_cmd\n", 11u64)
+        }
+    }
+
+    machine recv_init(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_launch: u64,
+        p_cmd_r: |mem|::Reader
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let init_msg: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let bell_res: |notif|::Creation = |notif|::create(gate);
+        transition init_msg.ok {
+            true -> blocks? unwrap_bell(gate, rx, tx, rev_ep, g_launch, p_cmd_r, init_msg.w0, bell_res),
+            _ -> fail_c(gate, "child fail: recv_init\n", 12u64)
+        }
+    }
+
+    machine unwrap_bell(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_launch: u64,
+        p_cmd_r: |mem|::Reader,
+        c_ticket_hint: u64,
+        bell_res: |notif|::Creation
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition bell_res {
+            |notif|::Creation::Ready { bell } -> blocks? alloc_c_page(gate, rx, tx, rev_ep, g_launch, p_cmd_r, bell, c_ticket_hint),
+            _ -> fail_c(gate, "child fail: bell\n", 12u64)
+        }
+    }
+
+    machine alloc_c_page(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_launch: u64,
+        p_cmd_r: |mem|::Reader,
+        c_park: |notif|::Bell,
+        c_ticket_hint: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |mem|::allocate(gate, 1u64) {
+            |mem|::Allocation::Ready { writer } -> blocks? spawn_grandchild(gate, rx, tx, rev_ep, g_launch, p_cmd_r, c_park, c_ticket_hint, writer),
+            _ -> fail_c(gate, "child fail: alloc\n", 13u64)
+        }
+    }
+
+    machine spawn_grandchild(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_launch: u64,
+        p_cmd_r: |mem|::Reader,
+        c_park: |notif|::Bell,
+        c_ticket_hint: u64,
+        c_writer_in: |mem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let empty_ep: [u64; 5];
+        let empty_loans: [u64; 14];
+        let g_ticket: u64 = blocks? |task|::spawn(gate, g_launch, |c|::ROLE_GRANDCHILD, @empty_ep, 0u64, @empty_loans, 0u64);
+        transition |c|::is_ok(g_ticket) {
+            true -> blocks? connect_grandchild(gate, rx, tx, rev_ep, g_launch, g_ticket, p_cmd_r, c_park, c_ticket_hint, c_writer_in),
+            _ -> fail_c(gate, "child fail: spawn g\n", 14u64)
+        }
+    }
+
+    machine connect_grandchild(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_launch: u64,
+        g_ticket: u64,
+        p_cmd_r: |mem|::Reader,
+        c_park: |notif|::Bell,
+        c_ticket_hint: u64,
+        c_writer_in: |mem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |task|::control(gate, g_launch) {
+            |task|::Control::Ready { channel } ->
+                blocks? wire_grandchild(gate, rx, tx, rev_ep, g_ticket, channel.sender, channel.receiver, p_cmd_r, c_park, c_ticket_hint, c_writer_in),
+            _ -> fail_c(gate, "child fail: connect g\n", 15u64)
+        }
+    }
+
+    machine wire_grandchild(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        g_tx: u64,
+        g_rx: u64,
+        p_cmd_r: |mem|::Reader,
+        c_park: |notif|::Bell,
+        c_ticket_hint: u64,
+        c_writer_in: |mem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Forward parent's command page reader + c_ticket_hint to G.
+        let s1: bool = blocks? |c|::delegate_shared_retry(gate, p_cmd_r.handle, g_tx);
+        let s3: bool = blocks? |c|::send_cmd4(gate, g_tx, c_ticket_hint, 0u64, 0u64, 0u64);
+        transition s1 && s3 {
+            true -> blocks? relay_pages_to_parent(gate, rx, tx, rev_ep, g_ticket, g_tx, g_rx, p_cmd_r, c_park, c_writer_in),
+            _ -> fail_c(gate, "child fail: wire g\n", 16u64)
+        }
+    }
+
+    machine relay_pages_to_parent(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        g_tx: u64,
+        g_rx: u64,
+        p_cmd_r: |mem|::Reader,
+        c_park: |notif|::Bell,
+        c_writer_in: |mem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let g_wake_sig: u64 = blocks? |c|::recv_notif(gate, g_rx);
+        transition |c|::is_ok(g_wake_sig) {
+            true -> blocks? accept_g_status(gate, rx, tx, rev_ep, g_ticket, g_tx, g_rx, p_cmd_r, c_park, g_wake_sig, c_writer_in),
+            _ -> fail_c(gate, "child fail: recv g_sig\n", 17u64)
+        }
+    }
+
+    machine accept_g_status(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        g_tx: u64,
+        g_rx: u64,
+        p_cmd_r: |mem|::Reader,
+        c_park: |notif|::Bell,
+        g_wake_sig: u64,
+        c_writer_in: |mem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |mem|::accept(gate, g_rx) {
+            |mem|::Acceptance::Ready { reader } ->
+                blocks? finish_setup(gate, rx, tx, rev_ep, g_ticket, g_tx, g_rx, p_cmd_r, c_park, g_wake_sig, c_writer_in, reader),
+            _ -> fail_c(gate, "child fail: accept g_st\n", 17u64)
+        }
+    }
+
+    machine finish_setup(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        g_tx: u64,
+        g_rx: u64,
+        p_cmd_r: |mem|::Reader,
+        c_park: |notif|::Bell,
+        g_wake_sig: u64,
+        c_writer_in: |mem|::Writer,
+        g_status_r_in: |mem|::Reader
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable c_writer: |mem|::Writer = c_writer_in;
+        mutable g_status_r: |mem|::Reader = g_status_r_in;
+        let d0: bool = blocks? |c|::send_notif_retry(gate, tx, c_park.signal);
+        let d1: bool = blocks? |c|::send_notif_retry(gate, tx, g_wake_sig);
+        let d2: bool = blocks? |c|::delegate_shared_retry(gate, c_writer.handle, tx);
+        let d3: bool = blocks? |c|::delegate_shared_retry(gate, g_status_r.handle, tx);
+        let _drop_g_sig: u64 = |kernel|::Kernel::notify_drop(gate, g_wake_sig);
+        let _rel_g: u64 = blocks? |mem|::release_reader(gate, @mutable g_status_r);
+        let _c_gtx: u64 = |kernel|::Kernel::close(gate, g_tx);
+        let _c_grx: u64 = |kernel|::Kernel::close(gate, g_rx);
+        transition d0 && d1 && d2 && d3 {
+            true -> blocks? child_loop(gate, rx, tx, rev_ep, g_ticket, @p_cmd_r, c_park.wait, @c_writer, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64),
+            _ -> fail_c(gate, "child fail: finish_setup\n", 18u64)
+        }
+    }
+
+    machine child_loop(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        p_cmd_r: @|mem|::Reader,
+        c_park_wait: u64,
+        c_writer: @|mem|::Writer,
+        ticks: u64,
+        ack_seq: u64,
+        last_status: u64,
+        cpu_direct: u64,
+        ipc_ok: u64,
+        rev_status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let next_ticks: u64 = ticks +% 1u64;
+        mutable st: [u64; 8];
+        st[0u64] = next_ticks;
+        st[1u64] = ack_seq;
+        st[2u64] = last_status;
+        st[3u64] = cpu_direct;
+        st[4u64] = ipc_ok;
+        st[5u64] = rev_status;
+        let _w: bool = blocks? |c|::write_words(gate, c_writer, @st);
+        let cmd: [u64; 8] = blocks? |c|::read_words(gate, p_cmd_r);
+        let c_cmd: u64 = cmd[0u64];
+        let c_seq: u64 = cmd[1u64];
+        transition c_seq > ack_seq {
+            true ->
+                blocks? handle_cmd(
+                    gate,
+                    rx,
+                    tx,
+                    rev_ep,
+                    g_ticket,
+                    p_cmd_r,
+                    c_park_wait,
+                    c_writer,
+                    next_ticks,
+                    c_cmd,
+                    c_seq,
+                    last_status,
+                    cpu_direct,
+                    ipc_ok,
+                    rev_status
+                ),
+            _ ->
+                blocks? yield_continue(
+                    gate,
+                    rx,
+                    tx,
+                    rev_ep,
+                    g_ticket,
+                    p_cmd_r,
+                    c_park_wait,
+                    c_writer,
+                    next_ticks,
+                    ack_seq,
+                    last_status,
+                    cpu_direct,
+                    ipc_ok,
+                    rev_status
+                )
+        }
+    }
+
+    machine yield_continue(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        p_cmd_r: @|mem|::Reader,
+        c_park_wait: u64,
+        c_writer: @|mem|::Writer,
+        ticks: u64,
+        ack_seq: u64,
+        last_status: u64,
+        cpu_direct: u64,
+        ipc_ok: u64,
+        rev_status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? child_loop(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, ack_seq, last_status, cpu_direct, ipc_ok, rev_status)
+    }
+
+    machine handle_cmd(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        p_cmd_r: @|mem|::Reader,
+        c_park_wait: u64,
+        c_writer: @|mem|::Writer,
+        ticks: u64,
+        c_cmd: u64,
+        c_seq: u64,
+        last_status: u64,
+        cpu_direct: u64,
+        ipc_ok: u64,
+        rev_status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            c_cmd == |c|::C_CMD_STOP -> (0u64),
+            c_cmd == |c|::C_CMD_SUSPEND_G ->
+                blocks? child_loop(
+                    gate,
+                    rx,
+                    tx,
+                    rev_ep,
+                    g_ticket,
+                    p_cmd_r,
+                    c_park_wait,
+                    c_writer,
+                    ticks,
+                    c_seq,
+                    |task|::suspend_subtree(gate, g_ticket),
+                    cpu_direct,
+                    ipc_ok,
+                    rev_status
+                ),
+            c_cmd == |c|::C_CMD_RESUME_G ->
+                blocks? child_loop(
+                    gate,
+                    rx,
+                    tx,
+                    rev_ep,
+                    g_ticket,
+                    p_cmd_r,
+                    c_park_wait,
+                    c_writer,
+                    ticks,
+                    c_seq,
+                    |task|::resume_subtree(gate, g_ticket),
+                    cpu_direct,
+                    ipc_ok,
+                    rev_status
+                ),
+            c_cmd == |c|::C_CMD_PARK ->
+                blocks? do_park(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, c_seq, cpu_direct, ipc_ok, rev_status),
+            c_cmd == |c|::C_CMD_CHECK_IPC -> blocks? do_check_ipc(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, c_seq, cpu_direct),
+            c_cmd == |c|::C_CMD_SNAPSHOT_CPU ->
+                blocks? child_loop(
+                    gate,
+                    rx,
+                    tx,
+                    rev_ep,
+                    g_ticket,
+                    p_cmd_r,
+                    c_park_wait,
+                    c_writer,
+                    ticks,
+                    c_seq,
+                    0u64,
+                    |c|::read_cpu_direct(gate),
+                    ipc_ok,
+                    rev_status
+                ),
+            _ -> blocks? child_loop(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, c_seq, last_status, cpu_direct, ipc_ok, rev_status)
+        }
+    }
+
+    machine do_park(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        p_cmd_r: @|mem|::Reader,
+        c_park_wait: u64,
+        c_writer: @|mem|::Writer,
+        ticks: u64,
+        c_seq: u64,
+        cpu_direct: u64,
+        ipc_ok: u64,
+        rev_status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Publish ack BEFORE parking so parent knows C is entering wait.
+        mutable st: [u64; 8];
+        st[0u64] = ticks;
+        st[1u64] = c_seq;
+        st[2u64] = 0u64;
+        st[3u64] = cpu_direct;
+        st[4u64] = ipc_ok;
+        st[5u64] = rev_status;
+        let _w: bool = blocks? |c|::write_words(gate, c_writer, @st);
+        let w_rc: u64 = blocks? |kernel|::Kernel::notify_wait(gate, c_park_wait, 0u64, 0u64);
+        blocks? child_loop(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, c_seq, w_rc, cpu_direct, ipc_ok, rev_status)
+    }
+
+    machine do_check_ipc(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        rev_ep: u64,
+        g_ticket: u64,
+        p_cmd_r: @|mem|::Reader,
+        c_park_wait: u64,
+        c_writer: @|mem|::Writer,
+        ticks: u64,
+        c_seq: u64,
+        cpu_direct: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let echoed: bool = m.ok && blocks? |c|::send_cmd4(gate, tx, m.w0 ^ 0x55aau64, 0u64, 0u64, 0u64);
+        mutable probe_words: [u64; 8];
+        let rev_rc: u64 = |kernel|::Kernel::send(gate, rev_ep, @probe_words, 64u64);
+        let ok_flag: u64 = bool_u64(echoed);
+        blocks? child_loop(gate, rx, tx, rev_ep, g_ticket, p_cmd_r, c_park_wait, c_writer, ticks, c_seq, 0u64, cpu_direct, ok_flag, rev_rc)
+    }
+
+    machine bool_u64(
+        v: bool
+    ) -> u64
+        reaches none
+    {
+        transition v {
+            true -> (1u64),
+            _ -> (0u64)
+        }
+    }
+}
+
+// --- Grandchild role (ROLE_GRANDCHILD): owned by C --------------------------
+
+public machine run_grandchild(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition |c|::is_ok(rx) && |c|::is_ok(tx) {
+        true -> blocks? setup(gate, rx, tx),
+        _ -> fail_g(gate, "grandchild fail: init\n", 20u64)
+    }
+
+    machine fail_g(
+        gate: @|kernel|::Gate,
+        msg: @[u8],
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        let _ok: bool = |c|::write_line(gate, msg);
+        code
+    }
+
+    machine setup(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |mem|::accept(gate, rx) {
+            |mem|::Acceptance::Ready { reader } -> blocks? recv_rest(gate, rx, tx, reader),
+            _ -> fail_g(gate, "grandchild fail: accept p_cmd\n", 21u64)
+        }
+    }
+
+    machine recv_rest(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        p_cmd_r: |mem|::Reader
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let hint_msg: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let bell_res: |notif|::Creation = |notif|::create(gate);
+        transition hint_msg.ok {
+            true -> blocks? unwrap_g_bell(gate, tx, p_cmd_r, hint_msg.w0, bell_res),
+            _ -> fail_g(gate, "grandchild fail: recv_msg\n", 22u64)
+        }
+    }
+
+    machine unwrap_g_bell(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        p_cmd_r: |mem|::Reader,
+        c_ticket_hint: u64,
+        bell_res: |notif|::Creation
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition bell_res {
+            |notif|::Creation::Ready { bell } -> blocks? alloc_g_page(gate, tx, p_cmd_r, bell, c_ticket_hint),
+            _ -> fail_g(gate, "grandchild fail: bell\n", 22u64)
+        }
+    }
+
+    machine alloc_g_page(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        p_cmd_r: |mem|::Reader,
+        g_wake: |notif|::Bell,
+        c_ticket_hint: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition blocks? |mem|::allocate(gate, 1u64) {
+            |mem|::Allocation::Ready { writer } -> blocks? start_g(gate, tx, p_cmd_r, g_wake, c_ticket_hint, writer),
+            _ -> fail_g(gate, "grandchild fail: alloc\n", 23u64)
+        }
+    }
+
+    machine start_g(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        p_cmd_r: |mem|::Reader,
+        g_wake: |notif|::Bell,
+        c_ticket_hint: u64,
+        g_writer: |mem|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Grandchild attempts unauthorized suspend/resume on C's ticket value.
+        let unauth_s: u64 = |task|::suspend_subtree(gate, c_ticket_hint);
+        let unauth_r: u64 = |task|::resume_subtree(gate, c_ticket_hint);
+        let s_sig: bool = blocks? |c|::send_notif_retry(gate, tx, g_wake.signal);
+        let sent: bool = blocks? |c|::delegate_shared_retry(gate, g_writer.handle, tx);
+        transition s_sig && sent {
+            true -> blocks? g_loop(gate, @p_cmd_r, g_wake.wait, @g_writer, 0u64, 0u64, 0u64, unauth_s, unauth_r),
+            _ -> fail_g(gate, "grandchild fail: start_g\n", 24u64)
+        }
+    }
+
+    machine g_loop(
+        gate: @|kernel|::Gate,
+        p_cmd_r: @|mem|::Reader,
+        g_wake_wait: u64,
+        g_writer: @|mem|::Writer,
+        ticks: u64,
+        ack_seq: u64,
+        wakes: u64,
+        unauth_s: u64,
+        unauth_r: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let next_ticks: u64 = ticks +% 1u64;
+        mutable st: [u64; 8];
+        st[0u64] = next_ticks;
+        st[1u64] = ack_seq;
+        st[2u64] = wakes;
+        st[3u64] = unauth_s;
+        st[4u64] = unauth_r;
+        let _w: bool = blocks? |c|::write_words(gate, g_writer, @st);
+        let cmd: [u64; 8] = blocks? |c|::read_words(gate, p_cmd_r);
+        let g_cmd: u64 = cmd[2u64];
+        let g_seq: u64 = cmd[3u64];
+        transition g_seq > ack_seq {
+            true -> blocks? handle_g_cmd(gate, p_cmd_r, g_wake_wait, g_writer, next_ticks, g_cmd, g_seq, wakes, unauth_s, unauth_r),
+            _ -> blocks? yield_g(gate, p_cmd_r, g_wake_wait, g_writer, next_ticks, ack_seq, wakes, unauth_s, unauth_r)
+        }
+    }
+
+    machine yield_g(
+        gate: @|kernel|::Gate,
+        p_cmd_r: @|mem|::Reader,
+        g_wake_wait: u64,
+        g_writer: @|mem|::Writer,
+        ticks: u64,
+        ack_seq: u64,
+        wakes: u64,
+        unauth_s: u64,
+        unauth_r: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? g_loop(gate, p_cmd_r, g_wake_wait, g_writer, ticks, ack_seq, wakes, unauth_s, unauth_r)
+    }
+
+    machine handle_g_cmd(
+        gate: @|kernel|::Gate,
+        p_cmd_r: @|mem|::Reader,
+        g_wake_wait: u64,
+        g_writer: @|mem|::Writer,
+        ticks: u64,
+        g_cmd: u64,
+        g_seq: u64,
+        wakes: u64,
+        unauth_s: u64,
+        unauth_r: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition {
+            g_cmd == |c|::G_CMD_STOP -> (0u64),
+            g_cmd == |c|::G_CMD_WAIT_NOTIFY -> blocks? do_wait_notify(gate, p_cmd_r, g_wake_wait, g_writer, ticks, g_seq, wakes, unauth_s, unauth_r),
+            _ -> blocks? g_loop(gate, p_cmd_r, g_wake_wait, g_writer, ticks, g_seq, wakes, unauth_s, unauth_r)
+        }
+    }
+
+    machine do_wait_notify(
+        gate: @|kernel|::Gate,
+        p_cmd_r: @|mem|::Reader,
+        g_wake_wait: u64,
+        g_writer: @|mem|::Writer,
+        ticks: u64,
+        g_seq: u64,
+        wakes: u64,
+        unauth_s: u64,
+        unauth_r: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable st: [u64; 8];
+        st[0u64] = ticks;
+        st[1u64] = g_seq;
+        st[2u64] = wakes;
+        st[3u64] = unauth_s;
+        st[4u64] = unauth_r;
+        let _w: bool = blocks? |c|::write_words(gate, g_writer, @st);
+        let _rc: u64 = blocks? |kernel|::Kernel::notify_wait(gate, g_wake_wait, 0u64, 0u64);
+        blocks? g_loop(gate, p_cmd_r, g_wake_wait, g_writer, ticks, g_seq, wakes +% 1u64, unauth_s, unauth_r)
+    }
+}
+
+// --- Sibling external service role (ROLE_SERVICE): independently owned ------
+
+public machine run_service(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition |c|::is_ok(rx) && |c|::is_ok(tx) {
+        true -> blocks? serve(gate, rx, tx, 0u64),
+        _ -> (30u64)
+    }
+
+    machine serve(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        done: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        transition {
+            !m.ok -> (31u64),
+            m.w0 == |c|::SVC_OP_STOP -> (0u64),
+            m.w0 == |c|::SVC_OP_WORK -> blocks? handle_work(gate, rx, tx, m.w1, done +% 1u64),
+            _ -> (32u64)
+        }
+    }
+
+    machine handle_work(
+        gate: @|kernel|::Gate,
+        rx: u64,
+        tx: u64,
+        c_ticket_hint: u64,
+        next_done: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Sibling service also verifies unauthorized suspend/resume fails.
+        let us: u64 = |task|::suspend_subtree(gate, c_ticket_hint);
+        let ur: u64 = |task|::resume_subtree(gate, c_ticket_hint);
+        let ok: bool = blocks? |c|::send_cmd4(gate, tx, next_done, us, ur, 0u64);
+        transition ok {
+            true -> blocks? serve(gate, rx, tx, next_done),
+            _ -> (33u64)
+        }
+    }
+}
+
+// --- Reuse-check child role (ROLE_REUSE_CHILD) ------------------------------
+
+public machine run_reuse_child(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let rx: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+    let tx: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+    transition |c|::is_ok(rx) && |c|::is_ok(tx) && blocks? |c|::send_cmd4(gate, tx, 0x7777u64, 0u64, 0u64, 0u64) {
+        true -> (0u64),
+        _ -> (40u64)
+    }
+}
