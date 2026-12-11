@@ -686,7 +686,7 @@ public machine mixer_policy_set(
 // Revoke every non-system stream matching `(target_scope, scope_mask)`, writing
 // retired handles into `out_handles` and returning the count to release.
 public machine mixer_policy_revoke(
-    m: @mutable MixerState,
+    mixer_state: @mutable MixerState,
     target_scope: u64,
     scope_mask: u64,
     out_handles: @mutable [u64; 8]
@@ -696,11 +696,11 @@ public machine mixer_policy_revoke(
 {
     // A replacement child can reuse the same Matrix slot. Its inherited
     // policy starts afresh while rules owned by ancestors and siblings survive.
-    clear_subtree_rules(m, target_scope, scope_mask, 0u64);
-    sweep(m, target_scope, scope_mask, out_handles, 0u64, 0u64)
+    clear_subtree_rules(mixer_state, target_scope, scope_mask, 0u64);
+    sweep(mixer_state, target_scope, scope_mask, out_handles, 0u64, 0u64)
 
     machine clear_subtree_rules(
-        m: @mutable MixerState,
+        mixer_state: @mutable MixerState,
         target: u64,
         mask: u64,
         policy_rule_index: u64
@@ -710,13 +710,13 @@ public machine mixer_policy_revoke(
         terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
         transition policy_rule_index < MAX_POLICY_RULES {
-            true -> clear_one(m, target, mask, policy_rule_index),
+            true -> clear_one(mixer_state, target, mask, policy_rule_index),
             _ -> {
             }
         }
     }
     machine clear_one(
-        m: @mutable MixerState,
+        mixer_state: @mutable MixerState,
         target: u64,
         mask: u64,
         policy_rule_index: u64
@@ -725,74 +725,74 @@ public machine mixer_policy_revoke(
         reaches none
         terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        let rule: PolicyRule = m.rules[policy_rule_index];
+        let rule: PolicyRule = mixer_state.rules[policy_rule_index];
         let contained: bool = rule.active && (rule.scope_mask & mask) == mask && |aproto|::scope_matches(rule.target_scope, target, mask);
-        m.rules[policy_rule_index] = match contained {
+        mixer_state.rules[policy_rule_index] = match contained {
             true -> empty_rule(),
             _ -> rule
         };
         transition {
-            _ -> clear_subtree_rules(m, target, mask, policy_rule_index + 1u64)
+            _ -> clear_subtree_rules(mixer_state, target, mask, policy_rule_index + 1u64)
         }
     }
 
     machine sweep(
-        m: @mutable MixerState,
+        mixer_state: @mutable MixerState,
         target: u64,
         mask: u64,
-        out_h: @mutable [u64; 8],
-        policy_rule_index: u64,
-        cnt: u64
+        released_handles: @mutable [u64; 8],
+        stream_slot_index: u64,
+        retired_stream_count: u64
     ) -> u64
-        requires policy_rule_index <= MAX_STREAMS && cnt <= policy_rule_index
+        requires stream_slot_index <= MAX_STREAMS && retired_stream_count <= stream_slot_index
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by stream_slot_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        transition policy_rule_index < MAX_STREAMS {
-            true -> check_one(m, target, mask, out_h, policy_rule_index, cnt),
-            _ -> (cnt)
+        transition stream_slot_index < MAX_STREAMS {
+            true -> check_one(mixer_state, target, mask, released_handles, stream_slot_index, retired_stream_count),
+            _ -> (retired_stream_count)
         }
     }
 
     machine check_one(
-        m: @mutable MixerState,
+        mixer_state: @mutable MixerState,
         target: u64,
         mask: u64,
-        out_h: @mutable [u64; 8],
-        policy_rule_index: u64,
-        cnt: u64
+        released_handles: @mutable [u64; 8],
+        stream_slot_index: u64,
+        retired_stream_count: u64
     ) -> u64
-        requires policy_rule_index < MAX_STREAMS && cnt <= policy_rule_index
+        requires stream_slot_index < MAX_STREAMS && retired_stream_count <= stream_slot_index
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by stream_slot_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        let stream_slot: StreamSlot = m.streams[policy_rule_index];
+        let stream_slot: StreamSlot = mixer_state.streams[stream_slot_index];
         let hit: bool = stream_slot.active && !stream_slot.is_system && |aproto|::scope_matches(stream_slot.owner_scope, target, mask);
         transition hit {
-            true -> retire_one(m, target, mask, out_h, policy_rule_index, cnt, stream_slot.handle),
-            _ -> sweep(m, target, mask, out_h, policy_rule_index + 1u64, cnt)
+            true -> retire_one(mixer_state, target, mask, released_handles, stream_slot_index, retired_stream_count, stream_slot.handle),
+            _ -> sweep(mixer_state, target, mask, released_handles, stream_slot_index + 1u64, retired_stream_count)
         }
     }
 
     machine retire_one(
-        m: @mutable MixerState,
+        mixer_state: @mutable MixerState,
         target: u64,
         mask: u64,
-        out_h: @mutable [u64; 8],
-        policy_rule_index: u64,
-        cnt: u64,
-        h: u64
+        released_handles: @mutable [u64; 8],
+        stream_slot_index: u64,
+        retired_stream_count: u64,
+        stream_handle: u64
     ) -> u64
-        requires policy_rule_index < MAX_STREAMS && cnt <= policy_rule_index
+        requires stream_slot_index < MAX_STREAMS && retired_stream_count <= stream_slot_index
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by stream_slot_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        m.streams[policy_rule_index] = empty_stream();
-        out_h[cnt] = h;
-        sweep(m, target, mask, out_h, policy_rule_index + 1u64, cnt + 1u64)
+        mixer_state.streams[stream_slot_index] = empty_stream();
+        released_handles[retired_stream_count] = stream_handle;
+        sweep(mixer_state, target, mask, released_handles, stream_slot_index + 1u64, retired_stream_count + 1u64)
     }
 }
 
