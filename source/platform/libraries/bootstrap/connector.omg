@@ -220,13 +220,13 @@ public machine ring_publish(
     }
 }
 
-// Read next expected frame `expect_seq` from `reader_handle`, waiting on
+// Read next expected frame `expected_sequence` from `reader_handle`, waiting on
 // `wait_handle` up to `timeout_ticks` if not yet published.
 public machine ring_read_wait(
     gate: @|kernel|::Gate,
     reader_handle: u64,
     wait_handle: u64,
-    expect_seq: u64,
+    expected_sequence: u64,
     timeout_ticks: u64
 ) -> FrameOutcome
     requires timeout_ticks <= 1000000u64
@@ -234,20 +234,20 @@ public machine ring_read_wait(
     blocks?
 {
     let wait_deadline: u64 = |time|::after(now_ticks(gate), timeout_ticks);
-    blocks? poll(gate, reader_handle, wait_handle, expect_seq, wait_deadline, 0u64)
+    blocks? poll(gate, reader_handle, wait_handle, expected_sequence, wait_deadline, 0u64)
 
     machine poll(
         gate: @|kernel|::Gate,
         reader_handle: u64,
         wait_handle: u64,
-        expect_seq: u64,
+        expected_sequence: u64,
         wait_deadline: u64,
-        tries: u64
+        wait_attempts: u64
     ) -> FrameOutcome
-        requires tries <= 256u64
+        requires wait_attempts <= 256u64
         reaches none
         blocks?
-        terminates by tries -> |nat|::Nat::IncreasingTo(256u64)
+        terminates by wait_attempts -> |nat|::Nat::IncreasingTo(256u64)
     {
         mutable header_words: [u64; 8];
         let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, 0u64, @mutable header_words, 4u64);
@@ -255,29 +255,30 @@ public machine ring_read_wait(
             shared_read_status == |kernel|::BAD_HANDLE || shared_read_status == |kernel|::REVOKED || shared_read_status == |kernel|::DENIED ->
                 (FrameOutcome::Closed),
             shared_read_status != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
-            header_words[|proto|::RING_HDR_MAGIC] == |proto|::RING_MAGIC && header_words[|proto|::RING_HDR_VERSION] == |proto|::PROTOCOL_VERSION && header_words[|proto|::RING_HDR_SEQ] > expect_seq ->
-                blocks? read_slot(gate, reader_handle, expect_seq),
-            tries >= 256u64 -> (FrameOutcome::TimedOut),
-            _ -> blocks? wait_more(gate, reader_handle, wait_handle, expect_seq, wait_deadline, tries)
+            header_words[|proto|::RING_HDR_MAGIC] == |proto|::RING_MAGIC && header_words[|proto|::RING_HDR_VERSION] == |proto|::PROTOCOL_VERSION && header_words[|proto|::RING_HDR_SEQ] > expected_sequence ->
+                blocks? read_frame_slot(gate, reader_handle, expected_sequence),
+            wait_attempts >= 256u64 -> (FrameOutcome::TimedOut),
+            _ -> blocks? wait_for_frame(gate, reader_handle, wait_handle, expected_sequence, wait_deadline, wait_attempts)
         }
     }
 
-    machine wait_more(
+    machine wait_for_frame(
         gate: @|kernel|::Gate,
         reader_handle: u64,
         wait_handle: u64,
-        expect_seq: u64,
+        expected_sequence: u64,
         wait_deadline: u64,
-        tries: u64
+        wait_attempts: u64
     ) -> FrameOutcome
-        requires tries < 256u64
+        requires wait_attempts < 256u64
         reaches none
         blocks?
-        terminates by tries -> |nat|::Nat::IncreasingTo(256u64)
+        terminates by wait_attempts -> |nat|::Nat::IncreasingTo(256u64)
     {
         let notification_wait_status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait_handle, wait_deadline, 1u64);
         transition {
-            notification_wait_status == |kernel|::NOTIFY_SIGNALED -> blocks? poll(gate, reader_handle, wait_handle, expect_seq, wait_deadline, tries + 1u64),
+            notification_wait_status == |kernel|::NOTIFY_SIGNALED ->
+                blocks? poll(gate, reader_handle, wait_handle, expected_sequence, wait_deadline, wait_attempts + 1u64),
             notification_wait_status == |kernel|::NOTIFY_TIMED_OUT || notification_wait_status == |kernel|::TIMED_OUT -> (FrameOutcome::TimedOut),
             notification_wait_status == 2u64 || notification_wait_status == 3u64 || notification_wait_status == |kernel|::REVOKED || notification_wait_status == |kernel|::BAD_HANDLE ->
                 (FrameOutcome::Closed),
@@ -285,17 +286,17 @@ public machine ring_read_wait(
         }
     }
 
-    machine read_slot(
+    machine read_frame_slot(
         gate: @|kernel|::Gate,
         reader_handle: u64,
-        expect_seq: u64
+        expected_sequence: u64
     ) -> FrameOutcome
         reaches none
         blocks?
     {
         mutable frame: [u64; 8];
-        let off: u64 = |proto|::slot_word_offset(expect_seq);
-        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, off, @mutable frame, 8u64);
+        let slot_word_offset: u64 = |proto|::slot_word_offset(expected_sequence);
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, slot_word_offset, @mutable frame, 8u64);
         transition {
             shared_read_status != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
             !|proto|::frame_valid(@frame) -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
