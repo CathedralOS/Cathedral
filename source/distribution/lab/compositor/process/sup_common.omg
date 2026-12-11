@@ -63,7 +63,7 @@ public machine place(
     gate: @|kernel|::Gate,
     clock: u64,
     display: @mutable |conn|::Peer,
-    client: u64,
+    client_id: u64,
     x: u64,
     y: u64
 ) -> bool
@@ -71,8 +71,8 @@ public machine place(
     blocks?
     terminates?
 {
-    let res: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, clock, display, [|w|::PLACE, client, x, y, 256u64, 200u64]);
-    transition res {
+    let placement_reply: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, clock, display, [|w|::PLACE, client_id, x, y, 256u64, 200u64]);
+    transition placement_reply {
         |transport|::ExchangeResult::Ok { words } -> (words[0u64] == 0u64),
         |transport|::ExchangeResult::Err { code } -> (false)
     }
@@ -82,17 +82,17 @@ public machine check_pixel(
     gate: @|kernel|::Gate,
     clock: u64,
     display: @mutable |conn|::Peer,
-    x: u64,
-    y: u64,
-    color: u64
+    pixel_x: u64,
+    pixel_y: u64,
+    expected_pixel: u64
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    let res: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, clock, display, [|w|::PIXEL, x, y, 0u64, 0u64, 0u64]);
-    transition res {
-        |transport|::ExchangeResult::Ok { words } -> (words[1u64] == color),
+    let pixel_reply: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, clock, display, [|w|::PIXEL, pixel_x, pixel_y, 0u64, 0u64, 0u64]);
+    transition pixel_reply {
+        |transport|::ExchangeResult::Ok { words } -> (words[1u64] == expected_pixel),
         |transport|::ExchangeResult::Err { code } -> (false)
     }
 }
@@ -101,28 +101,28 @@ public machine wait_gone(
     gate: @|kernel|::Gate,
     clock: u64,
     display: @mutable |conn|::Peer,
-    client: u64
+    client_id: u64
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
     let deadline: u64 = |time|::after(|transport|::read_now(gate, clock), 300u64);
-    blocks? poll_gone(gate, clock, display, client, deadline)
-    machine poll_gone(
+    blocks? poll_client_status(gate, clock, display, client_id, deadline)
+    machine poll_client_status(
         gate: @|kernel|::Gate,
         clock: u64,
         display: @mutable |conn|::Peer,
-        client: u64,
+        client_id: u64,
         deadline: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let res: |transport|::ExchangeResult = blocks? call_op(gate, clock, display, |w|::STATUS, client);
-        transition res {
-            |transport|::ExchangeResult::Ok { words } -> blocks? check_status(gate, clock, display, client, deadline, words[3u64]),
+        let client_status_reply: |transport|::ExchangeResult = blocks? call_op(gate, clock, display, |w|::STATUS, client_id);
+        transition client_status_reply {
+            |transport|::ExchangeResult::Ok { words } -> blocks? check_status(gate, clock, display, client_id, deadline, words[3u64]),
             |transport|::ExchangeResult::Err { code } -> (false)
         }
     }
@@ -130,7 +130,7 @@ public machine wait_gone(
         gate: @|kernel|::Gate,
         clock: u64,
         display: @mutable |conn|::Peer,
-        client: u64,
+        client_id: u64,
         deadline: u64,
         connected: u64
     ) -> bool
@@ -140,14 +140,14 @@ public machine wait_gone(
     {
         transition connected == 0u64 {
             true -> (true),
-            _ -> blocks? check_deadline(gate, clock, display, client, deadline)
+            _ -> blocks? check_deadline(gate, clock, display, client_id, deadline)
         }
     }
     machine check_deadline(
         gate: @|kernel|::Gate,
         clock: u64,
         display: @mutable |conn|::Peer,
-        client: u64,
+        client_id: u64,
         deadline: u64
     ) -> bool
         reaches none
@@ -156,7 +156,7 @@ public machine wait_gone(
     {
         transition |time|::reached(|transport|::read_now(gate, clock), deadline) {
             true -> (false),
-            _ -> blocks? poll_gone(gate, clock, display, client, deadline)
+            _ -> blocks? poll_client_status(gate, clock, display, client_id, deadline)
         }
     }
 }
