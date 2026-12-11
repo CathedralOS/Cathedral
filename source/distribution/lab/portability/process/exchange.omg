@@ -6,9 +6,27 @@ use {runtime}/time.omg;
 use notifications.omg;
 
 const ENDPOINT_NB_LEN: u64 = 53u64;
-const ENDPOINT_NB: [u64; 8] = [0x6172646568746143u64, 0x3a34364d5241206cu64, 0x636f6c626e6f6e20u64, 0x646e6520676e696bu64, 0x756320746e696f70u64, 0x61702079646f7473u64, 0x0000000a64657373u64, 0x0000000000000000u64];
+const ENDPOINT_NB: [u64; 8] = [
+    0x6172646568746143u64,
+    0x3a34364d5241206cu64,
+    0x636f6c626e6f6e20u64,
+    0x646e6520676e696bu64,
+    0x756320746e696f70u64,
+    0x61702079646f7473u64,
+    0x0000000a64657373u64,
+    0x0000000000000000u64
+];
 const NOTIFY_NB_LEN: u64 = 57u64;
-const NOTIFY_NB: [u64; 8] = [0x6172646568746143u64, 0x3a34364d5241206cu64, 0x636f6c626e6f6e20u64, 0x746f6e20676e696bu64, 0x6f69746163696669u64, 0x646f74737563206eu64, 0x6465737361702079u64, 0x000000000000000au64];
+const NOTIFY_NB: [u64; 8] = [
+    0x6172646568746143u64,
+    0x3a34364d5241206cu64,
+    0x636f6c626e6f6e20u64,
+    0x746f6e20676e696bu64,
+    0x6f69746163696669u64,
+    0x646f74737563206eu64,
+    0x6465737361702079u64,
+    0x000000000000000au64
+];
 
 const STOLEN_0: u64 = 0x00006e656c6f7473u64;
 const INVALID_0: u64 = 0x0064696c61766e69u64;
@@ -19,14 +37,22 @@ const ENDPOINT_0: u64 = 0x746e696f70646e65u64;
 const PROOF_0: u64 = 0x000000666f6f7270u64;
 const WAIT_0: u64 = 0x0000000074696177u64;
 
-machine word_fill(byte_val: u64) -> u64
-requires byte_val <= 255u64
-reaches none {
+machine word_fill(
+    byte_val: u64
+) -> u64
+    requires byte_val <= 255u64
+    reaches none
+{
     byte_val * 0x0101010101010101u64
 }
 
-public machine server(gate: @|kernel|::Gate) -> u64
-reaches none blocks? terminates? {
+public machine server(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let output: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     transition input < |kernel|::ERROR_BASE && output < |kernel|::ERROR_BASE {
@@ -34,8 +60,15 @@ reaches none blocks? terminates? {
         _ -> 1u64
     }
 
-    machine run_server(gate: @|kernel|::Gate, input: u64, output: u64) -> u64
-    reaches none blocks? terminates? {
+    machine run_server(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let notif_ok: bool = blocks? |notifications|::server(gate, input, output);
         transition notif_ok {
             true -> blocks? echo_rounds(gate, input, output, 0u64),
@@ -43,37 +76,56 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine echo_rounds(gate: @|kernel|::Gate, input: u64, output: u64, round: u64) -> u64
-    requires round <= 32u64
-    terminates by 32u64 - round -> |nat|::Nat::Descending
-    reaches none blocks? {
+    machine echo_rounds(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        round: u64
+    ) -> u64
+        requires round <= 32u64
+        terminates by 32u64 - round -> |nat|::Nat::Descending
+        reaches none
+        blocks?
+    {
         transition round < 32u64 {
             true -> blocks? echo_one(gate, input, output, round),
             _ -> blocks? expect_eof(gate, input)
         }
     }
 
-    machine echo_one(gate: @|kernel|::Gate, input: u64, output: u64, round: u64) -> u64
-    requires round < 32u64
-    terminates by 32u64 - round -> |nat|::Nat::Descending
-    reaches none blocks? {
-        mutable buf: [u64; 8];
-        let got: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
-        let foreign: u64 = buf[0];
+    machine echo_one(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        round: u64
+    ) -> u64
+        requires round < 32u64
+        terminates by 32u64 - round -> |nat|::Nat::Descending
+        reaches none
+        blocks?
+    {
+        mutable receive_words: [u64; 8];
+        let receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable receive_words);
+        let foreign: u64 = receive_words[0];
         mutable stolen: [u64; 8];
         stolen[0] = STOLEN_0;
         let denied: u64 = |kernel|::Kernel::send(gate, foreign, @stolen, 6u64);
-        let echoed: u64 = |kernel|::Kernel::send(gate, output, @buf, 64u64);
-        transition got == 64u64 && denied == |kernel|::DENIED && echoed == 64u64 {
+        let echo_send_result: u64 = |kernel|::Kernel::send(gate, output, @receive_words, 64u64);
+        transition receive_result == 64u64 && denied == |kernel|::DENIED && echo_send_result == 64u64 {
             true -> blocks? echo_rounds(gate, input, output, round + 1u64),
             _ -> 3u64
         }
     }
 
-    machine expect_eof(gate: @|kernel|::Gate, input: u64) -> u64
-    reaches none blocks? {
-        mutable buf: [u64; 8];
-        let eof: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
+    machine expect_eof(
+        gate: @|kernel|::Gate,
+        input: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable receive_words: [u64; 8];
+        let eof: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable receive_words);
         transition eof == |kernel|::PEER_CLOSED {
             true -> 0u64,
             _ -> 4u64
@@ -81,8 +133,13 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine client(gate: @|kernel|::Gate) -> u64
-reaches none blocks? terminates? {
+public machine client(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let output: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let input: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     transition output < |kernel|::ERROR_BASE && input < |kernel|::ERROR_BASE {
@@ -90,8 +147,15 @@ reaches none blocks? terminates? {
         _ -> 11u64
     }
 
-    machine run_client(gate: @|kernel|::Gate, input: u64, output: u64) -> u64
-    reaches none blocks? terminates? {
+    machine run_client(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let notif_ok: bool = blocks? |notifications|::client(gate, input, output);
         let ep_ok: bool = blocks? endpoint_probe(gate);
         let n_ok: bool = blocks? notification_probe(gate);
@@ -101,8 +165,12 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine endpoint_probe(gate: @|kernel|::Gate) -> bool
-    reaches none blocks? {
+    machine endpoint_probe(
+        gate: @|kernel|::Gate
+    ) -> bool
+        reaches none
+        blocks?
+    {
         mutable ch1: [u64; 8];
         let c1: u64 = |kernel|::Kernel::channel(gate, @mutable ch1);
         mutable ch2: [u64; 8];
@@ -132,14 +200,17 @@ reaches none blocks? terminates? {
         let cl3: u64 = |kernel|::Kernel::close(gate, endpoint);
         let cl4: u64 = |kernel|::Kernel::close(gate, peer);
         let wrote: u64 = |kernel|::Kernel::write(gate, @ENDPOINT_NB, ENDPOINT_NB_LEN);
-        c1 == 0u64 && c2 == 0u64 && wb == |kernel|::WOULD_BLOCK && den == |kernel|::DENIED &&
-            sent_ep == 8u64 && wrong_t == |kernel|::TOO_SMALL && got_ep == 8u64 && endpoint != 0u64 &&
-            sent_p == 5u64 && got_p == 5u64 &&
-            cl1 == 0u64 && cl2 == 0u64 && cl3 == 0u64 && cl4 == 0u64 && wrote == ENDPOINT_NB_LEN
+        c1 == 0u64 && c2 == 0u64 && wb == |kernel|::WOULD_BLOCK && den == |kernel|::DENIED && sent_ep == 8u64 && wrong_t == |kernel|::TOO_SMALL
+            && got_ep == 8u64 && endpoint != 0u64 && sent_p == 5u64 && got_p == 5u64 && cl1 == 0u64 && cl2 == 0u64 && cl3 == 0u64 && cl4 == 0u64
+            && wrote == ENDPOINT_NB_LEN
     }
 
-    machine notification_probe(gate: @|kernel|::Gate) -> bool
-    reaches none blocks? {
+    machine notification_probe(
+        gate: @|kernel|::Gate
+    ) -> bool
+        reaches none
+        blocks?
+    {
         mutable base: [u64; 8];
         let b1: u64 = |kernel|::Kernel::notification_budget(gate, @mutable base);
         mutable ch: [u64; 8];
@@ -181,16 +252,20 @@ reaches none blocks? terminates? {
         let b2: u64 = |kernel|::Kernel::notification_budget(gate, @mutable after);
         let budget_eq: bool = base[0] == after[0] && base[1] == after[1] && base[2] == after[2] && base[3] == after[3];
         let wrote: u64 = |kernel|::Kernel::write(gate, @NOTIFY_NB, NOTIFY_NB_LEN);
-        b1 == 0u64 && c1 == 0u64 && cr == 0u64 && wb == |kernel|::WOULD_BLOCK && den == |kernel|::DENIED &&
-            sent_n == 4u64 && wrong_t == |kernel|::TOO_SMALL && got_n == 4u64 && recvd != 0u64 &&
-            bad_sig == |kernel|::DENIED && ok_sig == 0u64 && clock < |kernel|::ERROR_BASE &&
-            waited == |kernel|::NOTIFY_SIGNALED && closed_obj == 0u64 &&
-            d0 == 0u64 && d1 == 0u64 && d2 == 0u64 && d3 == 0u64 &&
-            cs == 0u64 && cr_c == 0u64 && b2 == 0u64 && budget_eq && wrote == NOTIFY_NB_LEN
+        b1 == 0u64 && c1 == 0u64 && cr == 0u64 && wb == |kernel|::WOULD_BLOCK && den == |kernel|::DENIED && sent_n == 4u64 && wrong_t == |kernel|::TOO_SMALL
+            && got_n == 4u64 && recvd != 0u64 && bad_sig == |kernel|::DENIED && ok_sig == 0u64 && clock < |kernel|::ERROR_BASE && waited == |kernel|::NOTIFY_SIGNALED
+            && closed_obj == 0u64 && d0 == 0u64 && d1 == 0u64 && d2 == 0u64 && d3 == 0u64 && cs == 0u64 && cr_c == 0u64 && b2 == 0u64 && budget_eq
+            && wrote == NOTIFY_NB_LEN
     }
 
-    machine rights_and_echo(gate: @|kernel|::Gate, input: u64, output: u64) -> u64
-    reaches none blocks? {
+    machine rights_and_echo(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         mutable inv: [u64; 8];
         inv[0] = INVALID_0;
         let bad_h: u64 = |kernel|::Kernel::send(gate, 0u64, @inv, 7u64);
@@ -200,42 +275,69 @@ reaches none blocks? terminates? {
         wrong[1] = WRONG_1;
         let bad_right: u64 = |kernel|::Kernel::send(gate, input, @wrong, 11u64);
         let bad_rev: u64 = |kernel|::Kernel::ipc_revoke(gate, output);
-        transition bad_h == |kernel|::BAD_HANDLE && bad_boot >= |kernel|::ERROR_BASE &&
-            bad_right == |kernel|::DENIED && bad_rev == |kernel|::DENIED {
+        transition bad_h == |kernel|::BAD_HANDLE && bad_boot >= |kernel|::ERROR_BASE && bad_right == |kernel|::DENIED && bad_rev == |kernel|::DENIED {
             true -> blocks? client_echo(gate, input, output, 0u64),
             _ -> 13u64
         }
     }
 
-    machine client_echo(gate: @|kernel|::Gate, input: u64, output: u64, round: u64) -> u64
-    requires round <= 32u64
-    terminates by 32u64 - round -> |nat|::Nat::Descending
-    reaches none blocks? {
+    machine client_echo(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        round: u64
+    ) -> u64
+        requires round <= 32u64
+        terminates by 32u64 - round -> |nat|::Nat::Descending
+        reaches none
+        blocks?
+    {
         transition round < 32u64 {
             true -> blocks? one_echo(gate, input, output, round),
             _ -> finish_client(gate, output)
         }
     }
 
-    machine one_echo(gate: @|kernel|::Gate, input: u64, output: u64, round: u64) -> u64
-    requires round < 32u64
-    terminates by 32u64 - round -> |nat|::Nat::Descending
-    reaches none blocks? {
-        let f: u64 = word_fill(round);
-        let sent: [u64; 8] = [output, f, f, f, f, f, f, f];
-        let s: u64 = |kernel|::Kernel::send(gate, output, @sent, 64u64);
-        mutable got_buf: [u64; 8];
-        let g: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable got_buf);
-        let eq: bool = got_buf[0] == sent[0] && got_buf[1] == sent[1] && got_buf[2] == sent[2] && got_buf[3] == sent[3] &&
-            got_buf[4] == sent[4] && got_buf[5] == sent[5] && got_buf[6] == sent[6] && got_buf[7] == sent[7];
-        transition s == 64u64 && g == 64u64 && eq {
+    machine one_echo(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        round: u64
+    ) -> u64
+        requires round < 32u64
+        terminates by 32u64 - round -> |nat|::Nat::Descending
+        reaches none
+        blocks?
+    {
+        let fill_word: u64 = word_fill(round);
+        let request_words: [u64; 8] = [
+            output,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word
+        ];
+        let send_result: u64 = |kernel|::Kernel::send(gate, output, @request_words, 64u64);
+        mutable reply_words: [u64; 8];
+        let receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable reply_words);
+        let reply_matches: bool = reply_words[0] == request_words[0] && reply_words[1] == request_words[1] && reply_words[2] == request_words[2]
+            && reply_words[3] == request_words[3] && reply_words[4] == request_words[4] && reply_words[5] == request_words[5] && reply_words[6] == request_words[6]
+            && reply_words[7] == request_words[7];
+        transition send_result == 64u64 && receive_result == 64u64 && reply_matches {
             true -> blocks? client_echo(gate, input, output, round + 1u64),
             _ -> 14u64
         }
     }
 
-    machine finish_client(gate: @|kernel|::Gate, output: u64) -> u64
-    reaches none {
+    machine finish_client(
+        gate: @|kernel|::Gate,
+        output: u64
+    ) -> u64
+        reaches none
+    {
         let cl: u64 = |kernel|::Kernel::close(gate, output);
         mutable stale: [u64; 8];
         stale[0] = STALE_0;
