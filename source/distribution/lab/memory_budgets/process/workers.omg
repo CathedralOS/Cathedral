@@ -24,8 +24,8 @@ public machine run_nx_fault_probe(
     reaches none
     blocks?
 {
-    let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, 6000u64, |backing|::STANDARD_ALIGN);
-    transition res {
+    let allocation_result: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, 6000u64, |backing|::STANDARD_ALIGN);
+    transition allocation_result {
         |backing|::BackingResult::Granted { claim } -> blocks? jump_into_extent(gate, claim),
         |backing|::BackingResult::Refused { code } -> (50u64)
     }
@@ -118,12 +118,12 @@ public machine run_retained_reader(
         terminates?
     {
         mutable pkt: [u64; 10];
-        let rc: u64 = blocks? |kernel|::Kernel::object_receive(gate, data_rx, @mutable pkt);
+        let object_receive_status: u64 = blocks? |kernel|::Kernel::object_receive(gate, data_rx, @mutable pkt);
         let h: u64 = pkt[1u64];
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, h);
         let mapped: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, h);
         let check_ok: bool = |kernel|::Kernel::memory_raw_check(gate, h, 0x77u64, 0u64) == 0u64;
-        let ok: bool = |c|::is_ok(rc) && h != 0u64 && |c|::is_ok(mapped) && check_ok;
+        let ok: bool = |c|::is_ok(object_receive_status) && h != 0u64 && |c|::is_ok(mapped) && check_ok;
         let _rep: bool = blocks? |c|::send_cmd(
             gate,
             ctrl_tx,
@@ -283,8 +283,8 @@ public machine run_direct_worker(
         blocks?
         terminates?
     {
-        let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, |backing|::STANDARD_ALIGN);
-        transition res {
+        let allocation_result: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, |backing|::STANDARD_ALIGN);
+        transition allocation_result {
             |backing|::BackingResult::Granted { claim } -> blocks? finish_direct(gate, ctrl_rx, ctrl_tx, held, held_count, claim),
             |backing|::BackingResult::Refused { code } -> blocks? fail_direct(gate, ctrl_rx, ctrl_tx, held, held_count, code)
         }
@@ -311,11 +311,11 @@ public machine run_direct_worker(
         let check_ok: bool = |kernel|::Kernel::memory_raw_check(gate, handle, 0x42u64, 0u64) == 0u64;
         let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
         let rel_ok: bool = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
-        let st: u64 = match zero_ok && fill_ok && check_ok && rel_ok {
+        let backing_check_status: u64 = match zero_ok && fill_ok && check_ok && rel_ok {
             true -> 0u64,
             _ -> |kernel|::IO_ERROR
         };
-        let _ok: bool = blocks? |c|::send_cmd(gate, ctrl_tx, st, len_u, base_u, 0u64);
+        let _ok: bool = blocks? |c|::send_cmd(gate, ctrl_tx, backing_check_status, len_u, base_u, 0u64);
         blocks? cmd_loop(gate, ctrl_rx, ctrl_tx, held, held_count)
     }
 
@@ -369,53 +369,53 @@ public machine run_direct_worker(
 
     machine fill_loop(
         gate: @|kernel|::Gate,
-        held: @mutable [u64; 24],
-        i: u64
+        held_handles: @mutable [u64; 24],
+        handle_index: u64
     ) -> u64
-        requires i <= 24u64
+        requires handle_index <= 24u64
         ensures result <= 24u64
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by handle_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        transition i < 24u64 {
-            true -> blocks? try_one(gate, held, i),
+        transition handle_index < 24u64 {
+            true -> blocks? try_allocate_handle(gate, held_handles, handle_index),
             _ -> (24u64)
         }
     }
 
-    machine try_one(
+    machine try_allocate_handle(
         gate: @|kernel|::Gate,
-        held: @mutable [u64; 24],
-        i: u64
+        held_handles: @mutable [u64; 24],
+        handle_index: u64
     ) -> u64
-        requires i < 24u64
+        requires handle_index < 24u64
         ensures result <= 24u64
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by handle_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-        transition |c|::is_ok(h) && h != 0u64 {
-            true -> blocks? store(gate, held, i, h),
-            _ -> (i)
+        let allocated_handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition |c|::is_ok(allocated_handle) && allocated_handle != 0u64 {
+            true -> blocks? store_handle(gate, held_handles, handle_index, allocated_handle),
+            _ -> (handle_index)
         }
     }
 
-    machine store(
+    machine store_handle(
         gate: @|kernel|::Gate,
-        held: @mutable [u64; 24],
-        i: u64,
-        h: u64
+        held_handles: @mutable [u64; 24],
+        handle_index: u64,
+        allocated_handle: u64
     ) -> u64
-        requires i < 24u64
+        requires handle_index < 24u64
         ensures result <= 24u64
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by handle_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        held[i] = h;
-        blocks? fill_loop(gate, held, i + 1u64)
+        held_handles[handle_index] = allocated_handle;
+        blocks? fill_loop(gate, held_handles, handle_index + 1u64)
     }
 
     machine do_release_all(
