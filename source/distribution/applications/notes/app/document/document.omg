@@ -1,22 +1,32 @@
 // The bounded editor and NTS1 schema belong to Notes, not the storage service.
 use {omega}/language/core/math/nat.omg;
 use state.omg as local_state;
-public machine changed(s: @|local_state|::State) -> bool {
+use document/lines.omg;
+use {protocol}/main.omg;
+public machine changed(
+    s: @|local_state|::State
+) -> bool {
     transition s.length != s.saved_length {
         true -> (true),
         _ -> scan(s, 0u64)
     }
-    machine scan(s: @|local_state|::State, i: u64) -> bool
-    terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+    machine scan(
+        s: @|local_state|::State,
+        i: u64
+    ) -> bool
+        terminates by i -> |nat|::Nat::IncreasingTo(240u64)
     {
         transition i < s.length && i < 240u64 {
             true -> byte(s, i),
             _ -> (false)
         }
     }
-    machine byte(s: @|local_state|::State, i: u64) -> bool
-    requires i < 240u64
-    terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+    machine byte(
+        s: @|local_state|::State,
+        i: u64
+    ) -> bool
+        requires i < 240u64
+        terminates by i -> |nat|::Nat::IncreasingTo(240u64)
     {
         transition s.draft[i] != s.confirmed[i] {
             true -> (true),
@@ -24,63 +34,98 @@ public machine changed(s: @|local_state|::State) -> bool {
         }
     }
 }
-public machine confirm(s: @mutable |local_state|::State) {
+public machine confirm(
+    s: @mutable |local_state|::State
+) {
     s.saved_length = s.length;
     transition {
         _ -> copy(s, 0u64)
     }
-    machine copy(s: @mutable |local_state|::State, i: u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+    machine copy(
+        s: @mutable |local_state|::State,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(240u64)
     {
         transition i < 240u64 {
             true -> byte(s, i),
             _ -> done()
         }
     }
-    machine byte(s: @mutable |local_state|::State, i: u64)
-    requires i < 240u64
-    terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+    machine byte(
+        s: @mutable |local_state|::State,
+        i: u64
+    )
+        requires i < 240u64
+        terminates by i -> |nat|::Nat::IncreasingTo(240u64)
     {
         s.confirmed[i] = s.draft[i];
         transition {
             _ -> copy(s, i + 1u64)
         }
     }
-    machine done() {}
-}
-public machine edit(s: @mutable |local_state|::State, key: u64) {
-    transition s.length <= 240u64 && s.cursor <= s.length {
-        true -> command(s, key), _ -> done()
+    machine done() {
     }
-    machine command(s: @mutable |local_state|::State, key: u64) {
+}
+public machine edit(
+    s: @mutable |local_state|::State,
+    key: u64
+) {
+    transition s.length <= 240u64 && s.cursor <= s.length {
+        true -> command(s, key),
+        _ -> done()
+    }
+    machine command(
+        s: @mutable |local_state|::State,
+        key: u64
+    ) {
         transition key {
-            3u64 -> left(s),
-            4u64 -> right(s),
+            |main|::UP -> |lines|::vertical(s, false),
+            |main|::DOWN -> |lines|::vertical(s, true),
+            |main|::LEFT -> left(s),
+            |main|::RIGHT -> right(s),
             52u64 -> backspace(s),
             _ -> character(s, key)
         }
     }
-    machine left(s: @mutable |local_state|::State) {
+    machine left(
+        s: @mutable |local_state|::State
+    ) {
+        s.moving_vertically = false;
         s.cursor = s.cursor -| 1;
         s.dirty = true;
     }
-    machine right(s: @mutable |local_state|::State) {
+    machine right(
+        s: @mutable |local_state|::State
+    ) {
         transition s.cursor < s.length && s.cursor < 240u64 {
             true -> advance(s),
             _ -> done()
         }
     }
-    machine advance(s: @mutable |local_state|::State) requires s.cursor < 240u64 {
+    machine advance(
+        s: @mutable |local_state|::State
+    )
+        requires s.cursor < 240u64
+    {
+        s.moving_vertically = false;
         s.cursor = s.cursor + 1u64;
         s.dirty = true;
     }
-    machine backspace(s: @mutable |local_state|::State) {
+    machine backspace(
+        s: @mutable |local_state|::State
+    ) {
         transition s.cursor > 0u64 && s.cursor <= 240u64 && s.length > 0u64 && s.length <= 240u64 {
             true -> erase(s),
             _ -> done()
         }
     }
-    machine erase(s: @mutable |local_state|::State) requires s.cursor > 0u64 && s.length > 0u64 {
+    machine erase(
+        s: @mutable |local_state|::State
+    )
+        requires s.cursor > 0u64 && s.length > 0u64
+    {
+        s.moving_vertically = false;
         s.cursor = s.cursor - 1u64;
         s.length = s.length - 1u64;
         s.dirty = true;
@@ -89,94 +134,144 @@ public machine edit(s: @mutable |local_state|::State, key: u64) {
             _ -> shift_left(s, start)
         }
     }
-    machine shift_left(s: @mutable |local_state|::State, i: u64)
-    terminates by i -> |nat|::Nat::IncreasingTo(239u64)
+    machine shift_left(
+        s: @mutable |local_state|::State,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::IncreasingTo(239u64)
     {
         transition i < s.length && i < 239u64 {
             true -> move_left(s, i),
             _ -> clear(s)
         }
     }
-    machine move_left(s: @mutable |local_state|::State, i: u64)
-    requires i < 239u64
-    terminates by i -> |nat|::Nat::IncreasingTo(239u64)
+    machine move_left(
+        s: @mutable |local_state|::State,
+        i: u64
+    )
+        requires i < 239u64
+        terminates by i -> |nat|::Nat::IncreasingTo(239u64)
     {
         s.draft[i] = s.draft[i + 1u64];
         transition {
             _ -> shift_left(s, i + 1u64)
         }
     }
-    machine clear(s: @mutable |local_state|::State) {
+    machine clear(
+        s: @mutable |local_state|::State
+    ) {
         transition s.length < 240u64 {
             true -> zero(s),
             _ -> done()
         }
     }
-    machine zero(s: @mutable |local_state|::State) requires s.length < 240u64 {
+    machine zero(
+        s: @mutable |local_state|::State
+    )
+        requires s.length < 240u64
+    {
         s.draft[s.length] = 0u8;
     }
-    machine character(s: @mutable |local_state|::State, key: u64) {
+    machine character(
+        s: @mutable |local_state|::State,
+        key: u64
+    ) {
         let byte: u64 = key_byte(key);
         transition byte != 0u64 && s.length < 240u64 {
             true -> insert(s, byte),
             _ -> done()
         }
     }
-    machine insert(s: @mutable |local_state|::State, byte: u64) {
+    machine insert(
+        s: @mutable |local_state|::State,
+        byte: u64
+    ) {
         let end: u64 = s.length;
         transition {
             _ -> shift_right(s, byte, end)
         }
     }
-    machine shift_right(s: @mutable |local_state|::State, byte: u64, i: u64)
-    terminates by i -> |nat|::Nat::Descending
+    machine shift_right(
+        s: @mutable |local_state|::State,
+        byte: u64,
+        i: u64
+    )
+        terminates by i -> |nat|::Nat::Descending
     {
         transition i > s.cursor && i > 0u64 && i < 240u64 {
             true -> move_right(s, byte, i),
             _ -> put(s, byte)
         }
     }
-    machine move_right(s: @mutable |local_state|::State, byte: u64, i: u64)
-    requires i > 0u64 && i < 240u64
-    terminates by i -> |nat|::Nat::Descending
+    machine move_right(
+        s: @mutable |local_state|::State,
+        byte: u64,
+        i: u64
+    )
+        requires i > 0u64 && i < 240u64
+        terminates by i -> |nat|::Nat::Descending
     {
         s.draft[i] = s.draft[i - 1u64];
         transition {
             _ -> shift_right(s, byte, i - 1u64)
         }
     }
-    machine put(s: @mutable |local_state|::State, byte: u64) {
+    machine put(
+        s: @mutable |local_state|::State,
+        byte: u64
+    ) {
         transition s.cursor < 240u64 && s.length < 240u64 && byte < 256u64 {
             true -> commit(s, byte),
             _ -> done()
         }
     }
-    machine commit(s: @mutable |local_state|::State, byte: u64) requires s.cursor < 240u64 && s.length < 240u64 && byte < 256u64 {
+    machine commit(
+        s: @mutable |local_state|::State,
+        byte: u64
+    )
+        requires s.cursor < 240u64 && s.length < 240u64 && byte < 256u64
+    {
         s.draft[s.cursor] = byte as u8;
+        s.moving_vertically = false;
         s.cursor = s.cursor + 1u64;
         s.length = s.length + 1u64;
         s.dirty = true;
     }
-    machine done() {}
+    machine done() {
+    }
 }
-machine key_byte(key: u64) -> u64 {
+machine key_byte(
+    key: u64
+) -> u64 {
     transition key >= 15u64 && key <= 40u64 {
         true -> letter(key),
         _ -> digit_check(key)
     }
-    machine letter(key: u64) -> u64 requires key >= 15u64 && key <= 40u64 {
+    machine letter(
+        key: u64
+    ) -> u64
+        requires key >= 15u64 && key <= 40u64
+    {
         97u64 + key - 15u64
     }
-    machine digit_check(key: u64) -> u64 {
+    machine digit_check(
+        key: u64
+    ) -> u64 {
         transition key >= 41u64 && key <= 50u64 {
             true -> digit(key),
             _ -> other(key)
         }
     }
-    machine digit(key: u64) -> u64 requires key >= 41u64 && key <= 50u64 {
+    machine digit(
+        key: u64
+    ) -> u64
+        requires key >= 41u64 && key <= 50u64
+    {
         48u64 + key - 41u64
     }
-    machine other(key: u64) -> u64 {
+    machine other(
+        key: u64
+    ) -> u64 {
         transition key {
             51u64 -> (32u64),
             5u64 -> (10u64),

@@ -10417,7 +10417,9 @@ It uses x86-64 QEMU/TCG and UEFI.
   SAVED; RESTART means persistence succeeded but live application was refused.
   Retry Save or restart to use the saved arrangement.
 - Notes keeps up to eight notes of 240 ASCII characters. Letters, digits, spaces,
-  Enter, Left/Right and Backspace edit. **F1** saves/reconciles, **F2** reloads,
+  Enter and Backspace edit. Left/Right move one character. Up/Down move one
+  displayed row and retain the preferred column across short lines. **F1**
+  saves/reconciles, **F2** reloads,
   **F3** duplicates the saved note, **F4** switches notes. Colors changes and
   saves its color on **Enter**.
 - Notes and Colors have an upper-right **X**. Clean apps exit; dirty Notes offers
