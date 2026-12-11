@@ -564,6 +564,12 @@ decode/retirement, dynamic BufferSize or Package evaluation.
 
 The [native static loader check](source/platform/libraries/acpi/aml/PORT.md#native-static-loader-verification) exercises integer declarations, method observations, term budget exhaustion and transactional rollback after truncation.
 
+The static declaration walker also traverses PowerResource and ThermalZone scopes.
+A nested iASL 20250404 fixture checks the two complete declarations, the
+PowerResource header and the initializer of its child Name. ACPICA returns 7
+for that child. Truncated headers and a request for the wrong container kind
+are refused. [Static AML namespace coverage](source/platform/libraries/acpi/aml/PORT.md)
+
 ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
 
 ACPI-004 partial evidence: [static AML syntax and namespace](source/platform/libraries/acpi/aml/PORT.md)
