@@ -567,91 +567,91 @@ public machine session_task_op(
         slot: u64,
         receipt: u64,
         cancel: u64,
-        ok_dst: bool
+        destination_writable: bool
     ) -> |sess|::SyscallOutcome
         reaches none
     {
-        let n: u64 = clamp_launches(s.launches_count);
+        let launch_count: u64 = clamp_launches(s.launches_count);
         transition cancel > 1u64 {
             true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            _ -> find_rcpt(s, slot, receipt, cancel == 1u64, ok_dst, 0u64, n)
+            _ -> find_admission_receipt(s, slot, receipt, cancel == 1u64, destination_writable, 0u64, launch_count)
         }
-        machine find_rcpt(
+        machine find_admission_receipt(
             s: @mutable |sess|::Session,
             slot: u64,
-            rcpt: u64,
+            admission_receipt: u64,
             cancel: bool,
-            ok_dst: bool,
-            i: u64,
-            n: u64
+            destination_writable: bool,
+            launch_index: u64,
+            launch_count: u64
         ) -> |sess|::SyscallOutcome
-            requires i <= n && n <= |sess|::MAX_LAUNCHES
+            requires launch_index <= launch_count && launch_count <= |sess|::MAX_LAUNCHES
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(n)
+            terminates by launch_index -> |nat|::Nat::IncreasingTo(launch_count)
         {
-            transition i < n {
-                true -> step_r(s, slot, rcpt, cancel, ok_dst, i, n),
+            transition launch_index < launch_count {
+                true -> step_r(s, slot, admission_receipt, cancel, destination_writable, launch_index, launch_count),
                 _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
             }
             machine step_r(
                 s: @mutable |sess|::Session,
                 slot: u64,
-                rcpt: u64,
+                admission_receipt: u64,
                 cancel: bool,
-                ok_dst: bool,
-                i: u64,
-                n: u64
+                destination_writable: bool,
+                launch_index: u64,
+                launch_count: u64
             ) -> |sess|::SyscallOutcome
-                requires i < n && n <= |sess|::MAX_LAUNCHES
+                requires launch_index < launch_count && launch_count <= |sess|::MAX_LAUNCHES
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(n)
+                terminates by launch_index -> |nat|::Nat::IncreasingTo(launch_count)
             {
-                transition |sup|::supervisor_has_receipt(@s.launches[i].model, slot, rcpt) {
-                    true -> poll_it(s, slot, rcpt, cancel, ok_dst, i),
-                    _ -> find_rcpt(s, slot, rcpt, cancel, ok_dst, i + 1u64, n)
+                transition |sup|::supervisor_has_receipt(@s.launches[launch_index].model, slot, admission_receipt) {
+                    true -> poll_receipt(s, slot, admission_receipt, cancel, destination_writable, launch_index),
+                    _ -> find_admission_receipt(s, slot, admission_receipt, cancel, destination_writable, launch_index + 1u64, launch_count)
                 }
             }
         }
-        machine poll_it(
+        machine poll_receipt(
             s: @mutable |sess|::Session,
             slot: u64,
-            rcpt: u64,
+            admission_receipt: u64,
             cancel: bool,
-            ok_dst: bool,
-            i: u64
+            destination_writable: bool,
+            launch_index: u64
         ) -> |sess|::SyscallOutcome
-            requires i < |sess|::MAX_LAUNCHES
+            requires launch_index < |sess|::MAX_LAUNCHES
             reaches none
         {
-            transition !ok_dst {
+            transition !destination_writable {
                 true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
-                _ -> do_poll(s, slot, rcpt, cancel, i)
+                _ -> do_poll(s, slot, admission_receipt, cancel, launch_index)
             }
             machine do_poll(
                 s: @mutable |sess|::Session,
                 slot: u64,
-                rcpt: u64,
+                admission_receipt: u64,
                 cancel: bool,
-                i: u64
+                launch_index: u64
             ) -> |sess|::SyscallOutcome
-                requires i < |sess|::MAX_LAUNCHES
+                requires launch_index < |sess|::MAX_LAUNCHES
                 reaches none
             {
-                transition |sup|::supervisor_poll_admission(@mutable s.launches[i].model, slot, rcpt, cancel) {
+                transition |sup|::supervisor_poll_admission(@mutable s.launches[launch_index].model, slot, admission_receipt, cancel) {
                     |sup|::PollAdmissionOutcome::Err { code } -> |sess|::syscall_err(code),
                     |sup|::PollAdmissionOutcome::Pending -> |sess|::syscall_err(|user|::WOULD_BLOCK),
-                    |sup|::PollAdmissionOutcome::Ready { result } -> finish_rcpt(s, i, result)
+                    |sup|::PollAdmissionOutcome::Ready { result } -> finish_receipt(s, launch_index, result)
                 }
             }
-            machine finish_rcpt(
+            machine finish_receipt(
                 s: @mutable |sess|::Session,
-                i: u64,
+                launch_index: u64,
                 admission_result: |sup|::AdmissionResult
             ) -> |sess|::SyscallOutcome
-                requires i < |sess|::MAX_LAUNCHES
+                requires launch_index < |sess|::MAX_LAUNCHES
                 reaches none
             {
-                _ = |sup|::supervisor_consume_admission(@mutable s.launches[i].model);
+                _ = |sup|::supervisor_consume_admission(@mutable s.launches[launch_index].model);
                 transition admission_result {
                     |sup|::AdmissionResult::Ok { ticket } -> pack_r(0u64, ticket),
                     |sup|::AdmissionResult::Err { code } -> pack_r(code, 0u64)
