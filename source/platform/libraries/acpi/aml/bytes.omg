@@ -10,12 +10,21 @@ public machine read_le(
     at: u64,
     width: u64
 ) -> |model|::Read {
-    transition end <= 1024 && at <= end && width <= 8 {
+    read_le_slice(@input[..], end, at, width)
+}
+
+machine read_le_slice(
+    input: @[u8],
+    end: u64,
+    at: u64,
+    width: u64
+) -> |model|::Read {
+    transition end <= input.length && at <= end && width <= 8 {
         true -> room(input, end, at, width),
         _ -> (|model|::Read { outcome: |model|::Outcome::InvalidState, value: 0, next: 0, offset: at })
     }
     machine room(
-        input: @[u8; 1024],
+        input: @[u8],
         end: u64,
         at: u64,
         width: u64
@@ -30,7 +39,7 @@ public machine read_le(
 }
 
 machine read_le_scan(
-    input: @[u8; 1024],
+    input: @[u8],
     end: u64,
     at: u64,
     width: u64,
@@ -39,18 +48,18 @@ machine read_le_scan(
 ) -> |model|::Read
     terminates by (index, width) -> |nat|::Nat::BoundedDistance
 {
-    transition index < width {
-        true -> read_le_scan(input, end, advance_byte(at), width, index + 1, read_le_step(input, at, index, value)),
+    transition index < width && at < end {
+        true -> read_le_scan(input, end, at + 1, width, index + 1, read_le_step(input, at, index, value)),
         _ -> (|model|::Read { outcome: |model|::Outcome::Success, value: value, next: at, offset: 0 })
     }
 }
 machine read_le_step(
-    input: @[u8; 1024],
+    input: @[u8],
     at: u64,
     index: u64,
     value: u64
 ) -> u64 {
-    transition at < 1024 && index < 8 {
+    transition at < input.length && index < 8 {
         true -> (value | ((input[at] as u64) << (index * 8))),
         _ -> (value)
     }
@@ -61,13 +70,21 @@ public machine pkg_length(
     end: u64,
     at: u64
 ) -> |model|::Read {
-    let leading_byte_read: |model|::Read = read_le(input, end, at, 1);
+    pkg_length_slice(@input[..], end, at)
+}
+
+machine pkg_length_slice(
+    input: @[u8],
+    end: u64,
+    at: u64
+) -> |model|::Read {
+    let leading_byte_read: |model|::Read = read_le_slice(input, end, at, 1);
     transition leading_byte_read.outcome == |model|::Outcome::Success {
         true -> decode_length_header(input, end, at, leading_byte_read),
         _ -> (leading_byte_read)
     }
     machine decode_length_header(
-        input: @[u8; 1024],
+        input: @[u8],
         end: u64,
         at: u64,
         leading_byte_read: |model|::Read
@@ -79,13 +96,13 @@ public machine pkg_length(
         }
     }
     machine read_multi_byte_length(
-        input: @[u8; 1024],
+        input: @[u8],
         end: u64,
         at: u64,
         leading_byte_read: |model|::Read,
         following_byte_count: u64
     ) -> |model|::Read {
-        let following_bytes_read: |model|::Read = read_le(input, end, leading_byte_read.next, following_byte_count);
+        let following_bytes_read: |model|::Read = read_le_slice(input, end, leading_byte_read.next, following_byte_count);
         transition leading_byte_read.value & 48 == 0 {
             true -> combine_package_length(at, leading_byte_read, following_bytes_read),
             _ -> (|model|::Read { outcome: |model|::Outcome::BadEncoding, value: 0, next: 0, offset: at })
@@ -113,7 +130,15 @@ public machine envelope(
     end: u64,
     at: u64
 ) -> |model|::Envelope {
-    let length: |model|::Read = pkg_length(input, end, at);
+    envelope_slice(@input[..], end, at)
+}
+
+public machine envelope_slice(
+    input: @[u8],
+    end: u64,
+    at: u64
+) -> |model|::Envelope {
+    let length: |model|::Read = pkg_length_slice(input, end, at);
     transition length.outcome == |model|::Outcome::Success && at <= end && length.next >= at {
         true -> bounds(end, at, length),
         _ -> (|model|::Envelope { outcome: length.outcome, body: 0, end: 0, offset: length.offset })
@@ -176,14 +201,5 @@ public machine opcode(
                 (|model|::Read { outcome: |model|::Outcome::Success, value: 0x9200 | following_opcode_read.value, next: following_opcode_read.next, offset: 0 }),
             _ -> (leading_opcode_read)
         }
-    }
-}
-
-machine advance_byte(
-    at: u64
-) -> u64 {
-    transition at < 1024 {
-        true -> (at + 1),
-        _ -> (at)
     }
 }

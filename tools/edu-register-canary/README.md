@@ -59,6 +59,24 @@ a truncated template and an absent descriptor. Selection accepts a caller-owned 
 rows. Guest integration still needs to evaluate firmware AML, supply those rows
 and route the selected GSI to an interrupt waiter.
 
+### Check the raw routing package
+
+The disassembly identifies `\_SB.PCI0.PRTA` as the static package returned
+by the APIC-mode branch of `_PRT`. In the DSDT with the hash above its
+1,852-byte AML initializer starts at byte 2,673. Run the native canary on
+that exact capture after verifying the DSDT hash.
+
+```sh
+dd if=dsdt.aml bs=1 skip=2673 count=1852 status=none | build/edu-register-canary/omega-program -
+```
+
+The extracted package has SHA-256
+`4a4921794c368dd0c1c9e42a7fd66cd41d92064c7f2fae38aab88df8c2386f1b`.
+The canary parses the entire package for each query and compares all 128
+selected rows and link paths with the independent ACPICA evaluations. The offsets identify
+this fixture only. Firmware discovery must supply the initializer and its
+declared namespace to the production selector.
+
 ### Reproduce the first row
 
 Start the emulator with local QMP and qtest sockets. `OVMF` is a combined x86-64 OVMF image.

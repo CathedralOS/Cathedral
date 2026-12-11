@@ -4,6 +4,7 @@ use {aml}/namespace.omg;
 use {routing}/routes.omg;
 use {routing}/selection.omg;
 use {routing}/model.omg;
+use {routing}/literal.omg;
 
 // The suffix of the GSI link returned in each APIC-mode _PRT row of the
 // captured q35 DSDT. Each group of four covers INTA through INTD for one slot.
@@ -13,19 +14,8 @@ public machine check(
 ) -> bool {
     mutable rows: [|model|::Route; 128];
     mutable store: |aml|::ObjectStore;
-    store.space = |namespace|::empty();
-    mutable sb: |aml|::Path = |names|::root();
-    sb.count = 1;
-    sb.segments[0] = 0x5f42535f;
-    mutable pci: |aml|::Path = sb;
-    pci.count = 2;
-    pci.segments[1] = 0x30494350;
-    store.space.entries[1].has_level = true;
-    store.space.entries[1].path = sb;
-    store.space.entries[2].has_level = true;
-    store.space.entries[2].path = pci;
-    _ = links(@mutable store, sb, 0);
-    store.space.count = 11;
+    let pci: |aml|::Path = fixture_namespace(@mutable store.space);
+    let wire_ok: bool = known_literal(@store.space, pci);
     store.space.object_count = 5;
     store.space.objects[0].value = |aml|::Value::Package { first: 1, count: 4 };
     store.space.objects[1].has_next = true;
@@ -54,13 +44,13 @@ public machine check(
     let old: |model|::Selection = |routes|::select(@legacy, 1, 0);
     legacy.count = 33;
     let oversized: |model|::Selection = |routes|::select(@legacy, 1, 0);
-    decoded && limited.outcome == |aml|::Outcome::WorkLimit && tail.outcome == |aml|::Outcome::BadEncoding && invalid.outcome == |aml|::Outcome::InvalidState
+    wire_ok && decoded && limited.outcome == |aml|::Outcome::WorkLimit && tail.outcome == |aml|::Outcome::BadEncoding && invalid.outcome == |aml|::Outcome::InvalidState
         && complete && matches(duplicate, 4, 0x46495347) && matches(old, 0, 0x46495347) && absent.outcome == |aml|::Outcome::MissingObject && invalid_pin.outcome == |aml|::Outcome::InvalidState
         && bad_tail.outcome == |aml|::Outcome::InvalidState && bad_tail.fault == |model|::Fault::Table && oversized.outcome == |aml|::Outcome::InvalidState
 }
 
 machine links(
-    store: @mutable |aml|::ObjectStore,
+    space: @mutable |aml|::Namespace,
     sb: |aml|::Path,
     index: u64
 ) -> bool
@@ -72,10 +62,10 @@ machine links(
             mutable path: |aml|::Path = sb;
             path.count = 2;
             path.segments[1] = 0x00495347 | (((65 + index) as u32) << 24);
-            store.space.entries[3 + index].path = path;
-            store.space.entries[3 + index].has_level = true;
-            store.space.entries[3 + index].level = |aml|::LevelKind::Device;
-            links(store, sb, index + 1)
+            space.entries[3 + index].path = path;
+            space.entries[3 + index].has_level = true;
+            space.entries[3 + index].level = |aml|::LevelKind::Device;
+            links(space, sb, index + 1)
         },
         false -> true
     }
@@ -140,4 +130,100 @@ machine matches(
         _ -> false
     };
     selected.outcome == |aml|::Outcome::Success && selected.row == index && ok
+}
+
+machine known_literal(
+    space: @|aml|::Namespace,
+    scope: |aml|::Path
+) -> bool {
+    // Two rows from the q35 PRTA initializer, with its outer package length
+    // adjusted to this fixture. The second route has INTA on device one.
+    mutable raw: [u8; 29] = [
+        0x12,
+        0x1c,
+        2,
+        0x12,
+        0x0b,
+        4,
+        0x0b,
+        0xff,
+        0xff,
+        0,
+        71,
+        83,
+        73,
+        69,
+        0,
+        0x12,
+        0x0d,
+        4,
+        0x0c,
+        0xff,
+        0xff,
+        1,
+        0,
+        0,
+        71,
+        83,
+        73,
+        70,
+        0
+    ];
+    let found: |model|::Selection = |literal|::select(@raw[..], space, scope, 1, 0);
+    let missing: |model|::Selection = |literal|::select(@raw[..], space, scope, 3, 0);
+    raw[28] = 0x0c;
+    let damaged: |model|::Selection = |literal|::select(@raw[..], space, scope, 0, 0);
+    raw[2] = 1;
+    let extra: |model|::Selection = |literal|::select(@raw[..], space, scope, 0, 0);
+    matches(found, 1, 0x46495347) && missing.outcome == |aml|::Outcome::MissingObject && damaged.outcome != |aml|::Outcome::Success && damaged.row == 1
+        && extra.outcome == |aml|::Outcome::BadEncoding && extra.row == 1
+}
+
+machine fixture_namespace(
+    space: @mutable |aml|::Namespace
+) -> |aml|::Path {
+    $space = |namespace|::empty();
+    mutable sb: |aml|::Path = |names|::root();
+    sb.count = 1;
+    sb.segments[0] = 0x5f42535f;
+    mutable pci: |aml|::Path = sb;
+    pci.count = 2;
+    pci.segments[1] = 0x30494350;
+    space.entries[1].has_level = true;
+    space.entries[1].path = sb;
+    space.entries[2].has_level = true;
+    space.entries[2].path = pci;
+    _ = links(space, sb, 0);
+    space.count = 11;
+    pci
+}
+
+public machine q35_literal(
+    input: @[u8]
+) -> bool {
+    mutable space: |aml|::Namespace;
+    let scope: |aml|::Path = fixture_namespace(@mutable space);
+    check_wire_rows(input, @space, scope, 0)
+}
+
+machine check_wire_rows(
+    input: @[u8],
+    space: @|aml|::Namespace,
+    scope: |aml|::Path,
+    index: u64
+) -> bool
+    requires index <= 128
+    terminates by 128 - index
+{
+    transition index < 128 {
+        true -> {
+            let selected: |model|::Selection = |literal|::select(input, space, scope, (index / 4) as u16, (index % 4) as u8);
+            let expected: u32 = 0x00495347 | ((LINKS[index] as u32) << 24);
+            transition matches(selected, index, expected) {
+                true -> check_wire_rows(input, space, scope, index + 1),
+                false -> false
+            }
+        },
+        false -> true
+    }
 }

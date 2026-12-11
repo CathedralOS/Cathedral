@@ -72,6 +72,16 @@ The native EDU canary stages each of the 128 observed q35 rows this way.
 It resolves bare link names from the PCI0 scope to devices in its parent
 scope and then selects all 128 device/pin pairs.
 
+`literal::select(input, space, scope, device, pin)` accepts an entire static
+AML Package initializer identified by the caller. The outer package can span
+more than the value parser's 1,024-byte input window. Each nested Package must
+fit one window. Its values are parsed in a temporary copy of the supplied
+namespace, then passed to the strict row decoder. Each row has eight value
+steps and uses the canonical 64-object store. Failure in a later row discards
+an earlier match. Extra bytes, incorrect member counts and unsupported terms
+also fail. Selecting the initializer by evaluating a firmware method remains
+a separate interpreter task.
+
 Address and SourceIndex must fit unsigned DWORDs. Address low bits must be FFFF;
 pin must be 0..3. Source accepts Integer zero or a captured NameReference after
 canonical reference unwrapping. Strings are rejected. No implicit unwrapping is

@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A caller identifies a static Package initializer and its lexical namespace.
+// Each nested row lives in a temporary canonical AML store until decoded.
+use {aml}/bytes.omg;
+use {aml}/model.omg as aml;
+use {aml}/values.omg;
+use model.omg;
+use routes.omg;
+use selection.omg;
+
+public machine select(
+    input: @[u8],
+    space: @|aml|::Namespace,
+    scope: |aml|::Path,
+    device: u16,
+    pin: u8
+) -> |model|::Selection {
+    let entries: u64 = space.count;
+    let objects: u64 = space.object_count;
+    transition {
+        entries > 32 || objects > 64 -> failure(|aml|::Outcome::InvalidState, |model|::Fault::Package, 0),
+        pin >= 4 -> |selection|::invalid_table(),
+        input.length == 0 -> failure(|aml|::Outcome::Truncated, |model|::Fault::Package, 0),
+        input[0] != 0x12 -> failure(|aml|::Outcome::UnsupportedSyntax, |model|::Fault::Package, 0),
+        _ -> {
+            let outer: |aml|::Envelope = |bytes|::envelope_slice(input, input.length, 1);
+            transition {
+                outer.outcome != |aml|::Outcome::Success -> failure(outer.outcome, |model|::Fault::Package, 0),
+                outer.end != input.length || outer.body >= input.length -> failure(|aml|::Outcome::BadEncoding, |model|::Fault::Package, 0),
+                _ -> {
+                    let missing: |model|::Selection = failure(|aml|::Outcome::MissingObject, |model|::Fault::None, 0);
+                    scan(input, space, scope, device, pin, outer.body + 1, 0, input[outer.body] as u64, missing)
+                }
+            }
+        }
+    }
+}
+
+machine scan(
+    input: @[u8],
+    space: @|aml|::Namespace,
+    scope: |aml|::Path,
+    device: u16,
+    pin: u8,
+    at: u64,
+    index: u64,
+    count: u64,
+    prior: |model|::Selection
+) -> |model|::Selection
+    requires index <= count
+    terminates by count - index
+{
+    transition {
+        index == count && at == input.length -> prior,
+        index == count -> failure(|aml|::Outcome::BadEncoding, |model|::Fault::Table, index),
+        at >= input.length -> failure(|aml|::Outcome::Truncated, |model|::Fault::Package, index),
+        input[at] != 0x12 -> failure(|aml|::Outcome::UnsupportedSyntax, |model|::Fault::Package, index),
+        _ -> {
+            let span: |aml|::Envelope = |bytes|::envelope_slice(input, input.length, at + 1);
+            transition {
+                span.outcome != |aml|::Outcome::Success -> failure(span.outcome, |model|::Fault::Package, index),
+                span.end <= at || span.end > input.length -> failure(|aml|::Outcome::BadEncoding, |model|::Fault::Package, index),
+                _ -> {
+                    let row: |routes|::RowRead = read_row(@input[at..span.end], space, scope);
+                    transition row.outcome == |aml|::Outcome::Success {
+                        true ->
+                            scan(input, space, scope, device, pin, span.end, index + 1, count, |selection|::first_match(row.route, device, pin, index, prior)),
+                        false -> failure(row.outcome, row.fault, index)
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine read_row(
+    input: @[u8],
+    space: @|aml|::Namespace,
+    scope: |aml|::Path
+) -> |routes|::RowRead {
+    transition input.length <= 1024 {
+        true -> {
+            mutable window: [u8; 1024];
+            _ = copy(input, @mutable window, 0);
+            // A literal four-field routing row needs one package, four values
+            // and its closing step. Extra nesting cannot yield a valid field.
+            let parsed: |aml|::ValueState = |values|::parse_value(@window, input.length, 0, 0, scope, $space, true, 8);
+            transition {
+                parsed.outcome != |aml|::Outcome::Success -> bad_row(parsed.outcome),
+                parsed.at != input.length -> bad_row(|aml|::Outcome::BadEncoding),
+                _ -> {
+                    mutable store: |aml|::ObjectStore;
+                    store.space = parsed.space;
+                    |routes|::decode_row(@store, parsed.object, 64)
+                }
+            }
+        },
+        false -> bad_row(|aml|::Outcome::Capacity)
+    }
+}
+
+machine copy(
+    input: @[u8],
+    window: @mutable [u8; 1024],
+    at: u64
+) -> bool
+    requires at <= input.length && input.length <= 1024
+    terminates by input.length - at
+{
+    transition at < input.length && at < 1024 {
+        true -> {
+            window[at] = input[at];
+            copy(input, window, at + 1)
+        },
+        false -> true
+    }
+}
+
+machine bad_row(
+    outcome: |aml|::Outcome
+) -> |routes|::RowRead {
+    |routes|::RowRead {
+        outcome: outcome,
+        fault: |model|::Fault::Package,
+        route: |model|::Route { device: 0, pin: 0, target: |model|::Target::None }
+    }
+}
+
+machine failure(
+    outcome: |aml|::Outcome,
+    fault: |model|::Fault,
+    row: u64
+) -> |model|::Selection {
+    |model|::Selection {
+        outcome: outcome,
+        fault: fault,
+        row: row,
+        target: |model|::Target::None
+    }
+}
