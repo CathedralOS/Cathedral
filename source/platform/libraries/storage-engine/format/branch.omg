@@ -232,54 +232,55 @@ public machine branch_validate_checked(
     reaches none
 {
     transition digest_verified || |page|::verify_data_page(page) {
-        true -> check_header(page, page_count),
+        true -> check_branch_header(page, page_count),
         _ -> (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt })
     }
-    machine check_header(
+    machine check_branch_header(
         page: @[u8; 4096],
         page_count: u64
     ) -> BranchValidateOutcome
         reaches none
     {
-        let kind: u64 = |page|::get_u64_le(page, 0u64);
-        let count: u64 = |page|::get_u64_le(page, 8u64);
-        let first: u64 = |page|::get_u64_le(page, 16u64);
-        transition kind != |page|::KIND_BRANCH || count == 0u64 || count > MAX_BRANCH_KEYS || first < 2u64 || first >= page_count {
+        let page_kind: u64 = |page|::get_u64_le(page, 0u64);
+        let separator_key_count: u64 = |page|::get_u64_le(page, 8u64);
+        let first_child_page: u64 = |page|::get_u64_le(page, 16u64);
+        transition page_kind != |page|::KIND_BRANCH || separator_key_count == 0u64 || separator_key_count > MAX_BRANCH_KEYS || first_child_page < 2u64
+                || first_child_page >= page_count {
             true -> (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> check_slots(page, 0u64, count, page_count)
+            _ -> validate_remaining_separator_slots(page, 0u64, separator_key_count, page_count)
         }
     }
-    machine check_slots(
+    machine validate_remaining_separator_slots(
         page: @[u8; 4096],
-        idx: u64,
-        count: u64,
+        separator_slot_index: u64,
+        separator_key_count: u64,
         page_count: u64
     ) -> BranchValidateOutcome
-        requires idx <= count && count <= MAX_BRANCH_KEYS
+        requires separator_slot_index <= separator_key_count && separator_key_count <= MAX_BRANCH_KEYS
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by separator_slot_index -> |nat|::Nat::IncreasingTo(separator_key_count)
     {
-        transition idx < count {
-            true -> check_one(page, idx, count, page_count),
-            _ -> (BranchValidateOutcome::Valid { key_count: count })
+        transition separator_slot_index < separator_key_count {
+            true -> validate_separator_slot(page, separator_slot_index, separator_key_count, page_count),
+            _ -> (BranchValidateOutcome::Valid { key_count: separator_key_count })
         }
     }
-    machine check_one(
+    machine validate_separator_slot(
         page: @[u8; 4096],
-        idx: u64,
-        count: u64,
+        separator_slot_index: u64,
+        separator_key_count: u64,
         page_count: u64
     ) -> BranchValidateOutcome
-        requires idx < count && count <= MAX_BRANCH_KEYS
+        requires separator_slot_index < separator_key_count && separator_key_count <= MAX_BRANCH_KEYS
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by separator_slot_index -> |nat|::Nat::IncreasingTo(separator_key_count)
     {
-        let off: u64 = slot_offset(idx);
-        let child: u64 = |page|::get_u64_le(page, off);
-        let klen: u64 = |page|::get_u64_le(page, off + 8u64);
-        transition child < 2u64 || child >= page_count || klen > |page|::MAX_KEY_BYTES {
+        let slot_byte_offset: u64 = slot_offset(separator_slot_index);
+        let child_page_index: u64 = |page|::get_u64_le(page, slot_byte_offset);
+        let separator_key_byte_count: u64 = |page|::get_u64_le(page, slot_byte_offset + 8u64);
+        transition child_page_index < 2u64 || child_page_index >= page_count || separator_key_byte_count > |page|::MAX_KEY_BYTES {
             true -> (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> check_slots(page, idx + 1u64, count, page_count)
+            _ -> validate_remaining_separator_slots(page, separator_slot_index + 1u64, separator_key_count, page_count)
         }
     }
 }
