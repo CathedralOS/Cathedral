@@ -10,12 +10,12 @@ public machine parse_connection(
     length: u64,
     at: u64
 ) -> |resource_model|::Parsed {
-    let e: |resource_model|::Envelope = |resource_bytes|::envelope(input, length, at);
-    transition e.outcome == |resource_model|::Outcome::Success {
-        true -> connection_kind(input, e),
+    let envelope: |resource_model|::Envelope = |resource_bytes|::envelope(input, length, at);
+    transition envelope.outcome == |resource_model|::Outcome::Success {
+        true -> connection_kind(input, envelope),
         _ ->
             (|resource_model|::Parsed {
-                outcome: e.outcome,
+                outcome: envelope.outcome,
                 encoding: |resource_model|::Span { start: 0, end: 0 },
                 next: 0,
                 resource: |resource_model|::Resource::None
@@ -23,10 +23,10 @@ public machine parse_connection(
     }
     machine connection_kind(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope
+        envelope: |resource_model|::Envelope
     ) -> |resource_model|::Parsed {
-        transition e.large {
-            true -> dispatch(input, e),
+        transition envelope.large {
+            true -> dispatch(input, envelope),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -38,11 +38,11 @@ public machine parse_connection(
     }
     machine dispatch(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope
+        envelope: |resource_model|::Envelope
     ) -> |resource_model|::Parsed {
-        transition e.tag {
-            12 -> gpio(input, e),
-            14 -> serial(input, e),
+        transition envelope.tag {
+            12 -> gpio(input, envelope),
+            14 -> serial(input, envelope),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -54,17 +54,17 @@ public machine parse_connection(
     }
     machine gpio(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope
+        envelope: |resource_model|::Envelope
     ) -> |resource_model|::Parsed {
-        let r: |resource_model|::Parsed = decode_gpio_connection(input, e, e.start, e.end, e.length);
-        r
+        let decoded_connection: |resource_model|::Parsed = decode_gpio_connection(input, envelope, envelope.start, envelope.end, envelope.length);
+        decoded_connection
     }
     machine serial(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope
+        envelope: |resource_model|::Envelope
     ) -> |resource_model|::Parsed {
-        let r: |resource_model|::Parsed = decode_serial_connection(input, e, e.start, e.end, e.length);
-        r
+        let decoded_connection: |resource_model|::Parsed = decode_serial_connection(input, envelope, envelope.start, envelope.end, envelope.length);
+        decoded_connection
     }
 }
 data GpioHeader [copy] {
@@ -81,13 +81,13 @@ data GpioHeader [copy] {
 }
 machine decode_gpio_connection(
     input: @[u8; 4096],
-    e: |resource_model|::Envelope,
+    envelope: |resource_model|::Envelope,
     start: u64,
     end: u64,
     size: u64
 ) -> |resource_model|::Parsed {
     transition size >= 20 && start <= end && end <= 4096 {
-        true -> header(input, e, start, end),
+        true -> header(input, envelope, start, end),
         _ ->
             (|resource_model|::Parsed {
                 outcome: |resource_model|::Outcome::BadEncoding,
@@ -98,7 +98,7 @@ machine decode_gpio_connection(
     }
     machine header(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64
     ) -> |resource_model|::Parsed {
@@ -127,7 +127,7 @@ machine decode_gpio_connection(
             vendor_length: length.value
         };
         transition rev.value == 1 && index.value == 0 && general.value & 65534 == 0 && kind.value <= 1 {
-            true -> check_flags(input, e, start, end, h),
+            true -> check_flags(input, envelope, start, end, h),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -139,7 +139,7 @@ machine decode_gpio_connection(
     }
     machine check_flags(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         h: GpioHeader
@@ -147,8 +147,8 @@ machine decode_gpio_connection(
         let flags: u64 = h.flags;
         transition {
             h.kind == 0 && flags & 65504 == 0 && (flags >> 1) & 3 != 3 && ((flags >> 1) & 3 != 2 || flags & 1 != 0) ->
-                offsets(input, e, start, end, h, h.pin_offset, h.source_offset, h.vendor_offset, h.vendor_length),
-            h.kind == 1 && flags & 65524 == 0 -> offsets(input, e, start, end, h, h.pin_offset, h.source_offset, h.vendor_offset, h.vendor_length),
+                offsets(input, envelope, start, end, h, h.pin_offset, h.source_offset, h.vendor_offset, h.vendor_length),
+            h.kind == 1 && flags & 65524 == 0 -> offsets(input, envelope, start, end, h, h.pin_offset, h.source_offset, h.vendor_offset, h.vendor_length),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -160,7 +160,7 @@ machine decode_gpio_connection(
     }
     machine offsets(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         h: GpioHeader,
@@ -170,7 +170,7 @@ machine decode_gpio_connection(
         length: u64
     ) -> |resource_model|::Parsed {
         transition start <= end && end <= 4096 && pins >= 23 && pins < source && source < vendor && vendor <= end - start {
-            true -> extents(input, e, start, end, h, pins, source, vendor, length),
+            true -> extents(input, envelope, start, end, h, pins, source, vendor, length),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -182,7 +182,7 @@ machine decode_gpio_connection(
     }
     machine extents(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         h: GpioHeader,
@@ -192,7 +192,7 @@ machine decode_gpio_connection(
         length: u64
     ) -> |resource_model|::Parsed {
         transition (source - pins) & 1 == 0 && length == end - start - vendor {
-            true -> source_name(input, e, start, h, pins, source, vendor),
+            true -> source_name(input, envelope, start, h, pins, source, vendor),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -204,7 +204,7 @@ machine decode_gpio_connection(
     }
     machine source_name(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         h: GpioHeader,
         pins: u64,
@@ -212,7 +212,7 @@ machine decode_gpio_connection(
         vendor: u64
     ) -> |resource_model|::Parsed {
         transition start <= 4096 && vendor <= 4096 && source <= 4096 && pins <= 4096 {
-            true -> source_bytes(input, e, start, h, pins, source, vendor),
+            true -> source_bytes(input, envelope, start, h, pins, source, vendor),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::InvalidState,
@@ -224,7 +224,7 @@ machine decode_gpio_connection(
     }
     machine source_bytes(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         h: GpioHeader,
         pins: u64,
@@ -233,7 +233,7 @@ machine decode_gpio_connection(
     ) -> |resource_model|::Parsed {
         let name: |resource_model|::SourceResult = |resource_bytes|::controller_source(input, start + source, start + vendor, 0);
         transition name.outcome == |resource_model|::Outcome::Success {
-            true -> configuration(e, start, h, pins, source, vendor, name),
+            true -> configuration(envelope, start, h, pins, source, vendor, name),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -244,7 +244,7 @@ machine decode_gpio_connection(
         }
     }
     machine configuration(
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         h: GpioHeader,
         pins: u64,
@@ -253,8 +253,8 @@ machine decode_gpio_connection(
         name: |resource_model|::SourceResult
     ) -> |resource_model|::Parsed {
         transition {
-            h.pin_config <= 3 -> ready(e, start, h, pins, source, vendor, name),
-            h.pin_config >= 128 -> unsupported(e),
+            h.pin_config <= 3 -> ready(envelope, start, h, pins, source, vendor, name),
+            h.pin_config >= 128 -> unsupported(envelope),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -265,21 +265,21 @@ machine decode_gpio_connection(
         }
     }
     machine unsupported(
-        e: |resource_model|::Envelope
+        envelope: |resource_model|::Envelope
     ) -> |resource_model|::Parsed {
         |resource_model|::Parsed {
             outcome: |resource_model|::Outcome::Success,
-            encoding: |resource_model|::Span { start: e.start, end: e.end },
-            next: e.end,
+            encoding: |resource_model|::Span { start: envelope.start, end: envelope.end },
+            next: envelope.end,
             resource: |resource_model|::Resource::Unsupported {
                 large: true,
-                tag: e.tag,
-                encoding: |resource_model|::Span { start: e.start, end: e.end }
+                tag: envelope.tag,
+                encoding: |resource_model|::Span { start: envelope.start, end: envelope.end }
             }
         }
     }
     machine ready(
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         h: GpioHeader,
         pins: u64,
@@ -291,8 +291,8 @@ machine decode_gpio_connection(
         let connection: |resource_model|::GpioConnection = gpio_connection_kind(h.kind, h.flags);
         |resource_model|::Parsed {
             outcome: |resource_model|::Outcome::Success,
-            encoding: |resource_model|::Span { start: e.start, end: e.end },
-            next: e.end,
+            encoding: |resource_model|::Span { start: envelope.start, end: envelope.end },
+            next: envelope.end,
             resource: |resource_model|::Resource::GpioResource {
                 gpio: |resource_model|::Gpio {
                     is_consumer: h.general & 1 != 0,
@@ -303,7 +303,7 @@ machine decode_gpio_connection(
                     pins: |resource_model|::Span { start: start + pins, end: start + source },
                     pin_count: (source - pins) / 2,
                     source: name.source,
-                    vendor: |resource_model|::Span { start: start + vendor, end: e.end },
+                    vendor: |resource_model|::Span { start: start + vendor, end: envelope.end },
                     connection: connection,
                     general_flags: ((h.general & 65535) as u16),
                     connection_flags: ((h.flags & 65535) as u16)
@@ -373,13 +373,13 @@ machine gpio_restriction(
 }
 machine decode_serial_connection(
     input: @[u8; 4096],
-    e: |resource_model|::Envelope,
+    envelope: |resource_model|::Envelope,
     start: u64,
     end: u64,
     size: u64
 ) -> |resource_model|::Parsed {
     transition size >= 9 && start <= end && end <= 4096 {
-        true -> header(input, e, start, end, size),
+        true -> header(input, envelope, start, end, size),
         _ ->
             (|resource_model|::Parsed {
                 outcome: |resource_model|::Outcome::BadEncoding,
@@ -390,15 +390,15 @@ machine decode_serial_connection(
     }
     machine header(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         size: u64
     ) -> |resource_model|::Parsed {
         let bus: |resource_model|::NumberResult = |resource_bytes|::relative(input, end, start, 5, 1);
         transition {
-            bus.value == 1 -> i2c(input, e, start, end, size),
-            bus.value == 2 || bus.value == 3 || bus.value == 4 || bus.value >= 192 -> unsupported(e),
+            bus.value == 1 -> i2c(input, envelope, start, end, size),
+            bus.value == 2 || bus.value == 3 || bus.value == 4 || bus.value >= 192 -> unsupported(envelope),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -409,28 +409,28 @@ machine decode_serial_connection(
         }
     }
     machine unsupported(
-        e: |resource_model|::Envelope
+        envelope: |resource_model|::Envelope
     ) -> |resource_model|::Parsed {
         |resource_model|::Parsed {
             outcome: |resource_model|::Outcome::Success,
-            encoding: |resource_model|::Span { start: e.start, end: e.end },
-            next: e.end,
+            encoding: |resource_model|::Span { start: envelope.start, end: envelope.end },
+            next: envelope.end,
             resource: |resource_model|::Resource::Unsupported {
                 large: true,
-                tag: e.tag,
-                encoding: |resource_model|::Span { start: e.start, end: e.end }
+                tag: envelope.tag,
+                encoding: |resource_model|::Span { start: envelope.start, end: envelope.end }
             }
         }
     }
     machine i2c(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         size: u64
     ) -> |resource_model|::Parsed {
         transition size >= 15 {
-            true -> i2c_header(input, e, start, end),
+            true -> i2c_header(input, envelope, start, end),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -442,7 +442,7 @@ machine decode_serial_connection(
     }
     machine i2c_header(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64
     ) -> |resource_model|::Parsed {
@@ -454,7 +454,7 @@ machine decode_serial_connection(
         let address: |resource_model|::NumberResult = |resource_bytes|::relative(input, end, start, 16, 2);
         transition rev.value == 2 && flags.value & 248 == 0 && mode.value & 254 == 0 && type_rev.value == 1 && ((mode.value == 0 && address.value <= 127)
                 || (mode.value == 1 && address.value <= 1023)) {
-            true -> extent(input, e, start, end, flags.value, mode.value, type_length.value, address.value),
+            true -> extent(input, envelope, start, end, flags.value, mode.value, type_length.value, address.value),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -466,7 +466,7 @@ machine decode_serial_connection(
     }
     machine extent(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         flags: u64,
@@ -475,7 +475,7 @@ machine decode_serial_connection(
         address: u64
     ) -> |resource_model|::Parsed {
         transition {
-            start <= end && end <= 4096 -> check_span(input, e, start, end, end - start, flags, mode, length, address),
+            start <= end && end <= 4096 -> check_span(input, envelope, start, end, end - start, flags, mode, length, address),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::InvalidState,
@@ -487,7 +487,7 @@ machine decode_serial_connection(
     }
     machine check_span(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         span: u64,
@@ -497,7 +497,7 @@ machine decode_serial_connection(
         address: u64
     ) -> |resource_model|::Parsed {
         transition {
-            span >= 18 -> data_extent(input, e, start, end, span, flags, mode, length, address),
+            span >= 18 -> data_extent(input, envelope, start, end, span, flags, mode, length, address),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::InvalidState,
@@ -509,7 +509,7 @@ machine decode_serial_connection(
     }
     machine data_extent(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         span: u64,
@@ -522,7 +522,7 @@ machine decode_serial_connection(
     {
         let limit: u64 = span - 12;
         transition {
-            length >= 6 && length < limit -> source_name(input, e, start, end, flags, mode, length, address),
+            length >= 6 && length < limit -> source_name(input, envelope, start, end, flags, mode, length, address),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::BadEncoding,
@@ -534,7 +534,7 @@ machine decode_serial_connection(
     }
     machine source_name(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         flags: u64,
@@ -543,7 +543,7 @@ machine decode_serial_connection(
         address: u64
     ) -> |resource_model|::Parsed {
         transition start <= 4096 && length <= 4096 {
-            true -> source_bytes(input, e, start, end, flags, mode, length, address),
+            true -> source_bytes(input, envelope, start, end, flags, mode, length, address),
             _ ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::InvalidState,
@@ -555,7 +555,7 @@ machine decode_serial_connection(
     }
     machine source_bytes(
         input: @[u8; 4096],
-        e: |resource_model|::Envelope,
+        envelope: |resource_model|::Envelope,
         start: u64,
         end: u64,
         flags: u64,
@@ -572,8 +572,8 @@ machine decode_serial_connection(
             true ->
                 (|resource_model|::Parsed {
                     outcome: |resource_model|::Outcome::Success,
-                    encoding: |resource_model|::Span { start: e.start, end: e.end },
-                    next: e.end,
+                    encoding: |resource_model|::Span { start: envelope.start, end: envelope.end },
+                    next: envelope.end,
                     resource: |resource_model|::Resource::I2cResource {
                         i2c: |resource_model|::I2c {
                             is_consumer: flags & 2 != 0,
@@ -649,7 +649,7 @@ public machine pin_at(
         start: u64,
         index: u64
     ) -> |resource_model|::NumberResult {
-        let r: |resource_model|::NumberResult = |resource_bytes|::relative(input, end, start, index * 2, 2);
-        r
+        let pin_number_result: |resource_model|::NumberResult = |resource_bytes|::relative(input, end, start, index * 2, 2);
+        pin_number_result
     }
 }
