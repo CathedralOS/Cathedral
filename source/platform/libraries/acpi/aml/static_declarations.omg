@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Find the byte span of a unique static Name initializer in a caller-owned
+// AML TermList. Enclosed data, methods and field lists stay opaque.
+use model.omg;
+use bytes.omg;
+use names.omg;
+use static_data.omg;
+
+data Level [copy] {
+    scope: |model|::Path;
+    end: u64;
+}
+data Cursor [copy] {
+    level: [Level; 16];
+    count: u64;
+    pc: u64;
+    found: bool;
+    start: u64;
+    end: u64;
+}
+
+public machine find_name(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> |model|::Envelope {
+    mutable cursor: Cursor;
+    cursor.count = 1;
+    cursor.found = false;
+    cursor.pc = start;
+    cursor.level[0] = Level { scope: |names|::root(), end: end };
+    transition {
+        start > end || end > input.length || !target.absolute || !|names|::path_valid(target) || target.count == 0 ->
+            failed(|model|::Outcome::InvalidState, start),
+        _ -> walk(input, @mutable cursor, target, fuel)
+    }
+}
+
+machine walk(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    target: |model|::Path,
+    fuel: u64
+) -> |model|::Envelope
+    terminates by fuel
+{
+    let n: u64 = cursor.count;
+    transition {
+        n == 0 && cursor.found -> |model|::Envelope {
+                outcome: |model|::Outcome::Success,
+                body: cursor.start,
+                end: cursor.end,
+                offset: 0
+            },
+        n == 0 -> failed(|model|::Outcome::MissingObject, cursor.pc),
+        n > 16 -> failed(|model|::Outcome::Depth, cursor.pc),
+        fuel == 0 -> failed(|model|::Outcome::WorkLimit, cursor.pc),
+        _ -> {
+            let current: Level = cursor.level[n - 1];
+            let status: |model|::Outcome = step(input, cursor, current, target);
+            transition status == |model|::Outcome::Success {
+                true -> walk(input, cursor, target, fuel - 1),
+                false -> failed(status, cursor.pc)
+            }
+        }
+    }
+}
+
+machine step(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    target: |model|::Path
+) -> |model|::Outcome {
+    transition {
+        cursor.pc == current.end && cursor.count > 0 -> {
+            cursor.count = cursor.count - 1;
+            |model|::Outcome::Success
+        },
+        cursor.pc >= current.end -> |model|::Outcome::BadEncoding,
+        _ -> {
+            let op: |model|::Read = |bytes|::opcode_slice(input, current.end, cursor.pc);
+            transition {
+                op.outcome != |model|::Outcome::Success -> op.outcome,
+                op.value == 0x10 || op.value == 0x5b82 || op.value == 0x5b83 || op.value == 0x14 || op.value == 0x5b81 -> packaged(input, cursor, current, op),
+                op.value == 0x08 || op.value == 0x5b80 || op.value == 0x5b01 -> named(input, cursor, current, op, target),
+                _ -> |model|::Outcome::UnsupportedSyntax
+            }
+        }
+    }
+}
+
+machine packaged(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read
+) -> |model|::Outcome {
+    let pkg: |model|::Envelope = |bytes|::envelope_slice(input, current.end, op.next);
+    transition pkg.outcome == |model|::Outcome::Success {
+        false -> pkg.outcome,
+        true -> {
+            let name: |model|::PathResult = |names|::namestring_slice(input, pkg.end, pkg.body);
+            let scope: |model|::PathResult = |names|::resolve(name.value, current.scope);
+            transition {
+                name.outcome != |model|::Outcome::Success -> name.outcome,
+                name.value.count == 0 && op.value != 0x10 -> |model|::Outcome::InvalidName,
+                scope.outcome != |model|::Outcome::Success -> scope.outcome,
+                name.next > pkg.end -> |model|::Outcome::Truncated,
+                op.value == 0x14 || op.value == 0x5b81 -> {
+                    transition name.next < pkg.end {
+                        true -> {
+                            cursor.pc = pkg.end;
+                            |model|::Outcome::Success
+                        },
+                        false -> |model|::Outcome::Truncated
+                    }
+                },
+                op.value == 0x5b83 -> {
+                    let prefix: |model|::Read = |bytes|::read_le_slice(input, pkg.end, name.next, 6);
+                    transition prefix.outcome == |model|::Outcome::Success {
+                        true -> enter(cursor, scope.value, prefix.next, pkg.end),
+                        false -> prefix.outcome
+                    }
+                },
+                _ -> enter(cursor, scope.value, name.next, pkg.end)
+            }
+        }
+    }
+}
+
+machine enter(
+    cursor: @mutable Cursor,
+    scope: |model|::Path,
+    at: u64,
+    end: u64
+) -> |model|::Outcome {
+    let n: u64 = cursor.count;
+    transition {
+        n >= 16 -> |model|::Outcome::Depth,
+        _ -> {
+            cursor.level[n] = Level { scope: scope, end: end };
+            cursor.count = n + 1;
+            cursor.pc = at;
+            |model|::Outcome::Success
+        }
+    }
+}
+
+machine named(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let name: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
+    transition {
+        name.outcome != |model|::Outcome::Success -> name.outcome,
+        name.value.count == 0 -> |model|::Outcome::InvalidName,
+        op.value == 0x08 -> {
+            let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
+            let data: |model|::Read = |static_data|::span(input, current.end, name.next);
+            transition {
+                path.outcome != |model|::Outcome::Success -> path.outcome,
+                data.outcome != |model|::Outcome::Success -> data.outcome,
+                |names|::path_equal(path.value, target) && cursor.found -> |model|::Outcome::NameCollision,
+                |names|::path_equal(path.value, target) -> {
+                    cursor.found = true;
+                    cursor.start = name.next;
+                    cursor.end = data.next;
+                    cursor.pc = data.next;
+                    |model|::Outcome::Success
+                },
+                _ -> advance(cursor, data)
+            }
+        },
+        _ -> {
+            let flags: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 1);
+            transition {
+                flags.outcome != |model|::Outcome::Success -> flags.outcome,
+                op.value == 0x5b01 -> advance(cursor, flags),
+                _ -> {
+                    let address_term: |model|::Read = |static_data|::integer(input, current.end, flags.next);
+                    transition address_term.outcome == |model|::Outcome::Success {
+                        true -> advance(cursor, |static_data|::integer(input, current.end, address_term.next)),
+                        false -> address_term.outcome
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine advance(
+    cursor: @mutable Cursor,
+    read: |model|::Read
+) -> |model|::Outcome {
+    transition read.outcome == |model|::Outcome::Success {
+        true -> {
+            cursor.pc = read.next;
+            |model|::Outcome::Success
+        },
+        false -> read.outcome
+    }
+}
+
+machine failed(
+    reason: |model|::Outcome,
+    offset: u64
+) -> |model|::Envelope {
+    |model|::Envelope { outcome: reason, body: 0, end: 0, offset: offset }
+}
