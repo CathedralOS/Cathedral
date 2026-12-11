@@ -581,6 +581,49 @@ reaches |proc_auth|::StandardOutput
         }
     }
 
+    machine scan_right_sibling(
+        flow: @|net|::ConnectedFlow,
+        qb: @mutable |qs|::QmpConnBuf,
+        ppm_s: @[u8],
+        offset_y: u64,
+        prev_d: |qry|::RectDigest,
+        has_prev: bool,
+        start: |time|::Instant
+    ) -> |qry|::RectDigest
+    requires offset_y <= 64
+    blocks?
+    terminates?
+    reaches |proc_auth|::StandardError
+          + |fs_auth|::FilesystemContentRead
+          + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation
+          + |net_auth|::NetworkSend
+          + |net_auth|::NetworkReceive
+          + |time_host|::TimeHost {
+        let bad: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
+        match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
+            true -> {
+                let d: |qry|::RectDigest = blocks? |qry|::ppm_rect_digest(ppm_s, 528, 28 + offset_y, 180, 64, 255, 255, 255);
+                let ready: bool = d.ok && d.has_rgb;
+                transition ready && has_prev && |qry|::digest_eq(d, prev_d) {
+                    true -> d,
+                    false -> match |qs|::duration_ms(|time|::elapsed_since(start)) < 15000 {
+                        true -> {
+                            blocks? |time_host|::TimeHost::sleep(80);
+                            blocks? scan_right_sibling(flow, qb, ppm_s, offset_y, d, ready, start)
+                        },
+                        false -> {
+                            _ = |qps|::fail_msg("initial right sibling note timed out");
+                            bad
+                        }
+                    }
+                }
+            },
+            false -> bad
+        }
+    }
+
     machine drive(
         flow: @|net|::ConnectedFlow,
         qb: @mutable |qs|::QmpConnBuf,
@@ -643,7 +686,7 @@ reaches |proc_auth|::StandardOutput
             false -> false
         };
         let initial: |qry|::RectDigest = match shared_ok {
-            true -> blocks? scan_live(flow, qb, serial_s, ppm_s, png_s, "-", offset_y, "27664a", "", "note-loaded", 0, 3, zero, true, zero, false, "initial saved note", sbuf, |time|::instant_now()),
+            true -> blocks? scan_live(flow, qb, serial_s, ppm_s, png_s, "-", offset_y, "27664a", "", "note-loaded", loaded, 3, zero, true, zero, false, "initial saved note", sbuf, |time|::instant_now()),
             false -> zero
         };
         transition initial.ok {
@@ -662,10 +705,7 @@ reaches |proc_auth|::StandardOutput
                 },
                 false -> {
                     let right: |qry|::RectDigest = match nested {
-                        true -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
-                            true -> blocks? |qry|::ppm_rect_digest(ppm_s, 528, 28 + offset_y, 180, 64, 0, 0, 0),
-                            false -> zero
-                        },
+                        true -> blocks? scan_right_sibling(flow, qb, ppm_s, offset_y, zero, false, |time|::instant_now()),
                         false -> initial
                     };
                     let d_draft: |qry|::RectDigest = match right.ok && blocks? qmp_key_tap(flow, qb, "z") {
