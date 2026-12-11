@@ -64,12 +64,12 @@ public machine ledger_map_region(
 ) -> LedgerStatus
     reaches none
 {
-    let cur: u64 = clamp_pages(l.pages);
+    let current_page_count: u64 = clamp_pages(l.pages);
     transition {
         slot >= MAX_SLOTS || physical.length == 0u64 || physical.length > MAX_PAGES_PER_REGION -> (LedgerStatus::Err { err: LedgerError::InvalidFrame }),
-        physical.length > MAX_LEDGER_PAGES - cur -> (LedgerStatus::Err { err: LedgerError::InvalidFrame }),
+        physical.length > MAX_LEDGER_PAGES - current_page_count -> (LedgerStatus::Err { err: LedgerError::InvalidFrame }),
         any_bad_frame(physical, 0u64) -> (LedgerStatus::Err { err: LedgerError::InvalidFrame }),
-        _ -> check_vacant(l, cur, slot, physical, writable)
+        _ -> check_vacant(l, current_page_count, slot, physical, writable)
     }
     machine any_bad_frame(
         physical_frames: @[u64],
@@ -100,98 +100,107 @@ public machine ledger_map_region(
     }
     machine check_vacant(
         l: @mutable RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         slot: u64,
         phys: @[u64],
         writable: bool
     ) -> LedgerStatus
-        requires cur <= MAX_LEDGER_PAGES && slot < MAX_SLOTS && phys.length <= MAX_PAGES_PER_REGION && phys.length <= MAX_LEDGER_PAGES - cur
+        requires current_page_count <= MAX_LEDGER_PAGES
+            && slot < MAX_SLOTS
+            && phys.length <= MAX_PAGES_PER_REGION
+            && phys.length <= MAX_LEDGER_PAGES - current_page_count
         reaches none
     {
         let base: u64 = |kmem|::slot_address(slot);
         let limit: u64 = base +% (MAX_PAGES_PER_REGION * PAGE_BYTES);
-        transition any_in_range(l, cur, base, limit, 0u64) {
+        transition any_in_range(l, current_page_count, base, limit, 0u64) {
             true -> (LedgerStatus::Err { err: LedgerError::OccupiedVirtualRange }),
-            _ -> commit(l, cur, base, phys, writable, 0u64)
+            _ -> commit(l, current_page_count, base, phys, writable, 0u64)
         }
     }
     machine any_in_range(
         l: @RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         base: u64,
         limit: u64,
         i: u64
     ) -> bool
-        requires cur <= MAX_LEDGER_PAGES && i <= cur
+        requires current_page_count <= MAX_LEDGER_PAGES && i <= current_page_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(cur)
+        terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
     {
-        transition i < cur {
-            true -> cmp_r(l, cur, base, limit, i),
+        transition i < current_page_count {
+            true -> cmp_r(l, current_page_count, base, limit, i),
             _ -> (false)
         }
         machine cmp_r(
             l: @RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             base: u64,
             limit: u64,
             i: u64
         ) -> bool
-            requires cur <= MAX_LEDGER_PAGES && i < cur
+            requires current_page_count <= MAX_LEDGER_PAGES && i < current_page_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cur)
+            terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
         {
             let a: u64 = l.entries[i].address;
             transition a >= base && a < limit {
                 true -> (true),
-                _ -> any_in_range(l, cur, base, limit, i + 1u64)
+                _ -> any_in_range(l, current_page_count, base, limit, i + 1u64)
             }
         }
     }
     machine commit(
         l: @mutable RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         base: u64,
         phys: @[u64],
         writable: bool,
         i: u64
     ) -> LedgerStatus
-        requires cur <= MAX_LEDGER_PAGES && phys.length <= MAX_PAGES_PER_REGION && phys.length <= MAX_LEDGER_PAGES - cur && i <= phys.length
+        requires current_page_count <= MAX_LEDGER_PAGES
+            && phys.length <= MAX_PAGES_PER_REGION
+            && phys.length <= MAX_LEDGER_PAGES - current_page_count
+            && i <= phys.length
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(phys.length)
     {
         transition i < phys.length {
-            true -> push_one(l, cur, base, phys, writable, i),
-            _ -> finish(l, cur, phys.length)
+            true -> push_one(l, current_page_count, base, phys, writable, i),
+            _ -> finish(l, current_page_count, phys.length)
         }
         machine push_one(
             l: @mutable RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             base: u64,
             phys: @[u64],
             writable: bool,
             i: u64
         ) -> LedgerStatus
-            requires cur <= MAX_LEDGER_PAGES && phys.length <= MAX_PAGES_PER_REGION && phys.length <= MAX_LEDGER_PAGES - cur && i < phys.length
+            requires current_page_count <= MAX_LEDGER_PAGES
+                && phys.length <= MAX_PAGES_PER_REGION
+                && phys.length <= MAX_LEDGER_PAGES - current_page_count
+                && i < phys.length
             reaches none
             terminates by i -> |nat|::Nat::IncreasingTo(phys.length)
         {
-            l.entries[cur + i] = BackingEntry {
+            l.entries[current_page_count + i] = BackingEntry {
                 address: base +% (i * PAGE_BYTES),
                 physical: phys[i],
                 writable: writable
             };
-            commit(l, cur, base, phys, writable, i + 1u64)
+            commit(l, current_page_count, base, phys, writable, i + 1u64)
         }
         machine finish(
             l: @mutable RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             len: u64
         ) -> LedgerStatus
-            requires cur <= MAX_LEDGER_PAGES && len <= MAX_LEDGER_PAGES - cur
+            requires current_page_count <= MAX_LEDGER_PAGES && len <= MAX_LEDGER_PAGES - current_page_count
             reaches none
         {
-            l.pages = cur + len;
+            l.pages = current_page_count + len;
             LedgerStatus::Ok
         }
     }
@@ -207,55 +216,55 @@ public machine ledger_map_single(
 ) -> LedgerStatus
     reaches none
 {
-    let cur: u64 = clamp_pages(l.pages);
+    let current_page_count: u64 = clamp_pages(l.pages);
     transition {
-        cur >= MAX_LEDGER_PAGES || phys == 0u64 || (phys & (PAGE_BYTES - 1u64)) != 0u64 || phys > MAX_PHYS_ADDRESS ->
+        current_page_count >= MAX_LEDGER_PAGES || phys == 0u64 || (phys & (PAGE_BYTES - 1u64)) != 0u64 || phys > MAX_PHYS_ADDRESS ->
             (LedgerStatus::Err { err: LedgerError::InvalidFrame }),
-        has_addr(l, cur, addr, 0u64) -> (LedgerStatus::Err { err: LedgerError::OccupiedVirtualRange }),
-        _ -> put(l, cur, addr, phys, writable)
+        has_addr(l, current_page_count, addr, 0u64) -> (LedgerStatus::Err { err: LedgerError::OccupiedVirtualRange }),
+        _ -> put(l, current_page_count, addr, phys, writable)
     }
     machine has_addr(
         l: @RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         addr: u64,
         i: u64
     ) -> bool
-        requires cur <= MAX_LEDGER_PAGES && i <= cur
+        requires current_page_count <= MAX_LEDGER_PAGES && i <= current_page_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(cur)
+        terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
     {
-        transition i < cur {
-            true -> step(l, cur, addr, i),
+        transition i < current_page_count {
+            true -> step(l, current_page_count, addr, i),
             _ -> (false)
         }
         machine step(
             l: @RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             addr: u64,
             i: u64
         ) -> bool
-            requires cur <= MAX_LEDGER_PAGES && i < cur
+            requires current_page_count <= MAX_LEDGER_PAGES && i < current_page_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cur)
+            terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
         {
             transition l.entries[i].address == addr {
                 true -> (true),
-                _ -> has_addr(l, cur, addr, i + 1u64)
+                _ -> has_addr(l, current_page_count, addr, i + 1u64)
             }
         }
     }
     machine put(
         l: @mutable RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         addr: u64,
         phys: u64,
         writable: bool
     ) -> LedgerStatus
-        requires cur < MAX_LEDGER_PAGES
+        requires current_page_count < MAX_LEDGER_PAGES
         reaches none
     {
-        l.entries[cur] = BackingEntry { address: addr, physical: phys, writable: writable };
-        l.pages = cur + 1u64;
+        l.entries[current_page_count] = BackingEntry { address: addr, physical: phys, writable: writable };
+        l.pages = current_page_count + 1u64;
         LedgerStatus::Ok
     }
 }
@@ -269,22 +278,22 @@ public machine ledger_seal_region(
 ) -> LedgerStatus
     reaches none
 {
-    let cur: u64 = clamp_pages(l.pages);
+    let current_page_count: u64 = clamp_pages(l.pages);
     transition {
         slot >= MAX_SLOTS || pages == 0u64 || pages > MAX_PAGES_PER_REGION -> (LedgerStatus::Err { err: LedgerError::IncompleteRegion }),
-        _ -> run(l, cur, |kmem|::slot_address(slot), pages)
+        _ -> run(l, current_page_count, |kmem|::slot_address(slot), pages)
     }
     machine run(
         l: @mutable RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         base: u64,
         pages: u64
     ) -> LedgerStatus
-        requires cur <= MAX_LEDGER_PAGES && pages <= MAX_PAGES_PER_REGION
+        requires current_page_count <= MAX_LEDGER_PAGES && pages <= MAX_PAGES_PER_REGION
         reaches none
     {
         let end: u64 = base +% (pages * PAGE_BYTES);
-        let sealed: u64 = scan(l, cur, base, end, 0u64, 0u64);
+        let sealed: u64 = scan(l, current_page_count, base, end, 0u64, 0u64);
         transition sealed == pages {
             true -> (LedgerStatus::Ok),
             _ -> (LedgerStatus::Err { err: LedgerError::IncompleteRegion })
@@ -292,52 +301,52 @@ public machine ledger_seal_region(
     }
     machine scan(
         l: @mutable RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         base: u64,
         end: u64,
         i: u64,
         acc: u64
     ) -> u64
-        requires cur <= MAX_LEDGER_PAGES && i <= cur
+        requires current_page_count <= MAX_LEDGER_PAGES && i <= current_page_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(cur)
+        terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
     {
-        transition i < cur {
-            true -> step(l, cur, base, end, i, acc),
+        transition i < current_page_count {
+            true -> step(l, current_page_count, base, end, i, acc),
             _ -> (acc)
         }
         machine step(
             l: @mutable RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             base: u64,
             end: u64,
             i: u64,
             acc: u64
         ) -> u64
-            requires cur <= MAX_LEDGER_PAGES && i < cur
+            requires current_page_count <= MAX_LEDGER_PAGES && i < current_page_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cur)
+            terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
         {
             let a: u64 = l.entries[i].address;
             transition a >= base && a < end {
-                true -> mark(l, cur, base, end, i, acc),
-                _ -> scan(l, cur, base, end, i + 1u64, acc)
+                true -> mark(l, current_page_count, base, end, i, acc),
+                _ -> scan(l, current_page_count, base, end, i + 1u64, acc)
             }
         }
         machine mark(
             l: @mutable RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             base: u64,
             end: u64,
             i: u64,
             acc: u64
         ) -> u64
-            requires cur <= MAX_LEDGER_PAGES && i < cur
+            requires current_page_count <= MAX_LEDGER_PAGES && i < current_page_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cur)
+            terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
         {
             l.entries[i].writable = false;
-            scan(l, cur, base, end, i + 1u64, acc +% 1u64)
+            scan(l, current_page_count, base, end, i + 1u64, acc +% 1u64)
         }
     }
 }
@@ -351,50 +360,50 @@ public machine ledger_unmap_range(
 ) -> LedgerStatus
     reaches none
 {
-    let cur: u64 = clamp_pages(l.pages);
+    let current_page_count: u64 = clamp_pages(l.pages);
     transition pages == 0u64 || pages > MAX_PAGES_PER_REGION {
         true -> (LedgerStatus::Err { err: LedgerError::IncompleteRegion }),
-        _ -> compact(l, cur, base, base +% (pages * PAGE_BYTES), pages, 0u64, 0u64)
+        _ -> compact(l, current_page_count, base, base +% (pages * PAGE_BYTES), pages, 0u64, 0u64)
     }
     machine compact(
         l: @mutable RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         base: u64,
         end: u64,
         want: u64,
         i: u64,
         kept: u64
     ) -> LedgerStatus
-        requires cur <= MAX_LEDGER_PAGES && i <= cur && kept <= i
+        requires current_page_count <= MAX_LEDGER_PAGES && i <= current_page_count && kept <= i
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(cur)
+        terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
     {
-        transition i < cur {
-            true -> step(l, cur, base, end, want, i, kept),
-            _ -> finish(l, cur, want, kept)
+        transition i < current_page_count {
+            true -> step(l, current_page_count, base, end, want, i, kept),
+            _ -> finish(l, current_page_count, want, kept)
         }
         machine step(
             l: @mutable RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             base: u64,
             end: u64,
             want: u64,
             i: u64,
             kept: u64
         ) -> LedgerStatus
-            requires cur <= MAX_LEDGER_PAGES && i < cur && kept <= i
+            requires current_page_count <= MAX_LEDGER_PAGES && i < current_page_count && kept <= i
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cur)
+            terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
         {
             let e: BackingEntry = l.entries[i];
             transition e.address >= base && e.address < end {
-                true -> compact(l, cur, base, end, want, i + 1u64, kept),
-                _ -> keep(l, cur, base, end, want, i, kept, e)
+                true -> compact(l, current_page_count, base, end, want, i + 1u64, kept),
+                _ -> keep(l, current_page_count, base, end, want, i, kept, e)
             }
         }
         machine keep(
             l: @mutable RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             base: u64,
             end: u64,
             want: u64,
@@ -402,24 +411,24 @@ public machine ledger_unmap_range(
             kept: u64,
             e: BackingEntry
         ) -> LedgerStatus
-            requires cur <= MAX_LEDGER_PAGES && i < cur && kept <= i
+            requires current_page_count <= MAX_LEDGER_PAGES && i < current_page_count && kept <= i
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cur)
+            terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
         {
             l.entries[kept] = e;
-            compact(l, cur, base, end, want, i + 1u64, kept + 1u64)
+            compact(l, current_page_count, base, end, want, i + 1u64, kept + 1u64)
         }
         machine finish(
             l: @mutable RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             want: u64,
             kept: u64
         ) -> LedgerStatus
-            requires cur <= MAX_LEDGER_PAGES && kept <= cur
+            requires current_page_count <= MAX_LEDGER_PAGES && kept <= current_page_count
             reaches none
         {
             l.pages = kept;
-            transition cur - kept == want {
+            transition current_page_count - kept == want {
                 true -> (LedgerStatus::Ok),
                 _ -> (LedgerStatus::Err { err: LedgerError::IncompleteRegion })
             }
@@ -447,36 +456,36 @@ public machine ledger_page_writable(
 ) -> bool
     reaches none
 {
-    let cur: u64 = clamp_pages(l.pages);
-    scan(l, cur, page_addr, 0u64)
+    let current_page_count: u64 = clamp_pages(l.pages);
+    scan(l, current_page_count, page_addr, 0u64)
     machine scan(
         l: @RegionLedger,
-        cur: u64,
+        current_page_count: u64,
         addr: u64,
         i: u64
     ) -> bool
-        requires cur <= MAX_LEDGER_PAGES && i <= cur
+        requires current_page_count <= MAX_LEDGER_PAGES && i <= current_page_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(cur)
+        terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
     {
-        transition i < cur {
-            true -> step(l, cur, addr, i),
+        transition i < current_page_count {
+            true -> step(l, current_page_count, addr, i),
             _ -> (false)
         }
         machine step(
             l: @RegionLedger,
-            cur: u64,
+            current_page_count: u64,
             addr: u64,
             i: u64
         ) -> bool
-            requires cur <= MAX_LEDGER_PAGES && i < cur
+            requires current_page_count <= MAX_LEDGER_PAGES && i < current_page_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(cur)
+            terminates by i -> |nat|::Nat::IncreasingTo(current_page_count)
         {
             let e: BackingEntry = l.entries[i];
             transition e.address == addr {
                 true -> (e.writable),
-                _ -> scan(l, cur, addr, i + 1u64)
+                _ -> scan(l, current_page_count, addr, i + 1u64)
             }
         }
     }
