@@ -1879,66 +1879,66 @@ public machine leaf_remove(
     requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
     reaches none
 {
-    let found: LeafLookupOutcome = leaf_find(old_page, count, used, key);
-    transition found {
+    let lookup_result: LeafLookupOutcome = leaf_find(old_page, count, used, key);
+    transition lookup_result {
         LeafLookupOutcome::NotFound { insert_offset } -> (LeafRemoveOutcome::NotFound),
         LeafLookupOutcome::Found { entry } -> remove_found(old_page, count, used, entry, out)
     }
     machine remove_found(
-        old_page: @[u8; 4096],
-        count: u64,
-        used: u64,
-        e: LeafEntry,
-        out: @mutable [u8; 4096]
+        source_leaf_page: @[u8; 4096],
+        entry_count: u64,
+        used_byte_count: u64,
+        removed_entry: LeafEntry,
+        updated_leaf_page: @mutable [u8; 4096]
     ) -> LeafRemoveOutcome
-        requires count >= 1u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        requires entry_count >= 1u64 && entry_count <= MAX_LEAF_ENTRIES && used_byte_count >= LEAF_HEADER_BYTES && used_byte_count <= |page|::PAGE_USABLE
         reaches none
     {
-        transition count == 1u64 {
-            true -> (LeafRemoveOutcome::Removed { empty: true, old_overflow_page: e.overflow_page }),
-            _ -> check_bounds(old_page, count, used, e, out)
+        transition entry_count == 1u64 {
+            true -> (LeafRemoveOutcome::Removed { empty: true, old_overflow_page: removed_entry.overflow_page }),
+            _ -> validate_removal_bounds(source_leaf_page, entry_count, used_byte_count, removed_entry, updated_leaf_page)
         }
     }
-    machine check_bounds(
-        old_page: @[u8; 4096],
-        count: u64,
-        used: u64,
-        e: LeafEntry,
-        out: @mutable [u8; 4096]
+    machine validate_removal_bounds(
+        source_leaf_page: @[u8; 4096],
+        entry_count: u64,
+        used_byte_count: u64,
+        removed_entry: LeafEntry,
+        updated_leaf_page: @mutable [u8; 4096]
     ) -> LeafRemoveOutcome
-        requires count >= 2u64 && count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE
+        requires entry_count >= 2u64 && entry_count <= MAX_LEAF_ENTRIES && used_byte_count >= LEAF_HEADER_BYTES && used_byte_count <= |page|::PAGE_USABLE
         reaches none
     {
-        transition e.offset < LEAF_HEADER_BYTES || e.offset > used || e.entry_size > used - e.offset {
+        transition removed_entry.offset < LEAF_HEADER_BYTES || removed_entry.offset > used_byte_count || removed_entry.entry_size > used_byte_count - removed_entry.offset {
             true -> (LeafRemoveOutcome::NotFound),
-            _ -> copy_without(old_page, count, used, e, out)
+            _ -> copy_retained_entries(source_leaf_page, entry_count, used_byte_count, removed_entry, updated_leaf_page)
         }
     }
-    machine copy_without(
-        old_page: @[u8; 4096],
-        count: u64,
-        used: u64,
-        e: LeafEntry,
-        out: @mutable [u8; 4096]
+    machine copy_retained_entries(
+        source_leaf_page: @[u8; 4096],
+        entry_count: u64,
+        used_byte_count: u64,
+        removed_entry: LeafEntry,
+        updated_leaf_page: @mutable [u8; 4096]
     ) -> LeafRemoveOutcome
-        requires count >= 2u64
-            && count <= MAX_LEAF_ENTRIES
-            && used >= LEAF_HEADER_BYTES
-            && used <= |page|::PAGE_USABLE
-            && e.offset >= LEAF_HEADER_BYTES
-            && e.offset <= used
-            && e.entry_size <= used - e.offset
+        requires entry_count >= 2u64
+            && entry_count <= MAX_LEAF_ENTRIES
+            && used_byte_count >= LEAF_HEADER_BYTES
+            && used_byte_count <= |page|::PAGE_USABLE
+            && removed_entry.offset >= LEAF_HEADER_BYTES
+            && removed_entry.offset <= used_byte_count
+            && removed_entry.entry_size <= used_byte_count - removed_entry.offset
         reaches none
     {
-        let prefix_len: u64 = e.offset - LEAF_HEADER_BYTES;
-        let tail_src: u64 = e.offset + e.entry_size;
-        let tail_len: u64 = used - tail_src;
-        |page|::zero_page(out);
-        |page|::put_u64_le(out, 0u64, |page|::KIND_LEAF);
-        |page|::put_u64_le(out, 8u64, count - 1u64);
-        |page|::copy_page_bytes(out, LEAF_HEADER_BYTES, old_page, LEAF_HEADER_BYTES, prefix_len);
-        |page|::copy_page_bytes(out, e.offset, old_page, tail_src, tail_len);
-        |page|::put_u64_le(out, 16u64, e.offset + tail_len);
-        LeafRemoveOutcome::Removed { empty: false, old_overflow_page: e.overflow_page }
+        let prefix_byte_count: u64 = removed_entry.offset - LEAF_HEADER_BYTES;
+        let suffix_source_offset: u64 = removed_entry.offset + removed_entry.entry_size;
+        let suffix_byte_count: u64 = used_byte_count - suffix_source_offset;
+        |page|::zero_page(updated_leaf_page);
+        |page|::put_u64_le(updated_leaf_page, 0u64, |page|::KIND_LEAF);
+        |page|::put_u64_le(updated_leaf_page, 8u64, entry_count - 1u64);
+        |page|::copy_page_bytes(updated_leaf_page, LEAF_HEADER_BYTES, source_leaf_page, LEAF_HEADER_BYTES, prefix_byte_count);
+        |page|::copy_page_bytes(updated_leaf_page, removed_entry.offset, source_leaf_page, suffix_source_offset, suffix_byte_count);
+        |page|::put_u64_le(updated_leaf_page, 16u64, removed_entry.offset + suffix_byte_count);
+        LeafRemoveOutcome::Removed { empty: false, old_overflow_page: removed_entry.overflow_page }
     }
 }
