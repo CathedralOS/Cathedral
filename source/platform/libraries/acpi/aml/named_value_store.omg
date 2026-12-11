@@ -8,7 +8,10 @@ use implicit_conversions.omg;
 use buffer_target_values.omg;
 use object_conversions.omg;
 use {integer_helpers}/integers.omg;
-public data StoreResult [copy] {case Failure(reason:|object_conversions|::ConversionFailure);case Stored(object:u64);}
+public data StoreResult [copy] {
+    case Failure(reason: |object_conversions|::ConversionFailure);
+    case Stored(object: u64);
+}
 
 use {integer_helpers}/implicit_strings.omg;
 use {integer_helpers}/conversions.omg;
@@ -16,156 +19,388 @@ use {integer_helpers}/conversions.omg;
 // Read-only lookup result; does not grant write permission and is not
 // accepted as proof by store_value or store_integer.
 public data DestinationResult [copy] {
- case Failure(reason:|object_conversions|::ConversionFailure);
- case Target(target:|implicit_conversions|::ConversionTarget,extent:u64);
+    case Failure(reason: |object_conversions|::ConversionFailure);
+    case Target(target: |implicit_conversions|::ConversionTarget, extent: u64);
 }
-public machine admit_destination(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,destination:u64)->DestinationResult {
- let count:u64=store.space.object_count;
- transition count<=64 && destination<count && destination<64 {
-  true -> target(input,length,unit,store,destination,store.space.objects[destination].value),
-  _ -> (DestinationResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})
- }
- machine target(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,destination:u64,value:|model|::Value)->DestinationResult {
-  transition value {
-   |model|::Value::Integer {number} -> (DestinationResult::Target {target:|implicit_conversions|::ConversionTarget::Integer,extent:0}),
-   |model|::Value::String {string_storage} -> bytes(input,length,unit,store,destination,|implicit_conversions|::ConversionTarget::String),
-   |model|::Value::Buffer {buffer_storage} -> bytes(input,length,unit,store,destination,|implicit_conversions|::ConversionTarget::Buffer),
-   _ -> (DestinationResult::Failure {reason:|object_conversions|::ConversionFailure::UnsupportedValue})
-  }
- }
- machine bytes(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,destination:u64,target:|implicit_conversions|::ConversionTarget)->DestinationResult {
-  let admitted:|byte_storage|::ByteRead=|byte_storage|::read_bytes(input,length,unit,store,destination);
-  transition admitted.outcome==|byte_storage|::ByteOutcome::Success {
-   true -> (DestinationResult::Target {target:target,extent:admitted.length}),
-   _ -> failed(admitted.outcome)
-  }
- }
- machine failed(outcome:|byte_storage|::ByteOutcome)->DestinationResult {let reason:|object_conversions|::ConversionFailure=storage_failure(outcome);DestinationResult::Failure {reason:reason}}
+public machine admit_destination(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    destination: u64
+) -> DestinationResult {
+    let count: u64 = store.space.object_count;
+    transition count <= 64 && destination < count && destination < 64 {
+        true -> target (input, length, unit, store, destination, store.space.objects[destination].value),
+        _ -> (DestinationResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+    }
+    machine target(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        destination: u64,
+        value: |model|::Value
+    ) -> DestinationResult {
+        transition value {
+            |model|::Value::Integer { number } -> (DestinationResult::Target { target: |implicit_conversions|::ConversionTarget::Integer, extent: 0 }),
+            |model|::Value::String { string_storage } -> bytes(input, length, unit, store, destination, |implicit_conversions|::ConversionTarget::String),
+            |model|::Value::Buffer { buffer_storage } -> bytes(input, length, unit, store, destination, |implicit_conversions|::ConversionTarget::Buffer),
+            _ -> (DestinationResult::Failure { reason: |object_conversions|::ConversionFailure::UnsupportedValue })
+        }
+    }
+    machine bytes(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        destination: u64,
+        target: |implicit_conversions|::ConversionTarget
+    ) -> DestinationResult {
+        let admitted: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, destination);
+        transition admitted.outcome == |byte_storage|::ByteOutcome::Success {
+            true -> (DestinationResult::Target { target: target, extent: admitted.length }),
+            _ -> failed(admitted.outcome)
+        }
+    }
+    machine failed(
+        outcome: |byte_storage|::ByteOutcome
+    ) -> DestinationResult {
+        let reason: |object_conversions|::ConversionFailure = storage_failure(outcome);
+        DestinationResult::Failure { reason: reason }
+    }
 }
 // Validate the destination on the current store before converting the source,
 // even if the caller already inspected it.
-public machine store_value(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,source:u64,size:|integers|::IntegerSize)->StoreResult {
- let admitted:DestinationResult=admit_destination(input,length,unit,store,destination);
- transition admitted {
-  DestinationResult::Failure {reason} -> (StoreResult::Failure {reason:reason}),
-  DestinationResult::Target {target,extent} -> prepare(input,length,unit,store,destination,source,size,target,extent)
- }
- machine prepare(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,source:u64,size:|integers|::IntegerSize,target:|implicit_conversions|::ConversionTarget,extent:u64)->StoreResult {
-  transition target==|implicit_conversions|::ConversionTarget::Buffer {
-   true -> buffer(input,length,unit,store,destination,source,size,extent),
-   _ -> ordinary(input,length,unit,store,destination,source,size,target)
-  }
- }
- machine buffer(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,source:u64,size:|integers|::IntegerSize,extent:u64)->StoreResult {
-  let count:u64=store.space.object_count;
-  transition count<=64 && source<count && source<64 {true -> buffer_source(input,length,unit,store,destination,source,size,extent), _ -> (StoreResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
- // Table 19.14 requires same-type copying for Buffers. Allow equal lengths
- // (including zero) and reject differing lengths instead of guessing a resize.
- machine buffer_source(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,source:u64,size:|integers|::IntegerSize,extent:u64)->StoreResult {
-  transition store.space.objects[source].value {
-   |model|::Value::Buffer {buffer_storage} -> buffer_copy(input,length,unit,store,destination,source,size,extent),
-   _ -> buffer_conversion(input,length,unit,store,destination,source,size,extent)
-  }
- }
- machine buffer_copy(input:@[u8;1024],input_length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,source:u64,size:|integers|::IntegerSize,extent:u64)->StoreResult {
-  let prepared:|implicit_conversions|::ImplicitResult=|implicit_conversions|::convert(input,input_length,unit,store,source,size,|implicit_conversions|::ConversionTarget::Buffer);
-  transition prepared {
-   |implicit_conversions|::ImplicitResult::Failure {reason} -> (StoreResult::Failure {reason:reason}),
-   |implicit_conversions|::ImplicitResult::Buffer {length,bytes} -> same_extent(store,destination,extent,length,bytes),
-   _ -> (StoreResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})
-  }
- }
- machine same_extent(store:@mutable |model|::ObjectStore,destination:u64,extent:u64,length:u64,bytes:[u8;256])->StoreResult {
-  transition {
-   length==extent -> publish_copy(store,destination,length,bytes),
-   extent==0 -> (StoreResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds}),
-   _ -> (StoreResult::Failure {reason:|object_conversions|::ConversionFailure::UnsupportedValue})
-  }
- }
- machine publish_copy(store:@mutable |model|::ObjectStore,destination:u64,length:u64,bytes:[u8;256])->StoreResult {
-  let result:StoreResult=publish(store,destination,|implicit_conversions|::ConversionTarget::Buffer,|implicit_conversions|::ImplicitResult::Buffer {length:length,bytes:bytes});result
- }
- machine buffer_conversion(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,source:u64,size:|integers|::IntegerSize,extent:u64)->StoreResult {
-  let prepared:|implicit_conversions|::ImplicitResult=|buffer_target_values|::prepare_buffer_extent(input,length,unit,store,source,size,extent);
-  let result:StoreResult=publish(store,destination,|implicit_conversions|::ConversionTarget::Buffer,prepared);result
- }
- machine ordinary(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,source:u64,size:|integers|::IntegerSize,target:|implicit_conversions|::ConversionTarget)->StoreResult {
-  let prepared:|implicit_conversions|::ImplicitResult=|implicit_conversions|::convert(input,length,unit,store,source,size,target);
-  let result:StoreResult=publish(store,destination,target,prepared);result
- }
+public machine store_value(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    destination: u64,
+    source: u64,
+    size: |integers|::IntegerSize
+) -> StoreResult {
+    let admitted: DestinationResult = admit_destination(input, length, unit, store, destination);
+    transition admitted {
+        DestinationResult::Failure { reason } -> (StoreResult::Failure { reason: reason }),
+        DestinationResult::Target { target, extent } -> prepare(input, length, unit, store, destination, source, size, target, extent)
+    }
+    machine prepare(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        source: u64,
+        size: |integers|::IntegerSize,
+        target: |implicit_conversions|::ConversionTarget,
+        extent: u64
+    ) -> StoreResult {
+        transition target == |implicit_conversions|::ConversionTarget::Buffer {
+            true -> buffer(input, length, unit, store, destination, source, size, extent),
+            _ -> ordinary(input, length, unit, store, destination, source, size, target)
+        }
+    }
+    machine buffer(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        source: u64,
+        size: |integers|::IntegerSize,
+        extent: u64
+    ) -> StoreResult {
+        let count: u64 = store.space.object_count;
+        transition count <= 64 && source < count && source < 64 {
+            true -> buffer_source(input, length, unit, store, destination, source, size, extent),
+            _ -> (StoreResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    // Table 19.14 requires same-type copying for Buffers. Allow equal lengths
+    // (including zero) and reject differing lengths instead of guessing a resize.
+    machine buffer_source(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        source: u64,
+        size: |integers|::IntegerSize,
+        extent: u64
+    ) -> StoreResult
+        requires source < 64
+    {
+        transition store.space.objects[source].value {
+            |model|::Value::Buffer { buffer_storage } -> buffer_copy(input, length, unit, store, destination, source, size, extent),
+            _ -> buffer_conversion(input, length, unit, store, destination, source, size, extent)
+        }
+    }
+    machine buffer_copy(
+        input: @[u8; 1024],
+        input_length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        source: u64,
+        size: |integers|::IntegerSize,
+        extent: u64
+    ) -> StoreResult {
+        let prepared: |implicit_conversions|::ImplicitResult = |implicit_conversions|::convert(
+            input,
+            input_length,
+            unit,
+            store,
+            source,
+            size,
+            |implicit_conversions|::ConversionTarget::Buffer
+        );
+        transition prepared {
+            |implicit_conversions|::ImplicitResult::Failure { reason } -> (StoreResult::Failure { reason: reason }),
+            |implicit_conversions|::ImplicitResult::Buffer { length, bytes } -> same_extent(store, destination, extent, length, bytes),
+            _ -> (StoreResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    machine same_extent(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        extent: u64,
+        length: u64,
+        bytes: [u8; 256]
+    ) -> StoreResult {
+        transition {
+            length == extent -> publish_copy(store, destination, length, bytes),
+            extent == 0 -> (StoreResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds }),
+            _ -> (StoreResult::Failure { reason: |object_conversions|::ConversionFailure::UnsupportedValue })
+        }
+    }
+    machine publish_copy(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        length: u64,
+        bytes: [u8; 256]
+    ) -> StoreResult {
+        let result: StoreResult = publish(
+            store,
+            destination,
+            |implicit_conversions|::ConversionTarget::Buffer,
+            |implicit_conversions|::ImplicitResult::Buffer { length: length, bytes: bytes }
+        );
+        result
+    }
+    machine buffer_conversion(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        source: u64,
+        size: |integers|::IntegerSize,
+        extent: u64
+    ) -> StoreResult {
+        let prepared: |implicit_conversions|::ImplicitResult = |buffer_target_values|::prepare_buffer_extent(input, length, unit, store, source, size, extent);
+        let result: StoreResult = publish(store, destination, |implicit_conversions|::ConversionTarget::Buffer, prepared);
+        result
+    }
+    machine ordinary(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        source: u64,
+        size: |integers|::IntegerSize,
+        target: |implicit_conversions|::ConversionTarget
+    ) -> StoreResult {
+        let prepared: |implicit_conversions|::ImplicitResult = |implicit_conversions|::convert(input, length, unit, store, source, size, target);
+        let result: StoreResult = publish(store, destination, target, prepared);
+        result
+    }
 }
 // Store an evaluated integer directly without allocating a source object;
 // normalizes the value and never creates aliases.
-public machine store_integer(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,destination:u64,number:u64,size:|integers|::IntegerSize)->StoreResult {
- let admitted:DestinationResult=admit_destination(input,length,unit,store,destination);
- transition admitted {
-  DestinationResult::Failure {reason} -> (StoreResult::Failure {reason:reason}),
-  DestinationResult::Target {target,extent} -> prepare(store,destination,number,size,target,extent)
- }
- machine prepare(store:@mutable |model|::ObjectStore,destination:u64,number:u64,size:|integers|::IntegerSize,target:|implicit_conversions|::ConversionTarget,extent:u64)->StoreResult {
-  let prepared:|implicit_conversions|::ImplicitResult=prepare_integer(number,size,target,extent);
-  let result:StoreResult=publish(store,destination,target,prepared);result
- }
+public machine store_integer(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    destination: u64,
+    number: u64,
+    size: |integers|::IntegerSize
+) -> StoreResult {
+    let admitted: DestinationResult = admit_destination(input, length, unit, store, destination);
+    transition admitted {
+        DestinationResult::Failure { reason } -> (StoreResult::Failure { reason: reason }),
+        DestinationResult::Target { target, extent } -> prepare(store, destination, number, size, target, extent)
+    }
+    machine prepare(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        number: u64,
+        size: |integers|::IntegerSize,
+        target: |implicit_conversions|::ConversionTarget,
+        extent: u64
+    ) -> StoreResult {
+        let prepared: |implicit_conversions|::ImplicitResult = prepare_integer(number, size, target, extent);
+        let result: StoreResult = publish(store, destination, target, prepared);
+        result
+    }
 }
-machine prepare_integer(number:u64,size:|integers|::IntegerSize,target:|implicit_conversions|::ConversionTarget,extent:u64)->|implicit_conversions|::ImplicitResult {
- transition target {
-  |implicit_conversions|::ConversionTarget::Integer -> integer(number,size),
-  |implicit_conversions|::ConversionTarget::String -> string(number,size),
-  |implicit_conversions|::ConversionTarget::Buffer -> bounded(number,size,extent)
- }
- machine integer(number:u64,size:|integers|::IntegerSize)->|implicit_conversions|::ImplicitResult {let value:u64=|integers|::normalize(size,number);|implicit_conversions|::ImplicitResult::Integer {number:value}}
- machine string(number:u64,size:|integers|::IntegerSize)->|implicit_conversions|::ImplicitResult {
-  let formatted:|implicit_strings|::StringResult=|implicit_strings|::from_integer(size,number);
-  transition formatted {|implicit_strings|::StringResult::String {length,bytes} -> (|implicit_conversions|::ImplicitResult::String {length:length,bytes:bytes}), |implicit_strings|::StringResult::Capacity -> (|implicit_conversions|::ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity})}
- }
- machine bounded(number:u64,size:|integers|::IntegerSize,extent:u64)->|implicit_conversions|::ImplicitResult {
-  transition {extent>256 -> (|implicit_conversions|::ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity}), _ -> buffer(number,size,extent)}
- }
- machine buffer(number:u64,size:|integers|::IntegerSize,extent:u64)->|implicit_conversions|::ImplicitResult {
-  mutable bytes:[u8;256];let packed:|integers|::IntegerResult=|conversions|::integer_to_buffer(size,number,@mutable bytes);
-  transition packed.error==0 {true -> fit(bytes,packed.value,extent), _ -> (|implicit_conversions|::ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
- machine fit(bytes:[u8;256],count:u64,extent:u64)->|implicit_conversions|::ImplicitResult {
-  mutable output:[u8;256];let copied:|integers|::IntegerResult=|conversions|::mid(@bytes,count,0,extent,@mutable output);
-  transition copied.error==0 {true -> (|implicit_conversions|::ImplicitResult::Buffer {length:extent,bytes:output}), _ -> (|implicit_conversions|::ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
+machine prepare_integer(
+    number: u64,
+    size: |integers|::IntegerSize,
+    target: |implicit_conversions|::ConversionTarget,
+    extent: u64
+) -> |implicit_conversions|::ImplicitResult {
+    transition target {
+        |implicit_conversions|::ConversionTarget::Integer -> integer(number, size),
+        |implicit_conversions|::ConversionTarget::String -> string(number, size),
+        |implicit_conversions|::ConversionTarget::Buffer -> bounded(number, size, extent)
+    }
+    machine integer(
+        number: u64,
+        size: |integers|::IntegerSize
+    ) -> |implicit_conversions|::ImplicitResult {
+        let value: u64 = |integers|::normalize(size, number);
+        |implicit_conversions|::ImplicitResult::Integer { number: value }
+    }
+    machine string(
+        number: u64,
+        size: |integers|::IntegerSize
+    ) -> |implicit_conversions|::ImplicitResult {
+        let formatted: |implicit_strings|::StringResult = |implicit_strings|::from_integer(size, number);
+        transition formatted {
+            |implicit_strings|::StringResult::String { length, bytes } -> (|implicit_conversions|::ImplicitResult::String { length: length, bytes: bytes }),
+            |implicit_strings|::StringResult::Capacity ->
+                (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity })
+        }
+    }
+    machine bounded(
+        number: u64,
+        size: |integers|::IntegerSize,
+        extent: u64
+    ) -> |implicit_conversions|::ImplicitResult {
+        transition {
+            extent > 256 -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity }),
+            _ -> buffer(number, size, extent)
+        }
+    }
+    machine buffer(
+        number: u64,
+        size: |integers|::IntegerSize,
+        extent: u64
+    ) -> |implicit_conversions|::ImplicitResult {
+        mutable bytes: [u8; 256];
+        let packed: |integers|::IntegerResult = |conversions|::integer_to_buffer(size, number, @mutable bytes);
+        transition packed.error == 0 {
+            true -> fit(bytes, packed.value, extent),
+            _ -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    machine fit(
+        bytes: [u8; 256],
+        count: u64,
+        extent: u64
+    ) -> |implicit_conversions|::ImplicitResult {
+        mutable output: [u8; 256];
+        let copied: |integers|::IntegerResult = |conversions|::mid(@bytes, count, 0, extent, @mutable output);
+        transition copied.error == 0 {
+            true -> (|implicit_conversions|::ImplicitResult::Buffer { length: extent, bytes: output }),
+            _ -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
 }
 // Write a converted helper result into destination, resetting its byte block
 // while leaving links, namespace metadata, and other objects untouched.
-machine publish(store:@mutable |model|::ObjectStore,destination:u64,target:|implicit_conversions|::ConversionTarget,prepared:|implicit_conversions|::ImplicitResult)->StoreResult {
- transition prepared {
-  |implicit_conversions|::ImplicitResult::Failure {reason} -> (StoreResult::Failure {reason:reason}),
-  |implicit_conversions|::ImplicitResult::Integer {number} -> integer(store,destination,target,number),
-  |implicit_conversions|::ImplicitResult::String {length,bytes} -> string(store,destination,target,length,bytes),
-  |implicit_conversions|::ImplicitResult::Buffer {length,bytes} -> buffer(store,destination,target,length,bytes)
- }
- machine integer(store:@mutable |model|::ObjectStore,destination:u64,target:|implicit_conversions|::ConversionTarget,number:u64)->StoreResult {
-  transition destination<64 && target==|implicit_conversions|::ConversionTarget::Integer {true -> put_integer(store,destination,number), _ -> (StoreResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
- machine put_integer(store:@mutable |model|::ObjectStore,destination:u64,number:u64)->StoreResult {
-  store.space.objects[destination].value=|model|::Value::Integer {number:number};store.bytes.blocks[destination]=|model|::ByteBlock { initialized: false, length: 0, bytes: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
-  StoreResult::Stored {object:destination}
- }
- machine string(store:@mutable |model|::ObjectStore,destination:u64,target:|implicit_conversions|::ConversionTarget,length:u64,bytes:[u8;256])->StoreResult {
-  transition destination<64 && length<=256 && target==|implicit_conversions|::ConversionTarget::String {true -> put(store,destination,length,bytes,|model|::Value::String {string_storage:|model|::StringStorage::Owned {string_owner:destination}}), _ -> (StoreResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
- machine buffer(store:@mutable |model|::ObjectStore,destination:u64,target:|implicit_conversions|::ConversionTarget,length:u64,bytes:[u8;256])->StoreResult {
-  transition destination<64 && length<=256 && target==|implicit_conversions|::ConversionTarget::Buffer {true -> put(store,destination,length,bytes,|model|::Value::Buffer {buffer_storage:|model|::BufferStorage::Owned {buffer_owner:destination}}), _ -> (StoreResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
- machine put(store:@mutable |model|::ObjectStore,destination:u64,length:u64,bytes:[u8;256],value:|model|::Value)->StoreResult {
-  store.space.objects[destination].value=value;store.bytes.blocks[destination]=|model|::ByteBlock {initialized:true,length:length,bytes:bytes};
-  StoreResult::Stored {object:destination}
- }
+machine publish(
+    store: @mutable |model|::ObjectStore,
+    destination: u64,
+    target: |implicit_conversions|::ConversionTarget,
+    prepared: |implicit_conversions|::ImplicitResult
+) -> StoreResult {
+    transition prepared {
+        |implicit_conversions|::ImplicitResult::Failure { reason } -> (StoreResult::Failure { reason: reason }),
+        |implicit_conversions|::ImplicitResult::Integer { number } -> integer(store, destination, target, number),
+        |implicit_conversions|::ImplicitResult::String { length, bytes } -> string(store, destination, target, length, bytes),
+        |implicit_conversions|::ImplicitResult::Buffer { length, bytes } -> buffer(store, destination, target, length, bytes)
+    }
+    machine integer(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        target: |implicit_conversions|::ConversionTarget,
+        number: u64
+    ) -> StoreResult {
+        transition destination < 64 && target == |implicit_conversions|::ConversionTarget::Integer {
+            true -> put_integer(store, destination, number),
+            _ -> (StoreResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    machine put_integer(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        number: u64
+    ) -> StoreResult
+        requires destination < 64
+    {
+        store.space.objects[destination].value = |model|::Value::Integer { number: number };
+        store.bytes.blocks[destination] = |model|::ByteBlock {
+            initialized: false,
+            length: 0,
+            bytes: |byte_storage|::empty_bytes()
+        };
+        StoreResult::Stored { object: destination }
+    }
+    machine string(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        target: |implicit_conversions|::ConversionTarget,
+        length: u64,
+        bytes: [u8; 256]
+    ) -> StoreResult {
+        transition destination < 64 && length <= 256 && target == |implicit_conversions|::ConversionTarget::String {
+            true ->
+                put(store, destination, length, bytes, |model|::Value::String { string_storage: |model|::StringStorage::Owned { string_owner: destination } }),
+            _ -> (StoreResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    machine buffer(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        target: |implicit_conversions|::ConversionTarget,
+        length: u64,
+        bytes: [u8; 256]
+    ) -> StoreResult {
+        transition destination < 64 && length <= 256 && target == |implicit_conversions|::ConversionTarget::Buffer {
+            true ->
+                put(store, destination, length, bytes, |model|::Value::Buffer { buffer_storage: |model|::BufferStorage::Owned { buffer_owner: destination } }),
+            _ -> (StoreResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    machine put(
+        store: @mutable |model|::ObjectStore,
+        destination: u64,
+        length: u64,
+        bytes: [u8; 256],
+        value: |model|::Value
+    ) -> StoreResult
+        requires destination < 64
+    {
+        store.space.objects[destination].value = value;
+        store.bytes.blocks[destination] = |model|::ByteBlock { initialized: true, length: length, bytes: bytes };
+        StoreResult::Stored { object: destination }
+    }
 }
-machine storage_failure(outcome:|byte_storage|::ByteOutcome)->|object_conversions|::ConversionFailure {
- transition outcome {
-  |byte_storage|::ByteOutcome::Capacity -> (|object_conversions|::ConversionFailure::Capacity),
-  |byte_storage|::ByteOutcome::Bounds -> (|object_conversions|::ConversionFailure::Bounds),
-  |byte_storage|::ByteOutcome::Encoding -> (|object_conversions|::ConversionFailure::Encoding),
-  |byte_storage|::ByteOutcome::UnsupportedValue -> (|object_conversions|::ConversionFailure::UnsupportedValue),
-  |byte_storage|::ByteOutcome::ReferenceCycle -> (|object_conversions|::ConversionFailure::ReferenceCycle),
-  |byte_storage|::ByteOutcome::WorkLimit -> (|object_conversions|::ConversionFailure::WorkLimit),
-  _ -> (|object_conversions|::ConversionFailure::InvalidState)
- }
+machine storage_failure(
+    outcome: |byte_storage|::ByteOutcome
+) -> |object_conversions|::ConversionFailure {
+    transition outcome {
+        |byte_storage|::ByteOutcome::Capacity -> (|object_conversions|::ConversionFailure::Capacity),
+        |byte_storage|::ByteOutcome::Bounds -> (|object_conversions|::ConversionFailure::Bounds),
+        |byte_storage|::ByteOutcome::Encoding -> (|object_conversions|::ConversionFailure::Encoding),
+        |byte_storage|::ByteOutcome::UnsupportedValue -> (|object_conversions|::ConversionFailure::UnsupportedValue),
+        |byte_storage|::ByteOutcome::ReferenceCycle -> (|object_conversions|::ConversionFailure::ReferenceCycle),
+        |byte_storage|::ByteOutcome::WorkLimit -> (|object_conversions|::ConversionFailure::WorkLimit),
+        _ -> (|object_conversions|::ConversionFailure::InvalidState)
+    }
 }

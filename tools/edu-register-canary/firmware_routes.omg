@@ -1,0 +1,56 @@
+use {aml}/model.omg as aml;
+use {routing}/link_resources.omg;
+use {routing}/model.omg as routing;
+use {resources}/resource_irq.omg;
+use {resources}/resource_bytes.omg;
+use {resources}/resource_model.omg;
+
+// Extended Interrupt resource and EndTag returned by the three interrupt links
+// in the q35 DSDT after _PIC(1). Only the GSI byte varies between the links.
+public machine check(
+) -> bool {
+    checks_link(21) && checks_link(22) && checks_link(23) && final_word()
+}
+
+machine checks_link(
+    gsi: u8
+) -> bool {
+    mutable bytes: [u8; 4096];
+    bytes[0] = 0x89;
+    bytes[1] = 6;
+    bytes[2] = 0;
+    bytes[3] = 9;
+    bytes[4] = 1;
+    bytes[5] = gsi;
+    bytes[9] = 0x79;
+    let selected: |routing|::ResourceSelection = |link_resources|::select_bytes(@bytes, 11, 0);
+    let missing: |routing|::ResourceSelection = |link_resources|::select_bytes(@bytes, 11, 1);
+    let truncated: |routing|::ResourceSelection = |link_resources|::select_bytes(@bytes, 10, 0);
+    bytes[5] = 0;
+    let number: |resource_model|::NumberResult = |resource_irq|::irq_at(@selected.bytes, selected.length, selected.irq.interrupts, 0);
+    let extra: |resource_model|::NumberResult = |resource_irq|::irq_at(@selected.bytes, selected.length, selected.irq.interrupts, 1);
+    selected.outcome == |aml|::Outcome::Success && selected.length == 11 && selected.irq.extended && selected.irq.is_consumer && selected.irq.shared
+        && !selected.irq.wake && selected.irq.trigger == |resource_model|::Trigger::Level && selected.irq.polarity == |resource_model|::Polarity::ActiveHigh
+        && number.outcome == |resource_model|::Outcome::Success && number.value == gsi as u64 && extra.outcome != |resource_model|::Outcome::Success
+        && missing.outcome != |aml|::Outcome::Success && truncated.outcome != |aml|::Outcome::Success
+}
+
+// Both the PCI resource reader and fixed ACPI tables use the same bounded
+// little-endian loads. Check the final full-width word and a truncated one.
+machine final_word(
+) -> bool {
+    mutable bytes: [u8; 4096];
+    bytes[4088] = 0x01;
+    bytes[4089] = 0x23;
+    bytes[4090] = 0x45;
+    bytes[4091] = 0x67;
+    bytes[4092] = 0x89;
+    bytes[4093] = 0xab;
+    bytes[4094] = 0xcd;
+    bytes[4095] = 0xef;
+    let quad: |resource_model|::NumberResult = |resource_bytes|::read(@bytes, 4096, 4088, 8);
+    let dword: |resource_model|::NumberResult = |resource_bytes|::read(@bytes, 4096, 4092, 4);
+    let short: |resource_model|::NumberResult = |resource_bytes|::read(@bytes, 4095, 4088, 8);
+    quad.outcome == |resource_model|::Outcome::Success && quad.value == 0xefcdab8967452301 && dword.outcome == |resource_model|::Outcome::Success
+        && dword.value == 0xefcdab89 && short.outcome == |resource_model|::Outcome::Truncated
+}

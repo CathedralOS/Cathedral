@@ -11,8 +11,10 @@ record layout, firmware discovery and physical mapping are not claimed.
 
 Every input is a shared reference to an initialized `[u8; 4096]` plus an explicit
 available length. Lengths above 4096 fail before parsing. This is a local resource
-profile for the first slice, **not an ACPI maximum table length**. Larger tables
-need a future interface/profile extension. Defaults initialize all result fields;
+profile for the first slice, **not an ACPI maximum table length**. The public `sdt::parse(input, expected)` also accepts a caller-owned byte
+slice. It verifies the complete declared SDT length and checksum, including
+bytes beyond the first 4 KiB. The fixed-array SDT parser delegates after
+checking its existing capacity limit. Defaults initialize all result fields;
 only `error == ERROR_OK` means successful parsing. No returned value proves a
 mapping, valid physical address, address width of a machine, or table lifetime.
 

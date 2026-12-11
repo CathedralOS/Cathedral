@@ -1,0 +1,37 @@
+use {tables}/headers.omg;
+use {tables}/parser.omg;
+use {tables}/sdt.omg;
+use routing_table.omg;
+
+public machine q35(
+    input: @[u8]
+) -> bool {
+    let read: |headers|::SdtResult = |sdt|::parse(input, |headers|::SIGNATURE_DSDT);
+    // ACPICA's disassembly identifies the initializer span in this capture.
+    read.error == |headers|::ERROR_OK && read.value.length == 8309 && input.length == 8309 && read.value.revision == 1 && read.value.checksum == 79
+        && read.value.creator_id == 0x43505842 && |routing_table|::q35_literal(@input[2673..4525])
+}
+
+public machine check(
+) -> bool {
+    mutable table: [u8; 4098];
+    table[0] = 0x44;
+    table[1] = 0x53;
+    table[2] = 0x44;
+    table[3] = 0x54;
+    table[4] = 1;
+    table[5] = 0x10;
+    table[9] = 193;
+    // A nonzero last byte participates; a nonzero byte beyond the declared end does not.
+    table[4096] = 0xff;
+    table[4097] = 0x41;
+    let valid: |headers|::SdtResult = |sdt|::parse(@table[..], |headers|::SIGNATURE_DSDT);
+    let truncated: |headers|::SdtResult = |sdt|::parse(@table[0..4096], |headers|::SIGNATURE_DSDT);
+    table[4096] = 0;
+    let damaged: |headers|::SdtResult = |sdt|::parse(@table[..], |headers|::SIGNATURE_DSDT);
+    let signature: |headers|::SdtResult = |sdt|::parse(@table[..], |headers|::SIGNATURE_XSDT);
+    mutable small: [u8; 4096];
+    let too_large: |headers|::SdtResult = |parser|::parse_sdt(@small, 4097, |headers|::SIGNATURE_DSDT);
+    valid.error == 0 && valid.value.length == 4097 && truncated.error == |headers|::ERROR_TRUNCATED && damaged.error == |headers|::ERROR_CHECKSUM
+        && damaged.value.length == 0 && signature.error == |headers|::ERROR_SIGNATURE && too_large.error == |headers|::ERROR_INPUT_CAPACITY
+}

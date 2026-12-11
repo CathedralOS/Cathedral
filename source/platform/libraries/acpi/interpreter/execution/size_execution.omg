@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// SizeOf takes an object name or binding and contributes an Integer.
+// Inspect the existing object identity without invoking a method or copying it.
+use {aml}/model.omg;
+use {aml}/object_queries.omg;
+use execution_model.omg;
+use generic_targets.omg;
+use generic_values.omg;
+use operands.omg;
+
+public machine retire_size(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    target: |execution_model|::Target
+) -> |execution_model|::ExecutionOutcome {
+    let read: |execution_model|::OperandResult = |generic_targets|::read_generic_target(store, frame, target);
+    transition read.outcome == |execution_model|::ExecutionOutcome::Success {
+        true -> inspect(input, store, frame, read.operand),
+        false -> read.outcome
+    }
+
+    machine inspect(
+        input: @[u8; 1024],
+        store: @|model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        operand: |execution_model|::Operand
+    ) -> |execution_model|::ExecutionOutcome {
+        transition operand {
+            |execution_model|::Operand::Object { object_id } -> measure(input, store, frame, object_id),
+            |execution_model|::Operand::Uninitialized -> |execution_model|::ExecutionOutcome::Uninitialized,
+            |execution_model|::Operand::Integer { number } -> |execution_model|::ExecutionOutcome::UnsupportedValue
+        }
+    }
+    machine measure(
+        input: @[u8; 1024],
+        store: @|model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let result: |object_queries|::QueryResult = |object_queries|::size_of(input, frame.source_length, frame.body.unit, store, id, 64);
+        transition result {
+            |object_queries|::QueryResult::Value { object, number } -> |operands|::contribute_integer(frame, number),
+            |object_queries|::QueryResult::UnsupportedValue -> |execution_model|::ExecutionOutcome::UnsupportedValue,
+            |object_queries|::QueryResult::ResolutionFailure { resolution_error } -> resolution(resolution_error),
+            |object_queries|::QueryResult::InvalidStorage { storage_error } -> |generic_values|::bytes_outcome(storage_error)
+        }
+    }
+    machine resolution(
+        reason: |model|::Outcome
+    ) -> |execution_model|::ExecutionOutcome {
+        transition reason {
+            |model|::Outcome::ReferenceCycle -> |execution_model|::ExecutionOutcome::ReferenceCycle,
+            |model|::Outcome::MissingLevel -> |execution_model|::ExecutionOutcome::MissingObject,
+            _ -> |generic_values|::object_outcome(reason)
+        }
+    }
+}

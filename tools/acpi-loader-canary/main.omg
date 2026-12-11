@@ -1,0 +1,59 @@
+use {aml}/loader.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+use {aml}/model.omg;
+
+public machine entry() crashes? Trap {
+    // Name (VAL0, One), followed by a truncated second Name.
+    mutable input: [u8; 1024];
+    input[0] = 0x08;
+    input[1] = 0x56;
+    input[2] = 0x41;
+    input[3] = 0x4c;
+    input[4] = 0x30;
+    input[5] = 0x01;
+    input[6] = 0x08;
+    let space: |model|::Namespace = |namespace|::empty();
+    let accepted: |model|::LoadState = |loader|::load(@input, 6, 1, space, 16, 16);
+    let rejected: |model|::LoadState = |loader|::load(@input, 7, 1, space, 16, 16);
+    let path: |model|::PathResult = |namespace|::child(|names|::root(), 0x304c4156);
+    let found: |model|::Lookup = |namespace|::get(accepted.space, path.value);
+    let no_turns: |model|::LoadState = |loader|::load(@input, 6, 1, space, 0, 16);
+    let one: bool = match |namespace|::object_at(accepted.space, found.object).value {
+        |model|::Value::Integer { number } -> number == 1,
+        _ -> false
+    };
+    transition one && method_observation() && no_turns.outcome == |model|::Outcome::WorkLimit && no_turns.space.count == 1
+        && accepted.outcome == |model|::Outcome::Success && found.outcome == |model|::Outcome::Success
+        && rejected.outcome == |model|::Outcome::Truncated && rejected.offset == 7 && rejected.space.count == 1 && rejected.space.object_count == 0 {
+        true -> {},
+        false -> { crash Trap; }
+    }
+}
+
+machine method_observation() -> bool {
+    // Method (TEST, 0) { Return (One) } followed by another incomplete declaration.
+    mutable bytes: [u8; 1024];
+    bytes[0] = 0x14;
+    bytes[1] = 0x08;
+    bytes[2] = 0x54;
+    bytes[3] = 0x45;
+    bytes[4] = 0x53;
+    bytes[5] = 0x54;
+    bytes[6] = 0;
+    bytes[7] = 0xa4;
+    bytes[8] = 1;
+    bytes[9] = 0x08;
+    mutable definitions: |model|::MethodDefinitions;
+    let space: |model|::Namespace = |namespace|::empty();
+    let valid: |model|::ObservedLoad = |loader|::load_with_definitions(@bytes, 9, 7, space, definitions, 16, 16);
+    let invalid: |model|::ObservedLoad = |loader|::load_with_definitions(@bytes, 10, 7, space, definitions, 16, 16);
+    let path: |model|::PathResult = |namespace|::child(|names|::root(), 0x54534554);
+    let found: |model|::Lookup = |namespace|::get(valid.load.space, path.value);
+    let method: |model|::MethodDefinition = valid.definitions.entries[0];
+    valid.load.outcome == |model|::Outcome::Success && found.outcome == |model|::Outcome::Success && found.object == 0
+        && method.present && method.object_id == found.object && |names|::path_equal(method.scope, path.value)
+        && method.flags == 0 && method.body.unit == 7 && method.body.start == 7 && method.body.end == 9
+        && invalid.load.outcome == |model|::Outcome::Truncated && invalid.load.offset == 10
+        && invalid.load.space.count == 1 && invalid.load.space.object_count == 0 && !invalid.definitions.entries[0].present
+}
