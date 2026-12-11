@@ -1159,12 +1159,12 @@ public machine session_notify_op(
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        let has_dl: bool = timed == 1u64;
+        let has_deadline: bool = timed == 1u64;
         transition {
-            timed > 1u64 || (!has_dl && until != 0u64) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            has_dl && !clk_ok(|clock|::clock_handle(@s.clock, slot)) -> |sess|::syscall_err(|user|::DENIED),
-            has_dl && !|clock|::deadline_valid(now, until) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            _ -> exec_nw(s, slot, has_sig, sig_h, wait_h, has_dl, until, now)
+            timed > 1u64 || (!has_deadline && until != 0u64) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            has_deadline && !clk_ok(|clock|::clock_handle(@s.clock, slot)) -> |sess|::syscall_err(|user|::DENIED),
+            has_deadline && !|clock|::deadline_valid(now, until) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> execute_notification_wait(s, slot, has_sig, sig_h, wait_h, has_deadline, until, now)
         }
         machine clk_ok(
             o: |clock|::ClockHandleOutcome
@@ -1176,53 +1176,53 @@ public machine session_notify_op(
                 _ -> (false)
             }
         }
-        machine exec_nw(
+        machine execute_notification_wait(
             s: @mutable |sess|::Session,
             slot: u64,
             has_sig: bool,
             sig_h: u64,
             wait_h: u64,
-            has_dl: bool,
-            dl: u64,
+            has_deadline: bool,
+            deadline: u64,
             now: u64
         ) -> |sess|::SyscallOutcome
             requires slot < |sess|::MAX_TASKS
             reaches none
         {
-            let res: |ntable|::WaitOutcome = call_nw(s, slot, has_sig, sig_h, wait_h, has_dl, dl, now);
-            transition res {
+            let wait_outcome: |ntable|::WaitOutcome = register_notification_wait(s, slot, has_sig, sig_h, wait_h, has_deadline, deadline, now);
+            transition wait_outcome {
                 |ntable|::WaitOutcome::Err { code } -> |sess|::syscall_err(code),
                 |ntable|::WaitOutcome::Immediate { outcome } -> |sess|::syscall_ok(outcome, |sch|::Event::Continue),
-                |ntable|::WaitOutcome::Registered -> park_nw(s, slot, has_dl, dl, now)
+                |ntable|::WaitOutcome::Registered -> park_notification_wait(s, slot, has_deadline, deadline, now)
             }
         }
-        machine call_nw(
+        machine register_notification_wait(
             s: @mutable |sess|::Session,
             slot: u64,
             has_sig: bool,
             sig_h: u64,
             wait_h: u64,
-            has_dl: bool,
-            dl: u64,
+            has_deadline: bool,
+            deadline: u64,
             now: u64
         ) -> |ntable|::WaitOutcome
             reaches none
         {
             transition has_sig {
-                true -> |notif|::notifications_signal_and_wait(@mutable s.ipc.notifications, slot, sig_h, wait_h, has_dl, dl, now),
-                _ -> |notif|::notifications_wait(@mutable s.ipc.notifications, slot, wait_h, has_dl, dl, now)
+                true -> |notif|::notifications_signal_and_wait(@mutable s.ipc.notifications, slot, sig_h, wait_h, has_deadline, deadline, now),
+                _ -> |notif|::notifications_wait(@mutable s.ipc.notifications, slot, wait_h, has_deadline, deadline, now)
             }
         }
-        machine park_nw(
+        machine park_notification_wait(
             s: @mutable |sess|::Session,
             slot: u64,
-            has_dl: bool,
-            dl: u64,
+            has_deadline: bool,
+            deadline: u64,
             now: u64
         ) -> |sess|::SyscallOutcome
             reaches none
         {
-            _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Notification, has_dl, dl, now);
+            _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Notification, has_deadline, deadline, now);
             |sess|::syscall_ok(0u64, |sch|::Event::Block)
         }
     }
