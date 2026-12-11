@@ -143,7 +143,7 @@ public machine ring_init(
     reaches none
     blocks?
 {
-    let hdr: [u64; 8] = [
+    let header_words: [u64; 8] = [
         |proto|::RING_MAGIC,
         |proto|::PROTOCOL_VERSION,
         0u64,
@@ -153,8 +153,8 @@ public machine ring_init(
         0u64,
         0u64
     ];
-    let st: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer_handle, 0u64, @hdr, 8u64);
-    st == 0u64
+    let header_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer_handle, 0u64, @header_words, 8u64);
+    header_write_status == 0u64
 }
 
 // Write one 8-word checksummed frame at `seq % RING_SLOTS`, then publish `seq + 1`
@@ -193,7 +193,7 @@ public machine ring_publish(
         blocks?
     {
         let next_seq: u64 = seq +% 1u64;
-        let hdr: [u64; 8] = [
+        let header_words: [u64; 8] = [
             |proto|::RING_MAGIC,
             |proto|::PROTOCOL_VERSION,
             next_seq,
@@ -203,10 +203,10 @@ public machine ring_publish(
             0u64,
             0u64
         ];
-        let st_hdr: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer_handle, 0u64, @hdr, 4u64);
-        transition st_hdr == 0u64 {
+        let header_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer_handle, 0u64, @header_words, 4u64);
+        transition header_write_status == 0u64 {
             true -> ring_bell(gate, signal_handle),
-            _ -> (st_hdr)
+            _ -> (header_write_status)
         }
     }
 
@@ -233,15 +233,15 @@ public machine ring_read_wait(
     reaches none
     blocks?
 {
-    let dl: u64 = |time|::after(now_ticks(gate), timeout_ticks);
-    blocks? poll(gate, reader_handle, wait_handle, expect_seq, dl, 0u64)
+    let wait_deadline: u64 = |time|::after(now_ticks(gate), timeout_ticks);
+    blocks? poll(gate, reader_handle, wait_handle, expect_seq, wait_deadline, 0u64)
 
     machine poll(
         gate: @|kernel|::Gate,
         reader_handle: u64,
         wait_handle: u64,
         expect_seq: u64,
-        dl: u64,
+        wait_deadline: u64,
         tries: u64
     ) -> FrameOutcome
         requires tries <= 256u64
@@ -249,15 +249,16 @@ public machine ring_read_wait(
         blocks?
         terminates by tries -> |nat|::Nat::IncreasingTo(256u64)
     {
-        mutable hdr: [u64; 8];
-        let st: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, 0u64, @mutable hdr, 4u64);
+        mutable header_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, 0u64, @mutable header_words, 4u64);
         transition {
-            st == |kernel|::BAD_HANDLE || st == |kernel|::REVOKED || st == |kernel|::DENIED -> (FrameOutcome::Closed),
-            st != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
-            hdr[|proto|::RING_HDR_MAGIC] == |proto|::RING_MAGIC && hdr[|proto|::RING_HDR_VERSION] == |proto|::PROTOCOL_VERSION && hdr[|proto|::RING_HDR_SEQ] > expect_seq ->
+            shared_read_status == |kernel|::BAD_HANDLE || shared_read_status == |kernel|::REVOKED || shared_read_status == |kernel|::DENIED ->
+                (FrameOutcome::Closed),
+            shared_read_status != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
+            header_words[|proto|::RING_HDR_MAGIC] == |proto|::RING_MAGIC && header_words[|proto|::RING_HDR_VERSION] == |proto|::PROTOCOL_VERSION && header_words[|proto|::RING_HDR_SEQ] > expect_seq ->
                 blocks? read_slot(gate, reader_handle, expect_seq),
             tries >= 256u64 -> (FrameOutcome::TimedOut),
-            _ -> blocks? wait_more(gate, reader_handle, wait_handle, expect_seq, dl, tries)
+            _ -> blocks? wait_more(gate, reader_handle, wait_handle, expect_seq, wait_deadline, tries)
         }
     }
 
@@ -266,7 +267,7 @@ public machine ring_read_wait(
         reader_handle: u64,
         wait_handle: u64,
         expect_seq: u64,
-        dl: u64,
+        wait_deadline: u64,
         tries: u64
     ) -> FrameOutcome
         requires tries < 256u64
@@ -274,11 +275,12 @@ public machine ring_read_wait(
         blocks?
         terminates by tries -> |nat|::Nat::IncreasingTo(256u64)
     {
-        let wst: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait_handle, dl, 1u64);
+        let notification_wait_status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait_handle, wait_deadline, 1u64);
         transition {
-            wst == |kernel|::NOTIFY_SIGNALED -> blocks? poll(gate, reader_handle, wait_handle, expect_seq, dl, tries + 1u64),
-            wst == |kernel|::NOTIFY_TIMED_OUT || wst == |kernel|::TIMED_OUT -> (FrameOutcome::TimedOut),
-            wst == 2u64 || wst == 3u64 || wst == |kernel|::REVOKED || wst == |kernel|::BAD_HANDLE -> (FrameOutcome::Closed),
+            notification_wait_status == |kernel|::NOTIFY_SIGNALED -> blocks? poll(gate, reader_handle, wait_handle, expect_seq, wait_deadline, tries + 1u64),
+            notification_wait_status == |kernel|::NOTIFY_TIMED_OUT || notification_wait_status == |kernel|::TIMED_OUT -> (FrameOutcome::TimedOut),
+            notification_wait_status == 2u64 || notification_wait_status == 3u64 || notification_wait_status == |kernel|::REVOKED || notification_wait_status == |kernel|::BAD_HANDLE ->
+                (FrameOutcome::Closed),
             _ -> (FrameOutcome::Err { status: |proto|::ST_INVALID })
         }
     }
@@ -293,9 +295,9 @@ public machine ring_read_wait(
     {
         mutable frame: [u64; 8];
         let off: u64 = |proto|::slot_word_offset(expect_seq);
-        let st: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, off, @mutable frame, 8u64);
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, off, @mutable frame, 8u64);
         transition {
-            st != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
+            shared_read_status != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
             !|proto|::frame_valid(@frame) -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
             _ -> (FrameOutcome::Ok { w0: frame[0u64], w1: frame[1u64], w2: frame[2u64], w3: frame[3u64], w4: frame[4u64], w5: frame[5u64], w6: frame[6u64] })
         }
@@ -338,31 +340,31 @@ public machine client_lookup(
         reaches none
         blocks?
     {
-        mutable rec: [u64; 8];
-        let st: u64 = |kernel|::Kernel::matrix_connector(gate, @mutable rec);
-        transition st == 0u64 && rec[0u64] == |proto|::PROTOCOL_VERSION {
-            true -> blocks? finish_init(gate, client, rec),
-            _ -> (LookupOutcome::Unavailable { code: st })
+        mutable connector_record_words: [u64; 8];
+        let connector_lookup_status: u64 = |kernel|::Kernel::matrix_connector(gate, @mutable connector_record_words);
+        transition connector_lookup_status == 0u64 && connector_record_words[0u64] == |proto|::PROTOCOL_VERSION {
+            true -> blocks? finish_init(gate, client, connector_record_words),
+            _ -> (LookupOutcome::Unavailable { code: connector_lookup_status })
         }
     }
 
     machine finish_init(
         gate: @|kernel|::Gate,
         client: @mutable MatrixClient,
-        rec: [u64; 8]
+        connector_record_words: [u64; 8]
     ) -> LookupOutcome
         reaches none
         blocks?
     {
         let hs: ConnectorHandles = ConnectorHandles {
-            version: rec[0u64],
-            writer: rec[1u64],
-            reader: rec[2u64],
-            wait: rec[3u64],
-            signal: rec[4u64],
-            grant_tx: rec[5u64],
-            grant_rx: rec[6u64],
-            flags: rec[7u64]
+            version: connector_record_words[0u64],
+            writer: connector_record_words[1u64],
+            reader: connector_record_words[2u64],
+            wait: connector_record_words[3u64],
+            signal: connector_record_words[4u64],
+            grant_tx: connector_record_words[5u64],
+            grant_rx: connector_record_words[6u64],
+            flags: connector_record_words[7u64]
         };
         let init_ok: bool = blocks? ring_init(gate, hs.writer, hs.flags);
         transition init_ok {
@@ -420,10 +422,10 @@ public machine client_send(
         blocks?
     {
         let rid: u64 = client.next_req_id;
-        let st: u64 = blocks? ring_publish(gate, client.handles.writer, client.handles.signal, client.tx_seq, rid, op, a0, a1, a2, a3, a4);
+        let publish_status: u64 = blocks? ring_publish(gate, client.handles.writer, client.handles.signal, client.tx_seq, rid, op, a0, a1, a2, a3, a4);
         transition {
-            st == 0u64 -> advance(client, rid),
-            st == |kernel|::REVOKED || st == |kernel|::BAD_HANDLE -> mark_closed(client),
+            publish_status == 0u64 -> advance(client, rid),
+            publish_status == |kernel|::REVOKED || publish_status == |kernel|::BAD_HANDLE -> mark_closed(client),
             _ -> (SendOutcome::Err { status: |proto|::ST_INVALID })
         }
     }
@@ -472,8 +474,8 @@ public machine client_recv(
         reaches none
         blocks?
     {
-        let res: FrameOutcome = blocks? ring_read_wait(gate, client.handles.reader, client.handles.wait, client.rx_seq, timeout_ticks);
-        transition res {
+        let frame_outcome: FrameOutcome = blocks? ring_read_wait(gate, client.handles.reader, client.handles.wait, client.rx_seq, timeout_ticks);
+        transition frame_outcome {
             FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> advance_or_close(client, w0, w1, w2, w3, w4, w5, w6),
             FrameOutcome::Closed -> mark_closed(client),
             FrameOutcome::TimedOut -> (FrameOutcome::TimedOut),
@@ -766,8 +768,8 @@ public machine subsystem_call(
         blocks?
     {
         let next_n: u64 = sub.call_count +% 1u64;
-        let req: [u64; 8] = [op, arg0, arg1, next_n, sub.contract_id, 0u64, 0u64, 0u64];
-        let sst: u64 = |kernel|::Kernel::send(gate, sub.req_tx, @req, 64u64);
+        let request_words: [u64; 8] = [op, arg0, arg1, next_n, sub.contract_id, 0u64, 0u64, 0u64];
+        let sst: u64 = |kernel|::Kernel::send(gate, sub.req_tx, @request_words, 64u64);
         transition sst == 64u64 {
             true -> blocks? wait_reply(gate, sub, next_n),
             _ -> (CallOutcome::Err { code: sst })
@@ -902,8 +904,8 @@ public machine broker_link_send(
         reaches none
         blocks?
     {
-        let st: u64 = blocks? ring_publish(gate, link.writer, link.signal, link.tx_seq, w0, w1, w2, w3, w4, w5, w6);
-        transition st == 0u64 {
+        let publish_status: u64 = blocks? ring_publish(gate, link.writer, link.signal, link.tx_seq, w0, w1, w2, w3, w4, w5, w6);
+        transition publish_status == 0u64 {
             true -> bump(link),
             _ -> (false)
         }
@@ -942,8 +944,8 @@ public machine broker_link_recv(
         reaches none
         blocks?
     {
-        let res: FrameOutcome = blocks? ring_read_wait(gate, link.reader, link.wait, link.rx_seq, timeout_ticks);
-        transition res {
+        let frame_outcome: FrameOutcome = blocks? ring_read_wait(gate, link.reader, link.wait, link.rx_seq, timeout_ticks);
+        transition frame_outcome {
             FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> advance(link, w0, w1, w2, w3, w4, w5, w6),
             FrameOutcome::TimedOut -> (FrameOutcome::TimedOut),
             FrameOutcome::Closed -> (FrameOutcome::Closed),
@@ -975,8 +977,8 @@ public machine broker_link_close(
     reaches none
     blocks?
 {
-    let w: u64 = link.writer;
-    let r: u64 = link.reader;
+    let writer_handle: u64 = link.writer;
+    let reader_handle: u64 = link.reader;
     let wt: u64 = link.wait;
     let sg: u64 = link.signal;
     let gtx: u64 = link.grant_tx;
@@ -988,8 +990,8 @@ public machine broker_link_close(
     link.signal = 0u64;
     link.grant_tx = 0u64;
     link.grant_rx = 0u64;
-    blocks? drop_mem(gate, w);
-    blocks? drop_mem(gate, r);
+    blocks? drop_mem(gate, writer_handle);
+    blocks? drop_mem(gate, reader_handle);
     drop_notif(gate, wt);
     drop_notif(gate, sg);
     close_ep(gate, gtx);
