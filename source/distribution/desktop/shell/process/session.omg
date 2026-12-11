@@ -2,6 +2,7 @@
 // starts storage behind the waiting screen, coordinates sign-in and user
 // matrix handoff, and supervises storage health and recovery.
 use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
 use admission.omg;
 use audio.omg;
@@ -21,6 +22,10 @@ data Session {
     user: u64;
     locked: bool;
     lock_suspended: bool;
+    input_restarts: u64;
+    input_offline: bool;
+    display_restarts: u64;
+    display_offline: bool;
     login: |shell|::LoginState;
     probe: |probes|::ProbeConfig;
     probe_state: |probes|::ProbeState;
@@ -141,8 +146,386 @@ public machine run_with_probe(
     {
         transition session.probe.display_wait && session.user != 0u64 {
             true -> blocks? display_wait_step(gate, clock, session),
-            _ -> blocks? progress_storage(gate, clock, session)
+            _ -> blocks? supervise_platform(gate, clock, session)
         }
+    }
+
+    machine supervise_platform(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition session.admitted.root_task != 0u64 {
+            true -> blocks? poll_root_task(gate, clock, session),
+            false -> blocks? handle_live_root_loss(gate, clock, session)
+        }
+    }
+
+    machine poll_root_task(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let waited: |task|::Completion = |task|::try_wait(gate, session.admitted.root_task);
+        transition waited {
+            |task|::Completion::Pending -> blocks? check_display_task(gate, clock, session),
+            _ -> {
+                session.admitted.root_task = 0u64;
+                blocks? handle_live_root_loss(gate, clock, session)
+            }
+        }
+    }
+
+    machine check_display_task(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition session.admitted.display_task != 0u64 && !session.display_offline {
+            true -> blocks? poll_display_task(gate, clock, session),
+            false -> blocks? check_input_task(gate, clock, session)
+        }
+    }
+
+    machine poll_display_task(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let waited: |task|::Completion = |task|::try_wait(gate, session.admitted.display_task);
+        transition waited {
+            |task|::Completion::Pending -> blocks? check_input_task(gate, clock, session),
+            _ -> {
+                session.admitted.display_task = 0u64;
+                blocks? handle_live_display_loss(gate, clock, session)
+            }
+        }
+    }
+
+    machine handle_live_display_loss(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |diagnostic|::write_line(gate, "Cathedral desktop: live display lost\n");
+        transition session.display_restarts < |protocol|::MAX_RESTARTS {
+            true -> {
+                session.display_restarts = session.display_restarts + 1u64;
+                blocks? recover_live_display(gate, clock, session)
+            },
+            false -> {
+                session.display_offline = true;
+                |diagnostic|::write_line(gate, "Cathedral desktop: live display offline; restart budget exhausted\n");
+                blocks? |provider|::retire(gate, @mutable session.storage);
+                blocks? |admission|::stop_admitted(gate, @mutable session.admitted);
+                1u64
+            }
+        }
+    }
+
+    machine recover_live_display(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let step0: [u64; 8] = [
+            |protocol|::REBIND_SCENE,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let ep0_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step0);
+        transition ep0_res {
+            |control|::EndpointResult::Ok { words, endpoint } -> blocks? display_step1(gate, clock, session, endpoint),
+            |control|::EndpointResult::Failed { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
+        }
+    }
+
+    machine display_step1(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        ep0: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let step1: [u64; 8] = [
+            |protocol|::REBIND_SCENE,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let ep1_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step1);
+        transition ep1_res {
+            |control|::EndpointResult::Ok { words, endpoint } -> blocks? display_spawn_and_connect(gate, clock, session, ep0, endpoint),
+            |control|::EndpointResult::Failed { code } -> {
+                let ignored: u64 = |kernel|::Kernel::close(gate, ep0);
+                blocks? check_root_after_rebind_fail(gate, clock, session)
+            }
+        }
+    }
+
+    machine display_spawn_and_connect(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        ep0: u64,
+        ep1: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let started: u64 = blocks? |admission|::restart_display(gate, clock, @mutable session.admitted, ep0, ep1);
+        transition started == 0u64 {
+            true -> blocks? display_step2(gate, clock, session),
+            false -> blocks? handle_live_display_loss(gate, clock, session)
+        }
+    }
+
+    machine display_step2(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let step2: [u64; 8] = [
+            |protocol|::REBIND_SCENE,
+            2u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.admitted.root_peer, clock, @step2);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> blocks? display_rebound(gate, clock, session, words[0]),
+            |control|::PacketResult::Failed { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
+        }
+    }
+
+    machine display_rebound(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition status == 0u64 {
+            true -> {
+                |diagnostic|::write_line(gate, "Cathedral desktop: live display recovered\n");
+                blocks? check_input_task(gate, clock, session)
+            },
+            false -> blocks? check_input_task(gate, clock, session)
+        }
+    }
+
+    machine check_input_task(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition session.admitted.input_task != 0u64 && !session.input_offline {
+            true -> blocks? poll_input_task(gate, clock, session),
+            false -> blocks? progress_storage(gate, clock, session)
+        }
+    }
+
+    machine poll_input_task(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let waited: |task|::Completion = |task|::try_wait(gate, session.admitted.input_task);
+        transition waited {
+            |task|::Completion::Pending -> blocks? progress_storage(gate, clock, session),
+            _ -> {
+                session.admitted.input_task = 0u64;
+                blocks? handle_live_input_loss(gate, clock, session)
+            }
+        }
+    }
+
+    machine handle_live_input_loss(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |diagnostic|::write_line(gate, "Cathedral desktop: live input lost\n");
+        transition session.input_restarts < |protocol|::MAX_RESTARTS {
+            true -> {
+                session.input_restarts = session.input_restarts + 1u64;
+                blocks? recover_live_input(gate, clock, session)
+            },
+            false -> {
+                session.input_offline = true;
+                |diagnostic|::write_line(gate, "Cathedral desktop: live input offline; restart budget exhausted\n");
+                blocks? progress_storage(gate, clock, session)
+            }
+        }
+    }
+
+    machine recover_live_input(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let step0: [u64; 8] = [
+            |protocol|::REBIND_SOURCE,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let ep0_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step0);
+        transition ep0_res {
+            |control|::EndpointResult::Ok { words, endpoint } -> blocks? input_step1(gate, clock, session, endpoint),
+            |control|::EndpointResult::Failed { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
+        }
+    }
+
+    machine input_step1(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        source_send: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let step1: [u64; 8] = [
+            |protocol|::REBIND_SOURCE,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let ep1_res: |control|::EndpointResult = blocks? |control|::request_endpoint(gate, @mutable session.admitted.root_peer, clock, @step1);
+        transition ep1_res {
+            |control|::EndpointResult::Ok { words, endpoint } -> blocks? input_respawn(gate, clock, session, source_send, endpoint),
+            |control|::EndpointResult::Failed { code } -> {
+                let ignored: u64 = |kernel|::Kernel::close(gate, source_send);
+                blocks? check_root_after_rebind_fail(gate, clock, session)
+            }
+        }
+    }
+
+    machine input_respawn(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        source_send: u64,
+        source_recv: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let started: u64 = blocks? |admission|::restart_input(gate, clock, @mutable session.admitted, source_send, source_recv);
+        transition started == 0u64 {
+            true -> {
+                |diagnostic|::write_line(gate, "Cathedral desktop: live input recovered\n");
+                blocks? progress_storage(gate, clock, session)
+            },
+            false -> blocks? handle_live_input_loss(gate, clock, session)
+        }
+    }
+
+    machine check_root_after_rebind_fail(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition session.admitted.root_peer.fault != 0u64 {
+            true -> blocks? handle_live_root_loss(gate, clock, session),
+            false -> (1u64)
+        }
+    }
+
+    machine handle_live_root_loss(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |diagnostic|::write_line(gate, "Cathedral desktop: live root matrix lost\n");
+        blocks? |audio|::stop(gate, @mutable session.playback);
+        blocks? |provider|::retire(gate, @mutable session.storage);
+        blocks? |admission|::stop_admitted(gate, @mutable session.admitted);
+        blocks? |admission|::show_session_ended(gate, clock);
+        1u64
     }
 
     machine display_wait_step(
@@ -184,7 +567,7 @@ public machine run_with_probe(
         );
         transition s1 == 0u64 {
             true -> blocks? check_user_realm(gate, clock, session),
-            _ -> (1u64)
+            _ -> blocks? check_root_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -200,7 +583,7 @@ public machine run_with_probe(
         let observed: |shell|::RealmResult = blocks? |shell|::realm_of(gate, @mutable session.admitted.root_peer, clock, session.user);
         transition observed {
             |shell|::RealmResult::Ok { realm } -> blocks? apply_realm(gate, clock, session, realm),
-            |shell|::RealmResult::Fatal { code } -> (1u64)
+            |shell|::RealmResult::Fatal { code } -> blocks? check_root_after_rebind_fail(gate, clock, session)
         }
     }
 
@@ -706,8 +1089,52 @@ public machine run_with_probe(
             @mutable session.probe_state
         );
         transition s == 0u64 {
-            true -> blocks? idle_wait(gate, clock, session),
-            _ -> (1u64)
+            true -> blocks? run_live_service_probe(gate, clock, session),
+            _ -> blocks? check_root_after_rebind_fail(gate, clock, session)
+        }
+    }
+
+    machine run_live_service_probe(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let was_triggered: bool = session.probe_state.live_service_triggered;
+        let s: u64 = blocks? |probes|::observe_live_service(
+            gate,
+            clock,
+            @mutable session.admitted.root_peer,
+            session.admitted.input_task,
+            session.admitted.display_task,
+            session.admitted.root_task,
+            session.user,
+            @session.probe,
+            @mutable session.probe_state
+        );
+        let just_injected: bool = !was_triggered && session.probe_state.live_service_triggered;
+        transition s == 0u64 {
+            true -> blocks? maybe_supervise_immediately(gate, clock, session, just_injected),
+            _ -> blocks? check_root_after_rebind_fail(gate, clock, session)
+        }
+    }
+
+    machine maybe_supervise_immediately(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        session: @mutable Session,
+        just_injected: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition just_injected {
+            true -> blocks? tick_loop(gate, clock, session),
+            false -> blocks? idle_wait(gate, clock, session)
         }
     }
 
@@ -748,7 +1175,7 @@ public machine run_with_probe(
         let status: u64 = blocks? |control|::idle(gate, @session.admitted.root_peer, deadline);
         transition status == |kernel|::TIMED_OUT {
             true -> blocks? tick_loop(gate, clock, session),
-            _ -> (1u64)
+            _ -> blocks? handle_live_root_loss(gate, clock, session)
         }
     }
 }

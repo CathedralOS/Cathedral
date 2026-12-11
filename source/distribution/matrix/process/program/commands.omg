@@ -14,7 +14,11 @@ use {runtime}/task/main.omg as task_main;
 use {protocol}/main.omg;
 use {protocol}/matrix.omg;
 use {shared}/state.omg as shared_state;
+use {shared}/bounds.omg;
+use {shared}/presentation.omg as shared_presentation;
 use {runtime}/kernel.omg;
+use {runtime}/ipc/main.omg as ipc_main;
+use {runtime}/time.omg;
 use {runtime}/server/main.omg as server_main;
 use {runtime}/connection/main.omg as connection_main;
 use {world}/level.omg;
@@ -29,6 +33,7 @@ use {connections}/source.omg;
 use {connections}/scene.omg;
 use {connections}/audio.omg;
 use {connections}/presentation.omg;
+use {connections}/transfers/transfer.omg;
 use {children}/lifecycle.omg;
 use {children}/management.omg as children_management;
 use {children}/recovery.omg as children_recovery;
@@ -136,6 +141,7 @@ machine command(
         frame.payload[0] == |matrix|::STOP -> blocks? |stopping|::begin(gate, context, frame),
         frame.payload[0] == |matrix|::STORAGE_REVOKE && frame.bytes == 64u64 && frame.payload[1] < 5u64 && |geometry|::zeros_from(@frame.payload, 2u64) ->
             blocks? dispatch(gate, context, now, frame),
+        frame.payload[0] == |desktop|::REBIND_SOURCE || frame.payload[0] == |desktop|::REBIND_SCENE -> blocks? dispatch(gate, context, now, frame),
         context.presentation_work.active -> queued(context, frame),
         _ -> blocks? placed(gate, context, now, frame)
     }
@@ -223,6 +229,10 @@ machine dispatch(
             blocks? seat_lock(gate, context, frame.payload[1], frame.payload[2] == 1u64),
         frame.payload[0] == |desktop|::LOCK_REQUEST_POLL && !context.has_parent && |geometry|::zeros_from(@frame.payload, 1u64) ->
             blocks? lock_poll(gate, context),
+        frame.payload[0] == |desktop|::REBIND_SOURCE && !context.has_parent && frame.payload[1] <= 1u64 && |geometry|::zeros_from(@frame.payload, 2u64) ->
+            blocks? rebind_source(gate, context, now, frame.payload[1]),
+        frame.payload[0] == |desktop|::REBIND_SCENE && !context.has_parent && context.scene_root && frame.payload[1] <= 2u64 && |geometry|::zeros_from(@frame.payload, 2u64) ->
+            blocks? rebind_scene(gate, context, now, frame.payload[1]),
         frame.payload[0] == |matrix|::READ_PIXEL && !context.has_parent && context.has_scene && |geometry|::zeros_from(@frame.payload, 3u64) ->
             blocks? reading_pixel(gate, context, frame.payload[1], frame.payload[2]),
         frame.payload[0] == |matrix|::RESOLVE_PATH -> blocks? resolving(gate, context, now, frame),
@@ -613,6 +623,405 @@ machine lock_poll(
     context.pending_lock = 0u64;
     blocks? reply(gate, context, [0u64, mode, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
 }
+// [REBIND_SOURCE, 0|1] -> [0] + endpoint: owner-only live physical input
+// rebinding. Step 0 replaces context.source with fresh IPC channels and returns
+// source_send; step 1 returns source_recv.
+machine rebind_source(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    step: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition step == 0u64 {
+        true -> blocks? open_pair(gate, context, now),
+        false -> blocks? send_second(gate, context)
+    }
+    machine open_pair(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        |source|::cancel_streams(@mutable context.world);
+        blocks? |server_main|::close(gate, @mutable context.source);
+        close_if(gate, context.rebind_source_recv);
+        context.rebind_source_recv = 0u64;
+        let ch1: |ipc_main|::Opened = |ipc_main|::open(gate);
+        transition ch1 {
+            |ipc_main|::Opened::Ready { channel } -> blocks? open_second(gate, context, now, channel),
+            |ipc_main|::Opened::Failed { code } -> blocks? reply(gate, context, error(code))
+        }
+    }
+    machine open_second(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        ch1: |ipc_main|::Channel
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ch2: |ipc_main|::Opened = |ipc_main|::open(gate);
+        transition ch2 {
+            |ipc_main|::Opened::Ready { channel } -> blocks? bind_and_reply(gate, context, now, ch1, channel),
+            |ipc_main|::Opened::Failed { code } -> {
+                let ignored: u64 = |ipc_main|::close(gate, ch1);
+                blocks? reply(gate, context, error(code))
+            }
+        }
+    }
+    machine bind_and_reply(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        ch1: |ipc_main|::Channel,
+        ch2: |ipc_main|::Channel
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let started: u64 = |server_main|::begin(@mutable context.source, ch2.sender, ch1.receiver, |time|::after(now, 12000u64), false);
+        transition started == 0u64 {
+            true -> blocks? handoff_first(gate, context, ch1.sender, ch2.receiver),
+            false -> {
+                let i1: u64 = |ipc_main|::close(gate, ch1);
+                let i2: u64 = |ipc_main|::close(gate, ch2);
+                blocks? reply(gate, context, error(started))
+            }
+        }
+    }
+    machine handoff_first(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        first_ep: u64,
+        second_ep: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let issued: |server_main|::Ticket = |server_main|::ticket(@context.owner);
+        let words: [u64; 8] = ok();
+        let sent: u64 = blocks? |server_main|::reply_endpoint_to(gate, @mutable context.owner, issued, @words, first_ep);
+        transition sent == 0u64 {
+            true -> {
+                context.rebind_source_recv = second_ep;
+                0u64
+            },
+            false -> {
+                close_if(gate, first_ep);
+                close_if(gate, second_ep);
+                blocks? |server_main|::close(gate, @mutable context.source);
+                sent
+            }
+        }
+    }
+    machine send_second(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ep: u64 = context.rebind_source_recv;
+        context.rebind_source_recv = 0u64;
+        transition ep != 0u64 {
+            true -> blocks? handoff_second(gate, context, ep),
+            false -> blocks? reply(gate, context, error(|kernel|::DENIED))
+        }
+    }
+    machine handoff_second(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        ep: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let issued: |server_main|::Ticket = |server_main|::ticket(@context.owner);
+        let words: [u64; 8] = ok();
+        let sent: u64 = blocks? |server_main|::reply_endpoint_to(gate, @mutable context.owner, issued, @words, ep);
+        match sent != 0u64 {
+            true -> close_if(gate, ep),
+            false -> {
+            }
+        };
+        sent
+    }
+    machine close_if(
+        gate: @|kernel|::Gate,
+        handle: u64
+    )
+        reaches none
+    {
+        match handle != 0u64 {
+            true -> {
+                let ignored: u64 = |kernel|::Kernel::close(gate, handle);
+            },
+            false -> {
+            }
+        }
+    }
+}
+// [REBIND_SCENE, 0|1|2]: owner-only live root display rebinding.
+// Step 0 closes old scene, opens fresh IPC channels, and returns display input_ep.
+// Step 1 returns display output_ep. Step 2 connects context.scene to the fresh
+// display and replays all retained tiles and cursor state.
+machine rebind_scene(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    step: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        step == 0u64 -> blocks? open_pair(gate, context),
+        step == 1u64 -> blocks? send_second(gate, context),
+        _ -> blocks? connect_and_replay(gate, context, now)
+    }
+    machine open_pair(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        blocks? |scene|::close(gate, context);
+        context.display_work.ready = false;
+        context.display_work.request = 0u64;
+        blocks? pause_transfer(gate, context);
+        clear_staged(gate, context);
+        let ch1: |ipc_main|::Opened = |ipc_main|::open(gate);
+        transition ch1 {
+            |ipc_main|::Opened::Ready { channel } -> blocks? open_second(gate, context, channel),
+            |ipc_main|::Opened::Failed { code } -> blocks? reply(gate, context, error(code))
+        }
+    }
+    machine pause_transfer(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition context.presentation_work.active {
+            true -> blocks? pause_active(gate, context),
+            false -> done()
+        }
+    }
+    machine pause_active(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition context.presentation_work.maintenance != |shared_presentation|::Maintenance::None {
+            true -> blocks? |transfer|::discard(gate, context),
+            false -> {
+                context.presentation_work.submitted = false;
+                match context.presentation_work.batch {
+                    true -> {
+                        context.presentation_work.phase = |shared_presentation|::Phase::Begin;
+                        context.presentation_work.index = 0u64 as + |bounds|::TransferIndex;
+                    },
+                    false -> {
+                    }
+                }
+            }
+        }
+    }
+    machine open_second(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        ch1: |ipc_main|::Channel
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ch2: |ipc_main|::Opened = |ipc_main|::open(gate);
+        transition ch2 {
+            |ipc_main|::Opened::Ready { channel } -> blocks? handoff_first(gate, context, ch1, channel),
+            |ipc_main|::Opened::Failed { code } -> {
+                let ignored: u64 = |ipc_main|::close(gate, ch1);
+                blocks? reply(gate, context, error(code))
+            }
+        }
+    }
+    machine handoff_first(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        ch1: |ipc_main|::Channel,
+        ch2: |ipc_main|::Channel
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let issued: |server_main|::Ticket = |server_main|::ticket(@context.owner);
+        let words: [u64; 8] = ok();
+        let sent: u64 = blocks? |server_main|::reply_endpoint_to(gate, @mutable context.owner, issued, @words, ch1.receiver);
+        transition sent == 0u64 {
+            true -> {
+                context.rebind_scene_send = ch1.sender;
+                context.rebind_scene_recv = ch2.receiver;
+                context.rebind_scene_ep2 = ch2.sender;
+                0u64
+            },
+            false -> {
+                let i1: u64 = |ipc_main|::close(gate, ch1);
+                let i2: u64 = |ipc_main|::close(gate, ch2);
+                sent
+            }
+        }
+    }
+    machine send_second(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ep: u64 = context.rebind_scene_ep2;
+        context.rebind_scene_ep2 = 0u64;
+        transition ep != 0u64 {
+            true -> blocks? handoff_second(gate, context, ep),
+            false -> blocks? reply(gate, context, error(|kernel|::DENIED))
+        }
+    }
+    machine handoff_second(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        ep: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let issued: |server_main|::Ticket = |server_main|::ticket(@context.owner);
+        let words: [u64; 8] = ok();
+        let sent: u64 = blocks? |server_main|::reply_endpoint_to(gate, @mutable context.owner, issued, @words, ep);
+        match sent != 0u64 {
+            true -> {
+                close_if(gate, ep);
+                clear_staged(gate, context);
+            },
+            false -> {
+            }
+        };
+        sent
+    }
+    machine connect_and_replay(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let send: u64 = context.rebind_scene_send;
+        let recv: u64 = context.rebind_scene_recv;
+        let ep2: u64 = context.rebind_scene_ep2;
+        transition send != 0u64 && recv != 0u64 && ep2 == 0u64 {
+            true -> blocks? do_connect(gate, context, now, send, recv),
+            false -> blocks? reply(gate, context, error(|kernel|::DENIED))
+        }
+    }
+    machine do_connect(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        send: u64,
+        recv: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        context.rebind_scene_send = 0u64;
+        context.rebind_scene_recv = 0u64;
+        let status: u64 = blocks? |scene|::connect(gate, context, send, recv, |time|::after(now, 300u64));
+        transition status == 0u64 {
+            true -> blocks? replay_connected(gate, context),
+            false -> blocks? reply(gate, context, error(status))
+        }
+    }
+    machine replay_connected(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        context.revision = 0u64;
+        context.styled = false;
+        context.display_work.ready = false;
+        context.display_work.request = 0u64;
+        context.display_work.pointer = true;
+        match context.presentation_work.active && context.presentation_work.batch {
+            true -> {
+                context.revision = 1u64;
+                context.presentation_work.upstream_revision = 1u64;
+            },
+            false -> {
+            }
+        };
+        let replayed: u64 = blocks? |presentation|::replay_all(gate, context);
+        blocks? reply(gate, context, error(replayed))
+    }
+    machine clear_staged(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+    {
+        close_if(gate, context.rebind_scene_send);
+        close_if(gate, context.rebind_scene_recv);
+        close_if(gate, context.rebind_scene_ep2);
+        context.rebind_scene_send = 0u64;
+        context.rebind_scene_recv = 0u64;
+        context.rebind_scene_ep2 = 0u64;
+    }
+    machine close_if(
+        gate: @|kernel|::Gate,
+        handle: u64
+    )
+        reaches none
+    {
+        match handle != 0u64 {
+            true -> {
+                let ignored: u64 = |kernel|::Kernel::close(gate, handle);
+            },
+            false -> {
+            }
+        }
+    }
+    machine done()
+        reaches none
+    {
+    }
+}
 machine reading_pixel(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
@@ -626,7 +1035,7 @@ machine reading_pixel(
     let answer: [u64; 8] = blocks? |scene|::read_pixel(gate, context, x, y);
     transition context.has_scene {
         true -> blocks? reply(gate, context, answer),
-        _ -> (|kernel|::PEER_CLOSED)
+        _ -> blocks? reply(gate, context, error(|kernel|::PEER_CLOSED))
     }
 }
 machine resolving(

@@ -10732,9 +10732,13 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   and storage grants without redistribution, unauthorized/stale control rejection,
   and unsaved draft retention + cold-reboot save persistence.
 - [ ] **Continue lifecycle recovery where it is still incomplete.** Explicit
-  display/input/root live-session loss recovery and clearer focus feedback remain.
-  (Explicit live-session storage retry via `RETRY SAVES` and ordinary desktop
-  session lock/unlock + subtree suspension are now landed and verified live.)
+  live-session storage retry via `RETRY SAVES`, ordinary desktop session
+  lock/unlock + subtree suspension, focused settings/end-app action outlines
+  (`#689`), and live `input`/`display` recovery (`REBIND_SOURCE` /
+  `REBIND_SCENE`) plus live `root` exit detection, clean teardown, and static
+  `SESSION ENDED` / `PLEASE RESTART` recovery screen (`desktop-live-recovery`,
+  5 boots + `GUARDS OK`) are now landed and verified live. Post-root-exit
+  interactive recovery UX policy remains queued in `OWNER_QUESTIONS.md`.
 - [x] **Remove desktop requirements from shared matrix machinery.** The stock
   executable/configuration/recovery/control router belong to distribution. Platform
   supplies local authority state with caller-selected child capacity and geometry.
