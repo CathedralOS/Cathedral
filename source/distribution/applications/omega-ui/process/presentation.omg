@@ -127,13 +127,13 @@ machine call_plain(
     gate: @|kernel|::Gate,
     services: @mutable |services_main|::Services,
     clock: u64,
-    req: @[u64; 8]
+    request_words: @[u64; 8]
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, services, clock, req);
+    let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, services, clock, request_words);
     transition reply {
         |services_main|::Reply::Received { words } -> (words[0]),
         |services_main|::Reply::Failed { code } -> (code)
@@ -167,9 +167,9 @@ public machine retire(
         blocks?
         terminates?
     {
-        let rev: u64 = presenter.revision;
-        transition rev < 0xffffffffffffffffu64 {
-            true -> blocks? do_begin(gate, services, clock, presenter, count, rev + 1u64),
+        let presentation_revision: u64 = presenter.revision;
+        transition presentation_revision < 0xffffffffffffffffu64 {
+            true -> blocks? do_begin(gate, services, clock, presenter, count, presentation_revision + 1u64),
             _ -> (|kernel|::INVALID_ARGUMENT)
         }
     }
@@ -179,28 +179,28 @@ public machine retire(
         clock: u64,
         presenter: @mutable Presenter,
         count: u64,
-        rev: u64
+        presentation_revision: u64
     ) -> u64
         requires count >= 1u64 && count <= 8u64
         reaches none
         blocks?
         terminates?
     {
-        presenter.revision = rev;
-        let req: [u64; 8] = [
+        presenter.revision = presentation_revision;
+        let request_words: [u64; 8] = [
             |matrix|::PRESENT_BEGIN,
             presenter.epoch,
-            rev,
+            presentation_revision,
             0u64,
             0u64,
             0u64,
             0u64,
             0u64
         ];
-        let s0: u64 = blocks? call_plain(gate, services, clock, @req);
-        transition s0 == 0u64 {
+        let begin_status: u64 = blocks? call_plain(gate, services, clock, @request_words);
+        transition begin_status == 0u64 {
             true -> blocks? erase_all(gate, services, clock, presenter, 0u64, count),
-            _ -> (s0)
+            _ -> (begin_status)
         }
     }
     machine erase_all(
@@ -208,16 +208,16 @@ public machine retire(
         services: @mutable |services_main|::Services,
         clock: u64,
         presenter: @mutable Presenter,
-        i: u64,
+        surface_index: u64,
         count: u64
     ) -> u64
-        requires count <= 8u64 && i <= count
+        requires count <= 8u64 && surface_index <= count
         reaches none
         blocks?
         terminates?
     {
-        transition i < count {
-            true -> blocks? erase_one(gate, services, clock, presenter, i, count),
+        transition surface_index < count {
+            true -> blocks? erase_one(gate, services, clock, presenter, surface_index, count),
             _ -> blocks? finish_commit(gate, services, clock, presenter, 0u64)
         }
     }
@@ -226,27 +226,27 @@ public machine retire(
         services: @mutable |services_main|::Services,
         clock: u64,
         presenter: @mutable Presenter,
-        i: u64,
+        surface_index: u64,
         count: u64
     ) -> u64
-        requires count <= 8u64 && i < count
+        requires count <= 8u64 && surface_index < count
         reaches none
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [
+        let request_words: [u64; 8] = [
             |matrix|::ERASE,
             presenter.epoch,
-            presenter.names[i],
+            presenter.names[surface_index],
             0u64,
             0u64,
             0u64,
             0u64,
             0u64
         ];
-        let s: u64 = blocks? call_plain(gate, services, clock, @req);
+        let s: u64 = blocks? call_plain(gate, services, clock, @request_words);
         transition s == 0u64 {
-            true -> blocks? erase_all(gate, services, clock, presenter, i + 1u64, count),
+            true -> blocks? erase_all(gate, services, clock, presenter, surface_index + 1u64, count),
             _ -> blocks? finish_commit(gate, services, clock, presenter, s)
         }
     }
@@ -282,7 +282,7 @@ machine finish_batch(
     services: @mutable |services_main|::Services,
     clock: u64,
     epoch: u64,
-    rev: u64,
+    presentation_revision: u64,
     staged: u64
 ) -> u64
     reaches none
@@ -290,34 +290,34 @@ machine finish_batch(
     terminates?
 {
     transition staged == 0u64 {
-        true -> blocks? try_commit(gate, services, clock, epoch, rev),
-        _ -> blocks? do_abort(gate, services, clock, epoch, rev, staged)
+        true -> blocks? try_commit(gate, services, clock, epoch, presentation_revision),
+        _ -> blocks? do_abort(gate, services, clock, epoch, presentation_revision, staged)
     }
     machine try_commit(
         gate: @|kernel|::Gate,
         services: @mutable |services_main|::Services,
         clock: u64,
         epoch: u64,
-        rev: u64
+        presentation_revision: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [
+        let request_words: [u64; 8] = [
             |matrix|::PRESENT_COMMIT,
             epoch,
-            rev,
+            presentation_revision,
             0u64,
             0u64,
             0u64,
             0u64,
             0u64
         ];
-        let s: u64 = blocks? call_plain(gate, services, clock, @req);
+        let s: u64 = blocks? call_plain(gate, services, clock, @request_words);
         transition s == 0u64 {
             true -> (0u64),
-            _ -> blocks? do_abort(gate, services, clock, epoch, rev, s)
+            _ -> blocks? do_abort(gate, services, clock, epoch, presentation_revision, s)
         }
     }
     machine do_abort(
@@ -325,24 +325,24 @@ machine finish_batch(
         services: @mutable |services_main|::Services,
         clock: u64,
         epoch: u64,
-        rev: u64,
+        presentation_revision: u64,
         err: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [
+        let request_words: [u64; 8] = [
             |matrix|::PRESENT_ABORT,
             epoch,
-            rev,
+            presentation_revision,
             0u64,
             0u64,
             0u64,
             0u64,
             0u64
         ];
-        let ignored: u64 = blocks? call_plain(gate, services, clock, @req);
+        let ignored: u64 = blocks? call_plain(gate, services, clock, @request_words);
         err
     }
 }
@@ -397,29 +397,29 @@ public machine present(
     machine nodes_match(
         a: @[i32; 6],
         b: @[i32; 6],
-        i: u64,
+        node_index: u64,
         count: u64
     ) -> bool
-        requires count <= 6u64 && i <= count
+        requires count <= 6u64 && node_index <= count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by node_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition i < count {
-            true -> step_m(a, b, i, count),
+        transition node_index < count {
+            true -> step_m(a, b, node_index, count),
             _ -> (true)
         }
         machine step_m(
             a: @[i32; 6],
             b: @[i32; 6],
-            i: u64,
+            node_index: u64,
             count: u64
         ) -> bool
-            requires count <= 6u64 && i < count
+            requires count <= 6u64 && node_index < count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(count)
+            terminates by node_index -> |nat|::Nat::IncreasingTo(count)
         {
-            transition a[i] == b[i] {
-                true -> nodes_match(a, b, i + 1u64, count),
+            transition a[node_index] == b[node_index] {
+                true -> nodes_match(a, b, node_index + 1u64, count),
                 _ -> (false)
             }
         }
@@ -456,17 +456,17 @@ public machine present(
         stats: @mutable |ui|::Stats,
         nodes: @[i32; 6],
         rects: @mutable [|ui|::Rect; 6],
-        i: u64,
+        node_index: u64,
         count: u64,
         origin_x: u64,
         origin_y: u64
     ) -> u64
-        requires count <= 6u64 && i <= count
+        requires count <= 6u64 && node_index <= count
         reaches none
         terminates?
     {
-        transition i < count {
-            true -> read_one_bound(presenter, surface, packet, stats, nodes, rects, i, count, origin_x, origin_y),
+        transition node_index < count {
+            true -> read_one_bound(presenter, surface, packet, stats, nodes, rects, node_index, count, origin_x, origin_y),
             _ -> (0u64)
         }
         machine read_one_bound(
@@ -476,18 +476,18 @@ public machine present(
             stats: @mutable |ui|::Stats,
             nodes: @[i32; 6],
             rects: @mutable [|ui|::Rect; 6],
-            i: u64,
+            node_index: u64,
             count: u64,
             origin_x: u64,
             origin_y: u64
         ) -> u64
-            requires count <= 6u64 && i < count
+            requires count <= 6u64 && node_index < count
             reaches none
             terminates?
         {
-            let reply: |ui|::BoundsReply = |ui|::bounds(surface, packet, stats, nodes[i]);
+            let reply: |ui|::BoundsReply = |ui|::bounds(surface, packet, stats, nodes[node_index]);
             transition reply {
-                |ui|::BoundsReply::Ok { rect } -> validate_rect(presenter, surface, packet, stats, nodes, rects, i, count, origin_x, origin_y, rect),
+                |ui|::BoundsReply::Ok { rect } -> validate_rect(presenter, surface, packet, stats, nodes, rects, node_index, count, origin_x, origin_y, rect),
                 |ui|::BoundsReply::Err { code } -> (code)
             }
         }
@@ -498,13 +498,13 @@ public machine present(
             stats: @mutable |ui|::Stats,
             nodes: @[i32; 6],
             rects: @mutable [|ui|::Rect; 6],
-            i: u64,
+            node_index: u64,
             count: u64,
             origin_x: u64,
             origin_y: u64,
             rect: |ui|::Rect
         ) -> u64
-            requires count <= 6u64 && i < count
+            requires count <= 6u64 && node_index < count
             reaches none
             terminates?
         {
@@ -512,7 +512,7 @@ public machine present(
                 && rect.x <= presenter.width - origin_x && rect.width <= presenter.width - origin_x - rect.x && origin_y <= presenter.height && rect.y <= presenter.height - origin_y
                 && rect.height <= presenter.height - origin_y - rect.y;
             transition fits {
-                true -> store_rect(presenter, surface, packet, stats, nodes, rects, i, count, origin_x, origin_y, rect),
+                true -> store_rect(presenter, surface, packet, stats, nodes, rects, node_index, count, origin_x, origin_y, rect),
                 _ -> (|kernel|::INVALID_ARGUMENT)
             }
         }
@@ -523,18 +523,18 @@ public machine present(
             stats: @mutable |ui|::Stats,
             nodes: @[i32; 6],
             rects: @mutable [|ui|::Rect; 6],
-            i: u64,
+            node_index: u64,
             count: u64,
             origin_x: u64,
             origin_y: u64,
             rect: |ui|::Rect
         ) -> u64
-            requires count <= 6u64 && i < count
+            requires count <= 6u64 && node_index < count
             reaches none
             terminates?
         {
-            rects[i] = rect;
-            read_bounds(presenter, surface, packet, stats, nodes, rects, i + 1u64, count, origin_x, origin_y)
+            rects[node_index] = rect;
+            read_bounds(presenter, surface, packet, stats, nodes, rects, node_index + 1u64, count, origin_x, origin_y)
         }
     }
     machine ensure_surfaces(
@@ -607,7 +607,7 @@ public machine present(
             blocks?
             terminates?
         {
-            let req: [u64; 8] = [
+            let request_words: [u64; 8] = [
                 |matrix|::SURFACE_CREATE,
                 presenter.epoch,
                 rank,
@@ -617,7 +617,7 @@ public machine present(
                 0u64,
                 0u64
             ];
-            let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, services, clock, @req);
+            let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, services, clock, @request_words);
             transition reply {
                 |services_main|::Reply::Received { words } ->
                     blocks? store_surface(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rank, words),
@@ -722,9 +722,24 @@ public machine present(
         blocks?
         terminates?
     {
-        let rev: u64 = presenter.revision;
-        transition rev < 0xffffffffffffffffu64 {
-            true -> blocks? do_present(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, rev + 1u64),
+        let presentation_revision: u64 = presenter.revision;
+        transition presentation_revision < 0xffffffffffffffffu64 {
+            true ->
+                blocks? do_present(
+                    gate,
+                    services,
+                    clock,
+                    presenter,
+                    surface,
+                    packet,
+                    stats,
+                    nodes,
+                    rects,
+                    node_count,
+                    origin_x,
+                    origin_y,
+                    presentation_revision + 1u64
+                ),
             _ -> (|kernel|::INVALID_ARGUMENT)
         }
     }
@@ -741,28 +756,28 @@ public machine present(
         node_count: u64,
         origin_x: u64,
         origin_y: u64,
-        rev: u64
+        presentation_revision: u64
     ) -> u64
         requires node_count <= 6u64
         reaches none
         blocks?
         terminates?
     {
-        presenter.revision = rev;
-        let begin_req: [u64; 8] = [
+        presenter.revision = presentation_revision;
+        let begin_request_words: [u64; 8] = [
             |matrix|::PRESENT_BEGIN,
             presenter.epoch,
-            rev,
+            presentation_revision,
             0u64,
             0u64,
             0u64,
             0u64,
             0u64
         ];
-        let s0: u64 = blocks? call_plain(gate, services, clock, @begin_req);
-        transition s0 == 0u64 {
+        let begin_status: u64 = blocks? call_plain(gate, services, clock, @begin_request_words);
+        transition begin_status == 0u64 {
             true -> blocks? stage_all(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y),
-            _ -> (s0)
+            _ -> (begin_status)
         }
     }
     machine stage_all(
@@ -784,7 +799,7 @@ public machine present(
         blocks?
         terminates?
     {
-        let paint_req: [u64; 8] = [
+        let paint_request_words: [u64; 8] = [
             |matrix|::PAINT,
             presenter.epoch,
             presenter.names[0],
@@ -794,10 +809,10 @@ public machine present(
             presenter.height,
             stats.background
         ];
-        let s_bg: u64 = blocks? call_plain(gate, services, clock, @paint_req);
-        transition s_bg == 0u64 {
+        let background_paint_status: u64 = blocks? call_plain(gate, services, clock, @paint_request_words);
+        transition background_paint_status == 0u64 {
             true -> blocks? stage_regions(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, 0u64),
-            _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, s_bg)
+            _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, background_paint_status)
         }
     }
     machine stage_regions(
@@ -813,15 +828,16 @@ public machine present(
         node_count: u64,
         origin_x: u64,
         origin_y: u64,
-        i: u64
+        region_index: u64
     ) -> u64
-        requires node_count <= 6u64 && i <= node_count
+        requires node_count <= 6u64 && region_index <= node_count
         reaches none
         blocks?
         terminates?
     {
-        transition i < node_count {
-            true -> blocks? stage_one_region(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, i),
+        transition region_index < node_count {
+            true ->
+                blocks? stage_one_region(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, region_index),
             _ -> blocks? erase_extra(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, node_count + 1u64)
         }
     }
@@ -838,17 +854,44 @@ public machine present(
         node_count: u64,
         origin_x: u64,
         origin_y: u64,
-        i: u64
+        region_index: u64
     ) -> u64
-        requires node_count <= 6u64 && i < node_count
+        requires node_count <= 6u64 && region_index < node_count
         reaches none
         blocks?
         terminates?
     {
-        let rect: |ui|::Rect = rects[i];
-        let s: u64 = blocks? upload_region(gate, services, clock, presenter.epoch, presenter.names[i + 1u64], surface, packet, stats, rect, origin_x, origin_y);
+        let rect: |ui|::Rect = rects[region_index];
+        let s: u64 = blocks? upload_region(
+            gate,
+            services,
+            clock,
+            presenter.epoch,
+            presenter.names[region_index + 1u64],
+            surface,
+            packet,
+            stats,
+            rect,
+            origin_x,
+            origin_y
+        );
         transition s == 0u64 {
-            true -> blocks? stage_regions(gate, services, clock, presenter, surface, packet, stats, nodes, rects, node_count, origin_x, origin_y, i + 1u64),
+            true ->
+                blocks? stage_regions(
+                    gate,
+                    services,
+                    clock,
+                    presenter,
+                    surface,
+                    packet,
+                    stats,
+                    nodes,
+                    rects,
+                    node_count,
+                    origin_x,
+                    origin_y,
+                    region_index + 1u64
+                ),
             _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, s)
         }
     }
@@ -890,7 +933,7 @@ public machine present(
             blocks?
             terminates?
         {
-            let req: [u64; 8] = [
+            let request_words: [u64; 8] = [
                 |matrix|::ERASE,
                 presenter.epoch,
                 presenter.names[rank],
@@ -900,7 +943,7 @@ public machine present(
                 0u64,
                 0u64
             ];
-            let s: u64 = blocks? call_plain(gate, services, clock, @req);
+            let s: u64 = blocks? call_plain(gate, services, clock, @request_words);
             transition s == 0u64 {
                 true -> blocks? erase_extra(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, rank + 1u64),
                 _ -> blocks? finish_present(gate, services, clock, presenter, stats, nodes, node_count, origin_x, origin_y, s)
@@ -953,54 +996,54 @@ public machine present(
     }
     machine clear_tail_names(
         names: @mutable [u64; 8],
-        i: u64
+        surface_index: u64
     )
-        requires i <= 8u64
+        requires surface_index <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by surface_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition i < 8u64 {
-            true -> step_t(names, i),
+        transition surface_index < 8u64 {
+            true -> step_t(names, surface_index),
             _ -> done()
         }
         machine step_t(
             names: @mutable [u64; 8],
-            i: u64
+            surface_index: u64
         )
-            requires i < 8u64
+            requires surface_index < 8u64
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+            terminates by surface_index -> |nat|::Nat::IncreasingTo(8u64)
         {
-            names[i] = 0u64;
-            clear_tail_names(names, i + 1u64)
+            names[surface_index] = 0u64;
+            clear_tail_names(names, surface_index + 1u64)
         }
     }
     machine copy_nodes(
-        dst: @mutable [i32; 6],
-        src: @[i32; 6],
-        i: u64,
+        destination_nodes: @mutable [i32; 6],
+        source_nodes: @[i32; 6],
+        node_index: u64,
         count: u64
     )
-        requires count <= 6u64 && i <= count
+        requires count <= 6u64 && node_index <= count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by node_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition i < count {
-            true -> step_c(dst, src, i, count),
+        transition node_index < count {
+            true -> step_c(destination_nodes, source_nodes, node_index, count),
             _ -> done()
         }
         machine step_c(
-            dst: @mutable [i32; 6],
-            src: @[i32; 6],
-            i: u64,
+            destination_nodes: @mutable [i32; 6],
+            source_nodes: @[i32; 6],
+            node_index: u64,
             count: u64
         )
-            requires count <= 6u64 && i < count
+            requires count <= 6u64 && node_index < count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(count)
+            terminates by node_index -> |nat|::Nat::IncreasingTo(count)
         {
-            dst[i] = src[i];
-            copy_nodes(dst, src, i + 1u64, count)
+            destination_nodes[node_index] = source_nodes[node_index];
+            copy_nodes(destination_nodes, source_nodes, node_index + 1u64, count)
         }
     }
     machine done()
@@ -1459,7 +1502,7 @@ machine upload_region(
         terminates?
     {
         mutable cur_obj: |object|::Object = obj;
-        let req: [u64; 8] = [
+        let request_words: [u64; 8] = [
             |matrix|::SURFACE_IMAGE,
             epoch,
             surface_name,
@@ -1469,7 +1512,7 @@ machine upload_region(
             rect.height,
             rect.width
         ];
-        let reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable services.broker, clock, @req, cur_obj.handle);
+        let reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable services.broker, clock, @request_words, cur_obj.handle);
         let rel: u64 = blocks? |object|::release(gate, @mutable cur_obj);
         transition reply {
             |call|::CallReply::Received { frame, notification } -> blocks? check_img_reply(gate, services, frame, notification),

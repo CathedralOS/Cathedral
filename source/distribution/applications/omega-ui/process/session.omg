@@ -158,10 +158,10 @@ machine init_ui(
 {
     let msg: [u8; 45] = "Cathedral Omega UI: shared interaction ready\n";
     let ignored: u64 = |diagnostic|::write_line(gate, @msg[..]);
-    let s0: u64 = |ui|::resize(@mutable context.surface, @mutable context.packet, @mutable context.stats, VIEW_WIDTH, VIEW_HEIGHT);
-    transition s0 == 0u64 {
+    let resize_status: u64 = |ui|::resize(@mutable context.surface, @mutable context.packet, @mutable context.stats, VIEW_WIDTH, VIEW_HEIGHT);
+    transition resize_status == 0u64 {
         true -> blocks? init_demo(gate, context),
-        _ -> (s0)
+        _ -> (resize_status)
     }
     machine init_demo(
         gate: @|kernel|::Gate,
@@ -174,10 +174,17 @@ machine init_ui(
         |view|::init(@mutable context.demo);
         |pointers|::reset(@mutable context.pointers);
         |presentation|::reset(@mutable context.presenter);
-        let s1: u64 = |view|::rebuild(gate, @mutable context.demo, @mutable context.surface, @mutable context.packet, @mutable context.stats, context.trace);
-        transition s1 == 0u64 {
+        let rebuild_status: u64 = |view|::rebuild(
+            gate,
+            @mutable context.demo,
+            @mutable context.surface,
+            @mutable context.packet,
+            @mutable context.stats,
+            context.trace
+        );
+        transition rebuild_status == 0u64 {
             true -> blocks? start_loop(gate, context),
-            _ -> (s1)
+            _ -> (rebuild_status)
         }
     }
     machine start_loop(
@@ -251,10 +258,10 @@ machine run_turn(
         terminates?
     {
         let elapsed: i32 = clamped_elapsed(current_ms, context.last_ms);
-        let s0: u64 = |ui|::tick(@mutable context.surface, @mutable context.packet, @mutable context.stats, elapsed);
-        transition s0 == 0u64 {
+        let tick_status: u64 = |ui|::tick(@mutable context.surface, @mutable context.packet, @mutable context.stats, elapsed);
+        transition tick_status == 0u64 {
             true -> |view|::rebuild(gate, @mutable context.demo, @mutable context.surface, @mutable context.packet, @mutable context.stats, context.trace),
-            _ -> (s0)
+            _ -> (tick_status)
         }
     }
     machine clamped_elapsed(
@@ -296,8 +303,8 @@ machine poll_batch(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, @mutable context.services, context.clock, @req);
+        let poll_request_words: [u64; 8] = [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |services_main|::Reply = blocks? |services_main|::exchange(gate, @mutable context.services, context.clock, @poll_request_words);
         transition reply {
             |services_main|::Reply::Received { words } -> blocks? handle_snapshot(gate, context, index, words),
             |services_main|::Reply::Failed { code } -> (TurnOutcome::Exit { code: code })
@@ -314,16 +321,16 @@ machine poll_batch(
         blocks?
         terminates?
     {
-        let view_pkt: [u64; 8] = |matrix|::poll_view(snapshot);
-        transition view_pkt[0] != 0u64 {
-            true -> blocks? lost_view(gate, context, view_pkt),
-            _ -> blocks? ensure_epoch(gate, context, index, snapshot, view_pkt)
+        let view_words: [u64; 8] = |matrix|::poll_view(snapshot);
+        transition view_words[0] != 0u64 {
+            true -> blocks? lost_view(gate, context, view_words),
+            _ -> blocks? ensure_epoch(gate, context, index, snapshot, view_words)
         }
     }
     machine lost_view(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         reaches none
         blocks?
@@ -331,23 +338,23 @@ machine poll_batch(
     {
         |presentation|::reset(@mutable context.presenter);
         |pointers|::reset(@mutable context.pointers);
-        blocks? after_batch(gate, context, view_pkt, false)
+        blocks? after_batch(gate, context, view_words, false)
     }
     machine ensure_epoch(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
         blocks?
         terminates?
     {
-        transition !context.presenter.active || context.presenter.epoch != view_pkt[1] {
-            true -> blocks? new_epoch(gate, context, index, snapshot, view_pkt),
-            _ -> blocks? apply_event(gate, context, index, snapshot, view_pkt)
+        transition !context.presenter.active || context.presenter.epoch != view_words[1] {
+            true -> blocks? new_epoch(gate, context, index, snapshot, view_words),
+            _ -> blocks? apply_event(gate, context, index, snapshot, view_words)
         }
     }
     machine new_epoch(
@@ -355,7 +362,7 @@ machine poll_batch(
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
@@ -363,10 +370,10 @@ machine poll_batch(
         terminates?
     {
         |pointers|::reset(@mutable context.pointers);
-        let s0: u64 = |ui|::resize(@mutable context.surface, @mutable context.packet, @mutable context.stats, VIEW_WIDTH, VIEW_HEIGHT);
-        transition s0 == 0u64 {
-            true -> blocks? rebuilt_epoch(gate, context, index, snapshot, view_pkt),
-            _ -> (TurnOutcome::Exit { code: s0 })
+        let resize_status: u64 = |ui|::resize(@mutable context.surface, @mutable context.packet, @mutable context.stats, VIEW_WIDTH, VIEW_HEIGHT);
+        transition resize_status == 0u64 {
+            true -> blocks? rebuilt_epoch(gate, context, index, snapshot, view_words),
+            _ -> (TurnOutcome::Exit { code: resize_status })
         }
     }
     machine rebuilt_epoch(
@@ -374,17 +381,24 @@ machine poll_batch(
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
         blocks?
         terminates?
     {
-        let s1: u64 = |view|::rebuild(gate, @mutable context.demo, @mutable context.surface, @mutable context.packet, @mutable context.stats, context.trace);
-        transition s1 == 0u64 {
-            true -> blocks? opened_epoch(gate, context, index, snapshot, view_pkt),
-            _ -> (TurnOutcome::Exit { code: s1 })
+        let rebuild_status: u64 = |view|::rebuild(
+            gate,
+            @mutable context.demo,
+            @mutable context.surface,
+            @mutable context.packet,
+            @mutable context.stats,
+            context.trace
+        );
+        transition rebuild_status == 0u64 {
+            true -> blocks? opened_epoch(gate, context, index, snapshot, view_words),
+            _ -> (TurnOutcome::Exit { code: rebuild_status })
         }
     }
     machine opened_epoch(
@@ -392,17 +406,17 @@ machine poll_batch(
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
         blocks?
         terminates?
     {
-        let s2: u64 = |presentation|::open(@mutable context.presenter, view_pkt);
-        transition s2 == 0u64 {
-            true -> blocks? epoch_ready(gate, context, index, snapshot, view_pkt),
-            _ -> (TurnOutcome::Exit { code: s2 })
+        let presenter_open_status: u64 = |presentation|::open(@mutable context.presenter, view_words);
+        transition presenter_open_status == 0u64 {
+            true -> blocks? epoch_ready(gate, context, index, snapshot, view_words),
+            _ -> (TurnOutcome::Exit { code: presenter_open_status })
         }
     }
     machine epoch_ready(
@@ -410,7 +424,7 @@ machine poll_batch(
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
@@ -418,44 +432,45 @@ machine poll_batch(
         terminates?
     {
         context.announced = false;
-        blocks? apply_event(gate, context, index, snapshot, view_pkt)
+        blocks? apply_event(gate, context, index, snapshot, view_words)
     }
     machine apply_event(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
         blocks?
         terminates?
     {
-        let ev: [u64; 8] = |matrix|::poll_event(snapshot);
-        let left: u64 = origin_x(view_pkt[2]);
-        let top: u64 = origin_y(view_pkt[3]);
-        let upd: |pointers|::PointerUpdate = |pointers|::update(@mutable context.pointers, ev);
-        let status: u64 = dispatch_input(gate, context, ev, left, top, upd);
+        let event_words: [u64; 8] = |matrix|::poll_event(snapshot);
+        let left: u64 = origin_x(view_words[2]);
+        let top: u64 = origin_y(view_words[3]);
+        let pointer_update: |pointers|::PointerUpdate = |pointers|::update(@mutable context.pointers, event_words);
+        let status: u64 = dispatch_input(gate, context, event_words, left, top, pointer_update);
         transition status == 0u64 {
-            true -> blocks? check_closed(gate, context, index, snapshot, view_pkt),
+            true -> blocks? check_closed(gate, context, index, snapshot, view_words),
             _ -> (TurnOutcome::Exit { code: status })
         }
     }
     machine dispatch_input(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
-        ev: [u64; 8],
+        event_words: [u64; 8],
         left: u64,
         top: u64,
-        upd: |pointers|::PointerUpdate
+        pointer_update: |pointers|::PointerUpdate
     ) -> u64
         reaches none
         terminates?
     {
-        transition upd {
-            |pointers|::PointerUpdate::Moved { held, pressed, released } -> apply_pointer(gate, context, ev[3], ev[4], left, top, held, pressed, released),
-            |pointers|::PointerUpdate::Ignored -> check_cancel_or_key(gate, context, ev)
+        transition pointer_update {
+            |pointers|::PointerUpdate::Moved { held, pressed, released } ->
+                apply_pointer(gate, context, event_words[3], event_words[4], left, top, held, pressed, released),
+            |pointers|::PointerUpdate::Ignored -> check_cancel_or_key(gate, context, event_words)
         }
     }
     machine apply_pointer(
@@ -474,7 +489,7 @@ machine poll_batch(
     {
         let px: i32 = rel_coord(raw_x, left);
         let py: i32 = rel_coord(raw_y, top);
-        let s0: u64 = |ui|::pointer(
+        let pointer_status: u64 = |ui|::pointer(
             @mutable context.surface,
             @mutable context.packet,
             @mutable context.stats,
@@ -484,7 +499,7 @@ machine poll_batch(
             (pressed & 1u8) != 0u8,
             (released & 1u8) != 0u8
         );
-        transition s0 == 0u64 {
+        transition pointer_status == 0u64 {
             true -> |view|::rebuild(gate, @mutable context.demo, @mutable context.surface, @mutable context.packet, @mutable context.stats, context.trace),
             _ -> (s0)
         }
@@ -503,14 +518,14 @@ machine poll_batch(
     machine check_cancel_or_key(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
-        ev: [u64; 8]
+        event_words: [u64; 8]
     ) -> u64
         reaches none
         terminates?
     {
         transition {
-            ev[2] == |matrix|::CANCEL || ev[2] == |matrix|::RETIRED -> cancel_pointer(gate, context),
-            ev[2] == |matrix|::KEY && (ev[4] == 1u64 || ev[4] == 2u64) -> apply_key(gate, context, ev[3]),
+            event_words[2] == |matrix|::CANCEL || event_words[2] == |matrix|::RETIRED -> cancel_pointer(gate, context),
+            event_words[2] == |matrix|::KEY && (event_words[4] == 1u64 || event_words[4] == 2u64) -> apply_key(gate, context, event_words[3]),
             _ -> (0u64)
         }
     }
@@ -521,10 +536,10 @@ machine poll_batch(
         reaches none
         terminates?
     {
-        let s0: u64 = |ui|::pointer(@mutable context.surface, @mutable context.packet, @mutable context.stats, -1, -1, false, false, true);
-        transition s0 == 0u64 {
+        let pointer_status: u64 = |ui|::pointer(@mutable context.surface, @mutable context.packet, @mutable context.stats, -1, -1, false, false, true);
+        transition pointer_status == 0u64 {
             true -> |view|::rebuild(gate, @mutable context.demo, @mutable context.surface, @mutable context.packet, @mutable context.stats, context.trace),
-            _ -> (s0)
+            _ -> (pointer_status)
         }
     }
     machine apply_key(
@@ -550,10 +565,10 @@ machine poll_batch(
         reaches none
         terminates?
     {
-        let s0: u64 = |ui|::key(@mutable context.surface, @mutable context.packet, @mutable context.stats, key, character);
-        transition s0 == 0u64 {
+        let key_status: u64 = |ui|::key(@mutable context.surface, @mutable context.packet, @mutable context.stats, key, character);
+        transition key_status == 0u64 {
             true -> rebuild_key(gate, context, key, character),
-            _ -> (s0)
+            _ -> (key_status)
         }
     }
     machine rebuild_key(
@@ -565,10 +580,17 @@ machine poll_batch(
         reaches none
         terminates?
     {
-        let s1: u64 = |view|::rebuild(gate, @mutable context.demo, @mutable context.surface, @mutable context.packet, @mutable context.stats, context.trace);
-        transition s1 == 0u64 {
+        let rebuild_status: u64 = |view|::rebuild(
+            gate,
+            @mutable context.demo,
+            @mutable context.surface,
+            @mutable context.packet,
+            @mutable context.stats,
+            context.trace
+        );
+        transition rebuild_status == 0u64 {
             true -> maybe_trace_text(gate, context, key, character),
-            _ -> (s1)
+            _ -> (rebuild_status)
         }
     }
     machine maybe_trace_text(
@@ -600,7 +622,7 @@ machine poll_batch(
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
@@ -609,7 +631,7 @@ machine poll_batch(
     {
         transition context.demo.closed {
             true -> blocks? close_app(gate, context),
-            _ -> blocks? check_more(gate, context, index, snapshot, view_pkt)
+            _ -> blocks? check_more(gate, context, index, snapshot, view_words)
         }
     }
     machine close_app(
@@ -628,7 +650,7 @@ machine poll_batch(
         context: @mutable |main|::Context,
         index: u64,
         snapshot: [u64; 8],
-        view_pkt: [u64; 8]
+        view_words: [u64; 8]
     ) -> TurnOutcome
         requires index < 16u64
         reaches none
@@ -637,8 +659,8 @@ machine poll_batch(
     {
         let more: bool = (snapshot[5] & |matrix|::MORE) != 0u64;
         transition more && index < 15u64 {
-            true -> blocks? poll_batch(gate, context, index + 1u64, view_pkt),
-            _ -> blocks? after_batch(gate, context, view_pkt, more)
+            true -> blocks? poll_batch(gate, context, index + 1u64, view_words),
+            _ -> blocks? after_batch(gate, context, view_words, more)
         }
     }
 }
@@ -646,7 +668,7 @@ machine poll_batch(
 machine after_batch(
     gate: @|kernel|::Gate,
     context: @mutable |main|::Context,
-    view_pkt: [u64; 8],
+    view_words: [u64; 8],
     more: bool
 ) -> TurnOutcome
     reaches none
@@ -655,13 +677,13 @@ machine after_batch(
 {
     let region_count: u64 = context.demo.region_count;
     transition context.presenter.active && region_count <= 6u64 {
-        true -> blocks? do_present(gate, context, view_pkt, more, region_count),
+        true -> blocks? do_present(gate, context, view_words, more, region_count),
         _ -> blocks? next_turn(gate, context, more)
     }
     machine do_present(
         gate: @|kernel|::Gate,
         context: @mutable |main|::Context,
-        view_pkt: [u64; 8],
+        view_words: [u64; 8],
         more: bool,
         region_count: u64
     ) -> TurnOutcome
@@ -680,8 +702,8 @@ machine after_batch(
             @mutable context.stats,
             @context.demo.regions,
             region_count,
-            origin_x(view_pkt[2]),
-            origin_y(view_pkt[3])
+            origin_x(view_words[2]),
+            origin_y(view_words[3])
         );
         transition s == 0u64 {
             true -> blocks? maybe_announce(gate, context, more),
@@ -783,8 +805,8 @@ machine wait_turn(
         blocks?
         terminates?
     {
-        let ev: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.owner, now);
-        transition ev {
+        let owner_event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.owner, now);
+        transition owner_event {
             |server_main|::Event::Request { frame } -> blocks? reply_owner(gate, context, frame.bytes, frame.payload),
             _ -> blocks? poll_wake(gate, context, now, deadline)
         }
