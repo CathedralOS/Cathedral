@@ -47,9 +47,9 @@ public machine remove_level(
         entries: u64,
         objects: u64
     ) -> |model|::Outcome {
-        let valid: bool = nr_validate(space, 0, entries, objects, true);
+        let valid: bool = validate_namespace_entries(space, 0, entries, objects, true);
         let root_path: |model|::Path = |names|::root();
-        let rooted: bool = nr_has_level(space, root_path, 0, entries, false);
+        let rooted: bool = namespace_has_level_at_path(space, root_path, 0, entries, false);
         transition valid && rooted {
             true -> root_case(space, path, entries),
             _ -> (|model|::Outcome::InvalidState)
@@ -72,7 +72,7 @@ public machine remove_level(
         entries: u64
     ) -> |model|::Outcome {
         let up: |model|::PathResult = |names|::parent(path);
-        let exists: bool = nr_has_level(space, up.value, 0, entries, false);
+        let exists: bool = namespace_has_level_at_path(space, up.value, 0, entries, false);
         transition up.outcome == |model|::Outcome::Success && exists {
             true -> target (space, path, entries),
             _ -> (|model|::Outcome::MissingLevel)
@@ -83,7 +83,7 @@ public machine remove_level(
         path: |model|::Path,
         entries: u64
     ) -> |model|::Outcome {
-        let exists: bool = nr_has_level(space, path, 0, entries, false);
+        let exists: bool = namespace_has_level_at_path(space, path, 0, entries, false);
         transition exists {
             true -> stage(space, path, entries),
             _ -> (|model|::Outcome::Success)
@@ -95,13 +95,13 @@ public machine remove_level(
         entries: u64
     ) -> |model|::Outcome {
         mutable staged: [|model|::Entry; 32];
-        let count: u64 = nr_filter(space, path, @mutable staged, 0, entries, 0);
+        let count: u64 = collect_retained_entries(space, path, @mutable staged, 0, entries, 0);
         space.entries = staged;
         space.count = count;
         |model|::Outcome::Success
     }
 }
-machine nr_has_level(
+machine namespace_has_level_at_path(
     space: @|model|::Namespace,
     path: |model|::Path,
     index: u64,
@@ -110,13 +110,13 @@ machine nr_has_level(
 ) -> bool
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let next: bool = nr_level_at(space, path, index, count, found);
+    let next: bool = check_level_at_entry(space, path, index, count, found);
     transition index < count {
-        true -> nr_has_level(space, path, index + 1, count, next),
+        true -> namespace_has_level_at_path(space, path, index + 1, count, next),
         _ -> (found)
     }
 }
-machine nr_level_at(
+machine check_level_at_entry(
     space: @|model|::Namespace,
     path: |model|::Path,
     index: u64,
@@ -134,7 +134,7 @@ machine nr_level_at(
         entry.has_level && |names|::path_equal(entry.path, path)
     }
 }
-machine nr_validate(
+machine validate_namespace_entries(
     space: @|model|::Namespace,
     index: u64,
     count: u64,
@@ -143,13 +143,13 @@ machine nr_validate(
 ) -> bool
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let next: bool = nr_validate_at(space, index, count, objects, valid);
+    let next: bool = validate_namespace_entry_at_index(space, index, count, objects, valid);
     transition index < count {
-        true -> nr_validate(space, index + 1, count, objects, next),
+        true -> validate_namespace_entries(space, index + 1, count, objects, next),
         _ -> (valid)
     }
 }
-machine nr_validate_at(
+machine validate_namespace_entry_at_index(
     space: @|model|::Namespace,
     index: u64,
     count: u64,
@@ -193,7 +193,7 @@ machine nr_validate_at(
         count: u64
     ) -> bool {
         let up: |model|::PathResult = |names|::parent(path);
-        let exists: bool = nr_has_level(space, up.value, 0, count, false);
+        let exists: bool = namespace_has_level_at_path(space, up.value, 0, count, false);
         transition up.outcome == |model|::Outcome::Success && exists {
             true -> unique(space, path, index),
             _ -> (false)
@@ -204,11 +204,11 @@ machine nr_validate_at(
         path: |model|::Path,
         index: u64
     ) -> bool {
-        let same: bool = nr_duplicate(space, path, 0, index, false);
+        let same: bool = path_occurs_before(space, path, 0, index, false);
         !same
     }
 }
-machine nr_duplicate(
+machine path_occurs_before(
     space: @|model|::Namespace,
     path: |model|::Path,
     index: u64,
@@ -217,13 +217,13 @@ machine nr_duplicate(
 ) -> bool
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let next: bool = nr_duplicate_at(space, path, index, count, found);
+    let next: bool = check_duplicate_path_at_entry(space, path, index, count, found);
     transition index < count {
-        true -> nr_duplicate(space, path, index + 1, count, next),
+        true -> path_occurs_before(space, path, index + 1, count, next),
         _ -> (found)
     }
 }
-machine nr_duplicate_at(
+machine check_duplicate_path_at_entry(
     space: @|model|::Namespace,
     path: |model|::Path,
     index: u64,
@@ -241,14 +241,14 @@ machine nr_duplicate_at(
         |names|::path_equal(left, right)
     }
 }
-machine nr_prefix(
+machine path_starts_with(
     prefix: |model|::Path,
     path: |model|::Path
 ) -> bool {
-    let a: u64 = prefix.count;
-    let b: u64 = path.count;
-    transition a <= b && b <= 16 {
-        true -> scan(prefix, path, a),
+    let prefix_segment_count: u64 = prefix.count;
+    let path_segment_count: u64 = path.count;
+    transition prefix_segment_count <= path_segment_count && path_segment_count <= 16 {
+        true -> scan(prefix, path, prefix_segment_count),
         _ -> (false)
     }
     machine scan(
@@ -256,11 +256,11 @@ machine nr_prefix(
         path: |model|::Path,
         count: u64
     ) -> bool {
-        let result: bool = nr_prefix_loop(prefix, path, 0, count, true);
+        let result: bool = compare_prefix_segments(prefix, path, 0, count, true);
         result
     }
 }
-machine nr_prefix_loop(
+machine compare_prefix_segments(
     prefix: |model|::Path,
     path: |model|::Path,
     index: u64,
@@ -269,13 +269,13 @@ machine nr_prefix_loop(
 ) -> bool
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let next: bool = nr_prefix_at(prefix, path, index, count, same);
+    let next: bool = compare_prefix_segment_at_index(prefix, path, index, count, same);
     transition index < count {
-        true -> nr_prefix_loop(prefix, path, index + 1, count, next),
+        true -> compare_prefix_segments(prefix, path, index + 1, count, next),
         _ -> (same)
     }
 }
-machine nr_prefix_at(
+machine compare_prefix_segment_at_index(
     prefix: |model|::Path,
     path: |model|::Path,
     index: u64,
@@ -287,83 +287,83 @@ machine nr_prefix_at(
         _ -> (same)
     }
 }
-machine nr_filter(
+machine collect_retained_entries(
     space: @|model|::Namespace,
     path: |model|::Path,
-    out: @mutable [|model|::Entry; 32],
+    retained_entries: @mutable [|model|::Entry; 32],
     index: u64,
     count: u64,
-    kept: u64
+    retained_count: u64
 ) -> u64
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let next: u64 = nr_filter_at(space, path, out, index, count, kept);
+    let next: u64 = filter_entry_at_index(space, path, retained_entries, index, count, retained_count);
     transition index < count {
-        true -> nr_filter(space, path, out, index + 1, count, next),
-        _ -> (kept)
+        true -> collect_retained_entries(space, path, retained_entries, index + 1, count, next),
+        _ -> (retained_count)
     }
 }
-machine nr_filter_at(
+machine filter_entry_at_index(
     space: @|model|::Namespace,
     path: |model|::Path,
-    out: @mutable [|model|::Entry; 32],
+    retained_entries: @mutable [|model|::Entry; 32],
     index: u64,
     count: u64,
-    kept: u64
+    retained_count: u64
 ) -> u64 {
     transition index < count && index < 32 {
-        true -> inspect_entry(path, out, space.entries[index], kept),
-        _ -> (kept)
+        true -> inspect_entry(path, retained_entries, space.entries[index], retained_count),
+        _ -> (retained_count)
     }
     machine inspect_entry(
         path: |model|::Path,
-        out: @mutable [|model|::Entry; 32],
+        retained_entries: @mutable [|model|::Entry; 32],
         value: |model|::Entry,
-        kept: u64
+        retained_count: u64
     ) -> u64 {
-        let inside: bool = nr_prefix(path, value.path);
+        let inside: bool = path_starts_with(path, value.path);
         let same: bool = |names|::path_equal(path, value.path);
         transition {
-            !inside -> retain(out, value, kept),
-            same && value.has_object -> clear_level(out, value, kept),
-            _ -> (kept)
+            !inside -> retain(retained_entries, value, retained_count),
+            same && value.has_object -> clear_level(retained_entries, value, retained_count),
+            _ -> (retained_count)
         }
     }
     machine clear_level(
-        out: @mutable [|model|::Entry; 32],
+        retained_entries: @mutable [|model|::Entry; 32],
         value: |model|::Entry,
-        kept: u64
+        retained_count: u64
     ) -> u64 {
         mutable changed: |model|::Entry = value;
         changed.has_level = false;
         changed.level = |model|::LevelKind::Scope;
-        let result: u64 = nr_keep(out, changed, kept);
+        let result: u64 = append_retained_entry(retained_entries, changed, retained_count);
         result
     }
     machine retain(
-        out: @mutable [|model|::Entry; 32],
+        retained_entries: @mutable [|model|::Entry; 32],
         value: |model|::Entry,
-        kept: u64
+        retained_count: u64
     ) -> u64 {
-        let result: u64 = nr_keep(out, value, kept);
+        let result: u64 = append_retained_entry(retained_entries, value, retained_count);
         result
     }
 }
-machine nr_keep(
-    out: @mutable [|model|::Entry; 32],
+machine append_retained_entry(
+    retained_entries: @mutable [|model|::Entry; 32],
     value: |model|::Entry,
-    kept: u64
+    retained_count: u64
 ) -> u64 {
-    transition kept < 32 {
-        true -> put(out, value, kept),
-        _ -> (kept)
+    transition retained_count < 32 {
+        true -> put(retained_entries, value, retained_count),
+        _ -> (retained_count)
     }
     machine put(
-        out: @mutable [|model|::Entry; 32],
+        retained_entries: @mutable [|model|::Entry; 32],
         value: |model|::Entry,
-        kept: u64
+        retained_count: u64
     ) -> u64 {
-        out[kept] = value;
-        kept + 1
+        retained_entries[retained_count] = value;
+        retained_count + 1
     }
 }
