@@ -534,6 +534,8 @@ pairs, three constant pairs and 47 actual public Rust observations retain exact
 source hashes. It allocates no caller object and does not yet wire executor
 decode/retirement, dynamic BufferSize or Package evaluation.
 
+The [native static loader check](source/platform/libraries/acpi/aml/PORT.md#native-static-loader-verification) exercises integer declarations, method observations, term budget exhaustion and transactional rollback after truncation.
+
 ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
 
 ACPI-004 partial evidence: [static AML syntax and namespace](source/platform/libraries/acpi/aml/PORT.md)
