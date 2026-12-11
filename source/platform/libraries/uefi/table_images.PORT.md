@@ -1,7 +1,7 @@
 # UEFI table producer/consumer fixtures — UEFI-010
 
-Status: **tested** for the pure fixed byte-image model; **open** for native
-producer/consumer ABI compatibility. Independently authored Cathedral fixtures;
+Status: **tested** for the fixed byte image and an independently compiled
+x86-64 native producer and consumer. Independently authored Cathedral fixtures;
 no Rust implementation or firmware image is copied. Numeric geometry comes from
 the pinned UEFI table corpus documented in
 [tables.PORT.md](../../../contracts/uefi/raw/tables.PORT.md). Its upstream pin,
@@ -13,9 +13,8 @@ authority for those geometry expectations.
 `table_images.omg` produces one initialized 376-byte little-endian boot-services
 image. It includes the 24-byte header, all 44 slot positions, a zero reserved
 slot, and two inert mock identifiers at offsets 240 and 248. The header includes
-a fixed-image CRC32. Python independently rebuilds the full image with `struct`
-and `zlib`, using the pinned table vectors for geometry. The committed binary and
-all 376 Omega byte expectations must match that reconstruction.
+a fixed-image CRC32. The byte oracle comes from the historical independent reconstruction with
+Python `struct` and `zlib`, using the pinned table vectors for geometry.
 
 The Omega consumer checks the fixed header and decodes bounded slot indices.
 `mock_header_matches` compares this fixture's header fields; it is not a general
@@ -30,53 +29,54 @@ unsupported otherwise. The pure monotonic mock returns the next integer or
 out-of-resources at u64 maximum. These are explicit test policies, not claims
 about firmware timing, counter persistence or the full UEFI service semantics.
 
-`tools/ports/uefi-images/main.omg` checks every produced byte, selected first,
-reserved, populated and last slots, stall boundaries, a malformed header, and
-counter success/overflow. Its negative control changes one byte expectation
-inside the actual comparison body and requires the unchanged final assertion
-to reject result 1. These are semantic-evaluator tests, not native execution.
+## Native x86-64 check
 
-Verified compiler: clean Omega `eaa7993a23623cd8fabf45350340479c5c9c7879`,
-SHA-256 `2ac9ce5859896c4689ed54ac55f79dd211050a530fe03e3d475cc543b9b523c4`.
+The [hosted fixture](../../../../tools/uefi-table-image-canary/main.omg)
+checks all 376 bytes, the first, reserved, populated and last slots, the stall
+boundaries, a malformed header and counter overflow. A negative control
+changes the last byte and requires the byte oracle to detect it. The same
+executable selects the raw 45-field `BootServicesX64Layout` and checks its
+376-byte size and 8-byte alignment.
 
-## Remaining implementation dependencies
-
-- `omega:layout-reflection-capacity`: a complete native
-  `BootServices` plan has 45 fields; the current source layout carrier admits
-  32. The existing reproducible table-layout failures and fresh validation are
-  recorded in [CONFORMANCE.md](../../../contracts/uefi/raw/CONFORMANCE.md).
-- `omega:callback-field-materialization`: native table slots need
-  private callback field destinations. Omega's [native realization implementation
-  note](../../../../../Omega/omega-rust/omega/compiler/native-realization/README.md)
-  explicitly limits the bounded route to one direct callback parameter and says
-  field destinations and multiple callbacks need further work. The
-  [private-callback contract](../../../../../Omega/wiki/spec/build/private_callbacks.md)
-  requires exact named callback selection, placement and lifetime/custody. Integer
-  fixture IDs do not implement that seam. Calling policy and lifetime contracts
-  still require ordinary authored work; their absence alone is not a blocker.
-- An incidental evaluator failure is retained at
-  `tools/ports/uefi-images/blocked/slice_length_probe.omg`: the literal
-  `"123456789"` reports length zero during this constant evaluation. Fixed-array
-  fixtures avoid that path, so it does not block the completed byte model.
-
-These are compiler engineering dependencies, not unsettled language-design or
-owner decisions. Omega already specifies the required callback contracts. The
-porting queue excludes changes to Omega, so its native leg stays open while the
-compiler implements those contracts.
-
-The task remains unchecked because matching explicitly encoded byte images
-does not demonstrate that independently emitted native producer and consumer
-layouts agree. That final compatibility test awaits the native layout/callback
-mechanisms above. No production import root or ExitBootServices flow changes.
-
-## Reproduction
+Run from the Cathedral checkout using Omega on Linux x86-64:
 
 ```sh
-python3 tools/ports/uefi-images/check.py --omega /path/to/omega
+omega --target linux_x86_64 --build-dir build/uefi-table-canary tools/uefi-table-image-canary/build.omg
+build/uefi-table-canary/omega-program
 ```
 
-Host-only checks and the exact negative-control command are documented in the
-[fixture README](../../../../tools/ports/uefi-images/README.md). Changes to any slot,
-header field or token require regenerating the binary and byte oracle from the
-independent host reconstruction, updating the fixed CRC, and rerunning both
-positive and behavior-mutating controls.
+## Native service dispatch
+
+The [producer](../../../../tools/uefi-table-image-canary/producer/main.omg)
+exports a read-only 376-byte PE table with a private callback at byte 48, the
+fourth Boot Services slot. The [consumer](../../../../tools/uefi-table-image-canary/consumer/main.omg)
+independently lays out the header and all 44 positions, checks the size,
+revision, signature and adjacent and terminal slots, then calls the named
+`FreePages` field using Cathedral's x86-64 UEFI table-service calling policy.
+The mock checks its two arguments and returns either success or
+`EFI_INVALID_PARAMETER`. No pages are freed. The relocated native table uses a
+zero CRC field. The fixed-image fixture above covers its own CRC separately.
+
+The [host](../../../../tools/uefi-table-image-canary/host/main.omg) loads the
+producer DLL, obtains its exported table and passes it to the consumer DLL.
+The host keeps the producer loaded through the calls. Its process exit code
+is 0 on success, 1 for a layout mismatch, 2 for an incorrect service response,
+3 for a missing producer and 4 for a missing export. Changing the mock to
+accept a page count of three instead of two returned 2 with the same consumer.
+All three programs used Omega `3b822fb2e60` targeting Windows x86-64 and ran
+under Wine 10.0.
+
+From a Linux checkout with Omega and Wine on the path:
+
+```sh
+for part in producer consumer host; do
+    omega --target windows_x86_64 --build-dir "build/uefi-table-$part" \
+        "tools/uefi-table-image-canary/$part/build.omg" || exit 1
+done
+cp build/uefi-table-producer/cathedral_mock_boot.dll build/uefi-table-host/
+cp build/uefi-table-consumer/cathedral_boot_consumer.dll build/uefi-table-host/
+(cd build/uefi-table-host && wine ./omega-program.exe)
+```
+
+On Windows the same three build commands produce DLLs and an executable that
+can be placed together and run directly.

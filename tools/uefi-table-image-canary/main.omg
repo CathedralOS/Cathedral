@@ -1,0 +1,39 @@
+use {cathedral_uefi_raw}/tables.omg;
+use {cathedral_uefi_raw}/tables_layouts.omg;
+use {omega}/language/core/memory/layout.omg;
+use {cathedral_uefi}/table_images.omg;
+use golden.omg;
+
+machine require(value: bool) crashes? Trap {
+    transition value { true -> done(), false -> fail() }
+    machine done() {}
+    machine fail() crashes Trap { crash Trap; }
+}
+
+data BootTable = |layout|::LayoutStorage<|tables|::BootServices, |tables_layouts|::BootServicesX64Layout>;
+
+public machine entry() crashes? Trap {
+    mutable image: |table_images|::BootServicesImage = |table_images|::produce_boot_image();
+    let valid: bool = |golden|::matches(@image) && |table_images|::mock_header_matches(@image) &&
+        |table_images|::read_boot_slot(@image, 0) == 0 &&
+        |table_images|::read_boot_slot(@image, 17) == 0 &&
+        |table_images|::read_boot_slot(@image, 28) == 0xcafe0001 &&
+        |table_images|::read_boot_slot(@image, 27) == 0xcafe0002 &&
+        |table_images|::read_boot_slot(@image, 43) == 0 &&
+        |table_images|::consume_mock_stall(@image, 0) == 0 &&
+        |table_images|::consume_mock_stall(@image, 1000000) == 0 &&
+        |table_images|::consume_mock_stall(@image, 1000001) == 0x8000000000000002;
+    image.bytes[375] = 1;
+    require(!|golden|::matches(@image));
+    image.bytes[0] = 0;
+    let bad_header: bool = !|table_images|::mock_header_matches(@image) &&
+        |table_images|::consume_mock_stall(@image, 0) == 0x8000000000000003;
+    let first: |table_images|::MockMonotonicResult = |table_images|::mock_get_next_monotonic_count(41);
+    let next: bool = first.status == 0 && first.next_value == 42;
+    let exhausted: |table_images|::MockMonotonicResult = |table_images|::mock_get_next_monotonic_count(0xffffffffffffffff);
+    require(size_of::<BootTable>() == 376 && align_of::<BootTable>() == 8);
+    require(valid);
+    require(bad_header);
+    require(next);
+    require(exhausted.status == 0x8000000000000009 && exhausted.next_value == 0xffffffffffffffff);
+}

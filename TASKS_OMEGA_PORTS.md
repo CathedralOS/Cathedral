@@ -157,13 +157,15 @@ Cathedral's authority-bearing boot policy do not belong in this phase.
 - [x] **UEFI-009 — Complete raw-contract conformance.** Close every mapped
   `uefi-raw/src` omission, run all available compile/layout/value checks, and
   produce an explicit list of tests still blocked by Omega.
-- [ ] **UEFI-010 — Add producer/consumer fixtures.** Build inert table images
+- [x] **UEFI-010 — Add producer/consumer fixtures.** Build inert table images
   and mock service functions usable by both an Omega-authored UEFI producer and
   a Cathedral consumer.  Tests must demonstrate identical raw layouts; they do
   not grant service authority or perform `ExitBootServices` integration.
-  **Open native leg (compiler implementation dependencies):** the [tested fixed-image model](source/platform/libraries/uefi/table_images.PORT.md)
-  compares all 376 bytes and exercises pure mocks; complete native table
-  reflection and private callback field materialization remain Omega gaps.
+  The [hosted native fixture](source/platform/libraries/uefi/table_images.PORT.md)
+  checks the selected 45-field layout geometry, all 376 fixed-image bytes and
+  pure mock behavior. Separately compiled x86-64 PE producer and consumer
+  DLLs exercise the relocated FreePages slot with valid, invalid and reversed
+  arguments under Wine. A changed producer returns the expected failure code.
 
 Phase 1 evidence: the isolated [raw corpus](source/contracts/uefi/raw/PORT.md)
 records status per slice. Scalar helper tests execute in Omega's semantic

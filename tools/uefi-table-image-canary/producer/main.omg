@@ -1,0 +1,44 @@
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+
+// FreePages takes a physical address and a page count in RCX and RDX.
+public boundary trait FreePages {
+    machine free_pages(base: u64, count: u64) -> u64 reaches none;
+}
+
+public machine mock_free(base: u64, count: u64) -> u64
+    satisfies FreePages::free_pages reaches none
+{
+    match base == 0x34567000 && count == 2 { true -> 0, false -> 0x8000000000000002 }
+}
+
+public data MockTable [copy] {
+    signature: u64;
+    revision: u32;
+    size: u32;
+}
+
+public FreeSlot satisfies |layout|::PrivateCallbackSlot<MockTable, MockLayout, |reflect|::callable(FreePages::free_pages)> {}
+
+public MockLayout satisfies |layout|::FixedLayout<MockTable> {
+    machine plan(schema: |layout|::Schema, target: |layout|::LayoutTarget) -> |layout|::LayoutPlan reaches none {
+        mutable entries: [|layout|::FieldEntry; 64];
+        entries[0] = |layout|::FieldEntry { key: schema.fields[0].key, representation: |layout|::FieldPlan::At { offset: 0 } };
+        entries[1] = |layout|::FieldEntry { key: schema.fields[1].key, representation: |layout|::FieldPlan::At { offset: 8 } };
+        entries[2] = |layout|::FieldEntry { key: schema.fields[2].key, representation: |layout|::FieldPlan::At { offset: 12 } };
+        let plan: |layout|::LayoutPlan = |layout|::LayoutPlan { entries: entries, entry_count: 3, size_fixed: 376, size_is_dynamic: false, align: 8 };
+        |layout|::layout_plan_place_private_field::<FreeSlot>(plan, |layout|::FieldPlan::At { offset: 48 })
+    }
+}
+
+data Storage = |layout|::LayoutStorage<MockTable, MockLayout>;
+
+machine image() -> Storage reaches none {
+    mutable table: Storage;
+    table.signature = 0x56524553544f4f42;
+    table.revision = 0x20064;
+    table.size = 376;
+    table
+}
+
+public const TABLE: Storage = image();
