@@ -72,69 +72,84 @@ public machine capability_next(
         snapshot: @|snapshot|::ConfigSnapshot,
         cursor: @mutable CapabilityIterator
     ) -> CapabilityStep {
-        let word: |snapshot|::ReadResult = |snapshot|::snapshot_read(snapshot, cursor.next_offset, 4);
-        let index: u16 = cursor.next_offset >> 2;
-        transition word.ok && index < 1024 {
-            true -> visited(cursor, word.value, index),
+        let header_read_result: |snapshot|::ReadResult = |snapshot|::snapshot_read(snapshot, cursor.next_offset, 4);
+        let configuration_word_index: u16 = cursor.next_offset >> 2;
+        transition header_read_result.ok && configuration_word_index < 1024 {
+            true -> visited(cursor, header_read_result.value, configuration_word_index),
             _ -> malformed(cursor)
         }
     }
     machine visited(
         cursor: @mutable CapabilityIterator,
-        raw: u32,
-        index: u16
+        capability_header_word: u32,
+        configuration_word_index: u16
     ) -> CapabilityStep {
-        transition visited_slot(cursor, index) {
+        transition visited_slot(cursor, configuration_word_index) {
             true -> malformed(cursor),
-            _ -> decode(cursor, raw, index)
+            _ -> decode(cursor, capability_header_word, configuration_word_index)
         }
     }
     machine decode(
         cursor: @mutable CapabilityIterator,
-        raw: u32,
-        index: u16
+        capability_header_word: u32,
+        configuration_word_index: u16
     ) -> CapabilityStep {
-        mark_slot(cursor, index);
+        mark_slot(cursor, configuration_word_index);
         let offset: u16 = cursor.next_offset;
         cursor.steps = step_increment(cursor.steps);
         transition cursor.extended {
-            true -> extended(cursor, raw, offset),
-            _ -> conventional(cursor, raw, offset)
+            true -> extended(cursor, capability_header_word, offset),
+            _ -> conventional(cursor, capability_header_word, offset)
         }
     }
     machine conventional(
         cursor: @mutable CapabilityIterator,
-        raw: u32,
+        capability_header_word: u32,
         offset: u16
     ) -> CapabilityStep {
-        cursor.next_offset = ((raw >> 8) & 255) as u16;
-        transition (raw & 255) == 0 {
-            true -> (CapabilityStep { status: 2, offset: offset, next_offset: cursor.next_offset, control: (raw >> 16) as u16, id: 0, version: 0 }),
+        cursor.next_offset = ((capability_header_word >> 8) & 255) as u16;
+        transition (capability_header_word & 255) == 0 {
+            true ->
+                (CapabilityStep {
+                    status: 2,
+                    offset: offset,
+                    next_offset: cursor.next_offset,
+                    control: (capability_header_word >> 16) as u16,
+                    id: 0,
+                    version: 0
+                }),
             _ ->
-                (CapabilityStep { status: 1, offset: offset, id: (raw & 255) as u16, next_offset: cursor.next_offset, control: (raw >> 16) as u16, version: 0 })
+                (CapabilityStep {
+                    status: 1,
+                    offset: offset,
+                    id: (capability_header_word & 255) as u16,
+                    next_offset: cursor.next_offset,
+                    control: (capability_header_word >> 16) as u16,
+                    version: 0
+                })
         }
     }
     machine extended(
         cursor: @mutable CapabilityIterator,
-        raw: u32,
+        capability_header_word: u32,
         offset: u16
     ) -> CapabilityStep {
-        transition raw == 0 || raw == 0xffffffff {
+        transition capability_header_word == 0 || capability_header_word == 0xffffffff {
             true -> end(cursor),
-            _ -> extended_entry(cursor, raw, offset)
+            _ -> extended_entry(cursor, capability_header_word, offset)
         }
     }
     machine extended_entry(
         cursor: @mutable CapabilityIterator,
-        raw: u32,
+        capability_header_word: u32,
         offset: u16
     ) -> CapabilityStep {
-        cursor.next_offset = (raw >> 20) as u16;
+        cursor.next_offset = (capability_header_word >> 20) as u16;
         CapabilityStep {
             status: 1,
             offset: offset,
-            id: (raw & 65535) as u16,
-            version: ((raw >> 16) & 15) as u8,
+            id: (capability_header_word & 65535) as u16,
+            version: ((capability_header_word >> 16) & 15) as u8,
             next_offset: cursor.next_offset,
             control: 0
         }
@@ -155,28 +170,28 @@ public machine capability_next(
 }
 machine visited_slot(
     cursor: @CapabilityIterator,
-    index: u16
+    configuration_word_index: u16
 ) -> bool {
-    transition index < 1024 {
-        true -> (cursor.visited[index] != 0),
+    transition configuration_word_index < 1024 {
+        true -> (cursor.visited[configuration_word_index] != 0),
         _ -> (true)
     }
 }
 machine mark_slot(
     cursor: @mutable CapabilityIterator,
-    index: u16
+    configuration_word_index: u16
 ) {
-    transition index < 1024 {
-        true -> mark(cursor, index),
+    transition configuration_word_index < 1024 {
+        true -> mark(cursor, configuration_word_index),
         _ -> done()
     }
     machine done() {
     }
     machine mark(
         cursor: @mutable CapabilityIterator,
-        index: u16
+        configuration_word_index: u16
     ) {
-        cursor.visited[index] = 1;
+        cursor.visited[configuration_word_index] = 1;
     }
 }
 public machine capability_known(
