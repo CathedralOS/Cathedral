@@ -29,7 +29,7 @@ public machine validate_template(
             },
             ended: false
         };
-        let completed: u64 = template_scan(input, 0, length, @mutable walk);
+        let completed: u64 = scan_template_bytes(input, 0, length, @mutable walk);
         transition walk.result.outcome == |resource_model|::Outcome::Success && !walk.ended {
             true ->
                 (|resource_model|::Template {
@@ -43,7 +43,7 @@ public machine validate_template(
         }
     }
 }
-machine template_scan(
+machine scan_template_bytes(
     input: @[u8; 4096],
     index: u64,
     limit: u64,
@@ -51,13 +51,13 @@ machine template_scan(
 ) -> u64
     terminates by (index, limit) -> |nat|::Nat::BoundedDistance
 {
-    let progressed: u64 = template_step(input, index, limit, walk);
+    let progressed: u64 = parse_resource_at_boundary(input, index, limit, walk);
     transition index < limit {
-        true -> template_scan(input, index + 1, limit, walk),
+        true -> scan_template_bytes(input, index + 1, limit, walk),
         _ -> (0)
     }
 }
-machine template_step(
+machine parse_resource_at_boundary(
     input: @[u8; 4096],
     index: u64,
     limit: u64,
@@ -106,11 +106,11 @@ machine template_step(
     ) -> u64 {
         let count: u64 = walk.result.count;
         transition count < 4096 {
-            true -> stored(next, count + 1, walk),
+            true -> record_supported_resource(next, count + 1, walk),
             _ -> failed(|resource_model|::Outcome::InvalidState, next, walk)
         }
     }
-    machine stored(
+    machine record_supported_resource(
         next: u64,
         count: u64,
         walk: @mutable TemplateWalk
@@ -126,11 +126,11 @@ machine template_step(
         let count: u64 = walk.result.count;
         let unknown: u64 = walk.result.unsupported;
         transition count < 4096 && unknown < 4096 {
-            true -> unknown_stored(next, count + 1, unknown + 1, walk),
+            true -> record_unsupported_resource(next, count + 1, unknown + 1, walk),
             _ -> failed(|resource_model|::Outcome::InvalidState, next, walk)
         }
     }
-    machine unknown_stored(
+    machine record_unsupported_resource(
         next: u64,
         count: u64,
         unknown: u64,
@@ -162,14 +162,14 @@ machine template_step(
         checksum: u8,
         walk: @mutable TemplateWalk
     ) -> u64 {
-        let sum: u64 = checksum_scan(input, 0, limit, 0);
+        let sum: u64 = sum_template_bytes(input, 0, limit, 0);
         transition checksum == 0 || sum == 0 {
             true -> (0),
             _ -> failed(|resource_model|::Outcome::BadChecksum, limit, walk)
         }
     }
 }
-machine checksum_scan(
+machine sum_template_bytes(
     input: @[u8; 4096],
     index: u64,
     limit: u64,
@@ -177,13 +177,13 @@ machine checksum_scan(
 ) -> u64
     terminates by (index, limit) -> |nat|::Nat::BoundedDistance
 {
-    let next: u64 = checksum_byte(input, index, sum);
+    let next: u64 = add_checksum_byte(input, index, sum);
     transition index < limit {
-        true -> checksum_scan(input, index + 1, limit, next),
+        true -> sum_template_bytes(input, index + 1, limit, next),
         _ -> (sum)
     }
 }
-machine checksum_byte(
+machine add_checksum_byte(
     input: @[u8; 4096],
     index: u64,
     sum: u64
