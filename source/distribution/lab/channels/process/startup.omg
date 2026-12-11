@@ -34,37 +34,38 @@ machine exchange(
     reaches none
     blocks?
 {
-    let req: |helpers|::Pair = |helpers|::channel(gate);
-    let ans: |helpers|::Pair = |helpers|::channel(gate);
-    let priv: |helpers|::Pair = |helpers|::channel(gate);
-    let pc: u64 = blocks? probes_check(gate, launch, req.recv);
-    mutable rec: [u64; 7];
-    rec[0] = 3u64;
-    rec[1] = 2u64;
-    rec[2] = req.recv;
-    rec[3] = req.recv;
-    let dup: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
-    rec[3] = 0u64;
-    let bh: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
-    _ = |helpers|::send_word(gate, req.send, 0x676e69646e6570u64, 7u64);
-    rec[3] = ans.send;
-    let bsy: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
+    let request_channel: |helpers|::Pair = |helpers|::channel(gate);
+    let reply_channel: |helpers|::Pair = |helpers|::channel(gate);
+    let private_channel: |helpers|::Pair = |helpers|::channel(gate);
+    let startup_probe_status: u64 = blocks? probes_check(gate, launch, request_channel.recv);
+    mutable launch_words: [u64; 7];
+    launch_words[0] = 3u64;
+    launch_words[1] = 2u64;
+    launch_words[2] = request_channel.recv;
+    launch_words[3] = request_channel.recv;
+    let duplicate_handle_spawn_result: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @launch_words);
+    launch_words[3] = 0u64;
+    let invalid_handle_spawn_result: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @launch_words);
+    _ = |helpers|::send_word(gate, request_channel.send, 0x676e69646e6570u64, 7u64);
+    launch_words[3] = reply_channel.send;
+    let busy_request_spawn_result: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @launch_words);
     mutable receive_words: [u64; 8];
-    let request_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, req.recv, @mutable receive_words);
-    rec[0] = |helpers|::select_u64(cancel, 4u64, 3u64);
-    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
-    let c1: u64 = |kernel|::Kernel::close(gate, req.recv);
-    let c2: u64 = |kernel|::Kernel::close(gate, ans.send);
-    mutable busy_rec: [u64; 7];
-    busy_rec[0] = 3u64;
-    busy_rec[1] = 1u64;
-    busy_rec[2] = priv.recv;
-    let bsy2: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @busy_rec);
-    _ = |helpers|::send_word(gate, priv.send, 0x65746176697270u64, 7u64);
-    let private_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, priv.recv, @mutable receive_words);
-    transition pc == 0u64 && dup == |kernel|::INVALID_ARGUMENT && bh == |kernel|::BAD_HANDLE && bsy == |kernel|::BUSY && request_receive_result == 7u64
-            && |helpers|::ok(child) && c1 == |kernel|::BAD_HANDLE && c2 == |kernel|::BAD_HANDLE && bsy2 == |kernel|::BUSY && private_receive_result == 7u64 {
-        true -> blocks? finish(gate, child, cancel, req, ans, priv),
+    let request_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, request_channel.recv, @mutable receive_words);
+    launch_words[0] = |helpers|::select_u64(cancel, 4u64, 3u64);
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @launch_words);
+    let request_close_status: u64 = |kernel|::Kernel::close(gate, request_channel.recv);
+    let reply_close_status: u64 = |kernel|::Kernel::close(gate, reply_channel.send);
+    mutable private_launch_words: [u64; 7];
+    private_launch_words[0] = 3u64;
+    private_launch_words[1] = 1u64;
+    private_launch_words[2] = private_channel.recv;
+    let busy_private_spawn_result: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @private_launch_words);
+    _ = |helpers|::send_word(gate, private_channel.send, 0x65746176697270u64, 7u64);
+    let private_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, private_channel.recv, @mutable receive_words);
+    transition startup_probe_status == 0u64 && duplicate_handle_spawn_result == |kernel|::INVALID_ARGUMENT && invalid_handle_spawn_result == |kernel|::BAD_HANDLE
+            && busy_request_spawn_result == |kernel|::BUSY && request_receive_result == 7u64 && |helpers|::ok(child) && request_close_status == |kernel|::BAD_HANDLE
+            && reply_close_status == |kernel|::BAD_HANDLE && busy_private_spawn_result == |kernel|::BUSY && private_receive_result == 7u64 {
+        true -> blocks? finish(gate, child, cancel, request_channel, reply_channel, private_channel),
         _ -> |helpers|::write_fail(gate, 4014u64)
     }
 
@@ -72,15 +73,15 @@ machine exchange(
         gate: @|kernel|::Gate,
         child: u64,
         cancel: bool,
-        req: |helpers|::Pair,
-        ans: |helpers|::Pair
+        request_channel: |helpers|::Pair,
+        reply_channel: |helpers|::Pair
     ) -> bool
         reaches none
         blocks?
     {
         transition cancel {
-            true -> blocks? do_cancel(gate, child, ans),
-            _ -> blocks? do_normal(gate, child, req, ans)
+            true -> blocks? do_cancel(gate, child, reply_channel),
+            _ -> blocks? do_normal(gate, child, request_channel, reply_channel)
         }
     }
 
@@ -88,22 +89,22 @@ machine exchange(
         gate: @|kernel|::Gate,
         child: u64,
         cancel: bool,
-        req: |helpers|::Pair,
-        ans: |helpers|::Pair,
-        priv: |helpers|::Pair
+        request_channel: |helpers|::Pair,
+        reply_channel: |helpers|::Pair,
+        private_channel: |helpers|::Pair
     ) -> u64
         reaches none
         blocks?
     {
-        let phase_ok: bool = blocks? run_phase(gate, child, cancel, req, ans);
+        let phase_ok: bool = blocks? run_phase(gate, child, cancel, request_channel, reply_channel);
         mutable receive_words: [u64; 8];
-        let pc1: u64 = |helpers|::send_word(gate, req.send, 0x64616564u64, 4u64);
-        let pc2: u64 = blocks? |kernel|::Kernel::receive(gate, ans.recv, @mutable receive_words);
-        _ = |kernel|::Kernel::close(gate, req.send);
-        _ = |kernel|::Kernel::close(gate, ans.recv);
-        _ = |kernel|::Kernel::close(gate, priv.send);
-        _ = |kernel|::Kernel::close(gate, priv.recv);
-        transition phase_ok && pc1 == |kernel|::PEER_CLOSED && pc2 == |kernel|::PEER_CLOSED {
+        let closed_request_send_result: u64 = |helpers|::send_word(gate, request_channel.send, 0x64616564u64, 4u64);
+        let closed_reply_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, reply_channel.recv, @mutable receive_words);
+        _ = |kernel|::Kernel::close(gate, request_channel.send);
+        _ = |kernel|::Kernel::close(gate, reply_channel.recv);
+        _ = |kernel|::Kernel::close(gate, private_channel.send);
+        _ = |kernel|::Kernel::close(gate, private_channel.recv);
+        transition phase_ok && closed_request_send_result == |kernel|::PEER_CLOSED && closed_reply_receive_result == |kernel|::PEER_CLOSED {
             true -> 0u64,
             _ -> |helpers|::write_fail(gate, 4023u64)
         }
@@ -112,22 +113,22 @@ machine exchange(
     machine do_cancel(
         gate: @|kernel|::Gate,
         child: u64,
-        ans: |helpers|::Pair
+        reply_channel: |helpers|::Pair
     ) -> bool
         reaches none
         blocks?
     {
-        let rp: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, ans.recv);
+        let reply_packet: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, reply_channel.recv);
         _ = blocks? |kernel|::Kernel::task_cancel(gate, child);
-        let out: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, child);
-        |helpers|::ok(rp.status) && rp.words[0] == 0x7964616572u64 && out.status == 0u64 && out.kind == |helpers|::EXIT_CANCELLED
+        let child_outcome: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, child);
+        |helpers|::ok(reply_packet.status) && reply_packet.words[0] == 0x7964616572u64 && child_outcome.status == 0u64 && child_outcome.kind == |helpers|::EXIT_CANCELLED
     }
 
     machine do_normal(
         gate: @|kernel|::Gate,
         child: u64,
-        req: |helpers|::Pair,
-        ans: |helpers|::Pair
+        request_channel: |helpers|::Pair,
+        reply_channel: |helpers|::Pair
     ) -> bool
         reaches none
         blocks?
@@ -136,11 +137,11 @@ machine exchange(
         payload[0] = 0x696e69206d6f7266u64;
         payload[1] = 0x766e65206c616974u64;
         payload[2] = 0x746e656d6e6f7269u64;
-        _ = |kernel|::Kernel::send(gate, req.send, @payload, 24u64);
-        let rp: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, ans.recv);
-        let out: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
-        |helpers|::ok(rp.status) && rp.words[0] == payload[0] && rp.words[1] == payload[1] && rp.words[2] == payload[2] && out.status == 0u64
-            && out.kind == |helpers|::EXIT_RETURNED && out.value == 44u64
+        _ = |kernel|::Kernel::send(gate, request_channel.send, @payload, 24u64);
+        let reply_packet: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, reply_channel.recv);
+        let child_outcome: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
+        |helpers|::ok(reply_packet.status) && reply_packet.words[0] == payload[0] && reply_packet.words[1] == payload[1] && reply_packet.words[2] == payload[2]
+            && child_outcome.status == 0u64 && child_outcome.kind == |helpers|::EXIT_RETURNED && child_outcome.value == 44u64
     }
 }
 
