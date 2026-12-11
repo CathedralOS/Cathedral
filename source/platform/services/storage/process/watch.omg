@@ -169,15 +169,15 @@ machine find_live_slot(
         wt: @|ws|::WatchTable,
         root: u8,
         watch_id: u64,
-        i: u64
+        live_slot_index: u64
     ) -> u64
-        requires i <= 8u64
+        requires live_slot_index <= 8u64
         ensures result <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by live_slot_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition i < 8u64 {
-            true -> check(wt, root, watch_id, i),
+        transition live_slot_index < 8u64 {
+            true -> check(wt, root, watch_id, live_slot_index),
             _ -> (8u64)
         }
     }
@@ -185,16 +185,16 @@ machine find_live_slot(
         wt: @|ws|::WatchTable,
         root: u8,
         watch_id: u64,
-        i: u64
+        live_slot_index: u64
     ) -> u64
-        requires i < 8u64
+        requires live_slot_index < 8u64
         ensures result <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by live_slot_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition wt.slots[i].active && wt.slots[i].root == root && wt.slots[i].watch_id == watch_id {
-            true -> (i),
-            _ -> scan(wt, root, watch_id, i + 1u64)
+        transition wt.slots[live_slot_index].active && wt.slots[live_slot_index].root == root && wt.slots[live_slot_index].watch_id == watch_id {
+            true -> (live_slot_index),
+            _ -> scan(wt, root, watch_id, live_slot_index + 1u64)
         }
     }
 }
@@ -208,30 +208,30 @@ machine find_free_live_slot(
     scan(wt, 0u64)
     machine scan(
         wt: @|ws|::WatchTable,
-        i: u64
+        live_slot_index: u64
     ) -> u64
-        requires i <= 8u64
+        requires live_slot_index <= 8u64
         ensures result <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by live_slot_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition i < 8u64 {
-            true -> check(wt, i),
+        transition live_slot_index < 8u64 {
+            true -> check(wt, live_slot_index),
             _ -> (8u64)
         }
     }
     machine check(
         wt: @|ws|::WatchTable,
-        i: u64
+        live_slot_index: u64
     ) -> u64
-        requires i < 8u64
+        requires live_slot_index < 8u64
         ensures result <= 8u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by live_slot_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition !wt.slots[i].active {
-            true -> (i),
-            _ -> scan(wt, i + 1u64)
+        transition !wt.slots[live_slot_index].active {
+            true -> (live_slot_index),
+            _ -> scan(wt, live_slot_index + 1u64)
         }
     }
 }
@@ -483,41 +483,51 @@ public machine handle_watch_open(
     ) -> WatchReply
         reaches none
     {
-        let idx: u64 = find_live_slot(wt, root, r.expected);
-        transition idx < 8u64 {
-            true -> do_resync_live(wt, idx, r, out_pkt),
+        let live_slot_index: u64 = find_live_slot(wt, root, r.expected);
+        transition live_slot_index < 8u64 {
+            true -> do_resync_live(wt, live_slot_index, r, out_pkt),
             _ -> set_err(out_pkt, |wire|::MISSING)
         }
     }
 
     machine do_resync_live(
         wt: @mutable |ws|::WatchTable,
-        idx: u64,
+        live_slot_index: u64,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires idx < 8u64
+        requires live_slot_index < 8u64
         reaches none
     {
-        let same_scope: bool = wt.slots[idx].scope0 == r.scopes[0u64] && wt.slots[idx].scope1 == r.scopes[1u64];
+        let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         transition same_scope {
-            true -> finish_resync(wt, idx, out_pkt),
+            true -> finish_resync(wt, live_slot_index, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::DENIED)
         }
     }
 
     machine finish_resync(
         wt: @mutable |ws|::WatchTable,
-        idx: u64,
+        live_slot_index: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires idx < 8u64
+        requires live_slot_index < 8u64
         reaches none
     {
-        wt.slots[idx].overflow = false;
-        wt.slots[idx].overflow_at_seq = 0u64;
-        wt.slots[idx].consumer_head = wt.slots[idx].producer_seq;
-        write_words(out_pkt, 0u64, wt.slots[idx].watch_id, wt.slots[idx].producer_seq, wt.slots[idx].ring_cap, 0u64, 0u64, 0u64, 0u64);
+        wt.slots[live_slot_index].overflow = false;
+        wt.slots[live_slot_index].overflow_at_seq = 0u64;
+        wt.slots[live_slot_index].consumer_head = wt.slots[live_slot_index].producer_seq;
+        write_words(
+            out_pkt,
+            0u64,
+            wt.slots[live_slot_index].watch_id,
+            wt.slots[live_slot_index].producer_seq,
+            wt.slots[live_slot_index].ring_cap,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        );
         WatchReply::Packet
     }
 
@@ -598,41 +608,41 @@ public machine handle_watch_open(
         requires cap >= 1u64 && cap <= 8u64
         reaches none
     {
-        let idx: u64 = find_free_live_slot(wt);
-        transition idx < 8u64 {
-            true -> init_live_slot(wt, idx, root, r, cap, target_rev, out_pkt),
+        let live_slot_index: u64 = find_free_live_slot(wt);
+        transition live_slot_index < 8u64 {
+            true -> init_live_slot(wt, live_slot_index, root, r, cap, target_rev, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::NO_MEMORY)
         }
     }
 
     machine init_live_slot(
         wt: @mutable |ws|::WatchTable,
-        idx: u64,
+        live_slot_index: u64,
         root: u8,
         r: @|wire|::Request,
         cap: u64,
         target_rev: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires idx < 8u64 && cap >= 1u64 && cap <= 8u64
+        requires live_slot_index < 8u64 && cap >= 1u64 && cap <= 8u64
         reaches none
     {
-        let wid: u64 = wt.next_live_id;
-        wt.next_live_id = wid +% 1u64;
-        wt.slots[idx].active = true;
-        wt.slots[idx].root = root;
-        wt.slots[idx].watch_id = wid;
-        wt.slots[idx].target = r.object;
-        wt.slots[idx].flags = r.argument & |watch_wire|::WATCH_FLAG_RECURSIVE;
-        wt.slots[idx].scope0 = r.scopes[0u64];
-        wt.slots[idx].scope1 = r.scopes[1u64];
-        wt.slots[idx].ring_cap = cap;
-        wt.slots[idx].producer_seq = 0u64;
-        wt.slots[idx].consumer_head = 0u64;
-        wt.slots[idx].commit_group = 0u64;
-        wt.slots[idx].overflow = false;
-        wt.slots[idx].overflow_at_seq = 0u64;
-        write_words(out_pkt, 0u64, wid, 0u64, target_rev, cap, 0u64, 0u64, 0u64);
+        let new_watch_id: u64 = wt.next_live_id;
+        wt.next_live_id = new_watch_id +% 1u64;
+        wt.slots[live_slot_index].active = true;
+        wt.slots[live_slot_index].root = root;
+        wt.slots[live_slot_index].watch_id = new_watch_id;
+        wt.slots[live_slot_index].target = r.object;
+        wt.slots[live_slot_index].flags = r.argument & |watch_wire|::WATCH_FLAG_RECURSIVE;
+        wt.slots[live_slot_index].scope0 = r.scopes[0u64];
+        wt.slots[live_slot_index].scope1 = r.scopes[1u64];
+        wt.slots[live_slot_index].ring_cap = cap;
+        wt.slots[live_slot_index].producer_seq = 0u64;
+        wt.slots[live_slot_index].consumer_head = 0u64;
+        wt.slots[live_slot_index].commit_group = 0u64;
+        wt.slots[live_slot_index].overflow = false;
+        wt.slots[live_slot_index].overflow_at_seq = 0u64;
+        write_words(out_pkt, 0u64, new_watch_id, 0u64, target_rev, cap, 0u64, 0u64, 0u64);
         WatchReply::Packet
     }
 
@@ -1173,9 +1183,9 @@ public machine handle_watch_poll(
         blocks?
         terminates?
     {
-        let idx: u64 = find_live_slot(wt, root, r.object);
-        transition idx < 8u64 {
-            true -> blocks? check_live_slot(gate, wt, idx, r, max_rec, out_pkt),
+        let live_slot_index: u64 = find_live_slot(wt, root, r.object);
+        transition live_slot_index < 8u64 {
+            true -> blocks? check_live_slot(gate, wt, live_slot_index, r, max_rec, out_pkt),
             _ -> set_err(out_pkt, |wire|::MISSING)
         }
     }
@@ -1183,23 +1193,23 @@ public machine handle_watch_poll(
     machine check_live_slot(
         gate: @|kernel|::Gate,
         wt: @mutable |ws|::WatchTable,
-        idx: u64,
+        live_slot_index: u64,
         r: @|wire|::Request,
         max_rec: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires idx < 8u64 && max_rec >= 1u64 && max_rec <= 62u64
+        requires live_slot_index < 8u64 && max_rec >= 1u64 && max_rec <= 62u64
         reaches none
         blocks?
         terminates?
     {
-        let same_scope: bool = wt.slots[idx].scope0 == r.scopes[0u64] && wt.slots[idx].scope1 == r.scopes[1u64];
+        let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         // Hostile counter check: consumer_head cannot overshoot producer_seq or roll back below previous head.
-        let bad_head: bool = r.expected > wt.slots[idx].producer_seq || r.expected < wt.slots[idx].consumer_head;
+        let bad_head: bool = r.expected > wt.slots[live_slot_index].producer_seq || r.expected < wt.slots[live_slot_index].consumer_head;
         transition {
             !same_scope -> set_err(out_pkt, |abi_user|::DENIED),
             bad_head -> set_err(out_pkt, |abi_user|::INVALID_ARGUMENT),
-            _ -> blocks? pack_live(gate, @mutable wt.slots[idx], r.expected, max_rec, out_pkt)
+            _ -> blocks? pack_live(gate, @mutable wt.slots[live_slot_index], r.expected, max_rec, out_pkt)
         }
     }
 
@@ -1650,39 +1660,39 @@ public machine handle_watch_ack(
     ) -> WatchReply
         reaches none
     {
-        let idx: u64 = find_live_slot(wt, root, r.object);
-        transition idx < 8u64 {
-            true -> do_close_live(wt, idx, r, out_pkt),
+        let live_slot_index: u64 = find_live_slot(wt, root, r.object);
+        transition live_slot_index < 8u64 {
+            true -> do_close_live(wt, live_slot_index, r, out_pkt),
             _ -> set_err(out_pkt, |wire|::MISSING)
         }
     }
 
     machine do_close_live(
         wt: @mutable |ws|::WatchTable,
-        idx: u64,
+        live_slot_index: u64,
         r: @|wire|::Request,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires idx < 8u64
+        requires live_slot_index < 8u64
         reaches none
     {
-        let same_scope: bool = wt.slots[idx].scope0 == r.scopes[0u64] && wt.slots[idx].scope1 == r.scopes[1u64];
+        let same_scope: bool = wt.slots[live_slot_index].scope0 == r.scopes[0u64] && wt.slots[live_slot_index].scope1 == r.scopes[1u64];
         transition same_scope {
-            true -> clear_live(wt, idx, out_pkt),
+            true -> clear_live(wt, live_slot_index, out_pkt),
             _ -> set_err(out_pkt, |abi_user|::DENIED)
         }
     }
 
     machine clear_live(
         wt: @mutable |ws|::WatchTable,
-        idx: u64,
+        live_slot_index: u64,
         out_pkt: @mutable [u8; 64]
     ) -> WatchReply
-        requires idx < 8u64
+        requires live_slot_index < 8u64
         reaches none
     {
-        wt.slots[idx].active = false;
-        wt.slots[idx].watch_id = 0u64;
+        wt.slots[live_slot_index].active = false;
+        wt.slots[live_slot_index].watch_id = 0u64;
         write_words(out_pkt, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         WatchReply::Packet
     }
