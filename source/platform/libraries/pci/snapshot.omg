@@ -4,49 +4,97 @@
 use address.omg as pci_address;
 
 // Caller-supplied bytes are facts. This object cannot read config space.
-public data ConfigSnapshot [copy] { address: |pci_address|::PciAddress; length: u16; bytes: [u8; 4096]; }
-public data ReadResult [copy] { ok: bool; value: u32; }
-machine snapshot_byte(value: @ConfigSnapshot, index: u32) -> u8 {
-    transition index < 4096 { true -> (value.bytes[index]), _ -> (0) }
+public data ConfigSnapshot [copy] {
+    address: |pci_address|::PciAddress;
+    length: u16;
+    bytes: [u8; 4096];
 }
-public machine snapshot_read(value: @ConfigSnapshot, offset: u16, width: u8) -> ReadResult {
-    transition value.length <= 4096 && (width == 1 || width == 2 || width == 4) &&
-      ((offset as u32) + (width as u32) <= (value.length as u32)) {
-        true -> valid(value, offset, width),
+public data ReadResult [copy] {
+    ok: bool;
+    value: u32;
+}
+machine snapshot_byte(
+    value: @ConfigSnapshot,
+    byte_index: u32
+) -> u8 {
+    transition byte_index < 4096 {
+        true -> (value.bytes[byte_index]),
+        _ -> (0)
+    }
+}
+public machine snapshot_read(
+    value: @ConfigSnapshot,
+    byte_offset: u16,
+    access_byte_width: u8
+) -> ReadResult {
+    transition value.length <= 4096 && (access_byte_width == 1 || access_byte_width == 2 || access_byte_width == 4) && ((byte_offset as u32) + (access_byte_width as u32) <= (value.length as u32)) {
+        true -> valid(value, byte_offset, access_byte_width),
         _ -> (ReadResult { ok: false, value: 0 })
     }
-    machine valid(value: @ConfigSnapshot, offset: u16, width: u8) -> ReadResult {
-      transition width {
-        1 -> (ReadResult { ok: true, value: snapshot_byte(value, (offset as u32)) as u32 }),
-        2 -> (ReadResult { ok: true, value: (snapshot_byte(value, (offset as u32)) as u32) |
-          ((snapshot_byte(value, (offset as u32) + 1) as u32) << 8) }),
-        _ -> (ReadResult { ok: true, value: (snapshot_byte(value, (offset as u32)) as u32) |
-          ((snapshot_byte(value, (offset as u32) + 1) as u32) << 8) | ((snapshot_byte(value, (offset as u32) + 2) as u32) << 16) |
-          ((snapshot_byte(value, (offset as u32) + 3) as u32) << 24) })
-      }
+    machine valid(
+        value: @ConfigSnapshot,
+        byte_offset: u16,
+        access_byte_width: u8
+    ) -> ReadResult {
+        transition access_byte_width {
+            1 -> (ReadResult { ok: true, value: snapshot_byte(value, (byte_offset as u32)) as u32 }),
+            2 ->
+                (ReadResult {
+                    ok: true,
+                    value: (snapshot_byte(value, (byte_offset as u32)) as u32) | ((snapshot_byte(value, (byte_offset as u32) + 1) as u32) << 8)
+                }),
+            _ ->
+                (ReadResult {
+                    ok: true,
+                    value: (snapshot_byte(value, (byte_offset as u32)) as u32) | ((snapshot_byte(value, (byte_offset as u32) + 1) as u32) << 8) | ((snapshot_byte(
+                        value,
+                        (byte_offset as u32) + 2
+                    ) as u32) << 16) | ((snapshot_byte(value, (byte_offset as u32) + 3) as u32) << 24)
+                })
+        }
     }
 }
 // Finite requests, not an accessor implementation, callbacks, or permission.
-public data ConfigOperation [copy] { kind: u8; width: u8; offset: u16; value: u32; }
+public data ConfigOperation [copy] {
+    kind: u8;
+    width: u8;
+    offset: u16;
+    value: u32;
+}
 public const OP_READ: u8 = 1;
 public const OP_WRITE: u8 = 2;
 public data ConfigPlan [copy] {
-    ok: bool; count: u8; operations: [ConfigOperation; 8];
-    requires_quiesced_decoding: bool; requires_restore_on_failure: bool; requires_interrupts_disabled: bool;
+    ok: bool;
+    count: u8;
+    operations: [ConfigOperation; 8];
+    requires_quiesced_decoding: bool;
+    requires_restore_on_failure: bool;
+    requires_interrupts_disabled: bool;
 }
-public machine empty_plan() -> ConfigPlan { let plan: ConfigPlan; plan }
-public machine write_plan(offset: u16, width: u8, value: u32) -> ConfigPlan {
-    transition (width == 1 || width == 2 || width == 4) &&
-      (offset as u32) + (width as u32) <= 4096 &&
-      (width != 1 || value <= 255) && (width != 2 || value <= 65535) &&
-      (width != 2 || (offset & 1) == 0) && (width != 4 || (offset & 3) == 0) {
-      true -> valid(offset, width, value),
-      _ -> (empty_plan())
+public machine empty_plan(
+) -> ConfigPlan {
+    let plan: ConfigPlan;
+    plan
+}
+public machine write_plan(
+    offset: u16,
+    width: u8,
+    value: u32
+) -> ConfigPlan {
+    transition (width == 1 || width == 2 || width == 4) && (offset as u32) + (width as u32) <= 4096 && (width != 1 || value <= 255) && (width != 2
+            || value <= 65535) && (width != 2 || (offset & 1) == 0) && (width != 4 || (offset & 3) == 0) {
+        true -> valid(offset, width, value),
+        _ -> (empty_plan())
     }
-    machine valid(offset: u16, width: u8, value: u32) -> ConfigPlan {
-      mutable result: ConfigPlan;
-      result.ok = true; result.count = 1;
-      result.operations[0] = ConfigOperation { kind: 2, width: width, offset: offset, value: value };
-      result
+    machine valid(
+        offset: u16,
+        width: u8,
+        value: u32
+    ) -> ConfigPlan {
+        mutable result: ConfigPlan;
+        result.ok = true;
+        result.count = 1;
+        result.operations[0] = ConfigOperation { kind: 2, width: width, offset: offset, value: value };
+        result
     }
 }
