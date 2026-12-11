@@ -61,8 +61,8 @@ machine bytes_to_words(
 ) -> [u64; 8]
     reaches none
 {
-    let r: |wire|::WordsResult = |wire|::unpack(@bytes[..]);
-    transition r {
+    let unpack_result: |wire|::WordsResult = |wire|::unpack(@bytes[..]);
+    transition unpack_result {
         |wire|::WordsResult::Valid { words } -> (words),
         |wire|::WordsResult::Invalid -> ([0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
     }
@@ -147,8 +147,8 @@ machine check_armed(
     {
         mutable interests: [u64; 8];
         interests[1u64] = slot.recv;
-        let st: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
-        transition st == 0u64 {
+        let wait_status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
+        transition wait_status == 0u64 {
             true -> start_shared(gate, slot, now, objects),
             _ -> done()
         }
@@ -216,51 +216,51 @@ machine watch_slot(
 machine handle_ctrl_event(
     gate: @|kernel|::Gate,
     clock: u64,
-    st: @mutable ServiceState,
+    service_state: @mutable ServiceState,
     now: u64
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    blocks? check_armed(gate, @mutable st.ctrl, now, false);
-    transition st.ctrl.state == SLOT_ACTIVE {
-        true -> blocks? poll_ctrl(gate, clock, st, now),
+    blocks? check_armed(gate, @mutable service_state.ctrl, now, false);
+    transition service_state.ctrl.state == SLOT_ACTIVE {
+        true -> blocks? poll_ctrl(gate, clock, service_state, now),
         _ -> (false)
     }
     machine poll_ctrl(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         now: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let ev: |srv|::Event = blocks? |srv|::poll(gate, @mutable st.ctrl.listener, now);
+        let ev: |srv|::Event = blocks? |srv|::poll(gate, @mutable service_state.ctrl.listener, now);
         transition ev {
             |srv|::Event::Pending -> (false),
-            |srv|::Event::Failed { code } -> blocks? ctrl_failed(gate, st),
-            |srv|::Event::Request { frame } -> blocks? on_ctrl_req(gate, clock, st, frame.payload, frame.bytes)
+            |srv|::Event::Failed { code } -> blocks? ctrl_failed(gate, service_state),
+            |srv|::Event::Request { frame } -> blocks? on_ctrl_req(gate, clock, service_state, frame.payload, frame.bytes)
         }
     }
     machine ctrl_failed(
         gate: @|kernel|::Gate,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        blocks? |srv|::close(gate, @mutable st.ctrl.listener);
-        st.ctrl.state = SLOT_DISCONNECTED;
+        blocks? |srv|::close(gate, @mutable service_state.ctrl.listener);
+        service_state.ctrl.state = SLOT_DISCONNECTED;
         true
     }
     machine on_ctrl_req(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         payload: [u64; 8],
         len: u64
     ) -> bool
@@ -268,18 +268,18 @@ machine handle_ctrl_event(
         blocks?
         terminates?
     {
-        let has_att: bool = st.ctrl.listener.object != 0u64;
-        let ignored_rel: u64 = blocks? release_slot_object(gate, @mutable st.ctrl.listener);
+        let has_att: bool = service_state.ctrl.listener.object != 0u64;
+        let ignored_rel: u64 = blocks? release_slot_object(gate, @mutable service_state.ctrl.listener);
         let bytes: [u8; 64] = |wire|::pack(payload);
         transition len <= 64u64 {
-            true -> blocks? check_ctrl_body(gate, clock, st, @bytes, len, has_att),
-            _ -> blocks? send_ctrl_err(gate, st, |wire|::error(|abi_user|::INVALID_ARGUMENT))
+            true -> blocks? check_ctrl_body(gate, clock, service_state, @bytes, len, has_att),
+            _ -> blocks? send_ctrl_err(gate, service_state, |wire|::error(|abi_user|::INVALID_ARGUMENT))
         }
     }
     machine check_ctrl_body(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         bytes: @[u8; 64],
         len: u64,
         has_att: bool
@@ -291,14 +291,14 @@ machine handle_ctrl_event(
     {
         let cr: |dispatch|::ControlReply = |dispatch|::handle_control(@bytes[0..len], has_att);
         transition cr {
-            |dispatch|::ControlReply::Ready -> blocks? send_ready(gate, st),
-            |dispatch|::ControlReply::Close -> blocks? send_close(gate, st),
-            |dispatch|::ControlReply::Error { packet } -> blocks? try_gate_or_err(gate, clock, st, bytes, len, has_att, packet)
+            |dispatch|::ControlReply::Ready -> blocks? send_ready(gate, service_state),
+            |dispatch|::ControlReply::Close -> blocks? send_close(gate, service_state),
+            |dispatch|::ControlReply::Error { packet } -> blocks? try_gate_or_err(gate, clock, service_state, bytes, len, has_att, packet)
         }
     }
     machine send_ready(
         gate: @|kernel|::Gate,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> bool
         reaches none
         blocks?
@@ -307,26 +307,26 @@ machine handle_ctrl_event(
         mutable words: [u64; 8];
         // "ready" in little-endian: 'r'=0x72, 'e'=0x65, 'a'=0x61, 'd'=0x64, 'y'=0x79
         words[0u64] = 0x7964616572u64;
-        let ignored: u64 = blocks? |srv|::reply_bytes(gate, @mutable st.ctrl.listener, @words, 5u64);
+        let ignored: u64 = blocks? |srv|::reply_bytes(gate, @mutable service_state.ctrl.listener, @words, 5u64);
         true
     }
     machine send_close(
         gate: @|kernel|::Gate,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
         let zero: [u64; 8];
-        let ignored: u64 = blocks? |srv|::reply(gate, @mutable st.ctrl.listener, @zero);
-        st.closing = true;
+        let ignored: u64 = blocks? |srv|::reply(gate, @mutable service_state.ctrl.listener, @zero);
+        service_state.closing = true;
         true
     }
     machine try_gate_or_err(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         bytes: @[u8; 64],
         len: u64,
         has_att: bool,
@@ -337,15 +337,15 @@ machine handle_ctrl_event(
         blocks?
         terminates?
     {
-        transition !has_att && st.fault_gate.enabled {
-            true -> blocks? run_gate(gate, clock, st, bytes, len, err_pkt),
-            _ -> blocks? send_ctrl_err(gate, st, err_pkt)
+        transition !has_att && service_state.fault_gate.enabled {
+            true -> blocks? run_gate(gate, clock, service_state, bytes, len, err_pkt),
+            _ -> blocks? send_ctrl_err(gate, service_state, err_pkt)
         }
     }
     machine run_gate(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         bytes: @[u8; 64],
         len: u64,
         err_pkt: [u8; 64]
@@ -356,23 +356,23 @@ machine handle_ctrl_event(
         terminates?
     {
         let handled: bool = blocks? |fgate|::gate_control(
-            @mutable st.fault_gate,
-            @st.engine,
+            @mutable service_state.fault_gate,
+            @service_state.engine,
             gate,
             clock,
-            @mutable st.vol,
-            @mutable st.ctrl.listener,
+            @mutable service_state.vol,
+            @mutable service_state.ctrl.listener,
             @bytes[..],
             len
         );
         transition handled {
             true -> (true),
-            _ -> blocks? send_ctrl_err(gate, st, err_pkt)
+            _ -> blocks? send_ctrl_err(gate, service_state, err_pkt)
         }
     }
     machine send_ctrl_err(
         gate: @|kernel|::Gate,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         pkt: [u8; 64]
     ) -> bool
         reaches none
@@ -380,7 +380,7 @@ machine handle_ctrl_event(
         terminates?
     {
         let words: [u64; 8] = bytes_to_words(@pkt);
-        let ignored: u64 = blocks? |srv|::reply(gate, @mutable st.ctrl.listener, @words);
+        let ignored: u64 = blocks? |srv|::reply(gate, @mutable service_state.ctrl.listener, @words);
         true
     }
 }
@@ -595,16 +595,16 @@ machine process_root_slot(
         fg: @mutable |fgate|::FaultGate,
         ctrl: @mutable |srv|::Server,
         now: u64,
-        r: @|wire|::Request,
+        request: @|wire|::Request,
         flags: |dispatch|::TraceFlags
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        maybe_begin_trace(gate, clock, flags.trace_storage, root, r.op);
+        maybe_begin_trace(gate, clock, flags.trace_storage, root, request.op);
         let io_before: [u64; 5] = |volume|::vol_ata_stats(vol);
-        blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 1u8, r.op, root);
+        blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 1u8, request.op, root);
         let fresh_now: u64 = pick_now(|time|::read(gate, clock), now);
         let attached_object: u64 = slot.listener.object;
         mutable reply_packet: [u8; 64];
@@ -616,7 +616,7 @@ machine process_root_slot(
             root,
             wt,
             fresh_now,
-            r,
+            request,
             attached_object,
             @mutable reply_packet,
             flags
@@ -624,9 +624,9 @@ machine process_root_slot(
         // Release the input attachment BEFORE replying so synchronous callers can
         // reuse their pages immediately upon observing completion.
         let ignored_rel: u64 = blocks? release_slot_object(gate, @mutable slot.listener);
-        blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 2u8, r.op, root);
+        blocks? |fgate|::gate_wait(fg, gate, clock, ctrl, 2u8, request.op, root);
         let reply_status: u64 = blocks? reply_outcome(gate, slot, @reply_packet, dispatch_reply);
-        maybe_end_trace(gate, clock, flags.trace_storage, root, r.op, @io_before, vol);
+        maybe_end_trace(gate, clock, flags.trace_storage, root, request.op, @io_before, vol);
         reply_status
     }
     machine reply_outcome(
@@ -681,12 +681,12 @@ machine process_root_slot(
     {
         let ticket: |srv|::Ticket = |srv|::ticket(@slot.listener);
         let words: [u64; 8] = bytes_to_words(pkt);
-        let st: u64 = blocks? |srv|::reply_object_to(gate, @mutable slot.listener, ticket, @words, obj);
+        let reply_status: u64 = blocks? |srv|::reply_object_to(gate, @mutable slot.listener, ticket, @words, obj);
         // Release producer custody after sending the read right (matches Rust drop(object)).
         let ignored_rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
-        transition st == 0u64 {
+        transition reply_status == 0u64 {
             true -> (1u64),
-            _ -> blocks? send_obj_err(gate, slot, st)
+            _ -> blocks? send_obj_err(gate, slot, reply_status)
         }
     }
     machine send_obj_err(
@@ -782,15 +782,15 @@ public machine serve_configured(
         blocks?
         terminates?
     {
-        mutable st: ServiceState;
-        st.fault_gate = |fgate|::gate_new(probes);
-        st.flags = flags;
-        st.vol.trace_commits = flags.trace_storage;
-        let vo: |volume|::VolumeOpenOutcome = blocks? |volume|::volume_open(gate, clock, @mutable st.vol);
+        mutable service_state: ServiceState;
+        service_state.fault_gate = |fgate|::gate_new(probes);
+        service_state.flags = flags;
+        service_state.vol.trace_commits = flags.trace_storage;
+        let vo: |volume|::VolumeOpenOutcome = blocks? |volume|::volume_open(gate, clock, @mutable service_state.vol);
         transition vo {
             |volume|::VolumeOpenOutcome::NoValidHeader -> bad_volume_panic(gate),
             |volume|::VolumeOpenOutcome::Failed { code } -> (1u64),
-            |volume|::VolumeOpenOutcome::Ready -> blocks? open_engine(gate, clock, @mutable st)
+            |volume|::VolumeOpenOutcome::Ready -> blocks? open_engine(gate, clock, @mutable service_state)
         }
     }
 
@@ -809,45 +809,45 @@ public machine serve_configured(
     machine open_engine(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let vid: [u8; 16] = st.vol.volume_id;
-        let pages: u64 = st.vol.engine_pages;
-        let eo: |eng|::TxOutcome = blocks? |eng|::engine_open_into(@mutable st.engine, gate, clock, @mutable st.vol, @vid, pages);
+        let vid: [u8; 16] = service_state.vol.volume_id;
+        let pages: u64 = service_state.vol.engine_pages;
+        let eo: |eng|::TxOutcome = blocks? |eng|::engine_open_into(@mutable service_state.engine, gate, clock, @mutable service_state.vol, @vid, pages);
         transition eo {
             |eng|::TxOutcome::Err { error } -> (1u64),
-            |eng|::TxOutcome::Ok -> blocks? init_server(gate, clock, st)
+            |eng|::TxOutcome::Ok -> blocks? init_server(gate, clock, service_state)
         }
     }
 
     machine init_server(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        blocks? |ws|::recover_watch_state(@st.engine, gate, clock, @mutable st.vol, @mutable st.watches);
+        blocks? |ws|::recover_watch_state(@service_state.engine, gate, clock, @mutable service_state.vol, @mutable service_state.watches);
         let rec_lbl: [u8; 9] = "recovered";
         |log|::report_metrics(gate, @rec_lbl[..]);
         let control_receive_handle: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
         let control_send_handle: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
         transition control_receive_handle >= |kernel|::ERROR_BASE || control_send_handle >= |kernel|::ERROR_BASE {
             true -> (1u64),
-            _ -> blocks? bind_links(gate, clock, st, control_receive_handle, control_send_handle)
+            _ -> blocks? bind_links(gate, clock, service_state, control_receive_handle, control_send_handle)
         }
     }
 
     machine bind_links(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         control_receive_handle: u64,
         control_send_handle: u64
     ) -> u64
@@ -855,14 +855,14 @@ public machine serve_configured(
         blocks?
         terminates?
     {
-        st.ctrl.recv = control_receive_handle;
-        st.ctrl.send = control_send_handle;
-        st.ctrl.state = SLOT_ARMED;
-        st.root0.link = opt_link(|kernel|::Kernel::link_handle(gate, 0u64));
-        st.root1.link = opt_link(|kernel|::Kernel::link_handle(gate, 1u64));
+        service_state.ctrl.recv = control_receive_handle;
+        service_state.ctrl.send = control_send_handle;
+        service_state.ctrl.state = SLOT_ARMED;
+        service_state.root0.link = opt_link(|kernel|::Kernel::link_handle(gate, 0u64));
+        service_state.root1.link = opt_link(|kernel|::Kernel::link_handle(gate, 1u64));
         let ready_msg: [u8; 32] = "Cathedral: object storage ready\n";
         |log|::write_bytes(gate, @ready_msg[..]);
-        blocks? event_loop(gate, clock, st)
+        blocks? event_loop(gate, clock, service_state)
     }
 
     machine opt_link(
@@ -879,22 +879,22 @@ public machine serve_configured(
     machine event_loop(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        transition st.closing {
-            true -> blocks? shutdown(gate, clock, st),
-            _ -> blocks? step_loop(gate, clock, st)
+        transition service_state.closing {
+            true -> blocks? shutdown(gate, clock, service_state),
+            _ -> blocks? step_loop(gate, clock, service_state)
         }
     }
 
     machine step_loop(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> u64
         reaches none
         blocks?
@@ -903,31 +903,31 @@ public machine serve_configured(
         let t: |time|::Tick = |time|::read(gate, clock);
         transition t {
             |time|::Tick::Failed { code } -> (1u64),
-            |time|::Tick::Read { value } -> blocks? poll_all(gate, clock, st, value)
+            |time|::Tick::Read { value } -> blocks? poll_all(gate, clock, service_state, value)
         }
     }
 
     machine poll_all(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         now: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let c_did: bool = blocks? handle_ctrl_event(gate, clock, st, now);
-        transition st.closing {
-            true -> blocks? shutdown(gate, clock, st),
-            _ -> blocks? poll_r0(gate, clock, st, now, c_did)
+        let c_did: bool = blocks? handle_ctrl_event(gate, clock, service_state, now);
+        transition service_state.closing {
+            true -> blocks? shutdown(gate, clock, service_state),
+            _ -> blocks? poll_r0(gate, clock, service_state, now, c_did)
         }
     }
 
     machine poll_r0(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         now: u64,
         any_did: bool
     ) -> u64
@@ -939,25 +939,25 @@ public machine serve_configured(
             gate,
             clock,
             0u8,
-            @mutable st.root0,
-            @mutable st.engine,
-            @mutable st.vol,
-            @mutable st.watches,
-            @mutable st.fault_gate,
-            @mutable st.ctrl.listener,
+            @mutable service_state.root0,
+            @mutable service_state.engine,
+            @mutable service_state.vol,
+            @mutable service_state.watches,
+            @mutable service_state.fault_gate,
+            @mutable service_state.ctrl.listener,
             now,
-            st.flags
+            service_state.flags
         );
         transition r0_res == 2u64 {
             true -> (1u64),
-            _ -> blocks? poll_r1(gate, clock, st, now, any_did || r0_res == 1u64)
+            _ -> blocks? poll_r1(gate, clock, service_state, now, any_did || r0_res == 1u64)
         }
     }
 
     machine poll_r1(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         now: u64,
         any_did: bool
     ) -> u64
@@ -969,26 +969,26 @@ public machine serve_configured(
             gate,
             clock,
             1u8,
-            @mutable st.root1,
-            @mutable st.engine,
-            @mutable st.vol,
-            @mutable st.watches,
-            @mutable st.fault_gate,
-            @mutable st.ctrl.listener,
+            @mutable service_state.root1,
+            @mutable service_state.engine,
+            @mutable service_state.vol,
+            @mutable service_state.watches,
+            @mutable service_state.fault_gate,
+            @mutable service_state.ctrl.listener,
             now,
-            st.flags
+            service_state.flags
         );
         transition {
             r1_res == 2u64 -> (1u64),
-            any_did || r1_res == 1u64 -> blocks? event_loop(gate, clock, st),
-            _ -> blocks? park(gate, clock, st, now)
+            any_did || r1_res == 1u64 -> blocks? event_loop(gate, clock, service_state),
+            _ -> blocks? park(gate, clock, service_state, now)
         }
     }
 
     machine park(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState,
+        service_state: @mutable ServiceState,
         now: u64
     ) -> u64
         reaches none
@@ -998,14 +998,15 @@ public machine serve_configured(
         mutable set: |waiting|::Set;
         // Shorter maintenance wake (10 ticks) when an optional root link is waiting for a client;
         // quiet connected clients wait up to 100 ticks.
-        let waiting_link: bool = (st.root0.link != 0u64 && st.root0.state == SLOT_DISCONNECTED) || (st.root1.link != 0u64 && st.root1.state == SLOT_DISCONNECTED);
+        let waiting_link: bool = (service_state.root0.link != 0u64 && service_state.root0.state == SLOT_DISCONNECTED) || (service_state.root1.link != 0u64
+            && service_state.root1.state == SLOT_DISCONNECTED);
         let timeout: u64 = pick_timeout(waiting_link);
         |waiting|::reset(@mutable set, |time|::after(now, timeout));
-        watch_slot(@st.ctrl, @mutable set);
-        watch_slot(@st.root0, @mutable set);
-        watch_slot(@st.root1, @mutable set);
+        watch_slot(@service_state.ctrl, @mutable set);
+        watch_slot(@service_state.root0, @mutable set);
+        watch_slot(@service_state.root1, @mutable set);
         let ignored: u64 = blocks? |waiting|::wait(gate, @set);
-        blocks? event_loop(gate, clock, st)
+        blocks? event_loop(gate, clock, service_state)
     }
 
     machine pick_timeout(
@@ -1023,16 +1024,16 @@ public machine serve_configured(
     machine shutdown(
         gate: @|kernel|::Gate,
         clock: u64,
-        st: @mutable ServiceState
+        service_state: @mutable ServiceState
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        blocks? close_slot(gate, @mutable st.root0);
-        blocks? close_slot(gate, @mutable st.root1);
-        blocks? close_slot(gate, @mutable st.ctrl);
-        let ignored_flush: u64 = blocks? |volume|::vol_flush(gate, clock, @mutable st.vol);
+        blocks? close_slot(gate, @mutable service_state.root0);
+        blocks? close_slot(gate, @mutable service_state.root1);
+        blocks? close_slot(gate, @mutable service_state.ctrl);
+        let ignored_flush: u64 = blocks? |volume|::vol_flush(gate, clock, @mutable service_state.vol);
         let cl_lbl: [u8; 6] = "closed";
         |log|::report_metrics(gate, @cl_lbl[..]);
         0u64

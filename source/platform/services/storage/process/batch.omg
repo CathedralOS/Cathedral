@@ -93,48 +93,48 @@ machine write_reply_words(
 }
 
 machine set_err(
-    out: @mutable [u8; 64],
+    digest_bytes: @mutable [u8; 64],
     status: u64
 ) -> BatchReply
     reaches none
 {
-    write_reply_words(out, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+    write_reply_words(digest_bytes, status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     BatchReply::Packet
 }
 
 machine reply_from_error(
-    out: @mutable [u8; 64],
+    digest_bytes: @mutable [u8; 64],
     error: |db_err|::StoreError
 ) -> BatchReply
     reaches none
 {
     transition error {
-        |db_err|::StoreError::Invalid -> set_err(out, |abi_user|::INVALID_ARGUMENT),
-        |db_err|::StoreError::TooLarge -> set_err(out, |wire|::TOO_LARGE),
-        |db_err|::StoreError::Conflict -> set_err(out, |abi_user|::WOULD_BLOCK),
-        |db_err|::StoreError::Capacity -> set_err(out, |abi_user|::NO_MEMORY),
-        |db_err|::StoreError::ReopenCapacity -> set_err(out, |abi_user|::NO_MEMORY),
-        |db_err|::StoreError::Missing -> set_err(out, |wire|::MISSING),
-        |db_err|::StoreError::NotEmpty -> set_err(out, |abi_user|::BUSY),
-        |db_err|::StoreError::Workspace -> set_err(out, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Invalid -> set_err(digest_bytes, |abi_user|::INVALID_ARGUMENT),
+        |db_err|::StoreError::TooLarge -> set_err(digest_bytes, |wire|::TOO_LARGE),
+        |db_err|::StoreError::Conflict -> set_err(digest_bytes, |abi_user|::WOULD_BLOCK),
+        |db_err|::StoreError::Capacity -> set_err(digest_bytes, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::ReopenCapacity -> set_err(digest_bytes, |abi_user|::NO_MEMORY),
+        |db_err|::StoreError::Missing -> set_err(digest_bytes, |wire|::MISSING),
+        |db_err|::StoreError::NotEmpty -> set_err(digest_bytes, |abi_user|::BUSY),
+        |db_err|::StoreError::Workspace -> set_err(digest_bytes, |abi_user|::NO_MEMORY),
         |db_err|::StoreError::Corrupt -> (BatchReply::Fatal { error: |db_err|::StoreError::Corrupt }),
         |db_err|::StoreError::Engine -> (BatchReply::Fatal { error: |db_err|::StoreError::Engine })
     }
 }
 
 machine reply_batch_committed(
-    out: @mutable [u8; 64],
+    digest_bytes: @mutable [u8; 64],
     request_id: u64,
     rec: @|db_rec|::BatchOutcomeRecord
 ) -> BatchReply
     reaches none
 {
     transition rec.mutation_count >= 1u64 && rec.mutation_count <= 8u64 {
-        true -> write_ok(out, request_id, rec),
+        true -> write_ok(digest_bytes, request_id, rec),
         _ -> (BatchReply::Fatal { error: |db_err|::StoreError::Corrupt })
     }
     machine write_ok(
-        out: @mutable [u8; 64],
+        digest_bytes: @mutable [u8; 64],
         request_id: u64,
         rec: @|db_rec|::BatchOutcomeRecord
     ) -> BatchReply
@@ -143,7 +143,7 @@ machine reply_batch_committed(
     {
         let last_idx: u64 = rec.mutation_count - 1u64;
         write_reply_words(
-            out,
+            digest_bytes,
             0u64,
             request_id,
             rec.mutation_count,
@@ -175,11 +175,11 @@ machine copy_digest32(
 ) -> [u8; 32]
     reaches none
 {
-    mutable out: [u8; 32];
-    loop_cp(@mutable out, src, 0u64);
-    out
+    mutable digest_bytes: [u8; 32];
+    loop_cp(@mutable digest_bytes, src, 0u64);
+    digest_bytes
     machine loop_cp(
-        out: @mutable [u8; 32],
+        digest_bytes: @mutable [u8; 32],
         src: @[u8; 32],
         i: u64
     )
@@ -188,12 +188,12 @@ machine copy_digest32(
         terminates by i -> |nat|::Nat::IncreasingTo(32u64)
     {
         transition i < 32u64 {
-            true -> step(out, src, i),
+            true -> step(digest_bytes, src, i),
             _ -> done()
         }
     }
     machine step(
-        out: @mutable [u8; 32],
+        digest_bytes: @mutable [u8; 32],
         src: @[u8; 32],
         i: u64
     )
@@ -201,8 +201,8 @@ machine copy_digest32(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(32u64)
     {
-        out[i] = src[i];
-        loop_cp(out, src, i + 1u64)
+        digest_bytes[i] = src[i];
+        loop_cp(digest_bytes, src, i + 1u64)
     }
     machine done()
         reaches none
@@ -238,10 +238,10 @@ machine read_obj_chunk(
         blocks?
         terminates?
     {
-        let st: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj_handle, offset, buf, count);
+        let object_read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj_handle, offset, buf, count);
         transition {
-            st == 0u64 -> (|db_ops|::UnitOutcome::Ok),
-            st == |abi_user|::NO_MEMORY -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Capacity }),
+            object_read_status == 0u64 -> (|db_ops|::UnitOutcome::Ok),
+            object_read_status == |abi_user|::NO_MEMORY -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Capacity }),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid })
         }
     }
@@ -689,7 +689,7 @@ machine check_batch_scopes(
 // --- Manifest & content-chunk helpers for arbitrary payload offsets inside a sealed batch object ---
 
 machine write_manifest_header(
-    out: @mutable [u8; 16689],
+    digest_bytes: @mutable [u8; 16689],
     mode: u8,
     blen: u64,
     chunk_bytes: u32,
@@ -697,16 +697,16 @@ machine write_manifest_header(
 )
     reaches none
 {
-    out[0] = mode;
-    |db_ops|::put_u64_le_slice(@mutable out[..], 1u64, blen);
-    out[9] = (chunk_bytes & 0xffu32) as u8;
-    out[10] = ((chunk_bytes >> 8u32) & 0xffu32) as u8;
-    out[11] = ((chunk_bytes >> 16u32) & 0xffu32) as u8;
-    out[12] = ((chunk_bytes >> 24u32) & 0xffu32) as u8;
-    out[13] = (count & 0xffu32) as u8;
-    out[14] = ((count >> 8u32) & 0xffu32) as u8;
-    out[15] = ((count >> 16u32) & 0xffu32) as u8;
-    out[16] = ((count >> 24u32) & 0xffu32) as u8;
+    digest_bytes[0] = mode;
+    |db_ops|::put_u64_le_slice(@mutable digest_bytes[..], 1u64, blen);
+    digest_bytes[9] = (chunk_bytes & 0xffu32) as u8;
+    digest_bytes[10] = ((chunk_bytes >> 8u32) & 0xffu32) as u8;
+    digest_bytes[11] = ((chunk_bytes >> 16u32) & 0xffu32) as u8;
+    digest_bytes[12] = ((chunk_bytes >> 24u32) & 0xffu32) as u8;
+    digest_bytes[13] = (count & 0xffu32) as u8;
+    digest_bytes[14] = ((count >> 8u32) & 0xffu32) as u8;
+    digest_bytes[15] = ((count >> 16u32) & 0xffu32) as u8;
+    digest_bytes[16] = ((count >> 24u32) & 0xffu32) as u8;
 }
 
 machine copy_digest_into(
@@ -759,11 +759,11 @@ machine read_digest_from(
     requires src_off <= 16657u64
     reaches none
 {
-    mutable out: [u8; 32];
-    loop_r(@mutable out, src, src_off, 0u64);
-    out
+    mutable digest_bytes: [u8; 32];
+    loop_r(@mutable digest_bytes, src, src_off, 0u64);
+    digest_bytes
     machine loop_r(
-        out: @mutable [u8; 32],
+        digest_bytes: @mutable [u8; 32],
         src: @[u8; 16689],
         src_off: u64,
         idx: u64
@@ -773,12 +773,12 @@ machine read_digest_from(
         terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
     {
         transition idx < 32u64 {
-            true -> step(out, src, src_off, idx),
+            true -> step(digest_bytes, src, src_off, idx),
             _ -> done()
         }
     }
     machine step(
-        out: @mutable [u8; 32],
+        digest_bytes: @mutable [u8; 32],
         src: @[u8; 16689],
         src_off: u64,
         idx: u64
@@ -787,8 +787,8 @@ machine read_digest_from(
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
     {
-        out[idx] = src[src_off + idx];
-        loop_r(out, src, src_off, idx + 1u64)
+        digest_bytes[idx] = src[src_off + idx];
+        loop_r(digest_bytes, src, src_off, idx + 1u64)
     }
     machine done()
         reaches none
