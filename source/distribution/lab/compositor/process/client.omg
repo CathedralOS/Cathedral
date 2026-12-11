@@ -5,7 +5,7 @@ use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/link.omg as runtime_link;
 use {runtime}/server/main.omg as server;
-use {runtime}/server/owner.omg as owner;
+use {runtime}/server/owner.omg;
 use {runtime}/time.omg;
 use {runtime}/waiting.omg;
 use interactive.omg;
@@ -24,27 +24,54 @@ data State {
     pipe: |transport|::Pipeline4;
 }
 
-machine copy_snap(dst: @mutable [u8; 4096], src: @[u8; 1936], idx: u64)
-requires idx <= 1936u64
-reaches none
-terminates by idx -> |nat|::Nat::IncreasingTo(1936u64) {
-    transition idx < 1936u64 { true -> step(dst, src, idx), _ -> done() }
-    machine step(dst: @mutable [u8; 4096], src: @[u8; 1936], idx: u64)
-    requires idx < 1936u64
+machine copy_snapshot_bytes(
+    destination: @mutable [u8; 4096],
+    source: @[u8; 1936],
+    snapshot_byte_index: u64
+)
+    requires snapshot_byte_index <= 1936u64
     reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(1936u64) {
-        dst[idx] = src[idx];
-        copy_snap(dst, src, idx + 1u64)
+    terminates by snapshot_byte_index -> |nat|::Nat::IncreasingTo(1936u64)
+{
+    transition snapshot_byte_index < 1936u64 {
+        true -> step(destination, source, snapshot_byte_index),
+        _ -> done()
     }
-    machine done() reaches none {}
+    machine step(
+        destination: @mutable [u8; 4096],
+        source: @[u8; 1936],
+        snapshot_byte_index: u64
+    )
+        requires snapshot_byte_index < 1936u64
+        reaches none
+        terminates by snapshot_byte_index -> |nat|::Nat::IncreasingTo(1936u64)
+    {
+        destination[snapshot_byte_index] = source[snapshot_byte_index];
+        copy_snapshot_bytes(destination, source, snapshot_byte_index + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine spin_forever(x: u64) -> u64 reaches none terminates? {
+machine spin_forever(
+    x: u64
+) -> u64
+    reaches none
+    terminates?
+{
     spin_forever(x ^ 1u64)
 }
 
-machine flood_busy_forever(gate: @|kernel|::Gate, pipe: @mutable |transport|::Pipeline4) -> u64
-reaches none blocks? terminates? {
+machine flood_busy_forever(
+    gate: @|kernel|::Gate,
+    pipe: @mutable |transport|::Pipeline4
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let st: u64 = blocks? |transport|::submit_flood(gate, pipe, [|w|::BACKGROUND, 0u64, 0u64, 0u64, 0u64, 0u64]);
     transition st == |kernel|::BUSY {
         true -> blocks? flood_busy_forever(gate, pipe),
@@ -52,15 +79,29 @@ reaches none blocks? terminates? {
     }
 }
 
-machine flood_four(gate: @|kernel|::Gate, pipe: @mutable |transport|::Pipeline4, sent: u64) -> u64
-reaches none blocks? terminates? {
+machine flood_four(
+    gate: @|kernel|::Gate,
+    pipe: @mutable |transport|::Pipeline4,
+    sent: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition sent < 4u64 {
         true -> blocks? step(gate, pipe, sent),
         _ -> (0u64)
     }
-    machine step(gate: @|kernel|::Gate, pipe: @mutable |transport|::Pipeline4, sent: u64) -> u64
-    requires sent < 4u64
-    reaches none blocks? terminates? {
+    machine step(
+        gate: @|kernel|::Gate,
+        pipe: @mutable |transport|::Pipeline4,
+        sent: u64
+    ) -> u64
+        requires sent < 4u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let st: u64 = blocks? |transport|::submit_flood(gate, pipe, [|w|::BACKGROUND, 0u64, 0u64, 0u64, 0u64, 0u64]);
         transition {
             st == 0u64 -> blocks? flood_four(gate, pipe, sent + 1u64),
@@ -68,49 +109,89 @@ reaches none blocks? terminates? {
             _ -> (st)
         }
     }
-    machine yield_retry(gate: @|kernel|::Gate, pipe: @mutable |transport|::Pipeline4, sent: u64) -> u64
-    requires sent < 4u64
-    reaches none blocks? terminates? {
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        pipe: @mutable |transport|::Pipeline4,
+        sent: u64
+    ) -> u64
+        requires sent < 4u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
         blocks? flood_four(gate, pipe, sent)
     }
 }
 
-machine make_sealed_snapshot(gate: @|kernel|::Gate, role: u64, invalid: bool, link: u64) -> u64
-reaches none blocks? {
+machine make_sealed_snapshot(
+    gate: @|kernel|::Gate,
+    role: u64,
+    invalid: bool,
+    link: u64
+) -> u64
+    reaches none
+    blocks?
+{
     mutable snap: [u8; 1936];
     let ok: bool = |scene|::encode_snapshot(role, invalid, false, 0u64, 0u64, @mutable snap);
     transition ok {
         true -> blocks? alloc(gate, @snap, link),
         _ -> (|kernel|::IO_ERROR)
     }
-    machine alloc(gate: @|kernel|::Gate, snap: @[u8; 1936], link: u64) -> u64
-    reaches none blocks? {
+    machine alloc(
+        gate: @|kernel|::Gate,
+        snap: @[u8; 1936],
+        link: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let page: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
         transition page > 0u64 && page < |kernel|::ERROR_BASE {
             true -> blocks? write_seal(gate, snap, link, page),
             _ -> (page)
         }
     }
-    machine write_seal(gate: @|kernel|::Gate, snap: @[u8; 1936], link: u64, page: u64) -> u64
-    reaches none blocks? {
-        mutable buf: [u8; 4096];
-        copy_snap(@mutable buf, snap, 0u64);
-        let ws: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, page, 0u64, @buf, 1936u64);
+    machine write_seal(
+        gate: @|kernel|::Gate,
+        snap: @[u8; 1936],
+        link: u64,
+        page: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable snapshot_page_buffer: [u8; 4096];
+        copy_snapshot_bytes(@mutable snapshot_page_buffer, snap, 0u64);
+        let ws: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, page, 0u64, @snapshot_page_buffer, 1936u64);
         let ss: u64 = blocks? |kernel|::Kernel::legacy_shared_seal(gate, page, link);
         transition ws == 0u64 && ss == 0u64 {
             true -> (page),
             _ -> blocks? release_fail(gate, page)
         }
     }
-    machine release_fail(gate: @|kernel|::Gate, page: u64) -> u64 reaches none blocks? {
+    machine release_fail(
+        gate: @|kernel|::Gate,
+        page: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, page);
         |kernel|::IO_ERROR
     }
 }
 
-public machine run(gate: @|kernel|::Gate, role: u64, probes: bool) -> u64
-reaches none blocks? terminates? {
+public machine run(
+    gate: @|kernel|::Gate,
+    role: u64,
+    probes: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     // Clients must hold no display framebuffer authority.
     mutable disp: [u64; 6];
     let disp_st: u64 = |kernel|::Kernel::display_info(gate, @mutable disp);
@@ -119,8 +200,15 @@ reaches none blocks? terminates? {
         _ -> (1u64)
     }
 
-    machine init(gate: @|kernel|::Gate, role: u64, probes: bool) -> u64
-    reaches none blocks? terminates? {
+    machine init(
+        gate: @|kernel|::Gate,
+        role: u64,
+        probes: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let clock: u64 = |kernel|::Kernel::clock(gate);
         let link: u64 = |runtime_link|::at(gate, 0u64);
         transition clock < |kernel|::ERROR_BASE && link < |kernel|::ERROR_BASE {
@@ -129,8 +217,17 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine open_owner(gate: @|kernel|::Gate, clock: u64, role: u64, probes: bool, link: u64) -> u64
-    reaches none blocks? terminates? {
+    machine open_owner(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        role: u64,
+        probes: bool,
+        link: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable st: State;
         st.clock = clock;
         st.role = role;
@@ -144,8 +241,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine command_loop(gate: @|kernel|::Gate, st: @mutable State) -> u64
-    reaches none blocks? terminates? {
+    machine command_loop(
+        gate: @|kernel|::Gate,
+        st: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let now: u64 = |transport|::read_now(gate, st.clock);
         let ev: |server|::Event = blocks? |server|::poll(gate, @mutable st.control, now);
         transition ev {
@@ -155,8 +258,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine wait_req(gate: @|kernel|::Gate, st: @mutable State, now: u64) -> u64
-    reaches none blocks? terminates? {
+    machine wait_req(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable set: |waiting|::Set;
         |waiting|::reset(@mutable set, |time|::after(now, 500u64));
         |server|::watch(@st.control, @mutable set);
@@ -164,39 +274,74 @@ reaches none blocks? terminates? {
         blocks? command_loop(gate, st)
     }
 
-    machine handle_req(gate: @|kernel|::Gate, st: @mutable State, frame: |conn|::Frame) -> u64
-    reaches none blocks? terminates? {
+    machine handle_req(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition frame.bytes == 48u64 {
             true -> blocks? prepare_conn(gate, st, |transport|::payload_to_words(@frame.payload)),
             _ -> (4u64)
         }
     }
 
-    machine prepare_conn(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine prepare_conn(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition words[0u64] == 9u64 && st.has_pipe {
             true -> blocks? drop_pipe(gate, st, words),
             _ -> blocks? ensure_pipe(gate, st, words)
         }
     }
 
-    machine drop_pipe(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine drop_pipe(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |conn|::close(gate, @mutable st.pipe.peer);
         st.has_pipe = false;
         blocks? ensure_pipe(gate, st, words)
     }
 
-    machine ensure_pipe(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine ensure_pipe(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition !st.has_pipe {
             true -> blocks? do_connect(gate, st, words),
             _ -> blocks? dispatch(gate, st, words)
         }
     }
 
-    machine do_connect(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine do_connect(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let c: u64 = blocks? |transport|::connect_link_pipeline(gate, st.clock, st.link, @mutable st.pipe);
         transition c == 0u64 {
             true -> blocks? connected_dispatch(gate, st, words),
@@ -204,14 +349,28 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine connected_dispatch(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine connected_dispatch(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         st.has_pipe = true;
         blocks? dispatch(gate, st, words)
     }
 
-    machine dispatch(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine dispatch(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let op: u64 = words[0u64];
         let arg: u64 = words[1u64];
         let extra: u64 = words[2u64];
@@ -232,8 +391,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine op_submit(gate: @|kernel|::Gate, st: @mutable State, invalid: bool, arg: u64) -> u64
-    reaches none blocks? terminates? {
+    machine op_submit(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        invalid: bool,
+        arg: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let handle: u64 = blocks? make_sealed_snapshot(gate, st.role, invalid, st.link);
         transition handle < |kernel|::ERROR_BASE {
             true -> blocks? send_submit(gate, st, arg, handle),
@@ -241,8 +408,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine send_submit(gate: @|kernel|::Gate, st: @mutable State, arg: u64, handle: u64) -> u64
-    reaches none blocks? terminates? {
+    machine send_submit(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        arg: u64,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let res: |transport|::ExchangeResult = blocks? |transport|::try_exchange(
             gate,
             st.clock,
@@ -256,16 +431,32 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_submit(gate: @|kernel|::Gate, st: @mutable State, w0: u64, handle: u64, rel: u64) -> u64
-    reaches none blocks? terminates? {
+    machine check_submit(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        w0: u64,
+        handle: u64,
+        rel: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition rel == 0u64 {
             true -> blocks? reply_and_loop(gate, st, [w0, handle, 0u64, 0u64, 0u64, 0u64]),
             _ -> (9u64)
         }
     }
 
-    machine op_forward(gate: @|kernel|::Gate, st: @mutable State, req: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine op_forward(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        req: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let res: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, st.clock, @mutable st.pipe.peer, req);
         transition res {
             |transport|::ExchangeResult::Ok { words } -> blocks? reply_and_loop(gate, st, words),
@@ -273,8 +464,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine op_offer(gate: @|kernel|::Gate, st: @mutable State) -> u64
-    reaches none blocks? terminates? {
+    machine op_offer(
+        gate: @|kernel|::Gate,
+        st: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let handle: u64 = blocks? make_sealed_snapshot(gate, st.role, false, st.link);
         transition handle < |kernel|::ERROR_BASE {
             true -> blocks? save_offer(gate, st, handle),
@@ -282,14 +479,28 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine save_offer(gate: @|kernel|::Gate, st: @mutable State, handle: u64) -> u64
-    reaches none blocks? terminates? {
+    machine save_offer(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         st.offer = handle;
         blocks? reply_and_loop(gate, st, [0u64, handle, 0u64, 0u64, 0u64, 0u64])
     }
 
-    machine op_use_offer(gate: @|kernel|::Gate, st: @mutable State, arg: u64) -> u64
-    reaches none blocks? terminates? {
+    machine op_use_offer(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        arg: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let handle: u64 = st.offer;
         st.offer = 0u64;
         transition handle != 0u64 {
@@ -298,8 +509,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine send_offer(gate: @|kernel|::Gate, st: @mutable State, arg: u64, handle: u64) -> u64
-    reaches none blocks? terminates? {
+    machine send_offer(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        arg: u64,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let res: |transport|::ExchangeResult = blocks? |transport|::try_exchange(
             gate,
             st.clock,
@@ -313,16 +532,30 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_offer_res(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6], rel: u64) -> u64
-    reaches none blocks? terminates? {
+    machine check_offer_res(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6],
+        rel: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition rel == 0u64 {
             true -> blocks? reply_and_loop(gate, st, words),
             _ -> (14u64)
         }
     }
 
-    machine op_spin(gate: @|kernel|::Gate, st: @mutable State) -> u64
-    reaches none blocks? terminates? {
+    machine op_spin(
+        gate: @|kernel|::Gate,
+        st: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let zeros: [u64; 8];
         let r: u64 = blocks? |server|::reply_bytes(gate, @mutable st.control, @zeros, 48u64);
         transition r == 0u64 {
@@ -331,8 +564,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine op_flood(gate: @|kernel|::Gate, st: @mutable State) -> u64
-    reaches none blocks? terminates? {
+    machine op_flood(
+        gate: @|kernel|::Gate,
+        st: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let f: u64 = blocks? flood_four(gate, @mutable st.pipe, 0u64);
         let fifth: u64 = blocks? |transport|::submit_flood(gate, @mutable st.pipe, [|w|::BACKGROUND, 0u64, 0u64, 0u64, 0u64, 0u64]);
         transition f == 0u64 && fifth == |kernel|::BUSY {
@@ -341,8 +580,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine finish_flood(gate: @|kernel|::Gate, st: @mutable State) -> u64
-    reaches none blocks? terminates? {
+    machine finish_flood(
+        gate: @|kernel|::Gate,
+        st: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let zeros: [u64; 8];
         let r: u64 = blocks? |server|::reply_bytes(gate, @mutable st.control, @zeros, 48u64);
         transition r == 0u64 {
@@ -351,8 +596,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine enter_interactive(gate: @|kernel|::Gate, st: @mutable State, lease: u64) -> u64
-    reaches none blocks? terminates? {
+    machine enter_interactive(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        lease: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let zeros: [u64; 8];
         let r: u64 = blocks? |server|::reply_bytes(gate, @mutable st.control, @zeros, 48u64);
         transition r == 0u64 {
@@ -361,8 +613,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine enter_session(gate: @|kernel|::Gate, st: @mutable State) -> u64
-    reaches none blocks? terminates? {
+    machine enter_session(
+        gate: @|kernel|::Gate,
+        st: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let zeros: [u64; 8];
         let r: u64 = blocks? |server|::reply_bytes(gate, @mutable st.control, @zeros, 48u64);
         transition r == 0u64 {
@@ -371,8 +629,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine reply_and_loop(gate: @|kernel|::Gate, st: @mutable State, words: [u64; 6]) -> u64
-    reaches none blocks? terminates? {
+    machine reply_and_loop(
+        gate: @|kernel|::Gate,
+        st: @mutable State,
+        words: [u64; 6]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let payload: [u64; 8] = |transport|::words_to_payload(@words);
         let r: u64 = blocks? |server|::reply_bytes(gate, @mutable st.control, @payload, 48u64);
         transition r == 0u64 {
