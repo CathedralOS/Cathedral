@@ -2029,78 +2029,78 @@ machine propagate_up(
     reaches none
 {
     transition path.depth <= MAX_TREE_DEPTH {
-        true -> climb(engine, backing, pages, path, path.depth, initial),
+        true -> propagate_parent_levels(engine, backing, pages, path, path.depth, initial),
         _ -> (PropagateOutcome::Err { error: |error|::EngineError::Corrupt })
     }
 
-    machine climb(
+    machine propagate_parent_levels(
         engine: @mutable Engine,
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        rem: u64,
+        remaining_parent_levels: u64,
         step: UpStep
     ) -> PropagateOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && rem <= MAX_TREE_DEPTH
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && remaining_parent_levels <= MAX_TREE_DEPTH
         reaches none
-        terminates by rem -> |nat|::Nat::Descending
+        terminates by remaining_parent_levels -> |nat|::Nat::Descending
     {
-        transition rem == 0u64 {
+        transition remaining_parent_levels == 0u64 {
             true -> finish_root(engine, backing, path.depth, step),
-            _ -> advance_level(engine, backing, pages, path, rem - 1u64, step)
+            _ -> update_parent_page(engine, backing, pages, path, remaining_parent_levels - 1u64, step)
         }
     }
 
-    machine advance_level(
+    machine update_parent_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        lvl: u64,
-        cur_step: UpStep
+        parent_level: u64,
+        pending_child_update: UpStep
     ) -> PropagateOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && parent_level < MAX_TREE_DEPTH
         reaches none
-        terminates by lvl -> |nat|::Nat::Descending
+        terminates by parent_level -> |nat|::Nat::Descending
     {
-        let bp: u64 = path.branch_pages[lvl];
-        let slot: u64 = path.child_slots[lvl];
-        let res: LevelOutcome = step_one_level(engine, backing, pages, bp, slot, cur_step);
-        transition res {
+        let parent_page_index: u64 = path.branch_pages[parent_level];
+        let child_slot_index: u64 = path.child_slots[parent_level];
+        let parent_update_result: LevelOutcome = step_one_level(engine, backing, pages, parent_page_index, child_slot_index, pending_child_update);
+        transition parent_update_result {
             LevelOutcome::Err { error } -> (PropagateOutcome::Err { error: error }),
-            LevelOutcome::Next { step } -> climb(engine, backing, pages, path, lvl, step)
+            LevelOutcome::Next { step } -> propagate_parent_levels(engine, backing, pages, path, parent_level, step)
         }
     }
 
     machine finish_root(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        orig_depth: u64,
+        starting_depth: u64,
         step: UpStep
     ) -> PropagateOutcome
         reaches none
     {
         transition !step.is_split {
             true -> (PropagateOutcome::Done { new_root: step.left_page }),
-            _ -> alloc_new_root(engine, backing, orig_depth, step)
+            _ -> check_new_root_capacity(engine, backing, starting_depth, step)
         }
     }
 
-    machine alloc_new_root(
+    machine check_new_root_capacity(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        orig_depth: u64,
+        starting_depth: u64,
         step: UpStep
     ) -> PropagateOutcome
         reaches none
     {
-        transition orig_depth >= MAX_TREE_DEPTH || step.sep_key.len > |page|::MAX_KEY_BYTES {
+        transition starting_depth >= MAX_TREE_DEPTH || step.sep_key.len > |page|::MAX_KEY_BYTES {
             true -> (PropagateOutcome::Err { error: |error|::EngineError::Capacity }),
-            _ -> do_new_root(engine, backing, step)
+            _ -> allocate_new_root(engine, backing, step)
         }
     }
 
-    machine do_new_root(
+    machine allocate_new_root(
         engine: @mutable Engine,
         backing: @mutable [u8],
         step: UpStep
@@ -2108,8 +2108,8 @@ machine propagate_up(
         requires step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
-        transition a {
+        let root_page_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
+        transition root_page_allocation {
             |superblock|::AllocOutcome::Full -> (PropagateOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_root(backing, page_index, step)
         }
@@ -2137,10 +2137,10 @@ machine propagate_up(
         requires step.sep_key.len <= |page|::MAX_KEY_BYTES && page_index < |superblock|::MAX_PAGES
         reaches none
     {
-        mutable rbuf: [u8; 4096];
-        |branch|::branch_init_root(step.left_page, @step.sep_key, step.right_page, @mutable rbuf);
-        |page|::seal_data_page(@mutable rbuf);
-        |page|::store_page_to_backing(backing, page_index, @rbuf);
+        mutable root_page_buffer: [u8; 4096];
+        |branch|::branch_init_root(step.left_page, @step.sep_key, step.right_page, @mutable root_page_buffer);
+        |page|::seal_data_page(@mutable root_page_buffer);
+        |page|::store_page_to_backing(backing, page_index, @root_page_buffer);
         PropagateOutcome::Done { new_root: page_index }
     }
 }

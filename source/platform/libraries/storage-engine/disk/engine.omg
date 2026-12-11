@@ -2343,54 +2343,54 @@ machine propagate_up(
     terminates?
 {
     transition start_depth <= MAX_TREE_DEPTH {
-        true -> blocks? climb(engine, gate, clock, vol, pages, path, start_depth, start_depth, step),
+        true -> blocks? propagate_parent_levels(engine, gate, clock, vol, pages, path, start_depth, start_depth, step),
         _ -> (PropagateOutcome::Err { error: |error|::EngineError::Corrupt })
     }
 
-    machine climb(
+    machine propagate_parent_levels(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        orig_depth: u64,
-        rem: u64,
+        starting_depth: u64,
+        remaining_parent_levels: u64,
         step: @mutable UpStep
     ) -> PropagateOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && rem <= MAX_TREE_DEPTH
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && remaining_parent_levels <= MAX_TREE_DEPTH
         reaches none
         blocks?
         terminates?
     {
-        transition rem == 0u64 {
-            true -> blocks? finish_root(engine, gate, clock, vol, orig_depth, step),
-            _ -> blocks? advance_level(engine, gate, clock, vol, pages, path, orig_depth, rem - 1u64, step)
+        transition remaining_parent_levels == 0u64 {
+            true -> blocks? finish_root(engine, gate, clock, vol, starting_depth, step),
+            _ -> blocks? update_parent_page(engine, gate, clock, vol, pages, path, starting_depth, remaining_parent_levels - 1u64, step)
         }
     }
 
-    machine advance_level(
+    machine update_parent_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        orig_depth: u64,
-        lvl: u64,
+        starting_depth: u64,
+        parent_level: u64,
         step: @mutable UpStep
     ) -> PropagateOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && parent_level < MAX_TREE_DEPTH
         reaches none
         blocks?
         terminates?
     {
-        let bp: u64 = path.branch_pages[lvl];
-        let slot: u64 = path.child_slots[lvl];
-        let res: TxOutcome = blocks? step_one_level(engine, gate, clock, vol, pages, bp, slot, step);
-        transition res {
+        let parent_page_index: u64 = path.branch_pages[parent_level];
+        let child_slot_index: u64 = path.child_slots[parent_level];
+        let parent_update_result: TxOutcome = blocks? step_one_level(engine, gate, clock, vol, pages, parent_page_index, child_slot_index, step);
+        transition parent_update_result {
             TxOutcome::Err { error } -> (PropagateOutcome::Err { error: error }),
-            TxOutcome::Ok -> blocks? after_level(engine, gate, clock, vol, pages, path, orig_depth, lvl, step)
+            TxOutcome::Ok -> blocks? after_level(engine, gate, clock, vol, pages, path, starting_depth, parent_level, step)
         }
     }
 
@@ -2401,18 +2401,18 @@ machine propagate_up(
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        orig_depth: u64,
-        lvl: u64,
+        starting_depth: u64,
+        parent_level: u64,
         step: @mutable UpStep
     ) -> PropagateOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && lvl < MAX_TREE_DEPTH
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && parent_level < MAX_TREE_DEPTH
         reaches none
         blocks?
         terminates?
     {
         transition step.done_in_place {
             true -> (PropagateOutcome::Done { new_root: engine.staged.root_page }),
-            _ -> blocks? climb(engine, gate, clock, vol, pages, path, orig_depth, lvl, step)
+            _ -> blocks? propagate_parent_levels(engine, gate, clock, vol, pages, path, starting_depth, parent_level, step)
         }
     }
 
@@ -2421,7 +2421,7 @@ machine propagate_up(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        orig_depth: u64,
+        starting_depth: u64,
         step: @UpStep
     ) -> PropagateOutcome
         reaches none
@@ -2430,29 +2430,29 @@ machine propagate_up(
     {
         transition !step.is_split {
             true -> (PropagateOutcome::Done { new_root: step.left_page }),
-            _ -> blocks? alloc_new_root(engine, gate, clock, vol, orig_depth, step)
+            _ -> blocks? check_new_root_capacity(engine, gate, clock, vol, starting_depth, step)
         }
     }
 
-    machine alloc_new_root(
+    machine check_new_root_capacity(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        orig_depth: u64,
+        starting_depth: u64,
         step: @UpStep
     ) -> PropagateOutcome
         reaches none
         blocks?
         terminates?
     {
-        transition orig_depth >= MAX_TREE_DEPTH || step.sep_key.len > |page|::MAX_KEY_BYTES {
+        transition starting_depth >= MAX_TREE_DEPTH || step.sep_key.len > |page|::MAX_KEY_BYTES {
             true -> (PropagateOutcome::Err { error: |error|::EngineError::Capacity }),
-            _ -> blocks? do_new_root(engine, gate, clock, vol, step)
+            _ -> blocks? allocate_new_root(engine, gate, clock, vol, step)
         }
     }
 
-    machine do_new_root(
+    machine allocate_new_root(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
@@ -2464,10 +2464,10 @@ machine propagate_up(
         blocks?
         terminates?
     {
-        mutable rbuf: [u8; 4096];
-        |branch|::branch_init_root(step.left_page, @step.sep_key, step.right_page, @mutable rbuf);
-        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, @rbuf);
-        transition a {
+        mutable root_page_buffer: [u8; 4096];
+        |branch|::branch_init_root(step.left_page, @step.sep_key, step.right_page, @mutable root_page_buffer);
+        let root_page_allocation: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, @root_page_buffer);
+        transition root_page_allocation {
             |superblock|::AllocOutcome::Full -> (PropagateOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> (PropagateOutcome::Done { new_root: page_index })
         }
