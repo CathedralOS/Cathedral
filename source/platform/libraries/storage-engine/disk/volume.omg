@@ -855,3 +855,58 @@ public machine vol_flush(
         st
     }
 }
+
+// Physically overwrite an engine page with 4096 zero bytes on disk and wipe
+// any matching RAM cache slot so destroyed key material leaves no residual copy.
+public machine vol_zero_page(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable DiskVolume,
+    page_index: u64
+) -> u64
+    requires page_index <= 16383u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let s0: u64 = (page_index & 15u64) << 1u64;
+    let want: u64 = page_index + 1u64;
+    let zeros: [u8; 4096];
+    maybe_wipe_slot(vol, s0, want);
+    maybe_wipe_slot(vol, s0 + 1u64, want);
+    blocks? vol_write_page(gate, clock, vol, page_index, @zeros)
+
+    machine maybe_wipe_slot(
+        vol: @mutable DiskVolume,
+        slot: u64,
+        want: u64
+    )
+        requires slot < 32u64
+        reaches none
+    {
+        transition vol.tags[slot] == want {
+            true -> wipe_slot(vol, slot),
+            _ -> done()
+        }
+    }
+
+    machine wipe_slot(
+        vol: @mutable DiskVolume,
+        slot: u64
+    )
+        requires slot < 32u64
+        reaches none
+    {
+        let empty_page: [u8; 4096];
+        vol.pages[slot] = empty_page;
+        vol.tags[slot] = 0u64;
+        let bit: u64 = 1u64 << slot;
+        vol.dirty_mask = vol.dirty_mask & (0xffffffffffffffffu64 ^ bit);
+        vol.branch_mask = vol.branch_mask & (0xffffffffffffffffu64 ^ bit);
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

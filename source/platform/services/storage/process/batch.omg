@@ -19,6 +19,7 @@ use {disk_eng}/volume.omg;
 use {disk_eng}/engine.omg as eng;
 use store_ops.omg as db_ops;
 use store.omg as db_store;
+use crypto_keys.omg as ckeys;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
 
@@ -1341,6 +1342,35 @@ machine apply_one_mutation(
     }
 
     machine do_replace(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        obj_handle: u64,
+        m: @|batch_wire|::BatchMutation,
+        charged: @mutable |db_ops|::Charged,
+        manifest_buf: @mutable [u8; 16689],
+        manifest_scratch: @mutable [u8; 16689],
+        rbuf: @mutable [u8; 4096],
+        chunk_scratch: @mutable [u8; 4032],
+        res_out: @mutable |db_rec|::BatchResultEntry
+    ) -> |db_ops|::UnitOutcome
+        requires m.payload_offset <= |wire|::MAX_BYTES && m.payload_len <= |wire|::MAX_BYTES - m.payload_offset
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rk: |ckeys|::RefKeyLookup = blocks? |ckeys|::lookup_ref_key(engine, gate, clock, vol, root, m.target);
+        transition rk {
+            |ckeys|::RefKeyLookup::Found { record } -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
+            |ckeys|::RefKeyLookup::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |ckeys|::RefKeyLookup::NotFound ->
+                blocks? load_replace_head(engine, gate, clock, vol, root, obj_handle, m, charged, manifest_buf, manifest_scratch, rbuf, chunk_scratch, res_out)
+        }
+    }
+
+    machine load_replace_head(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
         clock: u64,

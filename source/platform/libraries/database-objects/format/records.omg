@@ -5,6 +5,7 @@ use {omega}/language/core/math/nat.omg;
 use {storage}/entry.omg;
 use {layout}/layout.omg;
 use error.omg;
+use crypto.omg;
 
 public const MAX_BYTES: u64 = |entry|::MAX_BYTES;
 public const CHUNK_BYTES: u64 = 4032u64; // 4096 - 64
@@ -50,6 +51,10 @@ public const WATCH_SUB_SIZE: u64 = 88u64;
 public const WATCH_EVENT_SIZE: u64 = 64u64;
 public const AUDIT_POLICY_SIZE: u64 = 56u64;
 public const SUB_FLAG_OVERFLOW: u64 = 0x10000u64;
+public const KIND_REF_KEY: u8 = 75u8; // 'K'
+public const KIND_KEY_SEQ: u8 = 76u8; // 'L'
+public const KIND_SCRUB_WATER: u8 = 90u8; // 'Z'
+public const REF_KEY_SIZE: u64 = |crypto|::REF_KEY_SIZE;
 
 public data Head [copy] {
     revision: u64;
@@ -1354,6 +1359,151 @@ public machine decode_audit_policy(
                         reserved1: get_u64_le(encoded_audit_policy, 48u64)
                     }
                 })
+        }
+    }
+}
+
+public data RefKeyDecode [copy] {
+    case Valid(record: |crypto|::RefKeyRecord);
+    case Err(error: |error|::StoreError);
+}
+
+public machine ref_key_key(
+    root: u8,
+    id: u64
+) -> [u8; 10]
+    reaches none
+{
+    mutable key_bytes: [u8; 10];
+    key_bytes[0] = root;
+    key_bytes[1] = KIND_REF_KEY;
+    put_u64_be(@mutable key_bytes[..], 2u64, id);
+    key_bytes
+}
+
+public machine key_seq_key(
+    root: u8
+) -> [u8; 2]
+    reaches none
+{
+    [root, KIND_KEY_SEQ]
+}
+
+public machine scrub_water_key(
+) -> [u8; 2]
+    reaches none
+{
+    [0u8, KIND_SCRUB_WATER]
+}
+
+machine put_u32_le(
+    encoded_bytes: @mutable [u8],
+    byte_offset: u64,
+    value: u32
+)
+    requires encoded_bytes.length >= 4u64 && byte_offset <= encoded_bytes.length - 4u64 && byte_offset <= 0xfffffffffffffffbu64
+    reaches none
+{
+    encoded_bytes[byte_offset] = (value & 0xffu32) as u8;
+    encoded_bytes[byte_offset + 1u64] = ((value >> 8u32) & 0xffu32) as u8;
+    encoded_bytes[byte_offset + 2u64] = ((value >> 16u32) & 0xffu32) as u8;
+    encoded_bytes[byte_offset + 3u64] = ((value >> 24u32) & 0xffu32) as u8;
+}
+
+public machine encode_ref_key(
+    rec: @|crypto|::RefKeyRecord
+) -> [u8; 80]
+    reaches none
+{
+    mutable encoded: [u8; 80];
+    put_u32_le(@mutable encoded[..], 0u64, rec.version);
+    put_u32_le(@mutable encoded[..], 4u64, rec.flags);
+    put_u64_le(@mutable encoded[..], 8u64, rec.key_gen);
+    copy_32_bytes(@mutable encoded[..], 16u64, @rec.key);
+    copy_32_bytes(@mutable encoded[..], 48u64, @rec.key_check);
+    encoded
+}
+
+machine read_32_bytes(
+    src: @[u8],
+    offset: u64
+) -> [u8; 32]
+    requires offset <= 0x0000ffffffffffffu64 && offset + 32u64 <= src.length
+    reaches none
+{
+    mutable out: [u8; 32];
+    step(src, offset, @mutable out, 0u64);
+    out
+
+    machine step(
+        src: @[u8],
+        offset: u64,
+        out: @mutable [u8; 32],
+        i: u64
+    )
+        requires offset <= 0x0000ffffffffffffu64 && offset + 32u64 <= src.length && i <= 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        transition i < 32u64 {
+            true -> put(src, offset, out, i),
+            _ -> done()
+        }
+    }
+
+    machine put(
+        src: @[u8],
+        offset: u64,
+        out: @mutable [u8; 32],
+        i: u64
+    )
+        requires offset <= 0x0000ffffffffffffu64 && offset + 32u64 <= src.length && i < 32u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+    {
+        out[i] = src[offset + i];
+        step(src, offset, out, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine decode_ref_key(
+    bytes: @[u8],
+    root: u8,
+    object_id: u64
+) -> RefKeyDecode
+    reaches none
+{
+    transition bytes.length == REF_KEY_SIZE {
+        true -> decode_fields(bytes, root, object_id),
+        _ -> (RefKeyDecode::Err { error: |error|::StoreError::Corrupt })
+    }
+
+    machine decode_fields(
+        raw: @[u8],
+        root: u8,
+        object_id: u64
+    ) -> RefKeyDecode
+        requires raw.length == 80u64
+        reaches none
+    {
+        let version: u32 = get_u32_le(raw, 0u64);
+        let flags: u32 = get_u32_le(raw, 4u64);
+        let key_gen: u64 = get_u64_le(raw, 8u64);
+        let key: [u8; 32] = read_32_bytes(raw, 16u64);
+        let stored_check: [u8; 32] = read_32_bytes(raw, 48u64);
+        let expected_check: [u8; 32] = |crypto|::compute_key_check(@key, root, object_id, key_gen);
+        transition version == |crypto|::REF_KEY_VERSION && flags == |crypto|::REF_KEY_FLAG_ACTIVE && key_gen != 0u64 && digest_equal(
+                @stored_check,
+                @expected_check
+            ) {
+            true ->
+                (RefKeyDecode::Valid { record: |crypto|::RefKeyRecord { version: version, flags: flags, key_gen: key_gen, key: key, key_check: stored_check } }),
+            _ -> (RefKeyDecode::Err { error: |error|::StoreError::Corrupt })
         }
     }
 }

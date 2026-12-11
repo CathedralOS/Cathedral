@@ -17,6 +17,11 @@
 //     target object (object != 0) and policy (argument)
 use {cathedral_kernel_contracts}/user.omg;
 
+// Creation flag passed in `expected` on PUBLISH / CREATE_NAMED when `object == 0`
+// to provision a per-reference 256-bit key and encrypt all revisions of that
+// reference at rest for scoped cryptographic erasure. Ordinary callers pass 0.
+public const CREATE_FLAG_CRYPTO_ERASABLE: u64 = 0x8000000000000000u64;
+
 // Retention policies.
 public const DELETE_POLICY_ORDINARY: u64 = 0u64;
 public const DELETE_POLICY_NO_HISTORY: u64 = 1u64;
@@ -27,9 +32,9 @@ public const DELETE_POLICY_LAST: u64 = DELETE_POLICY_CRYPTOGRAPHIC;
 public const POLICY_BIT_ORDINARY: u64 = 1u64;
 public const POLICY_BIT_NO_HISTORY: u64 = 2u64;
 public const POLICY_BIT_CRYPTOGRAPHIC: u64 = 4u64;
-// This provider supports ordinary and no-history deletion; cryptographic erasure
-// requires per-reference key machinery and is explicitly unsupported.
-public const PROVIDER_SUPPORTED_POLICIES: u64 = POLICY_BIT_ORDINARY | POLICY_BIT_NO_HISTORY;
+// Provider supports ordinary, no-history, and per-reference cryptographic erasure
+// (objects without a per-reference key still refuse CRYPTOGRAPHIC pre-mutation).
+public const PROVIDER_SUPPORTED_POLICIES: u64 = POLICY_BIT_ORDINARY | POLICY_BIT_NO_HISTORY | POLICY_BIT_CRYPTOGRAPHIC;
 
 // Explicit guarantee scope bitmask returned in deletion completion outcomes.
 public const GUARANTEE_REF_REMOVED: u64 = 1u64;
@@ -39,10 +44,10 @@ public const GUARANTEE_CRYPTO_ERASED: u64 = 8u64;
 
 public const ORDINARY_GUARANTEES: u64 = GUARANTEE_REF_REMOVED | GUARANTEE_AUDIT_RECORDED;
 public const NO_HISTORY_GUARANTEES: u64 = GUARANTEE_REF_REMOVED | GUARANTEE_HISTORY_PURGED | GUARANTEE_AUDIT_RECORDED;
-public const CRYPTOGRAPHIC_GUARANTEES: u64 = 0u64;
+public const CRYPTOGRAPHIC_GUARANTEES: u64 = GUARANTEE_REF_REMOVED | GUARANTEE_HISTORY_PURGED | GUARANTEE_AUDIT_RECORDED | GUARANTEE_CRYPTO_ERASED;
 
 // Pre-mutation refusal status when a caller requests an unsupported policy
-// (such as cryptographic erasure on a provider lacking key-destruction machinery).
+// (e.g. cryptographic erasure on an unencrypted object lacking a per-reference key).
 public const UNSUPPORTED_POLICY: u64 = |user|::UNKNOWN; // -38 (ENOSYS)
 
 // DELETE_STATUS reconciliation states (word 1 of reply packet when word 0 == 0).
@@ -71,7 +76,7 @@ public machine is_supported_policy(
 ) -> bool
     reaches none
 {
-    policy == DELETE_POLICY_ORDINARY || policy == DELETE_POLICY_NO_HISTORY
+    policy == DELETE_POLICY_ORDINARY || policy == DELETE_POLICY_NO_HISTORY || policy == DELETE_POLICY_CRYPTOGRAPHIC
 }
 
 public machine guarantees_for_policy(
@@ -82,6 +87,7 @@ public machine guarantees_for_policy(
     transition {
         policy == DELETE_POLICY_ORDINARY -> (ORDINARY_GUARANTEES),
         policy == DELETE_POLICY_NO_HISTORY -> (NO_HISTORY_GUARANTEES),
+        policy == DELETE_POLICY_CRYPTOGRAPHIC -> (CRYPTOGRAPHIC_GUARANTEES),
         _ -> (0u64)
     }
 }

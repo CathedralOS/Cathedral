@@ -1,0 +1,577 @@
+// Independent offline forensic verifier for per-reference cryptographic erasure.
+// Scans the entire raw volume extent to verify:
+//   1. Both CoW superblock slots (Page 0 and Page 1) are valid and point to the
+//      same post-erasure B+tree root (no pre-erasure rollback path).
+//   2. Zero occurrences of any secret plaintext marker anywhere across all pages
+//      (including erased multi-revision objects, scoped erased objects, faulted
+//      erased objects, and live encrypted copies).
+//   3. Zero non-zero bytes in any unallocated page in [2 .. page_count) (all
+//      freed CoW key/data pages physically zeroed).
+//   4. B+tree key, head, event, and mandatory deletion audit invariants.
+
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+use {omega}/language/core/authority/filesystem_authority.omg as authority;
+use {omega}/language/core/authority/process_authority.omg as process_auth;
+use {system}/console.omg as console;
+use {system}/filesystem.omg as fs;
+use {system}/filesystem_host.omg as paths;
+use {system}/stderr.omg as stderr;
+use {vol}/header.omg as vol_hdr;
+use {eng}/superblock.omg as superblock;
+use {db_fmt}/records.omg as db_rec;
+use {storage_c}/deletion.omg as del_wire;
+use cli.omg as cli;
+use io.omg as io;
+use tree.omg as tree;
+
+const MAX_I64_AS_U64: u64 = 9223372036854775807u64;
+const MAX_SCAN_BYTES: u64 = 134217728u64; // 128 MiB guard for offset arithmetic
+
+machine fail_erasure(msg: @[u8]) -> i32
+reaches |process_auth|::StandardError {
+    |stderr|::ErrorConsole::write_line(msg);
+    1
+}
+
+machine decode_opt_hdr(page: @[u8; 4096]) -> |vol_hdr|::OptionalHeader reaches none {
+    transition |vol_hdr|::decode(page) {
+        |vol_hdr|::DecodeOutcome::Valid { header } -> |vol_hdr|::OptionalHeader::Present { header: header },
+        _ -> |vol_hdr|::OptionalHeader::Absent
+    }
+}
+
+machine page_is_zero(page: @[u8; 4096]) -> bool
+reaches none
+terminates? {
+    walk(page, 0u64)
+
+    machine walk(page: @[u8; 4096], i: u64) -> bool
+    requires i <= 4096u64
+    reaches none
+    terminates? {
+        transition i < 4096u64 {
+            true -> chk(page, i),
+            _ -> true
+        }
+    }
+
+    machine chk(page: @[u8; 4096], i: u64) -> bool
+    requires i < 4096u64
+    reaches none
+    terminates? {
+        transition page[i] == 0u8 {
+            true -> walk(page, i + 1u64),
+            _ -> false
+        }
+    }
+}
+
+machine window_contains_24(win: @[u8; 4128], pat: @[u8; 24]) -> bool
+reaches none
+terminates? {
+    scan_pos(win, pat, 0u64)
+
+    machine scan_pos(win: @[u8; 4128], pat: @[u8; 24], pos: u64) -> bool
+    requires pos <= 4105u64
+    reaches none
+    terminates? {
+        transition pos <= 4104u64 {
+            true -> check_here(win, pat, pos),
+            _ -> false
+        }
+    }
+
+    machine check_here(win: @[u8; 4128], pat: @[u8; 24], pos: u64) -> bool
+    requires pos <= 4104u64
+    reaches none
+    terminates? {
+        transition win[pos] == pat[0u64] {
+            true -> match_rest(win, pat, pos, 1u64),
+            _ -> scan_pos(win, pat, pos + 1u64)
+        }
+    }
+
+    machine match_rest(win: @[u8; 4128], pat: @[u8; 24], pos: u64, j: u64) -> bool
+    requires pos <= 4104u64 && j <= 24u64
+    reaches none
+    terminates? {
+        transition j < 24u64 {
+            true -> cmp_j(win, pat, pos, j),
+            _ -> true
+        }
+    }
+
+    machine cmp_j(win: @[u8; 4128], pat: @[u8; 24], pos: u64, j: u64) -> bool
+    requires pos <= 4104u64 && j < 24u64
+    reaches none
+    terminates? {
+        transition win[pos + j] == pat[j] {
+            true -> match_rest(win, pat, pos, j + 1u64),
+            _ -> scan_pos(win, pat, pos + 1u64)
+        }
+    }
+}
+
+machine copy_page_into_win(win: @mutable [u8; 4128], page: @[u8; 4096])
+reaches none
+terminates? {
+    walk(win, page, 0u64);
+
+    machine walk(win: @mutable [u8; 4128], page: @[u8; 4096], i: u64)
+    requires i <= 4096u64
+    reaches none
+    terminates? {
+        transition i < 4096u64 {
+            true -> put(win, page, i),
+            _ -> {}
+        }
+    }
+
+    machine put(win: @mutable [u8; 4128], page: @[u8; 4096], i: u64)
+    requires i < 4096u64
+    reaches none
+    terminates? {
+        win[32u64 + i] = page[i];
+        walk(win, page, i + 1u64);
+    }
+}
+
+machine shift_win_tail(win: @mutable [u8; 4128], page: @[u8; 4096])
+reaches none
+terminates? {
+    walk(win, page, 0u64);
+
+    machine walk(win: @mutable [u8; 4128], page: @[u8; 4096], i: u64)
+    requires i <= 32u64
+    reaches none
+    terminates? {
+        transition i < 32u64 {
+            true -> put(win, page, i),
+            _ -> {}
+        }
+    }
+
+    machine put(win: @mutable [u8; 4128], page: @[u8; 4096], i: u64)
+    requires i < 32u64
+    reaches none
+    terminates? {
+        win[i] = page[4064u64 + i];
+        walk(win, page, i + 1u64);
+    }
+}
+
+machine expect_missing(
+    file: |fs|::File,
+    data_offset: u64,
+    sb: @|superblock|::Superblock,
+    key: @[u8],
+    scratch: @mutable [u8; 32768]
+) -> bool
+requires sb.page_count <= |superblock|::MAX_PAGES && key.length <= 64u64
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    let lk: |tree|::LookupOutcome = blocks? |tree|::lookup_exact(file, data_offset, sb, key, scratch);
+    transition lk {
+        |tree|::LookupOutcome::NotFound -> true,
+        _ -> false
+    }
+}
+
+machine expect_audit_entry(
+    file: |fs|::File,
+    data_offset: u64,
+    sb: @|superblock|::Superblock,
+    slot: u8,
+    exp_seq: u64,
+    exp_obj: u64,
+    exp_rev: u64,
+    exp_events: u64,
+    exp_scope0: u64,
+    scratch: @mutable [u8; 32768]
+) -> bool
+requires sb.page_count <= |superblock|::MAX_PAGES
+blocks?
+terminates?
+reaches |authority|::FilesystemContentRead {
+    let ak: [u8; 3] = |db_rec|::delete_audit_key(0u8, slot);
+    let lk: |tree|::LookupOutcome = blocks? |tree|::lookup_exact(file, data_offset, sb, @ak[..], scratch);
+    transition lk {
+        |tree|::LookupOutcome::Found { val_len } -> check_len(val_len, exp_seq, exp_obj, exp_rev, exp_events, exp_scope0, scratch),
+        _ -> false
+    }
+
+    machine check_len(
+        val_len: u64,
+        exp_seq: u64,
+        exp_obj: u64,
+        exp_rev: u64,
+        exp_events: u64,
+        exp_scope0: u64,
+        scratch: @[u8; 32768]
+    ) -> bool reaches none {
+        transition val_len == 56u64 {
+            true -> check_dec(|db_rec|::decode_delete_audit(@scratch[0..56]), exp_seq, exp_obj, exp_rev, exp_events, exp_scope0),
+            _ -> false
+        }
+    }
+
+    machine check_dec(
+        d: |db_rec|::DeleteAuditDecode,
+        exp_seq: u64,
+        exp_obj: u64,
+        exp_rev: u64,
+        exp_events: u64,
+        exp_scope0: u64
+    ) -> bool reaches none {
+        transition d {
+            |db_rec|::DeleteAuditDecode::Valid { record } -> (
+                record.audit_seq == exp_seq
+                    && record.object == exp_obj
+                    && record.deleted_revision == exp_rev
+                    && record.policy == |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC
+                    && record.events_removed == exp_events
+                    && record.scope0 == exp_scope0
+            ),
+            _ -> false
+        }
+    }
+}
+
+public machine cmd_verify_erasure(path: @[u8], offset: u64, region_bytes: u64) -> i32
+blocks?
+terminates?
+reaches |process_auth|::StandardOutput
+      + |process_auth|::StandardError
+      + |authority|::FilesystemContentRead
+      + |authority|::FilesystemContentWrite
+      + |authority|::FilesystemMetadataMutation
+      + |authority|::FilesystemNamespaceMutation {
+    transition |bytes|::no_nul(path)
+        && region_bytes >= |vol_hdr|::DATA_START
+        && region_bytes <= MAX_SCAN_BYTES
+        && offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 16384u64 {
+        true -> blocks? open_img(path, offset, region_bytes),
+        _ -> fail_erasure("verify-erasure: invalid path, offset, or region size")
+    }
+
+    machine open_img(path: @[u8], offset: u64, region_bytes: u64) -> i32
+    requires |bytes|::no_nul(path)
+        && region_bytes >= |vol_hdr|::DATA_START
+        && region_bytes <= MAX_SCAN_BYTES
+        && offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 16384u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemNamespaceMutation {
+        let opened: |fs|::OpenResult = blocks? |fs|::Filesystem::open(path as + |paths|::Path);
+        transition opened {
+            |fs|::OpenResult::Ok { file } -> {
+                let rc: i32 = blocks? run_checks(file, offset, region_bytes);
+                _ = blocks? |fs|::Filesystem::close(file);
+                rc
+            },
+            _ -> fail_erasure("verify-erasure: could not open volume image")
+        }
+    }
+
+    machine run_checks(file: |fs|::File, offset: u64, region_bytes: u64) -> i32
+    requires region_bytes >= |vol_hdr|::DATA_START
+        && region_bytes <= MAX_SCAN_BYTES
+        && offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 16384u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        mutable h0: [u8; 4096];
+        mutable h1: [u8; 4096];
+        let ok0: bool = blocks? |io|::read_page_at(file, offset, @mutable h0);
+        let ok1: bool = blocks? |io|::read_page_at(file, offset + 4096u64, @mutable h1);
+        transition ok0 && ok1 {
+            true -> blocks? check_hdr(file, offset, region_bytes, @h0, @h1),
+            _ -> fail_erasure("verify-erasure: failed reading volume headers")
+        }
+    }
+
+    machine check_hdr(file: |fs|::File, offset: u64, region_bytes: u64, h0: @[u8; 4096], h1: @[u8; 4096]) -> i32
+    requires region_bytes >= |vol_hdr|::DATA_START
+        && region_bytes <= MAX_SCAN_BYTES
+        && offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 16384u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        let o0: |vol_hdr|::OptionalHeader = decode_opt_hdr(h0);
+        let o1: |vol_hdr|::OptionalHeader = decode_opt_hdr(h1);
+        transition |vol_hdr|::select(o0, o1) {
+            |vol_hdr|::SelectOutcome::Selected { header } -> blocks? check_superblocks(file, offset + |vol_hdr|::DATA_START, region_bytes, @header),
+            _ -> fail_erasure("verify-erasure: invalid volume header")
+        }
+    }
+
+    machine check_superblocks(file: |fs|::File, data_offset: u64, region_bytes: u64, hdr: @|vol_hdr|::Header) -> i32
+    requires region_bytes >= |vol_hdr|::DATA_START
+        && region_bytes <= MAX_SCAN_BYTES
+        && data_offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 8192u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        let cap: u64 = region_bytes - |vol_hdr|::DATA_START;
+        let pages: u64 = cap >> 12u64;
+        transition hdr.ready && hdr.region_bytes == region_bytes && pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES {
+            true -> blocks? load_both_sb(file, data_offset, @hdr.id, pages),
+            _ -> fail_erasure("verify-erasure: volume geometry mismatch")
+        }
+    }
+
+    machine load_both_sb(file: |fs|::File, data_offset: u64, vid: @[u8; 16], pages: u64) -> i32
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        && data_offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 8192u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        mutable s0: [u8; 4096];
+        mutable s1: [u8; 4096];
+        let ok0: bool = blocks? |io|::read_page_at(file, data_offset, @mutable s0);
+        let ok1: bool = blocks? |io|::read_page_at(file, data_offset + 4096u64, @mutable s1);
+        transition ok0 && ok1 {
+            true -> blocks? verify_mirrored(file, data_offset, vid, pages, @s0, @s1),
+            _ -> fail_erasure("verify-erasure: failed reading superblocks")
+        }
+    }
+
+    machine verify_mirrored(
+        file: |fs|::File,
+        data_offset: u64,
+        vid: @[u8; 16],
+        pages: u64,
+        s0: @[u8; 4096],
+        s1: @[u8; 4096]
+    ) -> i32
+    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        && data_offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 8192u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        mutable sb0: |superblock|::Superblock;
+        mutable sb1: |superblock|::Superblock;
+        mutable sb: |superblock|::Superblock;
+        let d0: u64 = |superblock|::superblock_decode_into(s0, @mutable sb0);
+        let d1: u64 = |superblock|::superblock_decode_into(s1, @mutable sb1);
+        let sel: u64 = |superblock|::superblock_select_into(s0, s1, vid, pages, @mutable sb);
+        let mirrored: bool = d0 == 0u64 && d1 == 0u64 && sel == 0u64
+            && sb0.root_page == sb1.root_page
+            && sb0.page_count == pages && sb1.page_count == pages
+            && sb.page_count == pages
+            && ((sb0.generation == sb1.generation +% 1u64) || (sb1.generation == sb0.generation +% 1u64));
+        transition mirrored {
+            true -> blocks? scan_raw_pages(file, data_offset, @sb),
+            _ -> fail_erasure("verify-erasure: superblock slots not mirrored to identical post-erasure root")
+        }
+    }
+
+    machine scan_raw_pages(file: |fs|::File, data_offset: u64, sb: @|superblock|::Superblock) -> i32
+    requires sb.page_count >= |superblock|::MIN_PAGES
+        && sb.page_count <= |superblock|::MAX_PAGES
+        && data_offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 8192u64
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        mutable win: [u8; 4128];
+        mutable page: [u8; 4096];
+        let pat_a: [u8; 24] = "CATHEDRAL-ERASE-SECRET-A";
+        let pat_n: [u8; 24] = "CATHEDRAL-NAMED-SECRET-N";
+        let pat_f: [u8; 24] = "CATHEDRAL-FAULT-SECRET-F";
+        let scan_rc: i32 = blocks? walk_pages(file, data_offset, sb, 0u64, @mutable win, @mutable page, @pat_a, @pat_n, @pat_f);
+        transition scan_rc == 0 {
+            true -> blocks? check_btree_state(file, data_offset, sb),
+            _ -> scan_rc
+        }
+
+        machine walk_pages(
+            file: |fs|::File,
+            data_offset: u64,
+            sb: @|superblock|::Superblock,
+            p: u64,
+            win: @mutable [u8; 4128],
+            page: @mutable [u8; 4096],
+            pat_a: @[u8; 24],
+            pat_n: @[u8; 24],
+            pat_f: @[u8; 24]
+        ) -> i32
+        requires sb.page_count >= |superblock|::MIN_PAGES
+            && sb.page_count <= |superblock|::MAX_PAGES
+            && p <= sb.page_count
+            && data_offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 8192u64
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardError + |authority|::FilesystemContentRead {
+            transition p < sb.page_count {
+                true -> blocks? check_page(file, data_offset, sb, p, win, page, pat_a, pat_n, pat_f),
+                _ -> 0
+            }
+        }
+
+        machine check_page(
+            file: |fs|::File,
+            data_offset: u64,
+            sb: @|superblock|::Superblock,
+            p: u64,
+            win: @mutable [u8; 4128],
+            page: @mutable [u8; 4096],
+            pat_a: @[u8; 24],
+            pat_n: @[u8; 24],
+            pat_f: @[u8; 24]
+        ) -> i32
+        requires sb.page_count >= |superblock|::MIN_PAGES
+            && sb.page_count <= |superblock|::MAX_PAGES
+            && p < sb.page_count
+            && data_offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 8192u64
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardError + |authority|::FilesystemContentRead {
+            let off: u64 = data_offset + (p * 4096u64);
+            let ok_r: bool = blocks? |io|::read_page_at(file, off, page);
+            transition ok_r {
+                true -> blocks? inspect_page(file, data_offset, sb, p, win, page, pat_a, pat_n, pat_f),
+                _ -> fail_erasure("verify-erasure: raw disk page read failed")
+            }
+        }
+
+        machine inspect_page(
+            file: |fs|::File,
+            data_offset: u64,
+            sb: @|superblock|::Superblock,
+            p: u64,
+            win: @mutable [u8; 4128],
+            page: @mutable [u8; 4096],
+            pat_a: @[u8; 24],
+            pat_n: @[u8; 24],
+            pat_f: @[u8; 24]
+        ) -> i32
+        requires sb.page_count >= |superblock|::MIN_PAGES
+            && sb.page_count <= |superblock|::MAX_PAGES
+            && p < sb.page_count
+            && data_offset <= MAX_I64_AS_U64 - MAX_SCAN_BYTES - 8192u64
+        blocks?
+        terminates?
+        reaches |process_auth|::StandardError + |authority|::FilesystemContentRead {
+            copy_page_into_win(win, page);
+            let leaked: bool = window_contains_24(win, pat_a)
+                || window_contains_24(win, pat_n)
+                || window_contains_24(win, pat_f);
+            let dirty_free: bool = p >= 2u64
+                && !|superblock|::bitmap_is_allocated(@sb.bitmap, p)
+                && !page_is_zero(page);
+            shift_win_tail(win, page);
+            transition {
+                leaked -> fail_erasure("verify-erasure: plaintext secret marker found on raw disk"),
+                dirty_free -> fail_erasure("verify-erasure: non-zero unallocated page found on disk"),
+                _ -> blocks? walk_pages(file, data_offset, sb, p + 1u64, win, page, pat_a, pat_n, pat_f)
+            }
+        }
+    }
+
+    machine check_btree_state(file: |fs|::File, data_offset: u64, sb: @|superblock|::Superblock) -> i32
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        mutable scratch: [u8; 32768];
+        // Erased objects 8, 10, 11 must have no KIND_REF_KEY, KIND_HEAD, or KIND_EVENT.
+        let k8: [u8; 10] = |db_rec|::ref_key_key(0u8, 8u64);
+        let k10: [u8; 10] = |db_rec|::ref_key_key(0u8, 10u64);
+        let k11: [u8; 10] = |db_rec|::ref_key_key(0u8, 11u64);
+        let h8: [u8; 10] = |db_rec|::head_key(0u8, 8u64);
+        let h10: [u8; 10] = |db_rec|::head_key(0u8, 10u64);
+        let h11: [u8; 10] = |db_rec|::head_key(0u8, 11u64);
+        let e8_1: [u8; 18] = |db_rec|::event_key(0u8, 8u64, 1u64);
+        let e8_2: [u8; 18] = |db_rec|::event_key(0u8, 8u64, 2u64);
+        let e8_3: [u8; 18] = |db_rec|::event_key(0u8, 8u64, 3u64);
+        let e10_1: [u8; 18] = |db_rec|::event_key(0u8, 10u64, 1u64);
+        let e11_1: [u8; 18] = |db_rec|::event_key(0u8, 11u64, 1u64);
+
+        let erased_ok: bool = (blocks? expect_missing(file, data_offset, sb, @k8[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @k10[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @k11[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @h8[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @h10[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @h11[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @e8_1[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @e8_2[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @e8_3[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @e10_1[..], @mutable scratch))
+            && (blocks? expect_missing(file, data_offset, sb, @e11_1[..], @mutable scratch));
+
+        transition erased_ok {
+            true -> blocks? check_live_copy_and_audit(file, data_offset, sb, @mutable scratch),
+            _ -> fail_erasure("verify-erasure: erased object key, head, or history record still present")
+        }
+    }
+
+    machine check_live_copy_and_audit(
+        file: |fs|::File,
+        data_offset: u64,
+        sb: @|superblock|::Superblock,
+        scratch: @mutable [u8; 32768]
+    ) -> i32
+    requires sb.page_count <= |superblock|::MAX_PAGES
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead {
+        // Independent re-keyed copy (object 9) must retain a valid KIND_REF_KEY & KIND_HEAD.
+        let k9: [u8; 10] = |db_rec|::ref_key_key(0u8, 9u64);
+        let lk9: |tree|::LookupOutcome = blocks? |tree|::lookup_exact(file, data_offset, sb, @k9[..], scratch);
+        let key9_ok: bool = match lk9 {
+            |tree|::LookupOutcome::Found { val_len } -> match val_len == 80u64 {
+                true -> match |db_rec|::decode_ref_key(@scratch[0..80], 0u8, 9u64) {
+                    |db_rec|::RefKeyDecode::Valid { record } -> (record.key_gen >= 1u64),
+                    _ -> false
+                },
+                _ -> false
+            },
+            _ -> false
+        };
+        let h9: [u8; 10] = |db_rec|::head_key(0u8, 9u64);
+        let lh9: |tree|::LookupOutcome = blocks? |tree|::lookup_exact(file, data_offset, sb, @h9[..], scratch);
+        let head9_ok: bool = match lh9 {
+            |tree|::LookupOutcome::Found { val_len } -> (val_len == 56u64),
+            _ -> false
+        };
+        // Mandatory deletion audit entries for objects 8 (slot 2), 10 (slot 3), 11 (slot 4).
+        let aud2: bool = blocks? expect_audit_entry(file, data_offset, sb, 2u8, 3u64, 8u64, 3u64, 3u64, 0u64, scratch);
+        let aud3: bool = blocks? expect_audit_entry(file, data_offset, sb, 3u8, 4u64, 10u64, 1u64, 1u64, 3u64, scratch);
+        let aud4: bool = blocks? expect_audit_entry(file, data_offset, sb, 4u8, 5u64, 11u64, 1u64, 1u64, 0u64, scratch);
+        transition key9_ok && head9_ok && aud2 && aud3 && aud4 {
+            true -> emit_ok(sb.page_count),
+            _ -> fail_erasure("verify-erasure: live copy key or mandatory crypto-erasure audit mismatch")
+        }
+    }
+
+    machine emit_ok(pages: u64) -> i32
+    reaches |process_auth|::StandardOutput
+    terminates? {
+        |console|::Console::write("VERIFIED: cryptographic erasure (0 plaintext leaks across ");
+        |cli|::write_u64_dec(pages);
+        |console|::Console::write_line(" pages, 0 dirty free pages, mirrored superblocks, keys destroyed for 8/10/11, live key for 9, 3 crypto audit records)");
+        0
+    }
+}
