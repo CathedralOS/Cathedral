@@ -476,62 +476,66 @@ public machine copy_page_bytes(
 }
 
 public machine copy_slice_to_page(
-    dst: @mutable [u8; 4096],
-    dst_off: u64,
-    src: @[u8],
-    count: u64
+    destination_page: @mutable [u8; 4096],
+    destination_offset: u64,
+    source_bytes: @[u8],
+    byte_count: u64
 )
-    requires count <= 4096u64 && count <= src.length && dst_off <= 4096u64
+    requires byte_count <= 4096u64 && byte_count <= source_bytes.length && destination_offset <= 4096u64
     reaches none
 {
-    loop_copy(dst, dst_off, src, 0u64, count)
-    machine loop_copy(
-        dst: @mutable [u8; 4096],
-        dst_off: u64,
-        src: @[u8],
-        idx: u64,
-        count: u64
+    copy_bytes_from_index(destination_page, destination_offset, source_bytes, 0u64, byte_count)
+    machine copy_bytes_from_index(
+        destination_page: @mutable [u8; 4096],
+        destination_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        byte_count: u64
     )
-        requires idx <= count && count <= 4096u64 && count <= src.length && dst_off <= 4096u64
+        requires source_byte_index <= byte_count && byte_count <= 4096u64 && byte_count <= source_bytes.length && destination_offset <= 4096u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        transition idx < count {
-            true -> step(dst, dst_off, src, idx, count),
+        transition source_byte_index < byte_count {
+            true -> check_destination_bounds(destination_page, destination_offset, source_bytes, source_byte_index, byte_count),
             _ -> done()
         }
     }
-    machine step(
-        dst: @mutable [u8; 4096],
-        dst_off: u64,
-        src: @[u8],
-        idx: u64,
-        count: u64
+    machine check_destination_bounds(
+        destination_page: @mutable [u8; 4096],
+        destination_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        byte_count: u64
     )
-        requires idx < count && count <= 4096u64 && count <= src.length && dst_off <= 4096u64
+        requires source_byte_index < byte_count && byte_count <= 4096u64 && byte_count <= source_bytes.length && destination_offset <= 4096u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        let dp: u64 = dst_off + idx;
-        transition dp < 4096u64 {
-            true -> copy_one(dst, dst_off, src, idx, count, dp),
+        let destination_byte_index: u64 = destination_offset + source_byte_index;
+        transition destination_byte_index < 4096u64 {
+            true -> copy_byte(destination_page, destination_offset, source_bytes, source_byte_index, byte_count, destination_byte_index),
             _ -> done()
         }
     }
-    machine copy_one(
-        dst: @mutable [u8; 4096],
-        dst_off: u64,
-        src: @[u8],
-        idx: u64,
-        count: u64,
-        dp: u64
+    machine copy_byte(
+        destination_page: @mutable [u8; 4096],
+        destination_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        byte_count: u64,
+        destination_byte_index: u64
     )
-        requires idx < count && count <= 4096u64 && count <= src.length && dst_off <= 4096u64 && dp < 4096u64
+        requires source_byte_index < byte_count
+            && byte_count <= 4096u64
+            && byte_count <= source_bytes.length
+            && destination_offset <= 4096u64
+            && destination_byte_index < 4096u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        dst[dp] = src[idx];
-        loop_copy(dst, dst_off, src, idx + 1u64, count)
+        destination_page[destination_byte_index] = source_bytes[source_byte_index];
+        copy_bytes_from_index(destination_page, destination_offset, source_bytes, source_byte_index + 1u64, byte_count)
     }
     machine done()
         reaches none
@@ -540,82 +544,86 @@ public machine copy_slice_to_page(
 }
 
 public machine copy_page_to_slice(
-    dst: @mutable [u8],
-    dst_off: u64,
-    src: @[u8; 4096],
-    src_off: u64,
-    count: u64
+    destination_bytes: @mutable [u8],
+    destination_offset: u64,
+    source_page: @[u8; 4096],
+    source_offset: u64,
+    byte_count: u64
 )
-    requires count <= 4096u64 && src_off <= 4096u64 && dst_off <= dst.length && count <= dst.length - dst_off && dst_off <= 0x0000ffffffffffffu64
+    requires byte_count <= 4096u64
+        && source_offset <= 4096u64
+        && destination_offset <= destination_bytes.length
+        && byte_count <= destination_bytes.length - destination_offset
+        && destination_offset <= 0x0000ffffffffffffu64
     reaches none
 {
-    loop_copy(dst, dst_off, src, src_off, 0u64, count)
-    machine loop_copy(
-        dst: @mutable [u8],
-        dst_off: u64,
-        src: @[u8; 4096],
-        src_off: u64,
-        idx: u64,
-        count: u64
+    copy_bytes_from_index(destination_bytes, destination_offset, source_page, source_offset, 0u64, byte_count)
+    machine copy_bytes_from_index(
+        destination_bytes: @mutable [u8],
+        destination_offset: u64,
+        source_page: @[u8; 4096],
+        source_offset: u64,
+        byte_index: u64,
+        byte_count: u64
     )
-        requires idx <= count
-            && count <= 4096u64
-            && src_off <= 4096u64
-            && dst_off <= dst.length
-            && count <= dst.length - dst_off
-            && dst_off <= 0x0000ffffffffffffu64
+        requires byte_index <= byte_count
+            && byte_count <= 4096u64
+            && source_offset <= 4096u64
+            && destination_offset <= destination_bytes.length
+            && byte_count <= destination_bytes.length - destination_offset
+            && destination_offset <= 0x0000ffffffffffffu64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        transition idx < count {
-            true -> step(dst, dst_off, src, src_off, idx, count),
+        transition byte_index < byte_count {
+            true -> check_source_bounds(destination_bytes, destination_offset, source_page, source_offset, byte_index, byte_count),
             _ -> done()
         }
     }
-    machine step(
-        dst: @mutable [u8],
-        dst_off: u64,
-        src: @[u8; 4096],
-        src_off: u64,
-        idx: u64,
-        count: u64
+    machine check_source_bounds(
+        destination_bytes: @mutable [u8],
+        destination_offset: u64,
+        source_page: @[u8; 4096],
+        source_offset: u64,
+        byte_index: u64,
+        byte_count: u64
     )
-        requires idx < count
-            && count <= 4096u64
-            && src_off <= 4096u64
-            && dst_off <= dst.length
-            && count <= dst.length - dst_off
-            && dst_off <= 0x0000ffffffffffffu64
+        requires byte_index < byte_count
+            && byte_count <= 4096u64
+            && source_offset <= 4096u64
+            && destination_offset <= destination_bytes.length
+            && byte_count <= destination_bytes.length - destination_offset
+            && destination_offset <= 0x0000ffffffffffffu64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        let sp: u64 = src_off + idx;
-        transition sp < 4096u64 {
-            true -> copy_one(dst, dst_off, src, src_off, idx, count, sp),
+        let source_byte_index: u64 = source_offset + byte_index;
+        transition source_byte_index < 4096u64 {
+            true -> copy_byte(destination_bytes, destination_offset, source_page, source_offset, byte_index, byte_count, source_byte_index),
             _ -> done()
         }
     }
-    machine copy_one(
-        dst: @mutable [u8],
-        dst_off: u64,
-        src: @[u8; 4096],
-        src_off: u64,
-        idx: u64,
-        count: u64,
-        sp: u64
+    machine copy_byte(
+        destination_bytes: @mutable [u8],
+        destination_offset: u64,
+        source_page: @[u8; 4096],
+        source_offset: u64,
+        byte_index: u64,
+        byte_count: u64,
+        source_byte_index: u64
     )
-        requires idx < count
-            && count <= 4096u64
-            && src_off <= 4096u64
-            && sp < 4096u64
-            && dst_off <= dst.length
-            && count <= dst.length - dst_off
-            && dst_off <= 0x0000ffffffffffffu64
+        requires byte_index < byte_count
+            && byte_count <= 4096u64
+            && source_offset <= 4096u64
+            && source_byte_index < 4096u64
+            && destination_offset <= destination_bytes.length
+            && byte_count <= destination_bytes.length - destination_offset
+            && destination_offset <= 0x0000ffffffffffffu64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        dst[dst_off + idx] = src[sp];
-        loop_copy(dst, dst_off, src, src_off, idx + 1u64, count)
+        destination_bytes[destination_offset + byte_index] = source_page[source_byte_index];
+        copy_bytes_from_index(destination_bytes, destination_offset, source_page, source_offset, byte_index + 1u64, byte_count)
     }
     machine done()
         reaches none
