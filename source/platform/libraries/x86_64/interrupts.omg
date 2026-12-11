@@ -8,134 +8,569 @@ use {facts}/x86_interrupts.omg;
 use {facts}/x86_registers.omg;
 use addresses.omg;
 
-public data StackIndex [copy] { case Current; case Dedicated(index: u8); }
+public data StackIndex [copy] {
+    case Current;
+    case Dedicated(index: u8);
+}
 public data GateDecodeResult [copy] {
     case ReservedIstBits(value: u8);
     case ReservedTail(value: u32);
     case Value(gate: |x86_idt_gate|::X86IdtGate);
 }
-public data ExceptionVectorCheck [copy] { case Invalid(value: u8); case Known(value: u8); }
+public data ExceptionVectorCheck [copy] {
+    case Invalid(value: u8);
+    case Known(value: u8);
+}
 // These are the pinned Rust index API categories, not Cathedral delivery policy.
-public data IdtIndexKind [copy] { case Available; case Reserved; case ErrorCode; case Diverging; }
-public data IdtRangeBound [copy] { case Unbounded; case Included(value: u8); case Excluded(value: u8); }
-public data IdtRangeResult [copy] { case IncludesException; case Reversed; case Range(start: u16, end: u16); }
+public data IdtIndexKind [copy] {
+    case Available;
+    case Reserved;
+    case ErrorCode;
+    case Diverging;
+}
+public data IdtRangeBound [copy] {
+    case Unbounded;
+    case Included(value: u8);
+    case Excluded(value: u8);
+}
+public data IdtRangeResult [copy] {
+    case IncludesException;
+    case Reversed;
+    case Range(start: u16, end: u16);
+}
 
-public machine options_minimal() -> |x86_interrupts|::EntryOptions { |x86_interrupts|::EntryOptions { selector: |x86_registers|::SegmentSelector { raw: 0 }, bits: 3584 } }
-public machine options_set_selector(value: |x86_interrupts|::EntryOptions, selector: |x86_registers|::SegmentSelector) -> |x86_interrupts|::EntryOptions { |x86_interrupts|::EntryOptions { selector: selector, bits: value.bits } }
-public machine options_set_present(value: |x86_interrupts|::EntryOptions, present: bool) -> |x86_interrupts|::EntryOptions {
+public machine options_minimal(
+) -> |x86_interrupts|::EntryOptions {
+    |x86_interrupts|::EntryOptions {
+        selector: |x86_registers|::SegmentSelector { raw: 0 },
+        bits: 3584
+    }
+}
+public machine options_set_selector(
+    value: |x86_interrupts|::EntryOptions,
+    selector: |x86_registers|::SegmentSelector
+) -> |x86_interrupts|::EntryOptions {
+    |x86_interrupts|::EntryOptions { selector: selector, bits: value.bits }
+}
+public machine options_set_present(
+    value: |x86_interrupts|::EntryOptions,
+    present: bool
+) -> |x86_interrupts|::EntryOptions {
     transition present {
         true -> (|x86_interrupts|::EntryOptions { selector: value.selector, bits: value.bits | 32768 }),
-        _ -> (|x86_interrupts|::EntryOptions { selector: value.selector, bits: value.bits & 32767 }),
+        _ -> (|x86_interrupts|::EntryOptions { selector: value.selector, bits: value.bits & 32767 })
     }
 }
-public machine options_present(value: |x86_interrupts|::EntryOptions) -> bool { (value.bits & 32768) != 0 }
-public machine options_disable_interrupts(value: |x86_interrupts|::EntryOptions, disable: bool) -> |x86_interrupts|::EntryOptions {
+public machine options_present(
+    value: |x86_interrupts|::EntryOptions
+) -> bool {
+    (value.bits & 32768) != 0
+}
+public machine options_disable_interrupts(
+    value: |x86_interrupts|::EntryOptions,
+    disable: bool
+) -> |x86_interrupts|::EntryOptions {
     transition disable {
         true -> (|x86_interrupts|::EntryOptions { selector: value.selector, bits: value.bits & 65279 }),
-        _ -> (|x86_interrupts|::EntryOptions { selector: value.selector, bits: value.bits | 256 }),
+        _ -> (|x86_interrupts|::EntryOptions { selector: value.selector, bits: value.bits | 256 })
     }
 }
-public machine options_set_privilege(value: |x86_interrupts|::EntryOptions, dpl: u8) -> |x86_interrupts|::EntryOptions requires dpl >= 0 && dpl <= 3 {
-    |x86_interrupts|::EntryOptions { selector: value.selector, bits: (value.bits & 40959) | ((dpl as u16) << 13) }
+public machine options_set_privilege(
+    value: |x86_interrupts|::EntryOptions,
+    dpl: u8
+) -> |x86_interrupts|::EntryOptions
+    requires dpl >= 0 && dpl <= 3
+{
+    |x86_interrupts|::EntryOptions {
+        selector: value.selector,
+        bits: (value.bits & 40959) | ((dpl as u16) << 13)
+    }
 }
-public machine options_privilege(value: |x86_interrupts|::EntryOptions) -> u8 { ((value.bits >> 13) & 3) as u8 }
-public machine options_set_stack_index(value: |x86_interrupts|::EntryOptions, index: u8) -> |x86_interrupts|::EntryOptions requires index >= 0 && index <= 6 {
-    |x86_interrupts|::EntryOptions { selector: value.selector, bits: (value.bits & 65528) | ((index as u16) + 1) }
+public machine options_privilege(
+    value: |x86_interrupts|::EntryOptions
+) -> u8 {
+    ((value.bits >> 13) & 3) as u8
 }
-public machine options_stack_index(value: |x86_interrupts|::EntryOptions) -> StackIndex {
+public machine options_set_stack_index(
+    value: |x86_interrupts|::EntryOptions,
+    index: u8
+) -> |x86_interrupts|::EntryOptions
+    requires index >= 0 && index <= 6
+{
+    |x86_interrupts|::EntryOptions {
+        selector: value.selector,
+        bits: (value.bits & 65528) | ((index as u16) + 1)
+    }
+}
+public machine options_stack_index(
+    value: |x86_interrupts|::EntryOptions
+) -> StackIndex {
     let hardware: u8 = (value.bits & 7) as u8;
     transition hardware >= 1 && hardware <= 7 {
         true -> dedicated(hardware),
-        _ -> (StackIndex::Current),
+        _ -> (StackIndex::Current)
     }
-    machine dedicated(hardware: u8) -> StackIndex requires hardware >= 1 && hardware <= 7 {
+    machine dedicated(
+        hardware: u8
+    ) -> StackIndex
+        requires hardware >= 1 && hardware <= 7
+    {
         StackIndex::Dedicated { index: hardware - 1 }
     }
 }
-public machine gate_missing() -> |x86_idt_gate|::X86IdtGate { |x86_idt_gate|::X86IdtGate { entry: 0, selector: 0, ist: 0, type_attributes: 14, reserved: 0 } }
-public machine gate_options(value: @|x86_idt_gate|::X86IdtGate) -> |x86_interrupts|::EntryOptions {
-    |x86_interrupts|::EntryOptions { selector: |x86_registers|::SegmentSelector { raw: value.selector }, bits: (value.ist as u16) | ((value.type_attributes as u16) << 8) }
+public machine gate_missing(
+) -> |x86_idt_gate|::X86IdtGate {
+    |x86_idt_gate|::X86IdtGate {
+        entry: 0,
+        selector: 0,
+        ist: 0,
+        type_attributes: 14,
+        reserved: 0
+    }
 }
-public machine gate_from_options(entry: u64, value: |x86_interrupts|::EntryOptions) -> GateDecodeResult {
+public machine gate_options(
+    value: @|x86_idt_gate|::X86IdtGate
+) -> |x86_interrupts|::EntryOptions {
+    |x86_interrupts|::EntryOptions {
+        selector: |x86_registers|::SegmentSelector { raw: value.selector },
+        bits: (value.ist as u16) | ((value.type_attributes as u16) << 8)
+    }
+}
+public machine gate_from_options(
+    entry: u64,
+    value: |x86_interrupts|::EntryOptions
+) -> GateDecodeResult {
     transition (value.bits & 248) == 0 {
-        true -> (GateDecodeResult::Value { gate: |x86_idt_gate|::X86IdtGate { entry: entry, selector: value.selector.raw,
-            ist: (value.bits & 7) as u8, type_attributes: ((value.bits >> 8) & 255) as u8, reserved: 0 } }),
-        _ -> (GateDecodeResult::ReservedIstBits { value: (value.bits & 255) as u8 }),
+        true ->
+            (GateDecodeResult::Value {
+                gate: |x86_idt_gate|::X86IdtGate {
+                    entry: entry,
+                    selector: value.selector.raw,
+                    ist: (value.bits & 7) as u8,
+                    type_attributes: ((value.bits >> 8) & 255) as u8,
+                    reserved: 0
+                }
+            }),
+        _ -> (GateDecodeResult::ReservedIstBits { value: (value.bits & 255) as u8 })
     }
 }
 // Caller supplies a numeric CS candidate; no current-CS observation occurs.
-public machine gate_candidate(entry: u64, selector: |x86_registers|::SegmentSelector) -> |x86_idt_gate|::X86IdtGate {
-    |x86_idt_gate|::X86IdtGate { entry: entry, selector: selector.raw, ist: 0, type_attributes: |x86_idt_gate|::PRESENT_RING0_INTERRUPT_GATE, reserved: 0 }
+public machine gate_candidate(
+    entry: u64,
+    selector: |x86_registers|::SegmentSelector
+) -> |x86_idt_gate|::X86IdtGate {
+    |x86_idt_gate|::X86IdtGate {
+        entry: entry,
+        selector: selector.raw,
+        ist: 0,
+        type_attributes: |x86_idt_gate|::PRESENT_RING0_INTERRUPT_GATE,
+        reserved: 0
+    }
 }
-public machine gate_handler_bits(value: @|x86_idt_gate|::X86IdtGate) -> u64 { value.entry }
-public machine gate_handler_canonical48(value: @|x86_idt_gate|::X86IdtGate) -> u64 {
+public machine gate_handler_bits(
+    value: @|x86_idt_gate|::X86IdtGate
+) -> u64 {
+    value.entry
+}
+public machine gate_handler_canonical48(
+    value: @|x86_idt_gate|::X86IdtGate
+) -> u64 {
     let address: u64 = |addresses|::virtual_truncate(value.entry);
     address
 }
-public machine page_fault_truncate(bits: u64) -> |x86_interrupts|::PageFaultErrorCode { |x86_interrupts|::PageFaultErrorCode { raw: bits & |x86_interrupts|::PAGE_FAULT_KNOWN_BITS } }
-public machine page_fault_known(bits: u64) -> bool { (bits & ~|x86_interrupts|::PAGE_FAULT_KNOWN_BITS) == 0 }
-public machine page_fault_contains(value: |x86_interrupts|::PageFaultErrorCode, mask: |x86_interrupts|::PageFaultErrorCode) -> bool { (value.raw & mask.raw) == mask.raw }
-public machine frame_new(ip: u64, cs: |x86_registers|::SegmentSelector, flags: |x86_registers|::RFlags, sp: u64, ss: |x86_registers|::SegmentSelector) -> |x86_interrupts|::RawInterruptStackFrame {
-    |x86_interrupts|::RawInterruptStackFrame { instruction_pointer: ip, code_segment: cs, reserved_1: [0, 0, 0, 0, 0, 0],
-        cpu_flags: flags, stack_pointer: sp, stack_segment: ss, reserved_2: [0, 0, 0, 0, 0, 0] }
+public machine page_fault_truncate(
+    bits: u64
+) -> |x86_interrupts|::PageFaultErrorCode {
+    |x86_interrupts|::PageFaultErrorCode { raw: bits & |x86_interrupts|::PAGE_FAULT_KNOWN_BITS }
 }
-public machine exception_vector_known(vector: u8) -> bool {
+public machine page_fault_known(
+    bits: u64
+) -> bool {
+    (bits & ~|x86_interrupts|::PAGE_FAULT_KNOWN_BITS) == 0
+}
+public machine page_fault_contains(
+    value: |x86_interrupts|::PageFaultErrorCode,
+    mask: |x86_interrupts|::PageFaultErrorCode
+) -> bool {
+    (value.raw & mask.raw) == mask.raw
+}
+public machine frame_new(
+    ip: u64,
+    cs: |x86_registers|::SegmentSelector,
+    flags: |x86_registers|::RFlags,
+    sp: u64,
+    ss: |x86_registers|::SegmentSelector
+) -> |x86_interrupts|::RawInterruptStackFrame {
+    |x86_interrupts|::RawInterruptStackFrame {
+        instruction_pointer: ip,
+        code_segment: cs,
+        reserved_1: [0, 0, 0, 0, 0, 0],
+        cpu_flags: flags,
+        stack_pointer: sp,
+        stack_segment: ss,
+        reserved_2: [0, 0, 0, 0, 0, 0]
+    }
+}
+public machine exception_vector_known(
+    vector: u8
+) -> bool {
     vector <= 8 || (vector >= 10 && vector <= 14) || (vector >= 16 && vector <= 21) || (vector >= 28 && vector <= 30)
 }
-public machine exception_vector_check(vector: u8) -> ExceptionVectorCheck {
+public machine exception_vector_check(
+    vector: u8
+) -> ExceptionVectorCheck {
     let known: bool = exception_vector_known(vector);
-    transition known { true -> (ExceptionVectorCheck::Known { value: vector }), _ -> (ExceptionVectorCheck::Invalid { value: vector }) }
+    transition known {
+        true -> (ExceptionVectorCheck::Known { value: vector }),
+        _ -> (ExceptionVectorCheck::Invalid { value: vector })
+    }
 }
-public machine idt_index_kind(vector: u8) -> IdtIndexKind {
+public machine idt_index_kind(
+    vector: u8
+) -> IdtIndexKind {
     transition vector == 15 || vector == 31 || (vector >= 22 && vector <= 27) {
         true -> (IdtIndexKind::Reserved),
-        _ -> error_code(vector),
+        _ -> error_code(vector)
     }
-    machine error_code(vector: u8) -> IdtIndexKind {
+    machine error_code(
+        vector: u8
+    ) -> IdtIndexKind {
         transition vector == 8 || (vector >= 10 && vector <= 14) || vector == 17 || vector == 21 || vector == 29 || vector == 30 {
             true -> (IdtIndexKind::ErrorCode),
-            _ -> diverging(vector),
+            _ -> diverging(vector)
         }
     }
-    machine diverging(vector: u8) -> IdtIndexKind {
-        transition vector == 18 { true -> (IdtIndexKind::Diverging), _ -> (IdtIndexKind::Available) }
+    machine diverging(
+        vector: u8
+    ) -> IdtIndexKind {
+        transition vector == 18 {
+            true -> (IdtIndexKind::Diverging),
+            _ -> (IdtIndexKind::Available)
+        }
     }
 }
-machine range_lower(bound: IdtRangeBound) -> u16 {
-    transition bound { IdtRangeBound::Unbounded -> (0), IdtRangeBound::Included { value } -> (value as u16), IdtRangeBound::Excluded { value } -> ((value as u16) + 1) }
+machine range_lower(
+    bound: IdtRangeBound
+) -> u16 {
+    transition bound {
+        IdtRangeBound::Unbounded -> (0),
+        IdtRangeBound::Included { value } -> (value as u16),
+        IdtRangeBound::Excluded { value } -> ((value as u16) + 1)
+    }
 }
-machine range_upper(bound: IdtRangeBound) -> u16 {
-    transition bound { IdtRangeBound::Unbounded -> (256), IdtRangeBound::Included { value } -> ((value as u16) + 1), IdtRangeBound::Excluded { value } -> (value as u16) }
+machine range_upper(
+    bound: IdtRangeBound
+) -> u16 {
+    transition bound {
+        IdtRangeBound::Unbounded -> (256),
+        IdtRangeBound::Included { value } -> ((value as u16) + 1),
+        IdtRangeBound::Excluded { value } -> (value as u16)
+    }
 }
-public machine idt_range(start: IdtRangeBound, end: IdtRangeBound) -> IdtRangeResult {
+public machine idt_range(
+    start: IdtRangeBound,
+    end: IdtRangeBound
+) -> IdtRangeResult {
     let first: u16 = range_lower(start);
     let last: u16 = range_upper(end);
     transition first >= 32 {
         true -> ordered(first, last),
-        _ -> (IdtRangeResult::IncludesException),
+        _ -> (IdtRangeResult::IncludesException)
     }
-    machine ordered(first: u16, last: u16) -> IdtRangeResult {
+    machine ordered(
+        first: u16,
+        last: u16
+    ) -> IdtRangeResult {
         transition first <= last {
             true -> (IdtRangeResult::Range { start: first, end: last }),
-            _ -> (IdtRangeResult::Reversed),
+            _ -> (IdtRangeResult::Reversed)
         }
     }
 }
-public machine idt_entry(value: @|x86_interrupts|::DetachedIdt, vector: u8) -> |x86_idt_gate|::X86IdtGate {
+public machine idt_entry(
+    value: @|x86_interrupts|::DetachedIdt,
+    vector: u8
+) -> |x86_idt_gate|::X86IdtGate {
     let idx: u64 = vector as u64;
     value.entries[idx]
 }
-public machine idt_set(value: @mutable |x86_interrupts|::DetachedIdt, vector: u8, gate: |x86_idt_gate|::X86IdtGate) {
+public machine idt_set(
+    value: @mutable |x86_interrupts|::DetachedIdt,
+    vector: u8,
+    gate: |x86_idt_gate|::X86IdtGate
+) {
     let idx: u64 = vector as u64;
     value.entries[idx] = gate;
 }
 
-public machine idt_missing() -> |x86_interrupts|::DetachedIdt {
+public machine idt_missing(
+) -> |x86_interrupts|::DetachedIdt {
     let gate: |x86_idt_gate|::X86IdtGate = gate_missing();
-    |x86_interrupts|::DetachedIdt { entries: [gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate, gate] }
+    |x86_interrupts|::DetachedIdt {
+        entries: [
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate,
+            gate
+        ]
+    }
 }
 
-public machine idt_reset(value: @mutable |x86_interrupts|::DetachedIdt) {
+public machine idt_reset(
+    value: @mutable |x86_interrupts|::DetachedIdt
+) {
     let fresh: |x86_interrupts|::DetachedIdt = idt_missing();
     value.entries = fresh.entries;
 }
