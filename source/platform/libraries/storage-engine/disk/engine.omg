@@ -176,79 +176,81 @@ public machine engine_open_into(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64
+        disk_volume: @mutable |volume|::DiskVolume,
+        expected_page_count: u64
     ) -> TxOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
         transition engine.committed.root_page == 0u64 {
             true -> finish_ok(engine),
-            _ -> blocks? check_root_page(engine, gate, clock, vol, pages)
+            _ -> blocks? validate_root_page_index(engine, gate, clock, disk_volume, expected_page_count)
         }
     }
-    machine check_root_page(
+    machine validate_root_page_index(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64
+        disk_volume: @mutable |volume|::DiskVolume,
+        expected_page_count: u64
     ) -> TxOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
-        transition engine.committed.root_page < 2u64 || engine.committed.root_page >= pages {
+        transition engine.committed.root_page < 2u64 || engine.committed.root_page >= expected_page_count {
             true -> (TxOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> blocks? check_root_checksum(engine, gate, clock, vol, pages)
+            _ -> blocks? read_and_validate_root_page(engine, gate, clock, disk_volume, expected_page_count)
         }
     }
-    machine check_root_checksum(
+    machine read_and_validate_root_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64
+        disk_volume: @mutable |volume|::DiskVolume,
+        expected_page_count: u64
     ) -> TxOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES
+            && expected_page_count <= |superblock|::MAX_PAGES
             && engine.committed.root_page >= 2u64
-            && engine.committed.root_page < pages
+            && engine.committed.root_page < expected_page_count
         reaches none
         blocks?
         terminates?
     {
-        mutable rbuf: [u8; 4096];
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, engine.committed.root_page, @mutable rbuf);
-        let verified: bool = vol.last_verified;
-        let kind: u64 = |page|::get_u64_le(@rbuf, 0u64);
+        mutable root_page_buffer: [u8; 4096];
+        _ = blocks? |volume|::vol_read_page(gate, clock, disk_volume, engine.committed.root_page, @mutable root_page_buffer);
+        let root_digest_verified: bool = disk_volume.last_verified;
+        let root_page_kind: u64 = |page|::get_u64_le(@root_page_buffer, 0u64);
         transition {
-            kind == |page|::KIND_LEAF -> finish_leaf(engine, |leaf|::leaf_validate_checked(@rbuf, pages, verified)),
-            kind == |page|::KIND_BRANCH -> finish_branch(engine, |branch|::branch_validate_checked(@rbuf, pages, verified)),
+            root_page_kind == |page|::KIND_LEAF ->
+                finish_leaf_validation(engine, |leaf|::leaf_validate_checked(@root_page_buffer, expected_page_count, root_digest_verified)),
+            root_page_kind == |page|::KIND_BRANCH ->
+                finish_branch_validation(engine, |branch|::branch_validate_checked(@root_page_buffer, expected_page_count, root_digest_verified)),
             _ -> (TxOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine finish_leaf(
+    machine finish_leaf_validation(
         engine: @mutable Engine,
-        v: |leaf|::LeafValidateOutcome
+        validation_result: |leaf|::LeafValidateOutcome
     ) -> TxOutcome
         reaches none
     {
-        transition v {
+        transition validation_result {
             |leaf|::LeafValidateOutcome::Err { error } -> (TxOutcome::Err { error: error }),
             |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> finish_ok(engine)
         }
     }
-    machine finish_branch(
+    machine finish_branch_validation(
         engine: @mutable Engine,
-        v: |branch|::BranchValidateOutcome
+        validation_result: |branch|::BranchValidateOutcome
     ) -> TxOutcome
         reaches none
     {
-        transition v {
+        transition validation_result {
             |branch|::BranchValidateOutcome::Err { error } -> (TxOutcome::Err { error: error }),
             |branch|::BranchValidateOutcome::Valid { key_count } -> finish_ok(engine)
         }

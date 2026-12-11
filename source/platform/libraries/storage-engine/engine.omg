@@ -241,69 +241,73 @@ public machine engine_open(
     }
     machine verify_root(
         backing: @[u8],
-        sb: |superblock|::Superblock,
-        pages: u64
+        selected_superblock: |superblock|::Superblock,
+        expected_page_count: u64
     ) -> EngineOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
     {
-        transition sb.root_page == 0u64 {
-            true -> (EngineOutcome::Ready { engine: Engine { committed: sb, staged: sb, in_tx: false, poisoned: false } }),
-            _ -> check_root_page(backing, sb, pages)
+        transition selected_superblock.root_page == 0u64 {
+            true -> (EngineOutcome::Ready { engine: Engine { committed: selected_superblock, staged: selected_superblock, in_tx: false, poisoned: false } }),
+            _ -> validate_root_page_index(backing, selected_superblock, expected_page_count)
         }
     }
-    machine check_root_page(
+    machine validate_root_page_index(
         backing: @[u8],
-        sb: |superblock|::Superblock,
-        pages: u64
+        selected_superblock: |superblock|::Superblock,
+        expected_page_count: u64
     ) -> EngineOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
     {
-        transition sb.root_page < 2u64 || sb.root_page >= pages {
+        transition selected_superblock.root_page < 2u64 || selected_superblock.root_page >= expected_page_count {
             true -> (EngineOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> check_root_checksum(backing, sb, pages)
+            _ -> read_and_validate_root_page(backing, selected_superblock, expected_page_count)
         }
     }
-    machine check_root_checksum(
+    machine read_and_validate_root_page(
         backing: @[u8],
-        sb: |superblock|::Superblock,
-        pages: u64
+        selected_superblock: |superblock|::Superblock,
+        expected_page_count: u64
     ) -> EngineOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && sb.root_page >= 2u64 && sb.root_page < pages
+        requires expected_page_count >= |superblock|::MIN_PAGES
+            && expected_page_count <= |superblock|::MAX_PAGES
+            && selected_superblock.root_page >= 2u64
+            && selected_superblock.root_page < expected_page_count
         reaches none
     {
         mutable root_page_buffer: [u8; 4096];
-        |page|::load_page_from_backing(backing, sb.root_page, @mutable root_page_buffer);
+        |page|::load_page_from_backing(backing, selected_superblock.root_page, @mutable root_page_buffer);
         let root_page_kind: u64 = |page|::get_u64_le(@root_page_buffer, 0u64);
         transition {
-            root_page_kind == |page|::KIND_LEAF -> finish_leaf(sb, |leaf|::leaf_validate(@root_page_buffer, pages)),
-            root_page_kind == |page|::KIND_BRANCH -> finish_branch(sb, |branch|::branch_validate(@root_page_buffer, pages)),
+            root_page_kind == |page|::KIND_LEAF -> finish_leaf_validation(selected_superblock, |leaf|::leaf_validate(@root_page_buffer, expected_page_count)),
+            root_page_kind == |page|::KIND_BRANCH ->
+                finish_branch_validation(selected_superblock, |branch|::branch_validate(@root_page_buffer, expected_page_count)),
             _ -> (EngineOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine finish_leaf(
-        sb: |superblock|::Superblock,
-        v: |leaf|::LeafValidateOutcome
+    machine finish_leaf_validation(
+        selected_superblock: |superblock|::Superblock,
+        validation_result: |leaf|::LeafValidateOutcome
     ) -> EngineOutcome
         reaches none
     {
-        transition v {
+        transition validation_result {
             |leaf|::LeafValidateOutcome::Err { error } -> (EngineOutcome::Err { error: error }),
             |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } ->
-                (EngineOutcome::Ready { engine: Engine { committed: sb, staged: sb, in_tx: false, poisoned: false } })
+                (EngineOutcome::Ready { engine: Engine { committed: selected_superblock, staged: selected_superblock, in_tx: false, poisoned: false } })
         }
     }
-    machine finish_branch(
-        sb: |superblock|::Superblock,
-        v: |branch|::BranchValidateOutcome
+    machine finish_branch_validation(
+        selected_superblock: |superblock|::Superblock,
+        validation_result: |branch|::BranchValidateOutcome
     ) -> EngineOutcome
         reaches none
     {
-        transition v {
+        transition validation_result {
             |branch|::BranchValidateOutcome::Err { error } -> (EngineOutcome::Err { error: error }),
             |branch|::BranchValidateOutcome::Valid { key_count } ->
-                (EngineOutcome::Ready { engine: Engine { committed: sb, staged: sb, in_tx: false, poisoned: false } })
+                (EngineOutcome::Ready { engine: Engine { committed: selected_superblock, staged: selected_superblock, in_tx: false, poisoned: false } })
         }
     }
 }
