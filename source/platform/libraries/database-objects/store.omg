@@ -2395,8 +2395,8 @@ machine read_contents(
         transition manifest_lookup_result {
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } ->
-                check_manifest_length(engine, backing, root_namespace, revision_head, @manifest_buffer, len, read_offset, destination_bytes)
+            |eng|::GetOutcome::Found { len as stored_manifest_length } ->
+                check_manifest_length(engine, backing, root_namespace, revision_head, @manifest_buffer, stored_manifest_length, read_offset, destination_bytes)
         }
     }
     machine check_manifest_length(
@@ -2405,14 +2405,24 @@ machine read_contents(
         root_namespace: u8,
         revision_head: |records|::Head,
         manifest_buffer: @[u8; 16689],
-        manifest_length: u64,
+        stored_manifest_length: u64,
         read_offset: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
         reaches none
     {
-        transition manifest_length <= |records|::MAX_MANIFEST_BYTES {
-            true -> validate_manifest_and_read(engine, backing, root_namespace, revision_head, manifest_buffer, manifest_length, read_offset, destination_bytes),
+        transition stored_manifest_length <= |records|::MAX_MANIFEST_BYTES {
+            true ->
+                validate_manifest_and_read(
+                    engine,
+                    backing,
+                    root_namespace,
+                    revision_head,
+                    manifest_buffer,
+                    stored_manifest_length,
+                    read_offset,
+                    destination_bytes
+                ),
             _ -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -2422,18 +2432,18 @@ machine read_contents(
         root_namespace: u8,
         revision_head: |records|::Head,
         manifest_buffer: @[u8; 16689],
-        manifest_length: u64,
+        stored_manifest_length: u64,
         read_offset: u64,
         destination_bytes: @mutable [u8]
     ) -> |ops|::UnitOutcome
-        requires manifest_length <= |records|::MAX_MANIFEST_BYTES
+        requires stored_manifest_length <= |records|::MAX_MANIFEST_BYTES
         reaches none
     {
-        let validated_manifest: |records|::ManifestKind = |records|::validate_manifest(@revision_head, @manifest_buffer[0..manifest_length]);
+        let validated_manifest: |records|::ManifestKind = |records|::validate_manifest(@revision_head, @manifest_buffer[0..stored_manifest_length]);
         transition validated_manifest {
             |records|::ManifestKind::Err { error } -> (|ops|::UnitOutcome::Err { error: error }),
-            |records|::ManifestKind::Inline { payload_offset, payload_len } ->
-                check_inline_read_range(revision_head.len, manifest_buffer, payload_offset, payload_len, read_offset, destination_bytes),
+            |records|::ManifestKind::Inline { payload_offset, payload_len as inline_payload_length } ->
+                check_inline_read_range(revision_head.len, manifest_buffer, payload_offset, inline_payload_length, read_offset, destination_bytes),
             |records|::ManifestKind::Chunks { digests_offset, chunk_count } ->
                 check_chunked_read_range(
                     engine,
@@ -2635,8 +2645,17 @@ machine read_contents(
         transition chunk_lookup_result {
             |eng|::GetOutcome::NotFound -> (|ops|::UnitOutcome::Err { error: |error|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|ops|::UnitOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } ->
-                check_stored_chunk_bounds(object_length, expected_chunk_digest, chunk_index, read_offset, read_end_offset, chunk_buffer, len, destination_bytes)
+            |eng|::GetOutcome::Found { len as stored_chunk_length } ->
+                check_stored_chunk_bounds(
+                    object_length,
+                    expected_chunk_digest,
+                    chunk_index,
+                    read_offset,
+                    read_end_offset,
+                    chunk_buffer,
+                    stored_chunk_length,
+                    destination_bytes
+                )
         }
     }
     machine check_stored_chunk_bounds(
