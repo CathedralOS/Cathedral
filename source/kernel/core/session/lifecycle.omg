@@ -131,10 +131,10 @@ public machine delegation_prepare(
         terminates by pos -> |nat|::Nat::IncreasingTo(handles.length)
     {
         transition pos < handles.length {
-            true -> step_ci(s, owner, child, handles, indices, pos),
+            true -> resolve_delegated_grant(s, owner, child, handles, indices, pos),
             _ -> (|sess|::SessionStatus::Ok)
         }
-        machine step_ci(
+        machine resolve_delegated_grant(
             s: @|sess|::Session,
             owner: u64,
             child: u64,
@@ -146,10 +146,10 @@ public machine delegation_prepare(
             reaches none
             terminates by pos -> |nat|::Nat::IncreasingTo(handles.length)
         {
-            let h: u64 = handles[pos];
-            transition |adm|::find_launch_by_grant(s, owner, h) {
+            let grant_handle: u64 = handles[pos];
+            transition |adm|::find_launch_by_grant(s, owner, grant_handle) {
                 |adm|::FindLaunchOutcome::None -> (|sess|::SessionStatus::Err { code: |user|::BAD_HANDLE }),
-                |adm|::FindLaunchOutcome::Some { index } -> check_one(s, owner, child, handles, indices, pos, h, index)
+                |adm|::FindLaunchOutcome::Some { index } -> check_one(s, owner, child, handles, indices, pos, grant_handle, index)
             }
         }
         machine check_one(
@@ -159,7 +159,7 @@ public machine delegation_prepare(
             handles: @[u64],
             indices: @mutable [u64; 30],
             pos: u64,
-            h: u64,
+            grant_handle: u64,
             idx: u64
         ) -> |sess|::SessionStatus
             requires handles.length <= |sess|::MAX_LAUNCHES && pos < handles.length
@@ -169,7 +169,7 @@ public machine delegation_prepare(
             transition {
                 has_dup(indices, idx, pos, 0u64) -> (|sess|::SessionStatus::Err { code: |user|::INVALID_ARGUMENT }),
                 idx >= |sess|::MAX_LAUNCHES -> (|sess|::SessionStatus::Err { code: |user|::BAD_HANDLE }),
-                _ -> check_lend(s, owner, child, handles, indices, pos, h, idx)
+                _ -> check_lend(s, owner, child, handles, indices, pos, grant_handle, idx)
             }
         }
         machine check_lend(
@@ -179,14 +179,14 @@ public machine delegation_prepare(
             handles: @[u64],
             indices: @mutable [u64; 30],
             pos: u64,
-            h: u64,
+            grant_handle: u64,
             idx: u64
         ) -> |sess|::SessionStatus
             requires handles.length <= |sess|::MAX_LAUNCHES && pos < handles.length && idx < |sess|::MAX_LAUNCHES
             reaches none
             terminates by pos -> |nat|::Nat::IncreasingTo(handles.length)
         {
-            transition |sup|::supervisor_can_lend(@s.launches[idx].model, owner, h, child) {
+            transition |sup|::supervisor_can_lend(@s.launches[idx].model, owner, grant_handle, child) {
                 |sup|::SupStatus::Err { code } -> (|sess|::SessionStatus::Err { code: code }),
                 |sup|::SupStatus::Ok -> store_ci(s, owner, child, handles, indices, pos, idx)
             }
@@ -2037,12 +2037,12 @@ public machine readiness_select(
         terminates by i -> |nat|::Nat::IncreasingTo(wait.count)
     {
         let kind: u64 = wait.kinds[i];
-        let h: u64 = wait.handles[i];
+        let wait_handle: u64 = wait.handles[i];
         transition {
-            kind == |user|::WAIT_IPC -> from_ipc(s, slot, wait, now, i, has_first, first, |ichan|::ipc_ready(@s.ipc, slot, h)),
-            kind == |user|::WAIT_DEVICE -> from_dev(s, slot, wait, now, i, has_first, first, |devices|::devices_ready(@s.devices, slot, h)),
+            kind == |user|::WAIT_IPC -> from_ipc(s, slot, wait, now, i, has_first, first, |ichan|::ipc_ready(@s.ipc, slot, wait_handle)),
+            kind == |user|::WAIT_DEVICE -> from_dev(s, slot, wait, now, i, has_first, first, |devices|::devices_ready(@s.devices, slot, wait_handle)),
             kind == |user|::WAIT_NOTIFICATION ->
-                from_notif(s, slot, wait, now, i, has_first, first, |nready|::notifications_ready(@s.ipc.notifications, slot, h)),
+                from_notif(s, slot, wait, now, i, has_first, first, |nready|::notifications_ready(@s.ipc.notifications, slot, wait_handle)),
             _ -> (ReadinessOutcome::Err { code: |user|::INVALID_ARGUMENT })
         }
     }
@@ -2052,7 +2052,7 @@ public machine readiness_select(
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        hf: bool,
+        has_ready_handle: bool,
         f: u64,
         o: |itable|::ReadyOutcome
     ) -> ReadinessOutcome
@@ -2062,7 +2062,7 @@ public machine readiness_select(
     {
         transition o {
             |itable|::ReadyOutcome::Err { code } -> (ReadinessOutcome::Err { code: code }),
-            |itable|::ReadyOutcome::Ok { ready } -> step_res(s, slot, wait, now, i, hf, f, ready)
+            |itable|::ReadyOutcome::Ok { ready } -> step_res(s, slot, wait, now, i, has_ready_handle, f, ready)
         }
     }
     machine from_dev(
@@ -2071,7 +2071,7 @@ public machine readiness_select(
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        hf: bool,
+        has_ready_handle: bool,
         f: u64,
         o: |devices|::DeviceBoolOutcome
     ) -> ReadinessOutcome
@@ -2081,7 +2081,7 @@ public machine readiness_select(
     {
         transition o {
             |devices|::DeviceBoolOutcome::Err { code } -> (ReadinessOutcome::Err { code: code }),
-            |devices|::DeviceBoolOutcome::Ok { flag } -> step_res(s, slot, wait, now, i, hf, f, flag)
+            |devices|::DeviceBoolOutcome::Ok { flag } -> step_res(s, slot, wait, now, i, has_ready_handle, f, flag)
         }
     }
     machine from_notif(
@@ -2090,7 +2090,7 @@ public machine readiness_select(
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        hf: bool,
+        has_ready_handle: bool,
         f: u64,
         o: |ntable|::ReadyOutcome
     ) -> ReadinessOutcome
@@ -2100,7 +2100,7 @@ public machine readiness_select(
     {
         transition o {
             |ntable|::ReadyOutcome::Err { code } -> (ReadinessOutcome::Err { code: code }),
-            |ntable|::ReadyOutcome::Ok { pending } -> step_res(s, slot, wait, now, i, hf, f, pending)
+            |ntable|::ReadyOutcome::Ok { pending } -> step_res(s, slot, wait, now, i, has_ready_handle, f, pending)
         }
     }
     machine step_res(
@@ -2109,7 +2109,7 @@ public machine readiness_select(
         wait: @|sess|::ReadinessWait,
         now: u64,
         i: u64,
-        hf: bool,
+        has_ready_handle: bool,
         f: u64,
         rdy: bool
     ) -> ReadinessOutcome
@@ -2117,21 +2117,21 @@ public machine readiness_select(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(wait.count)
     {
-        transition rdy && !hf {
+        transition rdy && !has_ready_handle {
             true -> scan(s, slot, wait, now, i + 1u64, true, i),
-            _ -> scan(s, slot, wait, now, i + 1u64, hf, f)
+            _ -> scan(s, slot, wait, now, i + 1u64, has_ready_handle, f)
         }
     }
     machine finish(
         dl: u64,
         now: u64,
-        hf: bool,
+        has_ready_handle: bool,
         f: u64
     ) -> ReadinessOutcome
         reaches none
     {
         transition {
-            hf -> (ReadinessOutcome::Ready { index: f }),
+            has_ready_handle -> (ReadinessOutcome::Ready { index: f }),
             |clock|::deadline_reached(now, dl) -> (ReadinessOutcome::Err { code: |user|::TIMED_OUT }),
             _ -> (ReadinessOutcome::Pending)
         }
