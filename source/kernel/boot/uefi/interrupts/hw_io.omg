@@ -30,66 +30,101 @@ public data RegReadResult [copy] {
     case Err(code: u64);
 }
 
-public machine port_in8(port: u16) -> u8
-reaches |assembly|::PortIo {
+public machine port_in8(
+    port: u16
+) -> u8
+    reaches |assembly|::PortIo
+{
     mutable value: u8 = 0u8;
     asm { in value, port }
     value
 }
 
-public machine port_out8(port: u16, value: u8)
-reaches |assembly|::PortIo {
+public machine port_out8(
+    port: u16,
+    value: u8
+)
+    reaches |assembly|::PortIo
+{
     asm { out port, value }
 }
 
-public machine port_in16(port: u16) -> u16
-reaches |assembly|::PortIo {
+public machine port_in16(
+    port: u16
+) -> u16
+    reaches |assembly|::PortIo
+{
     mutable value: u16 = 0u16;
     asm { inw value, port }
     value
 }
 
-public machine port_out16(port: u16, value: u16)
-reaches |assembly|::PortIo {
+public machine port_out16(
+    port: u16,
+    value: u16
+)
+    reaches |assembly|::PortIo
+{
     asm { outw port, value }
 }
 
-public machine port_in32(port: u16) -> u32
-reaches |assembly|::PortIo {
+public machine port_in32(
+    port: u16
+) -> u32
+    reaches |assembly|::PortIo
+{
     mutable value: u32 = 0u32;
     asm { inl value, port }
     value
 }
 
-public machine port_out32(port: u16, value: u32)
-reaches |assembly|::PortIo {
+public machine port_out32(
+    port: u16,
+    value: u32
+)
+    reaches |assembly|::PortIo
+{
     asm { outl port, value }
 }
 
-public machine read_tsc() -> u64
-reaches none {
+public machine read_tsc(
+) -> u64
+    reaches none
+{
     mutable value: u64 = 0u64;
     asm { rdtsc value }
     value
 }
 
-public machine qemu_debug_exit(code: u32)
-reaches |assembly|::PortIo {
+public machine qemu_debug_exit(
+    code: u32
+)
+    reaches |assembly|::PortIo
+{
     port_out32(QEMU_DEBUG_EXIT_PORT, code);
 }
 
 // Kernel-internal monotonic microsecond execution clock using PIT-calibrated
 // TSC when available, falling back to nominal 100 Hz PIT ticks otherwise.
-public machine cpu_time_us(ticks: u64, tsc_origin: u64, tsc_hz: u64) -> u64
-reaches none {
+public machine cpu_time_us(
+    ticks: u64,
+    tsc_origin: u64,
+    tsc_hz: u64
+) -> u64
+    reaches none
+{
     transition tsc_hz >= 1000000u64 {
         true -> from_tsc(tsc_origin, tsc_hz),
         _ -> (ticks *% 10000u64)
     }
 
-    machine from_tsc(origin: u64, hz: u64) -> u64
-    requires hz >= 1000000u64
-    reaches none {
+    machine from_tsc(
+        origin: u64,
+        hz: u64
+    ) -> u64
+        requires hz >= 1000000u64
+        reaches none
+    {
         let now: u64 = read_tsc();
         transition now >= origin {
             true -> scale_us(now - origin, hz),
@@ -97,44 +132,54 @@ reaches none {
         }
     }
 
-    machine scale_us(elapsed: u64, hz: u64) -> u64
-    requires hz >= 1000000u64
-    reaches none {
+    machine scale_us(
+        elapsed: u64,
+        hz: u64
+    ) -> u64
+        requires hz >= 1000000u64
+        reaches none
+    {
         let mhz: u64 = hz / 1000000u64;
-        transition mhz > 0u64 {
-            true -> (elapsed / mhz),
-            _ -> (0u64)
-        }
+        elapsed / mhz
     }
 }
 
 public machine idle_wait_for_irq()
-reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
     asm { sti; hlt; cli }
 }
 
 public machine enter_user_interrupt()
-reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
     asm { cli }
     asm { int 48 }
 }
 
 // --- PIC IRQ1 (keyboard) & IRQ3 (COM2) line masking -------------------------
 
-public machine pic_set_irq1_keyboard(enabled: bool)
-reaches |assembly|::PortIo {
+public machine pic_set_irq1_keyboard(
+    enabled: bool
+)
+    reaches |assembly|::PortIo
+{
     let cur: u8 = port_in8(|kbd|::PIC_MASTER_MASK_PORT);
     let next: u8 = |kbd|::irq1_pic_mask(cur, enabled);
     port_out8(|kbd|::PIC_MASTER_MASK_PORT, next);
 }
 
 public machine pic_unmask_irq1()
-reaches |assembly|::PortIo {
+    reaches |assembly|::PortIo
+{
     pic_set_irq1_keyboard(true);
 }
 
-public machine pic_set_irq3_com2(masked: bool)
-reaches |assembly|::PortIo {
+public machine pic_set_irq3_com2(
+    masked: bool
+)
+    reaches |assembly|::PortIo
+{
     let cur: u8 = port_in8(|kser|::PIC_MASTER_MASK_PORT);
     let next: u8 = |kser|::irq3_pic_mask(cur, masked);
     port_out8(|kser|::PIC_MASTER_MASK_PORT, next);
@@ -142,27 +187,42 @@ reaches |assembly|::PortIo {
 
 // --- PS/2 keyboard / aux controller (`0x60`/`0x64`) -------------------------
 
-public machine keyboard_poll_batch(out: @mutable [u16; 64]) -> KeyboardPollResult
-ensures result.count <= 64u64
-reaches |assembly|::PortIo {
-    drain(out, 0u64, false, 0u64)
-
-    machine drain(out: @mutable [u16; 64], count: u64, lost: bool, steps: u64) -> KeyboardPollResult
-    requires count <= 64u64 && steps <= 64u64
+public machine keyboard_poll_batch(
+    out: @mutable [u16; 64]
+) -> KeyboardPollResult
     ensures result.count <= 64u64
     reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+{
+    drain(out, 0u64, false, 0u64)
+
+    machine drain(
+        out: @mutable [u16; 64],
+        count: u64,
+        lost: bool,
+        steps: u64
+    ) -> KeyboardPollResult
+        requires count <= 64u64 && steps <= 64u64
+        ensures result.count <= 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition steps < 64u64 && count < 64u64 {
             true -> step(out, count, lost, steps),
             _ -> (KeyboardPollResult { count: count, lost: lost })
         }
     }
 
-    machine step(out: @mutable [u16; 64], count: u64, lost: bool, steps: u64) -> KeyboardPollResult
-    requires count < 64u64 && steps < 64u64
-    ensures result.count <= 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+    machine step(
+        out: @mutable [u16; 64],
+        count: u64,
+        lost: bool,
+        steps: u64
+    ) -> KeyboardPollResult
+        requires count < 64u64 && steps < 64u64
+        ensures result.count <= 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         let status: u8 = port_in8(|kbd|::COMMAND_STATUS_PORT);
         transition (status & |kbd|::STATUS_OUTPUT_FULL) == 0u8 {
             true -> (KeyboardPollResult { count: count, lost: lost }),
@@ -170,11 +230,18 @@ reaches |assembly|::PortIo {
         }
     }
 
-    machine read_data(out: @mutable [u16; 64], count: u64, lost: bool, steps: u64, status: u8) -> KeyboardPollResult
-    requires count < 64u64 && steps < 64u64
-    ensures result.count <= 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+    machine read_data(
+        out: @mutable [u16; 64],
+        count: u64,
+        lost: bool,
+        steps: u64,
+        status: u8
+    ) -> KeyboardPollResult
+        requires count < 64u64 && steps < 64u64
+        ensures result.count <= 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         let byte: u8 = port_in8(|kbd|::DATA_PORT);
         transition |kbd|::decode_read(status, byte) {
             |kbd|::ReadOutcome::Empty -> (KeyboardPollResult { count: count, lost: lost }),
@@ -182,42 +249,68 @@ reaches |assembly|::PortIo {
         }
     }
 
-    machine record(out: @mutable [u16; 64], count: u64, lost: bool, steps: u64, event: |aev|::InputEvent) -> KeyboardPollResult
-    requires count < 64u64 && steps < 64u64
-    ensures result.count <= 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+    machine record(
+        out: @mutable [u16; 64],
+        count: u64,
+        lost: bool,
+        steps: u64,
+        event: |aev|::InputEvent
+    ) -> KeyboardPollResult
+        requires count < 64u64 && steps < 64u64
+        ensures result.count <= 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition event {
             |aev|::InputEvent::Lost -> drain(out, count, true, steps + 1u64),
             |aev|::InputEvent::Byte { code } -> push_byte(out, count, lost, steps, code)
         }
     }
 
-    machine push_byte(out: @mutable [u16; 64], count: u64, lost: bool, steps: u64, code: u16) -> KeyboardPollResult
-    requires count < 64u64 && steps < 64u64
-    ensures result.count <= 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+    machine push_byte(
+        out: @mutable [u16; 64],
+        count: u64,
+        lost: bool,
+        steps: u64,
+        code: u16
+    ) -> KeyboardPollResult
+        requires count < 64u64 && steps < 64u64
+        ensures result.count <= 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         out[count] = code;
         drain(out, count + 1u64, lost, steps + 1u64)
     }
 }
 
-public machine keyboard_write_byte(command: u64, byte: u64) -> RegReadResult
-reaches |assembly|::PortIo {
+public machine keyboard_write_byte(
+    command: u64,
+    byte: u64
+) -> RegReadResult
+    reaches |assembly|::PortIo
+{
     let status: u8 = port_in8(|kbd|::COMMAND_STATUS_PORT);
     transition |kbd|::plan_write(command, byte, status) {
         |kbd|::WritePlanOutcome::Ok { port, value } -> do_write(port, value),
         |kbd|::WritePlanOutcome::Err { err } -> map_err(err)
     }
 
-    machine do_write(port: u16, value: u8) -> RegReadResult
-    reaches |assembly|::PortIo {
+    machine do_write(
+        port: u16,
+        value: u8
+    ) -> RegReadResult
+        reaches |assembly|::PortIo
+    {
         port_out8(port, value);
         RegReadResult::Ok { value: 0u64 }
     }
 
-    machine map_err(err: |aev|::DeviceError) -> RegReadResult reaches none {
+    machine map_err(
+        err: |aev|::DeviceError
+    ) -> RegReadResult
+        reaches none
+    {
         transition err {
             |aev|::DeviceError::WouldBlock -> (RegReadResult::Err { code: |uabi|::WOULD_BLOCK }),
             _ -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
@@ -227,30 +320,42 @@ reaches |assembly|::PortIo {
 
 // --- Exclusive COM2 leased serial device (`0x2F8..0x2FF`, IRQ3) -------------
 
-public machine com2_read(offset: u64) -> RegReadResult
-reaches |assembly|::PortIo {
+public machine com2_read(
+    offset: u64
+) -> RegReadResult
+    reaches |assembly|::PortIo
+{
     transition |kser|::port_for_offset(offset) {
         |kser|::SerialPortOutcome::Ok { port } -> (RegReadResult::Ok { value: port_in8(port) as u64 }),
         |kser|::SerialPortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
     }
 }
 
-public machine com2_write(offset: u64, value: u8) -> RegReadResult
-reaches |assembly|::PortIo {
+public machine com2_write(
+    offset: u64,
+    value: u8
+) -> RegReadResult
+    reaches |assembly|::PortIo
+{
     transition |kser|::port_for_offset(offset) {
         |kser|::SerialPortOutcome::Ok { port } -> do_out(port, value),
         |kser|::SerialPortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
     }
 
-    machine do_out(port: u16, value: u8) -> RegReadResult
-    reaches |assembly|::PortIo {
+    machine do_out(
+        port: u16,
+        value: u8
+    ) -> RegReadResult
+        reaches |assembly|::PortIo
+    {
         port_out8(port, value);
         RegReadResult::Ok { value: 0u64 }
     }
 }
 
 public machine com2_reset()
-reaches |assembly|::PortIo {
+    reaches |assembly|::PortIo
+{
     pic_set_irq3_com2(true);
     let base: u16 = |kser|::COM2_BASE;
     port_out8(base + 3u16, 3u8);
@@ -266,20 +371,28 @@ reaches |assembly|::PortIo {
     let _msr: u8 = port_in8(base + 6u16);
     port_out8(base + 7u16, 0u8);
 
-    machine drain_fifo(base: u16, i: u64)
-    requires base <= 65520u16 && i <= 16u64
-    reaches |assembly|::PortIo
-    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+    machine drain_fifo(
+        base: u16,
+        i: u64
+    )
+        requires base <= 65520u16 && i <= 16u64
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+    {
         transition i < 16u64 {
             true -> check_rx(base, i),
             _ -> done()
         }
     }
 
-    machine check_rx(base: u16, i: u64)
-    requires base <= 65520u16 && i < 16u64
-    reaches |assembly|::PortIo
-    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+    machine check_rx(
+        base: u16,
+        i: u64
+    )
+        requires base <= 65520u16 && i < 16u64
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+    {
         let lsr: u8 = port_in8(base + 5u16);
         transition (lsr & 1u8) != 0u8 {
             true -> pop_rx(base, i),
@@ -287,68 +400,101 @@ reaches |assembly|::PortIo {
         }
     }
 
-    machine pop_rx(base: u16, i: u64)
-    requires base <= 65520u16 && i < 16u64
-    reaches |assembly|::PortIo
-    terminates by i -> |nat|::Nat::IncreasingTo(16u64) {
+    machine pop_rx(
+        base: u16,
+        i: u64
+    )
+        requires base <= 65520u16 && i < 16u64
+        reaches |assembly|::PortIo
+        terminates by i -> |nat|::Nat::IncreasingTo(16u64)
+    {
         let _b: u8 = port_in8(base);
         drain_fifo(base, i + 1u64)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine com2_arm()
-reaches |assembly|::PortIo {
+    reaches |assembly|::PortIo
+{
     pic_set_irq3_com2(false);
 }
 
 // --- Secondary ISA ATA PIO 8-bit registers & 16-bit sector transfers --------
 
-public machine disk_read_reg(register: u64) -> RegReadResult
-reaches |assembly|::PortIo {
+public machine disk_read_reg(
+    register: u64
+) -> RegReadResult
+    reaches |assembly|::PortIo
+{
     transition |kdisk|::port_for_register(register) {
         |kdisk|::PortOutcome::Ok { port } -> (RegReadResult::Ok { value: port_in8(port) as u64 }),
         |kdisk|::PortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
     }
 }
 
-public machine disk_write_reg(register: u64, value: u64) -> RegReadResult
-reaches |assembly|::PortIo {
+public machine disk_write_reg(
+    register: u64,
+    value: u64
+) -> RegReadResult
+    reaches |assembly|::PortIo
+{
     transition |kdisk|::validate_write(register, value) {
         |kdisk|::PortOutcome::Ok { port } -> do_out(port, (value & 255u64) as u8),
         |kdisk|::PortOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::INVALID_ARGUMENT })
     }
 
-    machine do_out(port: u16, value: u8) -> RegReadResult
-    reaches |assembly|::PortIo {
+    machine do_out(
+        port: u16,
+        value: u8
+    ) -> RegReadResult
+        reaches |assembly|::PortIo
+    {
         port_out8(port, value);
         RegReadResult::Ok { value: 0u64 }
     }
 }
 
-public machine disk_transfer_sector(sector: @mutable [u8; 512], is_write: bool) -> RegReadResult
-reaches |assembly|::PortIo {
+public machine disk_transfer_sector(
+    sector: @mutable [u8; 512],
+    is_write: bool
+) -> RegReadResult
+    reaches |assembly|::PortIo
+{
     let alt_status: u8 = port_in8(|kdisk|::ALT_STATUS_PORT);
     transition |kdisk|::check_transfer_ready(alt_status) {
         |kdisk|::TransferReadyOutcome::Ready -> do_words(sector, is_write, 0u64),
         |kdisk|::TransferReadyOutcome::Err { err } -> (RegReadResult::Err { code: |uabi|::WOULD_BLOCK })
     }
 
-    machine do_words(sector: @mutable [u8; 512], is_write: bool, word_idx: u64) -> RegReadResult
-    requires word_idx <= |kdisk|::SECTOR_WORDS
-    reaches |assembly|::PortIo
-    terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS) {
+    machine do_words(
+        sector: @mutable [u8; 512],
+        is_write: bool,
+        word_idx: u64
+    ) -> RegReadResult
+        requires word_idx <= |kdisk|::SECTOR_WORDS
+        reaches |assembly|::PortIo
+        terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS)
+    {
         transition word_idx < |kdisk|::SECTOR_WORDS {
             true -> step_word(sector, is_write, word_idx),
             _ -> (RegReadResult::Ok { value: 0u64 })
         }
     }
 
-    machine step_word(sector: @mutable [u8; 512], is_write: bool, word_idx: u64) -> RegReadResult
-    requires word_idx < |kdisk|::SECTOR_WORDS
-    reaches |assembly|::PortIo
-    terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS) {
+    machine step_word(
+        sector: @mutable [u8; 512],
+        is_write: bool,
+        word_idx: u64
+    ) -> RegReadResult
+        requires word_idx < |kdisk|::SECTOR_WORDS
+        reaches |assembly|::PortIo
+        terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS)
+    {
         let b0: u64 = word_idx * 2u64;
         let b1: u64 = b0 + 1u64;
         transition is_write {
@@ -357,10 +503,16 @@ reaches |assembly|::PortIo {
         }
     }
 
-    machine write_word(sector: @mutable [u8; 512], b0: u64, b1: u64, word_idx: u64) -> RegReadResult
-    requires b0 < 512u64 && b1 < 512u64 && word_idx < |kdisk|::SECTOR_WORDS
-    reaches |assembly|::PortIo
-    terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS) {
+    machine write_word(
+        sector: @mutable [u8; 512],
+        b0: u64,
+        b1: u64,
+        word_idx: u64
+    ) -> RegReadResult
+        requires b0 < 512u64 && b1 < 512u64 && word_idx < |kdisk|::SECTOR_WORDS
+        reaches |assembly|::PortIo
+        terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS)
+    {
         let lo: u16 = sector[b0] as u16;
         let hi: u16 = sector[b1] as u16;
         let w: u16 = lo | (hi << 8u16);
@@ -368,10 +520,16 @@ reaches |assembly|::PortIo {
         do_words(sector, true, word_idx + 1u64)
     }
 
-    machine read_word(sector: @mutable [u8; 512], b0: u64, b1: u64, word_idx: u64) -> RegReadResult
-    requires b0 < 512u64 && b1 < 512u64 && word_idx < |kdisk|::SECTOR_WORDS
-    reaches |assembly|::PortIo
-    terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS) {
+    machine read_word(
+        sector: @mutable [u8; 512],
+        b0: u64,
+        b1: u64,
+        word_idx: u64
+    ) -> RegReadResult
+        requires b0 < 512u64 && b1 < 512u64 && word_idx < |kdisk|::SECTOR_WORDS
+        reaches |assembly|::PortIo
+        terminates by word_idx -> |nat|::Nat::IncreasingTo(|kdisk|::SECTOR_WORDS)
+    {
         let w: u16 = port_in16(|kdisk|::DATA_PORT);
         sector[b0] = (w & 255u16) as u8;
         sector[b1] = ((w >> 8u16) & 255u16) as u8;
@@ -387,37 +545,47 @@ public machine fx_save_to_pool(
     fx_base_frame: u64,
     slot: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    && slot < 32u64
-reaches none {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES && slot < 32u64
+    reaches none
+{
     let fx_off: u64 = |rstate|::fx_slot_offset(fx_base_frame, slot);
     asm clobbers r10 { fxsave64 @mutable scratch.bytes }
     copy_out(@scratch.bytes, pool, fx_off, 0u64);
 
-    machine copy_out(src: @[u8; 512], pool: @mutable [u8], base: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES
-        && i <= FX_STATE_BYTES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES) {
+    machine copy_out(
+        src: @[u8; 512],
+        pool: @mutable [u8],
+        base: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES && i <= FX_STATE_BYTES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES)
+    {
         transition i < FX_STATE_BYTES {
             true -> step(src, pool, base, i),
             _ -> done()
         }
     }
 
-    machine step(src: @[u8; 512], pool: @mutable [u8], base: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES
-        && i < FX_STATE_BYTES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES) {
+    machine step(
+        src: @[u8; 512],
+        pool: @mutable [u8],
+        base: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES && i < FX_STATE_BYTES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES)
+    {
         pool[base + i] = src[i];
         copy_out(src, pool, base, i + 1u64)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // Run one Ring-3 user slice while swapping per-task x87/SSE FX state:
@@ -432,10 +600,9 @@ public machine run_user_with_fx(
     loaded_slot: @mutable u64,
     slot: u64
 )
-requires pool.length == |aspace|::RAM_POOL_BYTES
-    && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    && slot < 31u64
-reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES && slot < 31u64
+    reaches |assembly|::MachineControl + |assembly|::InterruptControl
+{
     let prev: u64 = $loaded_slot;
     maybe_switch(pool, scratch, fx_base_frame, loaded_slot, prev, slot);
     swap_and_enter(scratch);
@@ -448,10 +615,9 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
         prev: u64,
         slot: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && slot < 31u64
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES && slot < 31u64
+        reaches none
+    {
         transition prev != slot {
             true -> do_switch(pool, scratch, fx_base_frame, loaded_slot, prev, slot),
             _ -> done()
@@ -466,10 +632,9 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
         prev: u64,
         slot: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && slot < 31u64
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES && slot < 31u64
+        reaches none
+    {
         maybe_flush(pool, scratch, fx_base_frame, prev);
         let fx_off: u64 = |rstate|::fx_slot_offset(fx_base_frame, slot);
         copy_in(@mutable scratch.bytes, @pool[..], fx_off, 0u64);
@@ -482,9 +647,9 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
         fx_base_frame: u64,
         prev: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
+        reaches none
+    {
         transition prev < 31u64 {
             true -> do_flush(pool, scratch, fx_base_frame, prev),
             _ -> done()
@@ -497,16 +662,18 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
         fx_base_frame: u64,
         prev: u64
     )
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES
-        && prev < 31u64
-    reaches none {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && fx_base_frame <= |aspace|::RAM_POOL_FRAMES - |rstate|::FX_POOL_FRAMES && prev < 31u64
+        reaches none
+    {
         let prev_off: u64 = |rstate|::fx_slot_offset(fx_base_frame, prev);
         copy_out(@scratch.bytes, pool, prev_off, 0u64);
     }
 
-    machine swap_and_enter(scratch: @mutable |fx|::FxSaveStorage)
-    reaches |assembly|::MachineControl + |assembly|::InterruptControl {
+    machine swap_and_enter(
+        scratch: @mutable |fx|::FxSaveStorage
+    )
+        reaches |assembly|::MachineControl + |assembly|::InterruptControl
+    {
         mutable kernel_fx: |fx|::FxSaveStorage;
         asm clobbers r10 { fxsave64 @mutable kernel_fx.bytes }
         asm clobbers r10 { fxrstor64 @scratch.bytes }
@@ -516,24 +683,32 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
         asm clobbers r10 { fxrstor64 @kernel_fx.bytes }
     }
 
-    machine copy_in(dst: @mutable [u8; 512], pool: @[u8], base: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES
-        && i <= FX_STATE_BYTES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES) {
+    machine copy_in(
+        dst: @mutable [u8; 512],
+        pool: @[u8],
+        base: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES && i <= FX_STATE_BYTES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES)
+    {
         transition i <= FX_STATE_BYTES - 8u64 {
             true -> step_in(dst, pool, base, i),
             _ -> done()
         }
     }
 
-    machine step_in(dst: @mutable [u8; 512], pool: @[u8], base: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES
-        && i <= FX_STATE_BYTES - 8u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES) {
+    machine step_in(
+        dst: @mutable [u8; 512],
+        pool: @[u8],
+        base: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES && i <= FX_STATE_BYTES - 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES)
+    {
         dst[i] = pool[base + i];
         dst[i + 1u64] = pool[base + i + 1u64];
         dst[i + 2u64] = pool[base + i + 2u64];
@@ -545,24 +720,32 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
         copy_in(dst, pool, base, i + 8u64)
     }
 
-    machine copy_out(src: @[u8; 512], pool: @mutable [u8], base: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES
-        && i <= FX_STATE_BYTES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES) {
+    machine copy_out(
+        src: @[u8; 512],
+        pool: @mutable [u8],
+        base: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES && i <= FX_STATE_BYTES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES)
+    {
         transition i <= FX_STATE_BYTES - 8u64 {
             true -> step_out(src, pool, base, i),
             _ -> done()
         }
     }
 
-    machine step_out(src: @[u8; 512], pool: @mutable [u8], base: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES
-        && i <= FX_STATE_BYTES - 8u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES) {
+    machine step_out(
+        src: @[u8; 512],
+        pool: @mutable [u8],
+        base: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES && base <= |aspace|::RAM_POOL_BYTES - FX_STATE_BYTES && i <= FX_STATE_BYTES - 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(FX_STATE_BYTES)
+    {
         pool[base + i] = src[i];
         pool[base + i + 1u64] = src[i + 1u64];
         pool[base + i + 2u64] = src[i + 2u64];
@@ -574,5 +757,8 @@ reaches |assembly|::MachineControl + |assembly|::InterruptControl {
         copy_out(src, pool, base, i + 8u64)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }

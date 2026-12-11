@@ -49,6 +49,16 @@ IDs outside main's ancestry, but their content is already squash-merged as
 harness host tests passed during review. Do not merge that branch again based
 only on its unmerged commit IDs; no fresh native boot was run for this check.
 
+### Current Omega verification (2026-12-11)
+
+- **100% pure-Omega harness profile coverage (36/36 live QEMU/OVMF suites PASS):** wired all remaining distinct profiles under `tools/boot-harness-rs/profiles/` into `cathedral-harness --boot` and verified live under QEMU/OVMF (`-m 512`, TCG):
+  - `omega-matrix-test` (`profiles/omega-matrix.json`) and `omega-matrix-upstream-test` (`profiles/omega-matrix-upstream.json`): standalone and upstream-hosted Independent Omega Matrix over launch-established Matrix connectors (`endpoint_count = 0`, zero startup-endpoint fallback, PR #596 & #604).
+  - `database-recovery-test` (`profiles/matrix-database-recovery.json`, PR #661): live stall-watchdog grant restoration, uncertain `CREATE` reconciliation without duplication, precommit/lost-reply storage replacement with live interactive sibling survival, and exact revision verification.
+  - `notes-test` (`profiles/notes.json`) and `notes-recovery-test` (`profiles/notes-recovery.json`, PR #665): 2 cold boots via `qemu-runner --run-notes-db-test` + `volume-cli verify-guards` (`GUARDS OK`) + `volume-cli verify-notes 4 2` (`20 records`, exact text/history/quota, plus live watchdog storage restoration and lost-reply reconciliation).
+  - `volume-test` (`profiles/volume.json`, PR #666): 3 cold boots (`flushed` → `reopened` with corrupted header copy 0 → `refused` with both header copies corrupted) with bit-for-bit `volume-cli compare-exact` (`EXACT OK`) after every boot, `verify-guards` (`GUARDS OK`), and `volume-cli open`.
+- **Staged UEFI kernel build cache & 0-warning OS build:** split `omega-kernel` into `--build-psi` + `--build-efi` cached via `psi.inputs` + `image.inputs` (PR #661); raised `tools/source-layout/` manifest read buffer to 256 KiB and repaired post-naming regressions in `lifecycle.omg` and `matrix/world/layout.omg` (PR #663 & #664); eliminated all 24 userspace warnings (PR #667) and all 4 UEFI kernel warnings (0 warnings across all 253 kernel source files and all 22 shipping desktop ELFs).
+- **Host & policy suites:** `--self-test-all` (27/27 pure-Omega host tools + F5 256 MiB check), `--source-layout` (770 Omega package edges, 0 Rust), `--check-boundary` (118-entry gate tables), and live 2-boot `desktop` (`verify-desktop` 1,629 records), `desktop-omega-ui`, and `smoke` verification.
+
 ### Current Omega verification (2026-12-10)
 
 End-to-end pure-Omega profile/user-ELF/`BUNDLE.BIN`/32 MiB guarded volume staging and live QEMU/OVMF qualification through `tools/boot-harness-rs/harness/` (`cathedral-harness --boot`, post-PR #262):
