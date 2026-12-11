@@ -206,13 +206,13 @@ machine alloc_run(
 }
 
 machine free_run(
-    buf: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+    page_run: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
 )
     reaches |vm|::OsPageMemory
     crashes? Trap
     crashes? Abort
 {
-    let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |run|::Run::retire_byte_run(move buf);
+    let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |run|::Run::retire_byte_run(move page_run);
     |vm|::VirtualMemoryHost::deallocate(move retired);
 }
 
@@ -393,17 +393,17 @@ public machine run_sample(
 }
 
 machine draw_direct_slice(
-    rw: @mutable [u8],
+    target_bytes: @mutable [u8],
     width: u64,
     height: u64,
     depth: u64,
     bytes: u64,
     cost: @mutable Cost
 ) -> bool
-    requires bytes <= rw.length
+    requires bytes <= target_bytes.length
     reaches none
 {
-    match |pixels|::direct(rw, width, height, depth, false, 0u64) {
+    match |pixels|::direct(target_bytes, width, height, depth, false, 0u64) {
         |err|::U64Result::Ok { value } -> {
             cost.rendered = value;
             true
@@ -438,8 +438,8 @@ machine run_rows(
     crashes? Abort
 {
     mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
-    let rw: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
-    let ok: bool = draw_direct_slice(rw, width, height, depth, bytes, cost);
+    let target_bytes: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
+    let ok: bool = draw_direct_slice(target_bytes, width, height, depth, bytes, cost);
     let us: u64 = elapsed_micros(start);
     let ro: @[u8] = |run|::Run::as_slice(@target);
     let verified: bool = ok && verify_slice(ro, width, height, bytes);
@@ -448,16 +448,16 @@ machine run_rows(
 }
 
 machine draw_leaf_slice(
-    rw: @mutable [u8],
+    target_bytes: @mutable [u8],
     rect: |scene|::Rect,
     sz: u64,
     stride: u64,
     cost: @mutable Cost
 )
-    requires sz <= rw.length
+    requires sz <= target_bytes.length
     reaches none
 {
-    match |pixels|::leaf(rw, rect, stride) {
+    match |pixels|::leaf(target_bytes, rect, stride) {
         |err|::U64Result::Ok { value } -> {
             cost.rendered = sat_add(cost.rendered, value);
         },
@@ -479,10 +479,10 @@ machine render_leaf_run(
     crashes? Trap
     crashes? Abort
 {
-    mutable buf: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, sz, pages);
-    let rw: @mutable [u8] = |run|::Run::as_mut_slice(@mutable buf);
-    draw_leaf_slice(rw, rect, sz, stride, cost);
-    move buf
+    mutable leaf_run: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, sz, pages);
+    let target_bytes: @mutable [u8] = |run|::Run::as_mut_slice(@mutable leaf_run);
+    draw_leaf_slice(target_bytes, rect, sz, stride, cost);
+    move leaf_run
 }
 
 machine compose_into(
@@ -1065,19 +1065,19 @@ machine sort5(
     swap_if(times, 0u64, 1u64);
 
     machine swap_if(
-        a: @mutable [u64; 5],
-        i: u64,
-        j: u64
+        times: @mutable [u64; 5],
+        left_sample_index: u64,
+        right_sample_index: u64
     )
-        requires i < 5u64 && j < 5u64
+        requires left_sample_index < 5u64 && right_sample_index < 5u64
         reaches none
     {
-        let vi: u64 = a[i];
-        let vj: u64 = a[j];
-        match vi > vj {
+        let left_time: u64 = times[left_sample_index];
+        let right_time: u64 = times[right_sample_index];
+        match left_time > right_time {
             true -> {
-                a[i] = vj;
-                a[j] = vi;
+                times[left_sample_index] = right_time;
+                times[right_sample_index] = left_time;
             },
             _ -> {
             }
@@ -1109,16 +1109,16 @@ public machine measure(
         strategy: Strategy,
         times: @mutable [u64; 5],
         last_cost: @mutable Cost,
-        i: u64
+        sample_index: u64
     ) -> bool
-        requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && i <= 5u64
-        terminates by 5u64 - i -> |nat|::Nat::Descending
+        requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && sample_index <= 5u64
+        terminates by 5u64 - sample_index -> |nat|::Nat::Descending
         reaches |vm|::OsPageMemory, |time_host|::TimeHost
         crashes? Trap
         crashes? Abort
     {
-        transition i < 5u64 {
-            true -> step(width, height, depth, strategy, times, last_cost, i),
+        transition sample_index < 5u64 {
+            true -> step(width, height, depth, strategy, times, last_cost, sample_index),
             _ -> true
         }
         machine step(
@@ -1128,25 +1128,25 @@ public machine measure(
             strategy: Strategy,
             times: @mutable [u64; 5],
             last_cost: @mutable Cost,
-            i: u64
+            sample_index: u64
         ) -> bool
-            requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && i < 5u64
-            terminates by 5u64 - i -> |nat|::Nat::Descending
+            requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && sample_index < 5u64
+            terminates by 5u64 - sample_index -> |nat|::Nat::Descending
             reaches |vm|::OsPageMemory, |time_host|::TimeHost
             crashes? Trap
             crashes? Abort
         {
-            let s: SampleOutcome = run_sample(width, height, depth, strategy);
-            times[i] = s.elapsed_us;
-            last_cost.reserved = s.cost.reserved;
-            last_cost.padding = s.cost.padding;
-            last_cost.zeroed = s.cost.zeroed;
-            last_cost.rendered = s.cost.rendered;
-            last_cost.copied = s.cost.copied;
-            last_cost.allocations = s.cost.allocations;
-            last_cost.nodes = s.cost.nodes;
-            transition s.ok && s.verified {
-                true -> sample_loop(width, height, depth, strategy, times, last_cost, i + 1u64),
+            let sample: SampleOutcome = run_sample(width, height, depth, strategy);
+            times[sample_index] = sample.elapsed_us;
+            last_cost.reserved = sample.cost.reserved;
+            last_cost.padding = sample.cost.padding;
+            last_cost.zeroed = sample.cost.zeroed;
+            last_cost.rendered = sample.cost.rendered;
+            last_cost.copied = sample.cost.copied;
+            last_cost.allocations = sample.cost.allocations;
+            last_cost.nodes = sample.cost.nodes;
+            transition sample.ok && sample.verified {
+                true -> sample_loop(width, height, depth, strategy, times, last_cost, sample_index + 1u64),
                 _ -> false
             }
         }
