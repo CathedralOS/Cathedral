@@ -341,16 +341,17 @@ machine run_basic_mode(
     machine call_exchange(
         gate: @|kernel|::Gate,
         peer: @mutable |peer_mod|::Peer,
-        clk: u64,
-        req: @[u64; 8]
+        clock: u64,
+        request_words: @[u64; 8]
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let res: |call_mod|::CallReply = blocks? |call_mod|::exchange(gate, peer, clk, req);
-        transition res {
-            |call_mod|::CallReply::Received { frame, notification } -> (frame.payload[0] == req[0] && frame.payload[1] == req[1] && notification == 0u64),
+        let exchange_reply: |call_mod|::CallReply = blocks? |call_mod|::exchange(gate, peer, clock, request_words);
+        transition exchange_reply {
+            |call_mod|::CallReply::Received { frame, notification } ->
+                (frame.payload[0] == request_words[0] && frame.payload[1] == request_words[1] && notification == 0u64),
             _ -> false
         }
     }
@@ -408,53 +409,54 @@ machine run_attachments(
 {
     let c2s: |helpers|::Pair = |helpers|::channel(gate);
     let s2c: |helpers|::Pair = |helpers|::channel(gate);
-    mutable rec: [u64; 7];
-    rec[0] = 60u64;
-    rec[1] = 2u64;
-    rec[2] = c2s.recv;
-    rec[3] = s2c.send;
-    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
+    mutable launch_words: [u64; 7];
+    launch_words[0] = 60u64;
+    launch_words[1] = 2u64;
+    launch_words[2] = c2s.recv;
+    launch_words[3] = s2c.send;
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @launch_words);
     mutable peer: |peer_mod|::Peer;
-    let conn: u64 = blocks? |peer_mod|::connect(gate, @mutable peer, c2s.send, s2c.recv, |helpers|::after(gate, 300u64));
-    mutable data_w: [u64; 2048];
-    data_w[0] = 0xcafebabe12345678u64;
-    let obj: u64 = blocks? |kernel|::Kernel::object_create(gate, @data_w, 64u64);
-    let clk: u64 = |kernel|::Kernel::clock(gate);
-    mutable req: [u64; 8];
-    req[0] = 42u64;
-    let res: |call_mod|::CallReply = blocks? |call_mod|::exchange_object(gate, @mutable peer, clk, @req, obj);
-    _ = blocks? |kernel|::Kernel::memory_release(gate, obj);
-    let ok_obj: bool = blocks? unwrap_obj(gate, res);
+    let connect_status: u64 = blocks? |peer_mod|::connect(gate, @mutable peer, c2s.send, s2c.recv, |helpers|::after(gate, 300u64));
+    mutable object_words: [u64; 2048];
+    object_words[0] = 0xcafebabe12345678u64;
+    let request_object: u64 = blocks? |kernel|::Kernel::object_create(gate, @object_words, 64u64);
+    let clock: u64 = |kernel|::Kernel::clock(gate);
+    mutable request_words: [u64; 8];
+    request_words[0] = 42u64;
+    let object_reply: |call_mod|::CallReply = blocks? |call_mod|::exchange_object(gate, @mutable peer, clock, @request_words, request_object);
+    _ = blocks? |kernel|::Kernel::memory_release(gate, request_object);
+    let object_reply_valid: bool = blocks? validate_object_reply(gate, object_reply);
     _ = blocks? |peer_mod|::close(gate, @mutable peer);
-    let out: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
-    transition conn == 0u64 && |helpers|::ok(obj) && ok_obj && out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 0u64 {
+    let child_outcome: |helpers|::Outcome = blocks? |helpers|::wait_child_until(gate, child, 300u64);
+    transition connect_status == 0u64 && |helpers|::ok(request_object) && object_reply_valid && child_outcome.status == 0u64 && child_outcome.kind == |helpers|::EXIT_RETURNED
+            && child_outcome.value == 0u64 {
         true -> 0u64,
         _ -> 8035u64
     }
-    machine unwrap_obj(
+    machine validate_object_reply(
         gate: @|kernel|::Gate,
-        res: |call_mod|::CallReply
+        object_reply: |call_mod|::CallReply
     ) -> bool
         reaches none
         blocks?
     {
-        transition res {
-            |call_mod|::CallReply::Object { frame, object } -> blocks? check_obj(gate, frame.payload[0], object),
+        transition object_reply {
+            |call_mod|::CallReply::Object { frame, object } -> blocks? validate_received_object(gate, frame.payload[0], object),
             _ -> false
         }
     }
-    machine check_obj(
+    machine validate_received_object(
         gate: @|kernel|::Gate,
-        w0: u64,
+        echoed_word: u64,
         object: u64
     ) -> bool
         reaches none
         blocks?
     {
-        mutable got: [u64; 8];
-        let rr: u64 = blocks? |kernel|::Kernel::object_read(gate, object, 0u64, @mutable got, 1u64);
+        mutable received_words: [u64; 8];
+        let object_read_status: u64 = blocks? |kernel|::Kernel::object_read(gate, object, 0u64, @mutable received_words, 1u64);
         _ = blocks? |kernel|::Kernel::memory_release(gate, object);
-        w0 == 0xcafebabe12345678u64 && object != 0u64 && rr == 0u64 && got[0] == 0xdeadbeef87654321u64
+        echoed_word == 0xcafebabe12345678u64 && object != 0u64 && object_read_status == 0u64 && received_words[0] == 0xdeadbeef87654321u64
     }
 }
 
@@ -914,23 +916,23 @@ machine srv_wait_disconnect(
 machine srv_reply_retry(
     gate: @|kernel|::Gate,
     srv: @mutable |srv_mod|::Server,
-    t: |srv_mod|::Ticket,
-    rp: @[u64; 8]
+    reply_ticket: |srv_mod|::Ticket,
+    reply_words: @[u64; 8]
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let rc: u64 = blocks? |srv_mod|::reply_to(gate, srv, t, rp);
-    transition rc == |kernel|::WOULD_BLOCK {
-        true -> blocks? wait_ack(gate, srv, t, rp),
-        _ -> rc
+    let reply_status: u64 = blocks? |srv_mod|::reply_to(gate, srv, reply_ticket, reply_words);
+    transition reply_status == |kernel|::WOULD_BLOCK {
+        true -> blocks? wait_ack(gate, srv, reply_ticket, reply_words),
+        _ -> reply_status
     }
     machine wait_ack(
         gate: @|kernel|::Gate,
         srv: @mutable |srv_mod|::Server,
-        t: |srv_mod|::Ticket,
-        rp: @[u64; 8]
+        reply_ticket: |srv_mod|::Ticket,
+        reply_words: @[u64; 8]
     ) -> u64
         reaches none
         blocks?
@@ -940,7 +942,7 @@ machine srv_reply_retry(
         |waiting|::reset(@mutable set, |helpers|::after(gate, 300u64));
         |srv_mod|::watch(srv, @mutable set);
         _ = blocks? |waiting|::wait(gate, @set);
-        blocks? srv_reply_retry(gate, srv, t, rp)
+        blocks? srv_reply_retry(gate, srv, reply_ticket, reply_words)
     }
 }
 
