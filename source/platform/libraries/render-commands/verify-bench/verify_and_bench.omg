@@ -31,7 +31,11 @@ data BenchState {
     line: [u8; 48];
 }
 
-machine verify_all(st: @mutable BenchState) -> bool terminates? {
+machine verify_all(
+    st: @mutable BenchState
+) -> bool
+    terminates?
+{
     // 1. SWAR blend_rgb
     let b0: bool = |exec|::blend_rgb(0x112233u32, 0xAABBCCu32, 0u32) == 0x112233u32;
     let b1: bool = |exec|::blend_rgb(0x112233u32, 0xAABBCCu32, 255u32) == 0xAABBCCu32;
@@ -101,65 +105,93 @@ machine verify_all(st: @mutable BenchState) -> bool terminates? {
 }
 
 // Build a realistic 4K (3840x2160) UI scene: background + 24 rounded bordered cards + 96 glyphs.
-machine build_4k_scene(buf: @mutable |cmd|::CommandBuffer) {
-    |cmd|::cmd_buf_reset(buf, 3840u16, 2160u16, 1u64);
-    _ = |cmd|::cmd_buf_push(buf, |cmd|::make_fill_rect(0, 0, 3840u32, 2160u32, 0xFF14_161Au32));
-    add_cards(buf, 0u32);
+machine build_4k_scene(
+    command_buffer: @mutable |cmd|::CommandBuffer
+) {
+    |cmd|::cmd_buf_reset(command_buffer, 3840u16, 2160u16, 1u64);
+    _ = |cmd|::cmd_buf_push(command_buffer, |cmd|::make_fill_rect(0, 0, 3840u32, 2160u32, 0xFF14_161Au32));
+    add_cards(command_buffer, 0u32);
 
-    machine add_cards(buf: @mutable |cmd|::CommandBuffer, idx: u32)
-    requires idx <= 24u32
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u32)
+    machine add_cards(
+        command_buffer: @mutable |cmd|::CommandBuffer,
+        card_index: u32
+    )
+        requires card_index <= 24u32
+        terminates by card_index -> |nat|::Nat::IncreasingTo(24u32)
     {
-        transition idx < 24u32 {
-            true -> one_card(buf, idx),
+        transition card_index < 24u32 {
+            true -> append_card(command_buffer, card_index),
             _ -> done()
         }
     }
-    machine one_card(buf: @mutable |cmd|::CommandBuffer, idx: u32)
-    requires idx < 24u32
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u32)
+    machine append_card(
+        command_buffer: @mutable |cmd|::CommandBuffer,
+        card_index: u32
+    )
+        requires card_index < 24u32
+        terminates by card_index -> |nat|::Nat::IncreasingTo(24u32)
     {
-        let col: u32 = idx % 6u32;
-        let row: u32 = idx / 6u32;
-        let x: i32 = 48 + ((col * 624u32) as i32);
-        let y: i32 = 48 + ((row * 516u32) as i32);
-        _ = |cmd|::cmd_buf_push(buf, |cmd|::make_fill_rounded_rect(x, y, 600u32, 480u32, 16u16, 2u16, 0xFF20_242Cu32, 0xFF3E_4656u32));
-        _ = |lay|::emit_ascii_label(buf, x + 24, y + 24, 21u16, 0xFFEA_EEF5u32, "CARD");
-        transition { _ -> add_cards(buf, idx + 1u32) }
+        let card_column: u32 = card_index % 6u32;
+        let card_row: u32 = card_index / 6u32;
+        let x: i32 = 48 + ((card_column * 624u32) as i32);
+        let y: i32 = 48 + ((card_row * 516u32) as i32);
+        _ = |cmd|::cmd_buf_push(command_buffer, |cmd|::make_fill_rounded_rect(x, y, 600u32, 480u32, 16u16, 2u16, 0xFF20_242Cu32, 0xFF3E_4656u32));
+        _ = |lay|::emit_ascii_label(command_buffer, x + 24, y + 24, 21u16, 0xFFEA_EEF5u32, "CARD");
+        transition {
+            _ -> add_cards(command_buffer, card_index + 1u32)
+        }
     }
-    machine done() {}
+    machine done() {
+    }
 }
 
-machine run_drag_frames(st: @mutable BenchState, frame: u32, acc: u64) -> u64
-requires frame <= 10u32
-terminates?
+machine run_drag_frames(
+    st: @mutable BenchState,
+    frame: u32,
+    acc: u64
+) -> u64
+    requires frame <= 10u32
+    terminates?
 {
     transition frame < 10u32 {
         true -> step(st, frame, acc),
         _ -> (acc)
     }
-    machine step(st: @mutable BenchState, frame: u32, acc: u64) -> u64
-    requires frame < 10u32
-    terminates?
+    machine step(
+        st: @mutable BenchState,
+        frame: u32,
+        acc: u64
+    ) -> u64
+        requires frame < 10u32
+        terminates?
     {
         let c: u64 = |exec|::execute_damage_tiled(@mutable st.tile, @st.buf, @st.damage);
         let next: u64 in |numeric_policy|::Wrapping = (acc as + |numeric_policy|::Wrapping) + (c as + |numeric_policy|::Wrapping);
-        transition { _ -> run_drag_frames(st, frame + 1u32, next as - |numeric_policy|::Wrapping) }
+        transition {
+            _ -> run_drag_frames(st, frame + 1u32, next as - |numeric_policy|::Wrapping)
+        }
     }
 }
 
-machine print_u64(buf: @mutable [u8; 48], val: u64)
-reaches |process_authority|::StandardOutput
+machine print_u64(
+    buf: @mutable [u8; 48],
+    val: u64
+)
+    reaches |process_authority|::StandardOutput
 {
     let n: u32 = write_digits(buf, val, 0u32);
     reverse_digits(buf, 0u32, n);
     let n64: u64 = n as u64;
     |console|::Console::write_line(@buf[0..n64]);
 
-    machine write_digits(buf: @mutable [u8; 48], v: u64, pos: u32) -> u32
-    requires pos <= 40u32
-    ensures result >= 1u32 && result <= 40u32
-    terminates by pos -> |nat|::Nat::IncreasingTo(40u32)
+    machine write_digits(
+        buf: @mutable [u8; 48],
+        v: u64,
+        pos: u32
+    ) -> u32
+        requires pos <= 40u32
+        ensures result >= 1u32 && result <= 40u32
+        terminates by pos -> |nat|::Nat::IncreasingTo(40u32)
     {
         let d: u8 = ((v % 10u64) + 48u64) as u8;
         let next_v: u64 = v / 10u64;
@@ -167,10 +199,15 @@ reaches |process_authority|::StandardOutput
             true -> put(buf, d, next_v, pos),
             _ -> (1u32)
         }
-        machine put(buf: @mutable [u8; 48], d: u8, next_v: u64, pos: u32) -> u32
-        requires pos < 40u32
-        ensures result >= 1u32 && result <= 40u32
-        terminates by pos -> |nat|::Nat::IncreasingTo(40u32)
+        machine put(
+            buf: @mutable [u8; 48],
+            d: u8,
+            next_v: u64,
+            pos: u32
+        ) -> u32
+            requires pos < 40u32
+            ensures result >= 1u32 && result <= 40u32
+            terminates by pos -> |nat|::Nat::IncreasingTo(40u32)
         {
             buf[pos] = d;
             let next_pos: u32 = pos + 1u32;
@@ -180,17 +217,25 @@ reaches |process_authority|::StandardOutput
             }
         }
     }
-    machine reverse_digits(buf: @mutable [u8; 48], lo: u32, len: u32)
-    requires lo <= 40u32 && len <= 40u32
-    terminates by lo -> |nat|::Nat::IncreasingTo(40u32)
+    machine reverse_digits(
+        buf: @mutable [u8; 48],
+        lo: u32,
+        len: u32
+    )
+        requires lo <= 40u32 && len <= 40u32
+        terminates by lo -> |nat|::Nat::IncreasingTo(40u32)
     {
         transition (len > 1u32) && (lo < len) {
             true -> check_hi(buf, lo, len),
             _ -> done()
         }
-        machine check_hi(buf: @mutable [u8; 48], lo: u32, len: u32)
-        requires lo < len && len > 1u32 && len <= 40u32
-        terminates by lo -> |nat|::Nat::IncreasingTo(40u32)
+        machine check_hi(
+            buf: @mutable [u8; 48],
+            lo: u32,
+            len: u32
+        )
+            requires lo < len && len > 1u32 && len <= 40u32
+            terminates by lo -> |nat|::Nat::IncreasingTo(40u32)
         {
             let hi: u32 = len - 1u32 - lo;
             transition lo < hi {
@@ -198,22 +243,30 @@ reaches |process_authority|::StandardOutput
                 _ -> done()
             }
         }
-        machine swap(buf: @mutable [u8; 48], a: u32, b: u32, len: u32)
-        requires a < 40u32 && b < 40u32 && len <= 40u32
-        terminates by a -> |nat|::Nat::IncreasingTo(40u32)
+        machine swap(
+            buf: @mutable [u8; 48],
+            a: u32,
+            b: u32,
+            len: u32
+        )
+            requires a < 40u32 && b < 40u32 && len <= 40u32
+            terminates by a -> |nat|::Nat::IncreasingTo(40u32)
         {
             let tmp: u8 = buf[a];
             buf[a] = buf[b];
             buf[b] = tmp;
-            transition { _ -> reverse_digits(buf, a + 1u32, len) }
+            transition {
+                _ -> reverse_digits(buf, a + 1u32, len)
+            }
         }
-        machine done() {}
+        machine done() {
+        }
     }
 }
 
 public machine entry_start()
-reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
-terminates?
+    reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
+    terminates?
 {
     mutable st: BenchState;
     let ok: bool = verify_all(@mutable st);
@@ -222,9 +275,11 @@ terminates?
         _ -> fail()
     }
 
-    machine run_bench(st: @mutable BenchState)
-    reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
-    terminates?
+    machine run_bench(
+        st: @mutable BenchState
+    )
+        reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
+        terminates?
     {
         |console|::Console::write_line("PASS: MARKII Pure-Omega platform checks passed (SWAR blend, SlotRing, DamageList, TileExecutor, ThinLayout)");
 
@@ -249,7 +304,7 @@ terminates?
     }
 
     machine fail()
-    reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
+        reaches |process_authority|::StandardOutput + |process_exit|::ProcessExit
     {
         |console|::Console::write_line("FAIL: MARKII verification failed");
         |process_exit|::ProcessExit::exit_process(1);
