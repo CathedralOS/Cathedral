@@ -4,6 +4,7 @@ use {fixture}/main.omg as fix;
 use {imports}/types.omg as imp;
 use {matrix}/matrix.omg;
 use {runtime}/kernel.omg;
+use {runtime}/time.omg;
 use helpers.omg;
 
 const IMPORTS_MISSING: u64 = 0x494d0001u64;
@@ -227,6 +228,9 @@ public machine exercise(
         let l4: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let o1: bool = blocks? |fix|::owner(gate, f, 1u64, [|fix|::LOSS_PROBE, 0u64, 150u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let o2: bool = blocks? |fix|::owner(gate, f, 3u64, [|fix|::DETACHED_PROBE, |fix|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        // DETACHED_PROBE acknowledges the requester before it sends CLOSE.
+        // Wait until the target's shared control is occupied by the LOSS survey.
+        let in_flight: bool = blocks? await_close(gate, f);
         let st1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let last1: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let l5: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAUNCH, 9u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
@@ -256,7 +260,7 @@ public machine exercise(
         );
         let o4: bool = blocks? |fix|::owner(gate, f, 3u64, [|fix|::DETACHED_PROBE, |fix|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let pc2: bool = blocks? |helpers|::expect_query_err(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], |kernel|::PEER_CLOSED);
-        let closing: bool = check_pkt(l4, [0u64, 0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64]) && o1 && o2 && st1 && check_pkt(
+        let closing: bool = check_pkt(l4, [0u64, 0u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64]) && o1 && o2 && in_flight && st1 && check_pkt(
             last1,
             [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
         );
@@ -281,6 +285,58 @@ public machine exercise(
                 false
             },
             _ -> true
+        }
+    }
+}
+
+machine await_close(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition |time|::read(gate, f.clock) {
+        |time|::Tick::Read { value } -> blocks? poll(gate, f, |time|::after(value, 300u64)),
+        |time|::Tick::Failed { code } -> false
+    }
+    machine poll(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        deadline: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let response: |fix|::PacketResult = blocks? |fix|::query(gate, f, 1u64, [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition response {
+            |fix|::PacketResult::Ok { words } ->
+                match words[0] {
+                    |kernel|::BUSY -> true,
+                    0u64 -> blocks? check_time(gate, f, deadline),
+                    _ -> false
+                },
+            |fix|::PacketResult::Failed { code } -> false
+        }
+    }
+    machine check_time(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        deadline: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::read(gate, f.clock) {
+            |time|::Tick::Read { value } ->
+                match |time|::reached(value, deadline) {
+                    true -> false,
+                    false -> blocks? poll(gate, f, deadline)
+                },
+            |time|::Tick::Failed { code } -> false
         }
     }
 }
