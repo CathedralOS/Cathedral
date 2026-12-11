@@ -364,9 +364,9 @@ machine setup_a(
         {
             let page: u64 = blocks? |common|::create_filled_object(gate, 1u64, 0u8);
             ps.backing = page;
-            let req: [u64; 8] = [10u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+            let request_words: [u64; 8] = [10u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
             transition page < |kernel|::ERROR_BASE {
-                true -> blocks? |conn_main|::begin_object(gate, peer_a, @req, page),
+                true -> blocks? |conn_main|::begin_object(gate, peer_a, @request_words, page),
                 _ -> (22u64)
             }
         }
@@ -1013,7 +1013,7 @@ machine raw_reply(
             blocks?
             terminates?
         {
-            let i: u64 = blocks? |time|::park_until(gate, |time|::after(cur, 1u64));
+            let park_status: u64 = blocks? |time|::park_until(gate, |time|::after(cur, 1u64));
             blocks? poll_both(gate, clock, peer, id, deadline, obj, got_frame)
         }
     }
@@ -1063,18 +1063,18 @@ machine stress_other(
         terminates?
     {
         let s1: u64 = blocks? call_image(gate, clock, other, 1u64, value as u8);
-        let req: [u64; 8];
-        let rep: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @req, 0u64, 300u64);
-        transition s1 == 0u64 && check_state(mode, rep) {
+        let request_words: [u64; 8];
+        let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @request_words, 0u64, 300u64);
+        transition s1 == 0u64 && check_state(mode, reply) {
             true -> blocks? stress_other(gate, clock, mode, other, owner, value +% 1u64),
             _ -> (50u64)
         }
     }
     machine check_state(
         mode: u64,
-        rep: |conn_call|::CallReply
+        reply: |conn_call|::CallReply
     ) -> bool {
-        transition rep {
+        transition reply {
             |conn_call|::CallReply::Received { frame, notification } ->
                 (notification == 0u64 && frame.bytes == 64u64 && frame.payload[3u64] != 0u64 && frame.payload[4u64] != 0u64 && (mode != 201u64
                     || frame.payload[1u64] != 0u64)),
@@ -1150,11 +1150,11 @@ machine call_image(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [11u64, value as u64, pages, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let rep: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, client, clock, @req, obj, 300u64);
+        let request_words: [u64; 8] = [11u64, value as u64, pages, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, client, clock, @request_words, obj, 300u64);
         let rel1: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
-        transition rep {
-            |conn_call|::CallReply::Object { frame, object } -> blocks? verify_reply(gate, frame, object, req, value, rel1),
+        transition reply {
+            |conn_call|::CallReply::Object { frame, object } -> blocks? verify_reply(gate, frame, object, request_words, value, rel1),
             _ -> (56u64)
         }
     }
@@ -1162,14 +1162,18 @@ machine call_image(
         gate: @|kernel|::Gate,
         frame: |conn_main|::Frame,
         recv_obj: u64,
-        req: [u64; 8],
+        request_words: [u64; 8],
         value: u8,
         rel1: u64
     ) -> u64
         reaches none
         blocks?
     {
-        let ok: bool = frame.bytes == 64u64 && |common|::words_equal(@frame.payload, @req) && (blocks? |common|::object_all_byte(gate, recv_obj, value));
+        let ok: bool = frame.bytes == 64u64 && |common|::words_equal(@frame.payload, @request_words) && (blocks? |common|::object_all_byte(
+            gate,
+            recv_obj,
+            value
+        ));
         let rel2: u64 = blocks? |kernel|::Kernel::memory_release(gate, recv_obj);
         transition ok && rel1 == 0u64 && rel2 == 0u64 {
             true -> (0u64),
@@ -1203,9 +1207,9 @@ machine observe(
         blocks?
         terminates?
     {
-        let req: [u64; 8];
-        let rep: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @req, 0u64, 300u64);
-        transition rep {
+        let request_words: [u64; 8];
+        let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @request_words, 0u64, 300u64);
+        transition reply {
             |conn_call|::CallReply::Received { frame, notification } -> blocks? check_obs(gate, clock, owner, kind, deadline, frame, notification),
             _ -> (60u64)
         }
@@ -1269,7 +1273,7 @@ machine observe(
             blocks?
             terminates?
         {
-            let i: u64 = blocks? |time|::park_until(gate, |time|::after(cur, 1u64));
+            let park_status: u64 = blocks? |time|::park_until(gate, |time|::after(cur, 1u64));
             blocks? poll_obs(gate, clock, owner, kind, deadline)
         }
     }
@@ -1309,9 +1313,9 @@ machine check_retirement(
         blocks?
         terminates?
     {
-        let req: [u64; 8];
-        let rep: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @req, 0u64, 300u64);
-        transition rep {
+        let request_words: [u64; 8];
+        let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @request_words, 0u64, 300u64);
+        transition reply {
             |conn_call|::CallReply::Received { frame, notification } -> blocks? check(gate, clock, owner, expected, deadline, frame, notification),
             _ -> (62u64)
         }
@@ -1374,7 +1378,7 @@ machine check_retirement(
                 blocks?
                 terminates?
             {
-                let i: u64 = blocks? |time|::park_until(gate, |time|::after(cur, 1u64));
+                let park_status: u64 = blocks? |time|::park_until(gate, |time|::after(cur, 1u64));
                 blocks? poll_ret(gate, clock, owner, expected, deadline)
             }
         }
@@ -1390,9 +1394,9 @@ machine stop_owner(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [99u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let rep: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @req, 0u64, 300u64);
-    transition rep {
+    let request_words: [u64; 8] = [99u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @request_words, 0u64, 300u64);
+    transition reply {
         |conn_call|::CallReply::Received { frame, notification } -> (0u64),
         _ -> (66u64)
     }
@@ -1421,7 +1425,7 @@ machine close_peer_a_if(
         terminates?
     {
         ps.peer_a_open = false;
-        let i: u64 = blocks? |conn_main|::close(gate, peer);
+        let close_status: u64 = blocks? |conn_main|::close(gate, peer);
     }
     machine done() {
     }
@@ -1448,7 +1452,7 @@ machine release_obj_if(
         blocks?
     {
         ps.backing = 0u64;
-        let i: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        let memory_release_status: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
     }
     machine done() {
     }
