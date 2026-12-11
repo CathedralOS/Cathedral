@@ -226,7 +226,14 @@ qemu-system-x86_64 -machine q35,accel=tcg -cpu Haswell -m 256M -smp 1 -nodefault
 
 Set `OVMF` to a combined x86-64 OVMF firmware image. QEMU 8.2.2 returned
 status 67 with EDU at 01.0, 69 at 02.0, 71 at 03.0 and 33 with the EDU
-device omitted. Each positive result checks the 1 MiB size, base and retained
-command against the original config values inside the guest. Status 35 means
+device omitted. The board's [EDU discovery](../../source/kernel/boot/uefi/interrupts/edu_discovery.omg)
+scans all populated functions on the root bus and reads the PCI interrupt pin.
+It qualifies a single conventional endpoint and reports its slot, function,
+assigned BAR and zero-based pin. Multiple EDU devices are ambiguous. The
+probe records each EDU BAR and command word before discovery and checks them
+afterwards. Only the qualified function may have bus mastering cleared.
+For the multifunction case, use `-device pci-testdev,addr=02.0,multifunction=on
+-device edu,addr=02.1` (expected exit 133). Two EDU functions at 01.0 and 02.0
+produce exit 39 and retain both sets of original configuration values. Status 35 means
 the guest observed a restoration mismatch. Userspace admission and interrupt
 waiter retirement still require the dedicated Cathedral guest profile.

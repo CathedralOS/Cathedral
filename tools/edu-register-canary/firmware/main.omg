@@ -1,9 +1,10 @@
 use guest_tables.omg;
+use config_snapshot.omg;
 use {system}/targets/uefi_x86_64/handoff.omg as boot;
 use {system}/targets/uefi_x86_64/session.omg;
 use {system}/targets/uefi_x86_64/entry.omg as firmware;
 use {omega}/language/core/hardware/assembly.omg;
-use {hardware}/edu_pci.omg;
+use {hardware}/edu_discovery.omg;
 use {hardware}/hw_io.omg;
 use {hardware}/pci_config.omg as config;
 use {arch}/board/pci/pci.omg;
@@ -50,35 +51,36 @@ machine probe(
     let extended: |headers|::RsdpResult = |parser|::parse_rsdp(prefix, 36);
     transition read && checked.error == |headers|::ERROR_OK && checked.value.revision >= 2 && checked.value.xsdt_address != 0 && legacy.error == |headers|::ERROR_CHECKSUM
             && extended.error == |headers|::ERROR_CHECKSUM {
-        true -> scan(0u8),
+        true -> probe_endpoint(),
         false -> |hw_io|::qemu_debug_exit(0x12u32)
     }
 }
 
-machine scan(
-    device: u8
-)
-    requires device <= 32u8
-    terminates by 32u8 - device
+machine probe_endpoint()
     reaches |assembly|::PortIo
 {
-    transition device < 32u8 {
-        true -> {
-            let original: u32 = |config|::read32(0u8, device, 0u8, |pci|::REG_BAR0);
-            let command: u16 = |config|::read16(0u8, device, 0u8, |pci|::REG_COMMAND_STATUS);
-            let bar: |edu|::Bar = |edu_pci|::inspect(0u8, device, 0u8);
-            transition bar {
-                |edu|::Bar::Assigned { base } -> {
-                    let restored: u32 = |config|::read32(0u8, device, 0u8, |pci|::REG_BAR0);
-                    let retained: u16 = |config|::read16(0u8, device, 0u8, |pci|::REG_COMMAND_STATUS);
-                    transition base == original && restored == original && retained == (command & (0xffffu16 ^ |pci|::CMD_BUS_MASTER)) {
-                        true -> |hw_io|::qemu_debug_exit(0x20u32 + (device as u32)),
-                        false -> |hw_io|::qemu_debug_exit(0x11u32)
-                    }
-                },
-                |edu|::Bar::Unavailable -> scan(device + 1u8)
-            }
+    mutable before: [u64; 256];
+    |config_snapshot|::capture(@mutable before, 0);
+    let endpoint: |edu_discovery|::Endpoint = |edu_discovery|::root_bus();
+    transition endpoint {
+        |edu_discovery|::Endpoint::Found { device, function, base, pin } -> match device < 32 && function < 8 {
+            true -> {
+                let restored: u32 = |config|::read32(0, device, function, |pci|::REG_BAR0);
+                let command: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
+                let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
+                let index: u64 = (device as u64) * 8 + (function as u64);
+                transition index < 256 && |edu|::is_edu(id) && base == restored && pin == 0 && (command & |pci|::CMD_BUS_MASTER) == 0 && |config_snapshot|::matches(@before, 0, index) {
+                    true -> |hw_io|::qemu_debug_exit(0x20u32 + (device as u32) + 32u32 * (function as u32)),
+                    false -> |hw_io|::qemu_debug_exit(0x11u32)
+                }
+            },
+            false -> |hw_io|::qemu_debug_exit(0x11u32)
         },
-        false -> |hw_io|::qemu_debug_exit(0x10u32)
+        |edu_discovery|::Endpoint::Absent -> |hw_io|::qemu_debug_exit(0x10u32),
+        |edu_discovery|::Endpoint::Ambiguous -> match |config_snapshot|::matches(@before, 0, 256) {
+            true -> |hw_io|::qemu_debug_exit(0x13u32),
+            false -> |hw_io|::qemu_debug_exit(0x11u32)
+        },
+        |edu_discovery|::Endpoint::Unavailable -> |hw_io|::qemu_debug_exit(0x11u32)
     }
 }
