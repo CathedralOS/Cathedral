@@ -1376,155 +1376,178 @@ machine free_overflow_chain(
 machine write_overflow_chain(
     engine: @mutable Engine,
     backing: @mutable [u8],
-    val: @[u8]
+    value_bytes: @[u8]
 ) -> WriteOvOutcome
-    requires val.length > |page|::INLINE_VALUE_LIMIT && val.length <= |page|::MAX_VALUE_BYTES
+    requires value_bytes.length > |page|::INLINE_VALUE_LIMIT && value_bytes.length <= |page|::MAX_VALUE_BYTES
     reaches none
 {
     let chunk_cap: u64 = |overflow|::OVERFLOW_PAYLOAD_CAPACITY;
-    let total: u64 = val.length;
-    let num_pages: u64 = (total + chunk_cap - 1u64) / chunk_cap;
-    start_write(engine, backing, val, num_pages)
+    let total: u64 = value_bytes.length;
+    let overflow_page_count: u64 = (total + chunk_cap - 1u64) / chunk_cap;
+    start_write(engine, backing, value_bytes, overflow_page_count)
     machine start_write(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        val: @[u8],
-        num_pages: u64
+        value_bytes: @[u8],
+        overflow_page_count: u64
     ) -> WriteOvOutcome
-        requires val.length <= |page|::MAX_VALUE_BYTES && num_pages >= 1u64 && num_pages <= |page|::MAX_OVERFLOW_PAGES
+        requires value_bytes.length <= |page|::MAX_VALUE_BYTES && overflow_page_count >= 1u64 && overflow_page_count <= |page|::MAX_OVERFLOW_PAGES
         reaches none
     {
-        mutable buf: [u8; 4096];
-        loop_write(engine, backing, val, num_pages, 0u64, @mutable buf)
+        mutable overflow_page_buffer: [u8; 4096];
+        write_remaining_overflow_pages(engine, backing, value_bytes, overflow_page_count, 0u64, @mutable overflow_page_buffer)
     }
-    machine loop_write(
+    machine write_remaining_overflow_pages(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        val: @[u8],
-        rem: u64,
-        next_page: u64,
-        buf: @mutable [u8; 4096]
+        value_bytes: @[u8],
+        remaining_chunk_count: u64,
+        next_overflow_page: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     ) -> WriteOvOutcome
-        requires val.length <= |page|::MAX_VALUE_BYTES && rem <= |page|::MAX_OVERFLOW_PAGES
+        requires value_bytes.length <= |page|::MAX_VALUE_BYTES && remaining_chunk_count <= |page|::MAX_OVERFLOW_PAGES
         reaches none
-        terminates by rem -> |nat|::Nat::Descending
+        terminates by remaining_chunk_count -> |nat|::Nat::Descending
     {
-        transition rem == 0u64 {
-            true -> (WriteOvOutcome::Written { first_page: next_page }),
-            _ -> write_chunk(engine, backing, val, rem - 1u64, next_page, buf)
+        transition remaining_chunk_count == 0u64 {
+            true -> (WriteOvOutcome::Written { first_page: next_overflow_page }),
+            _ -> check_overflow_chunk_offset(engine, backing, value_bytes, remaining_chunk_count - 1u64, next_overflow_page, overflow_page_buffer)
         }
     }
-    machine write_chunk(
+    machine check_overflow_chunk_offset(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        val: @[u8],
-        chunk_idx: u64,
-        next_page: u64,
-        buf: @mutable [u8; 4096]
+        value_bytes: @[u8],
+        chunk_index: u64,
+        next_overflow_page: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     ) -> WriteOvOutcome
-        requires val.length <= |page|::MAX_VALUE_BYTES && chunk_idx < |page|::MAX_OVERFLOW_PAGES
+        requires value_bytes.length <= |page|::MAX_VALUE_BYTES && chunk_index < |page|::MAX_OVERFLOW_PAGES
         reaches none
-        terminates by chunk_idx -> |nat|::Nat::Descending
+        terminates by chunk_index -> |nat|::Nat::Descending
     {
-        let base: u64 = chunk_idx * |overflow|::OVERFLOW_PAYLOAD_CAPACITY;
-        transition base >= val.length {
+        let chunk_byte_offset: u64 = chunk_index * |overflow|::OVERFLOW_PAYLOAD_CAPACITY;
+        transition chunk_byte_offset >= value_bytes.length {
             true -> (WriteOvOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> alloc_and_store(engine, backing, val, chunk_idx, base, next_page, buf)
+            _ -> check_overflow_chunk_length(engine, backing, value_bytes, chunk_index, chunk_byte_offset, next_overflow_page, overflow_page_buffer)
         }
     }
-    machine alloc_and_store(
+    machine check_overflow_chunk_length(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        val: @[u8],
-        chunk_idx: u64,
-        base: u64,
-        next_page: u64,
-        buf: @mutable [u8; 4096]
+        value_bytes: @[u8],
+        chunk_index: u64,
+        chunk_byte_offset: u64,
+        next_overflow_page: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     ) -> WriteOvOutcome
-        requires val.length <= |page|::MAX_VALUE_BYTES && chunk_idx < |page|::MAX_OVERFLOW_PAGES && base < val.length
+        requires value_bytes.length <= |page|::MAX_VALUE_BYTES && chunk_index < |page|::MAX_OVERFLOW_PAGES && chunk_byte_offset < value_bytes.length
         reaches none
-        terminates by chunk_idx -> |nat|::Nat::Descending
+        terminates by chunk_index -> |nat|::Nat::Descending
     {
-        let len: u64 = |page|::min_u64(val.length - base, |overflow|::OVERFLOW_PAYLOAD_CAPACITY);
-        transition len >= 1u64 {
-            true -> do_alloc(engine, backing, val, chunk_idx, base, len, next_page, buf),
+        let chunk_byte_count: u64 = |page|::min_u64(value_bytes.length - chunk_byte_offset, |overflow|::OVERFLOW_PAYLOAD_CAPACITY);
+        transition chunk_byte_count >= 1u64 {
+            true ->
+                allocate_overflow_page(engine, backing, value_bytes, chunk_index, chunk_byte_offset, chunk_byte_count, next_overflow_page, overflow_page_buffer),
             _ -> (WriteOvOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine do_alloc(
+    machine allocate_overflow_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        val: @[u8],
-        chunk_idx: u64,
-        base: u64,
-        len: u64,
-        next_page: u64,
-        buf: @mutable [u8; 4096]
+        value_bytes: @[u8],
+        chunk_index: u64,
+        chunk_byte_offset: u64,
+        chunk_byte_count: u64,
+        next_overflow_page: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     ) -> WriteOvOutcome
-        requires val.length <= |page|::MAX_VALUE_BYTES
-            && chunk_idx < |page|::MAX_OVERFLOW_PAGES
-            && base < val.length
-            && len >= 1u64
-            && len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
-            && len <= val.length - base
+        requires value_bytes.length <= |page|::MAX_VALUE_BYTES
+            && chunk_index < |page|::MAX_OVERFLOW_PAGES
+            && chunk_byte_offset < value_bytes.length
+            && chunk_byte_count >= 1u64
+            && chunk_byte_count <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
+            && chunk_byte_count <= value_bytes.length - chunk_byte_offset
         reaches none
-        terminates by chunk_idx -> |nat|::Nat::Descending
+        terminates by chunk_index -> |nat|::Nat::Descending
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a {
+        let page_allocation_result: |superblock|::AllocOutcome = alloc_page(engine);
+        transition page_allocation_result {
             |superblock|::AllocOutcome::Full -> (WriteOvOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> store_one(engine, backing, val, chunk_idx, base, len, page_index, next_page, buf)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                check_allocated_overflow_page(
+                    engine,
+                    backing,
+                    value_bytes,
+                    chunk_index,
+                    chunk_byte_offset,
+                    chunk_byte_count,
+                    page_index,
+                    next_overflow_page,
+                    overflow_page_buffer
+                )
         }
     }
-    machine store_one(
+    machine check_allocated_overflow_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        val: @[u8],
-        chunk_idx: u64,
-        base: u64,
-        len: u64,
+        value_bytes: @[u8],
+        chunk_index: u64,
+        chunk_byte_offset: u64,
+        chunk_byte_count: u64,
         page_index: u64,
-        next_page: u64,
-        buf: @mutable [u8; 4096]
+        next_overflow_page: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     ) -> WriteOvOutcome
-        requires val.length <= |page|::MAX_VALUE_BYTES
-            && chunk_idx < |page|::MAX_OVERFLOW_PAGES
-            && base < val.length
-            && len >= 1u64
-            && len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
-            && len <= val.length - base
+        requires value_bytes.length <= |page|::MAX_VALUE_BYTES
+            && chunk_index < |page|::MAX_OVERFLOW_PAGES
+            && chunk_byte_offset < value_bytes.length
+            && chunk_byte_count >= 1u64
+            && chunk_byte_count <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
+            && chunk_byte_count <= value_bytes.length - chunk_byte_offset
         reaches none
-        terminates by chunk_idx -> |nat|::Nat::Descending
+        terminates by chunk_index -> |nat|::Nat::Descending
     {
         transition page_index < |superblock|::MAX_PAGES {
-            true -> do_store(engine, backing, val, chunk_idx, base, len, page_index, next_page, buf),
+            true ->
+                encode_and_store_overflow_page(
+                    engine,
+                    backing,
+                    value_bytes,
+                    chunk_index,
+                    chunk_byte_offset,
+                    chunk_byte_count,
+                    page_index,
+                    next_overflow_page,
+                    overflow_page_buffer
+                ),
             _ -> (WriteOvOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine do_store(
+    machine encode_and_store_overflow_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        val: @[u8],
-        chunk_idx: u64,
-        base: u64,
-        len: u64,
+        value_bytes: @[u8],
+        chunk_index: u64,
+        chunk_byte_offset: u64,
+        chunk_byte_count: u64,
         page_index: u64,
-        next_page: u64,
-        buf: @mutable [u8; 4096]
+        next_overflow_page: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     ) -> WriteOvOutcome
-        requires val.length <= |page|::MAX_VALUE_BYTES
-            && chunk_idx < |page|::MAX_OVERFLOW_PAGES
-            && base < val.length
-            && len >= 1u64
-            && len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
-            && len <= val.length - base
+        requires value_bytes.length <= |page|::MAX_VALUE_BYTES
+            && chunk_index < |page|::MAX_OVERFLOW_PAGES
+            && chunk_byte_offset < value_bytes.length
+            && chunk_byte_count >= 1u64
+            && chunk_byte_count <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
+            && chunk_byte_count <= value_bytes.length - chunk_byte_offset
             && page_index < |superblock|::MAX_PAGES
         reaches none
-        terminates by chunk_idx -> |nat|::Nat::Descending
+        terminates by chunk_index -> |nat|::Nat::Descending
     {
-        |overflow|::overflow_encode(next_page, val, base, len, buf);
-        |page|::store_page_to_backing(backing, page_index, buf);
-        loop_write(engine, backing, val, chunk_idx, page_index, buf)
+        |overflow|::overflow_encode(next_overflow_page, value_bytes, chunk_byte_offset, chunk_byte_count, overflow_page_buffer);
+        |page|::store_page_to_backing(backing, page_index, overflow_page_buffer);
+        write_remaining_overflow_pages(engine, backing, value_bytes, chunk_index, page_index, overflow_page_buffer)
     }
 }
 
