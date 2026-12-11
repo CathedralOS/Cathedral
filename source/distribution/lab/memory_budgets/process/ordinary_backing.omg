@@ -88,18 +88,19 @@ machine check_one_request(
     reaches none
     blocks?
 {
-    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
-    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let initial_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+    let initial_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
     let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, |backing|::STANDARD_ALIGN);
     transition res {
-        |backing|::BackingResult::Granted { claim } -> blocks? verify_claim(gate, b0, p0, claim, min_bytes, expected_bytes),
+        |backing|::BackingResult::Granted { claim } ->
+            blocks? verify_claim(gate, initial_resource_budget, initial_physical_budget, claim, min_bytes, expected_bytes),
         |backing|::BackingResult::Refused { code } -> (false)
     }
 
     machine verify_claim(
         gate: @|kernel|::Gate,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap,
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap,
         claim: |backing|::BackingClaim,
         min_bytes: u64,
         expected_bytes: u64
@@ -120,9 +121,12 @@ machine check_one_request(
         // Exercise linear Extent split/merge and local user-heap carving if length >= 4096.
         let restored: |extent|::Extent in |backing|::OrdinaryBacking = maybe_carve(extent);
         let rel_ok: bool = blocks? |backing|::release_backing(gate, |backing|::BackingClaim { extent: restored, handle: handle }) == 0u64;
-        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
-        let p1: |c|::PhysSnap = |c|::read_phys(gate);
-        geom_ok && zero_ok && fill_ok && read_ok && rel_ok && |c|::budget_eq(b0, b1) && |c|::phys_eq(p0, p1)
+        let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+        let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
+        geom_ok && zero_ok && fill_ok && read_ok && rel_ok && |c|::budget_eq(initial_resource_budget, final_resource_budget) && |c|::phys_eq(
+            initial_physical_budget,
+            final_physical_budget
+        )
     }
 
     machine maybe_carve(
@@ -145,8 +149,8 @@ machine verify_refusals(
     reaches none
     blocks?
 {
-    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
-    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let initial_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+    let initial_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
     let r0: bool = blocks? expect_refused(gate, 0u64, 4096u64, |kernel|::INVALID_ARGUMENT);
     let r1: bool = blocks? expect_refused(gate, MAX_U64, 4096u64, |kernel|::INVALID_ARGUMENT);
     let r2: bool = blocks? expect_refused(gate, MAX_U64 - 4095u64, 4096u64, |kernel|::INVALID_ARGUMENT);
@@ -156,9 +160,12 @@ machine verify_refusals(
     let r6: bool = blocks? expect_refused(gate, 4096u64, 8192u64, |kernel|::INVALID_ARGUMENT);
     // Over-budget request: coordinator's private_limit is well below 512 pages (2 MiB).
     let r7: bool = blocks? expect_refused(gate, |backing|::MAX_BACKING_BYTES, 4096u64, |kernel|::NO_MEMORY);
-    let b1: |c|::BudgetSnap = |c|::read_budget(gate);
-    let p1: |c|::PhysSnap = |c|::read_phys(gate);
-    r0 && r1 && r2 && r3 && r4 && r5 && r6 && r7 && |c|::budget_eq(b0, b1) && |c|::phys_eq(p0, p1)
+    let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+    let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
+    r0 && r1 && r2 && r3 && r4 && r5 && r6 && r7 && |c|::budget_eq(initial_resource_budget, final_resource_budget) && |c|::phys_eq(
+        initial_physical_budget,
+        final_physical_budget
+    )
 
     machine expect_refused(
         gate: @|kernel|::Gate,
@@ -198,17 +205,17 @@ machine verify_nx_hardware_fault(
     reaches none
     blocks?
 {
-    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let initial_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
     let launch: u64 = |task|::reserve(gate, image, 4u64, 4u64, 4u64, 0u64, 256u64, |kernel|::ADMISSION_ALLOWANCE_FRAMES);
     transition |c|::is_ok(launch) {
-        true -> blocks? run_probe(gate, launch, p0),
+        true -> blocks? run_probe(gate, launch, initial_physical_budget),
         _ -> (false)
     }
 
     machine run_probe(
         gate: @|kernel|::Gate,
         launch: u64,
-        p0: |c|::PhysSnap
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
@@ -217,7 +224,7 @@ machine verify_nx_hardware_fault(
         let loans: [u64; 14];
         let child: u64 = blocks? |task|::spawn(gate, launch, |c|::ROLE_NX_FAULT_PROBE, @eps, 0u64, @loans, 0u64);
         transition |c|::is_ok(child) {
-            true -> blocks? wait_fault(gate, launch, child, p0),
+            true -> blocks? wait_fault(gate, launch, child, initial_physical_budget),
             _ -> release_fail(gate, launch)
         }
     }
@@ -226,19 +233,19 @@ machine verify_nx_hardware_fault(
         gate: @|kernel|::Gate,
         launch: u64,
         child: u64,
-        p0: |c|::PhysSnap
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
     {
         let ex: |task|::Exit = blocks? |task|::wait(gate, child);
         let rel: u64 = |task|::release(gate, launch);
-        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
         let fault_ok: bool = match ex {
             |task|::Exit::Fault { vector, error, address, instruction } -> vector == 14u64 && error == 21u64 && address == instruction && address != 0u64,
             _ -> false
         };
-        fault_ok && rel == 0u64 && |c|::phys_eq(p0, p1)
+        fault_ok && rel == 0u64 && |c|::phys_eq(initial_physical_budget, final_physical_budget)
     }
 
     machine release_fail(
