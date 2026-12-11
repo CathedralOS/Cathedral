@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Extents of constant DataRefObjects in a load-time Name declaration.
+use bytes.omg;
+use model.omg;
+
+public machine integer(
+    input: @[u8],
+    end: u64,
+    at: u64
+) -> |model|::Read {
+    let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
+    transition tag.outcome == |model|::Outcome::Success {
+        false -> tag,
+        true ->
+            match tag.value {
+                0 -> tag,
+                1 -> tag,
+                255 -> tag,
+                0x0a -> |bytes|::read_le_slice(input, end, tag.next, 1),
+                0x0b -> |bytes|::read_le_slice(input, end, tag.next, 2),
+                0x0c -> |bytes|::read_le_slice(input, end, tag.next, 4),
+                0x0e -> |bytes|::read_le_slice(input, end, tag.next, 8),
+                _ -> |model|::Read {
+                        outcome: |model|::Outcome::UnsupportedSyntax,
+                        value: 0,
+                        next: 0,
+                        offset: at
+                    }
+            }
+    }
+}
+
+public machine span(
+    input: @[u8],
+    end: u64,
+    at: u64
+) -> |model|::Read {
+    let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
+    transition {
+        tag.outcome != |model|::Outcome::Success -> tag,
+        tag.value == 0x0d && tag.next <= end -> string_end(input, end, tag.next),
+        tag.value == 0x11 || tag.value == 0x12 -> {
+            let package: |model|::Envelope = |bytes|::envelope_slice(input, end, tag.next);
+            transition package.outcome == |model|::Outcome::Success && package.body >= package.end {
+                true -> |model|::Read {
+                        outcome: |model|::Outcome::Truncated,
+                        value: 0,
+                        next: 0,
+                        offset: package.body
+                    },
+                false -> |model|::Read {
+                        outcome: package.outcome,
+                        value: 0,
+                        next: package.end,
+                        offset: package.offset
+                    }
+            }
+        },
+        _ -> integer(input, end, at)
+    }
+}
+
+machine string_end(
+    input: @[u8],
+    end: u64,
+    at: u64
+) -> |model|::Read
+    requires at <= end
+    terminates by end - at
+{
+    transition {
+        at >= end || at >= input.length -> |model|::Read {
+                outcome: |model|::Outcome::Truncated,
+                value: 0,
+                next: 0,
+                offset: at
+            },
+        input[at] == 0 -> |model|::Read {
+                outcome: |model|::Outcome::Success,
+                value: 0,
+                next: at + 1,
+                offset: 0
+            },
+        input[at] > 127 -> |model|::Read {
+                outcome: |model|::Outcome::BadEncoding,
+                value: 0,
+                next: 0,
+                offset: at
+            },
+        _ -> string_end(input, end, at + 1)
+    }
+}
