@@ -162,81 +162,107 @@ public machine restart(
     terminates?
 {
     let kb_ok: bool = blocks? keyboard_denied(gate);
-    let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
-    let l1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
-    let l2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
-    let p0: u64 = |kernel|::Kernel::task_port(gate, 0u64);
-    let p1: u64 = |kernel|::Kernel::task_port(gate, 1u64);
-    let p2: u64 = |kernel|::Kernel::task_port(gate, 2u64);
+    let first_launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let second_launch: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
+    let missing_launch_result: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+    let first_task_port: u64 = |kernel|::Kernel::task_port(gate, 0u64);
+    let second_task_port: u64 = |kernel|::Kernel::task_port(gate, 1u64);
+    let missing_port_result: u64 = |kernel|::Kernel::task_port(gate, 2u64);
     let clock: u64 = |kernel|::Kernel::clock(gate);
-    transition kb_ok && l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE && l0 != l1 && l2 == |kernel|::BAD_HANDLE && p0 < |kernel|::ERROR_BASE
-            && p1 < |kernel|::ERROR_BASE && p2 == |kernel|::BAD_HANDLE && clock < |kernel|::ERROR_BASE {
-        true -> blocks? spawn_pair(gate, clock, l0, l1, p0, p1),
+    transition kb_ok && first_launch < |kernel|::ERROR_BASE && second_launch < |kernel|::ERROR_BASE && first_launch != second_launch && missing_launch_result == |kernel|::BAD_HANDLE
+            && first_task_port < |kernel|::ERROR_BASE && second_task_port < |kernel|::ERROR_BASE && missing_port_result == |kernel|::BAD_HANDLE
+            && clock < |kernel|::ERROR_BASE {
+        true -> blocks? spawn_pair(gate, clock, first_launch, second_launch, first_task_port, second_task_port),
         _ -> (1u64)
     }
 
     machine spawn_pair(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let ch0: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 0u64);
-        let ch1: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l1, 0u64);
-        let o0: |ipc|::Opened = |helpers|::port_connect(gate, p0);
-        let o1: |ipc|::Opened = |helpers|::port_connect(gate, p1);
-        transition ch0 < |kernel|::ERROR_BASE && ch1 < |kernel|::ERROR_BASE {
-            true -> blocks? unpack0(gate, clock, l0, l1, p0, p1, ch0, ch1, o0, o1),
+        let first_child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, first_launch, 0u64);
+        let second_child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, second_launch, 0u64);
+        let first_port_open: |ipc|::Opened = |helpers|::port_connect(gate, first_task_port);
+        let second_port_open: |ipc|::Opened = |helpers|::port_connect(gate, second_task_port);
+        transition first_child < |kernel|::ERROR_BASE && second_child < |kernel|::ERROR_BASE {
+            true ->
+                blocks? unpack_first_port(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    first_child,
+                    second_child,
+                    first_port_open,
+                    second_port_open
+                ),
             _ -> (2u64)
         }
     }
 
-    machine unpack0(
+    machine unpack_first_port(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
-        o0: |ipc|::Opened,
-        o1: |ipc|::Opened
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
+        first_port_open: |ipc|::Opened,
+        second_port_open: |ipc|::Opened
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        transition o0 {
-            |ipc|::Opened::Ready { channel } -> blocks? unpack1(gate, clock, l0, l1, p0, p1, ch0, ch1, channel, o1),
+        transition first_port_open {
+            |ipc|::Opened::Ready { channel } ->
+                blocks? unpack_second_port(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    first_child,
+                    second_child,
+                    channel,
+                    second_port_open
+                ),
             |ipc|::Opened::Failed { code } -> (3u64)
         }
     }
 
-    machine unpack1(
+    machine unpack_second_port(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
         pair0: |ipc|::Channel,
-        o1: |ipc|::Opened
+        second_port_open: |ipc|::Opened
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        transition o1 {
-            |ipc|::Opened::Ready { channel } -> blocks? connect_both(gate, clock, l0, l1, p0, p1, ch0, ch1, pair0, channel),
+        transition second_port_open {
+            |ipc|::Opened::Ready { channel } ->
+                blocks? connect_both(gate, clock, first_launch, second_launch, first_task_port, second_task_port, first_child, second_child, pair0, channel),
             |ipc|::Opened::Failed { code } -> (4u64)
         }
     }
@@ -244,12 +270,12 @@ public machine restart(
     machine connect_both(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
         pair0: |ipc|::Channel,
         pair1: |ipc|::Channel
     ) -> u64
@@ -259,7 +285,8 @@ public machine restart(
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? connected(gate, clock, l0, l1, p0, p1, ch0, ch1, pair0, pair1, value),
+            |time|::Tick::Read { value } ->
+                blocks? connected(gate, clock, first_launch, second_launch, first_task_port, second_task_port, first_child, second_child, pair0, pair1, value),
             |time|::Tick::Failed { code } -> (5u64)
         }
     }
@@ -267,12 +294,12 @@ public machine restart(
     machine connected(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
         pair0: |ipc|::Channel,
         pair1: |ipc|::Channel,
         current: u64
@@ -281,12 +308,27 @@ public machine restart(
         blocks?
         terminates?
     {
-        mutable c0: Slot;
-        mutable c1: Slot;
-        let s0: u64 = blocks? |connection|::connect(gate, @mutable c0.peer, pair0.sender, pair0.receiver, |time|::after(current, 100u64));
-        let s1: u64 = blocks? |connection|::connect(gate, @mutable c1.peer, pair1.sender, pair1.receiver, |time|::after(current, 100u64));
+        mutable first_slot: Slot;
+        mutable second_slot: Slot;
+        let s0: u64 = blocks? |connection|::connect(gate, @mutable first_slot.peer, pair0.sender, pair0.receiver, |time|::after(current, 100u64));
+        let s1: u64 = blocks? |connection|::connect(gate, @mutable second_slot.peer, pair1.sender, pair1.receiver, |time|::after(current, 100u64));
         transition s0 == 0u64 && s1 == 0u64 {
-            true -> blocks? generations(gate, clock, l0, l1, p0, p1, ch0, ch1, pair0.sender, pair1.sender, @mutable c0, @mutable c1, 0u64),
+            true ->
+                blocks? generations(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    first_child,
+                    second_child,
+                    pair0.sender,
+                    pair1.sender,
+                    @mutable first_slot,
+                    @mutable second_slot,
+                    0u64
+                ),
             _ -> (6u64)
         }
     }
@@ -294,16 +336,16 @@ public machine restart(
     machine generations(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
         send0: u64,
         send1: u64,
-        c0: @mutable Slot,
-        c1: @mutable Slot,
+        first_slot: @mutable Slot,
+        second_slot: @mutable Slot,
         gen: u64
     ) -> u64
         requires gen <= 16u64
@@ -312,7 +354,22 @@ public machine restart(
         terminates?
     {
         transition gen < 16u64 {
-            true -> blocks? dispatch_gen(gate, clock, l0, l1, p0, p1, ch0, ch1, send0, send1, c0, c1, gen),
+            true ->
+                blocks? dispatch_gen(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    first_child,
+                    second_child,
+                    send0,
+                    send1,
+                    first_slot,
+                    second_slot,
+                    gen
+                ),
             _ -> finish(gate)
         }
     }
@@ -320,16 +377,16 @@ public machine restart(
     machine dispatch_gen(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
         send0: u64,
         send1: u64,
-        c0: @mutable Slot,
-        c1: @mutable Slot,
+        first_slot: @mutable Slot,
+        second_slot: @mutable Slot,
         gen: u64
     ) -> u64
         requires gen <= 16u64 && gen < 16u64
@@ -338,24 +395,54 @@ public machine restart(
         terminates?
     {
         transition (gen % 2u64) == 0u64 {
-            true -> blocks? step_zero(gate, clock, l0, l1, p0, p1, ch0, ch1, send0, send1, c0, c1, gen),
-            _ -> blocks? step_one(gate, clock, l0, l1, p0, p1, ch0, ch1, send0, send1, c0, c1, gen)
+            true ->
+                blocks? step_zero(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    first_child,
+                    second_child,
+                    send0,
+                    send1,
+                    first_slot,
+                    second_slot,
+                    gen
+                ),
+            _ ->
+                blocks? step_one(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    first_child,
+                    second_child,
+                    send0,
+                    send1,
+                    first_slot,
+                    second_slot,
+                    gen
+                )
         }
     }
 
     machine step_zero(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
         send0: u64,
         send1: u64,
-        c0: @mutable Slot,
-        c1: @mutable Slot,
+        first_slot: @mutable Slot,
+        second_slot: @mutable Slot,
         gen: u64
     ) -> u64
         requires gen < 16u64
@@ -363,9 +450,24 @@ public machine restart(
         blocks?
         terminates?
     {
-        let rep: Replaced = blocks? replace_one(gate, clock, l0, p0, ch0, send0, c0, c1, gen);
-        transition rep {
-            Replaced::Ok { child, sender } -> blocks? generations(gate, clock, l0, l1, p0, p1, child, ch1, sender, send1, c0, c1, gen + 1u64),
+        let replacement_result: Replaced = blocks? replace_one(gate, clock, first_launch, first_task_port, first_child, send0, first_slot, second_slot, gen);
+        transition replacement_result {
+            Replaced::Ok { child, sender } ->
+                blocks? generations(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    child,
+                    second_child,
+                    sender,
+                    send1,
+                    first_slot,
+                    second_slot,
+                    gen + 1u64
+                ),
             Replaced::Failed -> (7u64)
         }
     }
@@ -373,16 +475,16 @@ public machine restart(
     machine step_one(
         gate: @|kernel|::Gate,
         clock: u64,
-        l0: u64,
-        l1: u64,
-        p0: u64,
-        p1: u64,
-        ch0: u64,
-        ch1: u64,
+        first_launch: u64,
+        second_launch: u64,
+        first_task_port: u64,
+        second_task_port: u64,
+        first_child: u64,
+        second_child: u64,
         send0: u64,
         send1: u64,
-        c0: @mutable Slot,
-        c1: @mutable Slot,
+        first_slot: @mutable Slot,
+        second_slot: @mutable Slot,
         gen: u64
     ) -> u64
         requires gen < 16u64
@@ -390,9 +492,24 @@ public machine restart(
         blocks?
         terminates?
     {
-        let rep: Replaced = blocks? replace_one(gate, clock, l1, p1, ch1, send1, c1, c0, gen);
-        transition rep {
-            Replaced::Ok { child, sender } -> blocks? generations(gate, clock, l0, l1, p0, p1, ch0, child, send0, sender, c0, c1, gen + 1u64),
+        let replacement_result: Replaced = blocks? replace_one(gate, clock, second_launch, second_task_port, second_child, send1, second_slot, first_slot, gen);
+        transition replacement_result {
+            Replaced::Ok { child, sender } ->
+                blocks? generations(
+                    gate,
+                    clock,
+                    first_launch,
+                    second_launch,
+                    first_task_port,
+                    second_task_port,
+                    first_child,
+                    child,
+                    send0,
+                    sender,
+                    first_slot,
+                    second_slot,
+                    gen + 1u64
+                ),
             Replaced::Failed -> (8u64)
         }
     }
