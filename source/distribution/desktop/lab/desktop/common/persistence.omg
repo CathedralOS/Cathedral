@@ -45,12 +45,12 @@ public machine supervise(
         blocks?
         terminates?
     {
-        mutable rec: [u64; 8];
-        let wst: u64 = |kernel|::Kernel::task_try_wait(gate, session.storage.child, @mutable rec);
-        let dead: bool = wst < |kernel|::ERROR_BASE;
+        mutable task_exit_words: [u64; 8];
+        let task_wait_status: u64 = |kernel|::Kernel::task_try_wait(gate, session.storage.child, @mutable task_exit_words);
+        let dead: bool = task_wait_status < |kernel|::ERROR_BASE;
         transition {
             dead -> blocks? replace_provider(gate, session, true),
-            wst == |kernel|::WOULD_BLOCK || wst == |kernel|::TIMED_OUT -> blocks? check_matrix_status(gate, session, now),
+            task_wait_status == |kernel|::WOULD_BLOCK || task_wait_status == |kernel|::TIMED_OUT -> blocks? check_matrix_status(gate, session, now),
             _ -> (false)
         }
     }
@@ -64,7 +64,7 @@ public machine supervise(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [
+        let request_words: [u64; 8] = [
             |matrix|::STORAGE_STATUS,
             0u64,
             0u64,
@@ -74,8 +74,8 @@ public machine supervise(
             0u64,
             0u64
         ];
-        let res: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.matrix, session.clock, @req);
-        transition res {
+        let storage_status_reply: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.matrix, session.clock, @request_words);
+        transition storage_status_reply {
             |control|::PacketResult::Ok { words } -> blocks? handle_status(gate, session, now, words[0], words[1]),
             |control|::PacketResult::Failed { code } -> (false)
         }
@@ -85,7 +85,7 @@ public machine supervise(
         gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
         now: u64,
-        st: u64,
+        storage_status: u64,
         retired: u64
     ) -> bool
         reaches none
@@ -93,7 +93,7 @@ public machine supervise(
         terminates?
     {
         transition {
-            st != 0u64 -> (false),
+            storage_status != 0u64 -> (false),
             retired != 0u64 -> blocks? replace_provider(gate, session, false),
             _ -> blocks? check_watchdog(gate, session, now)
         }
@@ -124,8 +124,8 @@ public machine supervise(
         blocks?
         terminates?
     {
-        let poll: |provider|::ReadyPoll = blocks? |provider|::poll_health(gate, session.clock, @mutable session.storage);
-        transition poll {
+        let health_poll: |provider|::ReadyPoll = blocks? |provider|::poll_health(gate, session.clock, @mutable session.storage);
+        transition health_poll {
             |provider|::ReadyPoll::Ready -> mark_healthy(session, now),
             |provider|::ReadyPoll::Pending -> blocks? check_timeout(gate, session, now),
             |provider|::ReadyPoll::Failed { code } -> blocks? replace_provider(gate, session, false)
@@ -156,10 +156,10 @@ public machine supervise(
         blocks?
         terminates?
     {
-        let st: u64 = blocks? |provider|::begin_health(gate, @mutable session.storage);
+        let health_probe_start_status: u64 = blocks? |provider|::begin_health(gate, @mutable session.storage);
         session.storage_watch.has_pending = true;
         session.storage_watch.pending_deadline = |time|::after(now, |protocol|::PROBE_TIMEOUT);
-        transition st == 0u64 {
+        transition health_probe_start_status == 0u64 {
             true -> (true),
             _ -> blocks? replace_provider(gate, session, false)
         }
@@ -187,7 +187,7 @@ public machine supervise(
     {
         blocks? |provider|::retire(gate, @mutable session.storage);
         maybe_log_stalled(gate, dead);
-        let r0: bool = blocks? |control|::owner(
+        let first_storage_grant_revoked: bool = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -202,7 +202,7 @@ public machine supervise(
                 0u64
             ]
         );
-        let r1: bool = blocks? |control|::owner(
+        let second_storage_grant_revoked: bool = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
             session.clock,
@@ -217,7 +217,7 @@ public machine supervise(
                 0u64
             ]
         );
-        transition r0 && r1 {
+        transition first_storage_grant_revoked && second_storage_grant_revoked {
             true -> blocks? check_budget(gate, session),
             _ -> (false)
         }
