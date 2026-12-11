@@ -10791,10 +10791,12 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   provider elapsed time was 74.8 vs 75.7 ms and CPU time was 65.7 vs 65.3 ms.
   Each depth wrote the same sectors and flushed twice in both variants.
   The full Notes workload has yet to show a repeatable latency reduction.
-- [ ] **Let the lab desktops run from the store too.** The probe desktop and
-  the notes fixtures still lend the boot catalogue, which keeps the admission
-  and funding proofs on their original path. When those proofs have store
-  equivalents, retire RUN by catalogue image from the matrix. In
+- [ ] **Let the lab desktops run from the store too.** Both Notes fixtures
+  install and launch Matrix and Notes from the store. Each fresh/cold pair
+  verifies both private notes and all 442 expected records. The recovery
+  fixture also verifies explicit grants after replacing the storage provider.
+  The probe desktop, its admission and funding probes, and the remaining
+  catalogue RUN callers still need equivalents before removing that operation. In
   `matrix-storage-test`, an owner twice attempted to launch the same stored
   executable into the same slot with insufficient physical funding. Both
   attempts returned `NO_MEMORY`. Restaging four private and four reader pages
