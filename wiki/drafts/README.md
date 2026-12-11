@@ -11,6 +11,9 @@ spec.
 
 ## Current drafts
 
+- [Hosted Cathedral and virtual machines](hosted_cathedral.md) starts with
+  repeatable Colors tests, identifies which checks still need a guest boot,
+  and separates the experiments from longer term virtualization work.
 - [Audio hierarchy and shared resources](audio_graph_notes.md) covers routing
   vs. processing, retained samples, streaming lifetimes, and timing tests
   needed before choosing an audio protocol.
