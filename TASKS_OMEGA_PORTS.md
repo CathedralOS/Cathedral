@@ -161,9 +161,10 @@ Cathedral's authority-bearing boot policy do not belong in this phase.
   and mock service functions usable by both an Omega-authored UEFI producer and
   a Cathedral consumer.  Tests must demonstrate identical raw layouts; they do
   not grant service authority or perform `ExitBootServices` integration.
-  **Open native leg (compiler implementation dependencies):** the [tested fixed-image model](source/platform/libraries/uefi/table_images.PORT.md)
-  compares all 376 bytes and exercises pure mocks; complete native table
-  reflection and private callback field materialization remain Omega gaps.
+  The [hosted native fixture](source/platform/libraries/uefi/table_images.PORT.md)
+  checks the selected 45-field layout geometry, all 376 fixed-image bytes and
+  pure mock behavior. Calling through an independently emitted native table
+  slot with the x86-64 UEFI calling convention remains open.
 
 Phase 1 evidence: the isolated [raw corpus](source/contracts/uefi/raw/PORT.md)
 records status per slice. Scalar helper tests execute in Omega's semantic
