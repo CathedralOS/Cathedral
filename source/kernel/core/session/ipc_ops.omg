@@ -25,11 +25,22 @@ use session.omg as sess;
 use lifecycle.omg as life;
 use tasks.omg;
 
-machine mode_is_bytes(m: |sess|::ReceiveMode) -> bool reaches none {
-    transition m { |sess|::ReceiveMode::Bytes -> (true), _ -> (false) }
+machine mode_is_bytes(
+    m: |sess|::ReceiveMode
+) -> bool
+    reaches none
+{
+    transition m {
+        |sess|::ReceiveMode::Bytes -> (true),
+        _ -> (false)
+    }
 }
 
-machine mode_is_try(m: |sess|::ReceiveMode) -> bool reaches none {
+machine mode_is_try(
+    m: |sess|::ReceiveMode
+) -> bool
+    reaches none
+{
     transition m {
         |sess|::ReceiveMode::TryEndpoint -> (true),
         |sess|::ReceiveMode::TryMemory -> (true),
@@ -38,23 +49,49 @@ machine mode_is_try(m: |sess|::ReceiveMode) -> bool reaches none {
     }
 }
 
-machine copy_msg_bytes(src: [u8; 64], len: u64, dst: @mutable [u8; 80], dst_off: u64)
-requires len <= 64u64 && dst_off <= 16u64
-reaches none {
-    loop(src, len, dst, dst_off, 0u64)
-    machine loop(src: [u8; 64], len: u64, dst: @mutable [u8; 80], dst_off: u64, i: u64)
-    requires len <= 64u64 && dst_off <= 16u64 && i <= len
+machine copy_msg_bytes(
+    src: [u8; 64],
+    len: u64,
+    dst: @mutable [u8; 80],
+    dst_off: u64
+)
+    requires len <= 64u64 && dst_off <= 16u64
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        transition i < len { true -> step(src, len, dst, dst_off, i), _ -> done() }
-        machine step(src: [u8; 64], len: u64, dst: @mutable [u8; 80], dst_off: u64, i: u64)
-        requires len <= 64u64 && dst_off <= 16u64 && i < len
+{
+    loop (src, len, dst, dst_off, 0u64)
+    machine loop(
+        src: [u8; 64],
+        len: u64,
+        dst: @mutable [u8; 80],
+        dst_off: u64,
+        i: u64
+    )
+        requires len <= 64u64 && dst_off <= 16u64 && i <= len
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(len) {
-            dst[dst_off + i] = src[i];
-            loop(src, len, dst, dst_off, i + 1u64)
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
+        transition i < len {
+            true -> step(src, len, dst, dst_off, i),
+            _ -> done()
         }
-        machine done() reaches none {}
+        machine step(
+            src: [u8; 64],
+            len: u64,
+            dst: @mutable [u8; 80],
+            dst_off: u64,
+            i: u64
+        )
+            requires len <= 64u64 && dst_off <= 16u64 && i < len
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(len)
+        {
+            dst[dst_off + i] = src[i];
+            loop (src, len, dst, dst_off, i + 1u64)
+        }
+        machine done()
+            reaches none
+        {
+        }
     }
 }
 
@@ -72,27 +109,45 @@ machine try_receive(
     w: |sess|::ReceiveWait,
     writable_out: bool
 ) -> TryRecvOutcome
-requires slot < |sess|::MAX_TASKS
-reaches none {
+    requires slot < |sess|::MAX_TASKS
+    reaches none
+{
     transition |itable|::ipc_check(@s.ipc, slot, w.handle, |itable|::Right::Receive) {
         |itable|::IndexOutcome::Err { code } -> (TryRecvOutcome::Err { code: code }),
         |itable|::IndexOutcome::Ok { index } -> check_bounds(s, slot, w, writable_out)
     }
-    machine check_bounds(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, writable_out: bool) -> TryRecvOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine check_bounds(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        writable_out: bool
+    ) -> TryRecvOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             w.capacity > |user|::MAX_MESSAGE -> (TryRecvOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             !writable_out -> (TryRecvOutcome::Err { code: |user|::BAD_ADDRESS }),
             _ -> dequeue(s, slot, w)
         }
     }
-    machine dequeue(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait) -> TryRecvOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine dequeue(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait
+    ) -> TryRecvOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let res: |itable|::ReceiveOutcome = do_deq(@mutable s.ipc, slot, w);
         finish_deq(s, slot, w, res)
-        machine do_deq(ipc: @mutable |itable|::Ipc, slot: u64, w: |sess|::ReceiveWait) -> |itable|::ReceiveOutcome reaches none {
+        machine do_deq(
+            ipc: @mutable |itable|::Ipc,
+            slot: u64,
+            w: |sess|::ReceiveWait
+        ) -> |itable|::ReceiveOutcome
+            reaches none
+        {
             transition w.mode {
                 |sess|::ReceiveMode::Shared -> |ichan|::ipc_receive_shared(ipc, slot, w.handle, w.capacity),
                 |sess|::ReceiveMode::Notification -> |ichan|::ipc_receive_notification(ipc, slot, w.handle, w.capacity),
@@ -105,18 +160,30 @@ reaches none {
             }
         }
     }
-    machine finish_deq(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, o: |itable|::ReceiveOutcome) -> TryRecvOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine finish_deq(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        o: |itable|::ReceiveOutcome
+    ) -> TryRecvOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition o {
             |itable|::ReceiveOutcome::Err { code } -> (TryRecvOutcome::Err { code: code }),
             |itable|::ReceiveOutcome::Empty -> (TryRecvOutcome::Empty),
             |itable|::ReceiveOutcome::Some { msg } -> publish_and_pack(s, slot, w, msg)
         }
     }
-    machine publish_and_pack(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, msg: |itable|::Message) -> TryRecvOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine publish_and_pack(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        msg: |itable|::Message
+    ) -> TryRecvOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let cap: u64 = resolve_cap(s, slot, msg);
         let len: u64 = clamp_msg(msg.len);
         mutable out: [u8; 80];
@@ -126,31 +193,61 @@ reaches none {
             _ -> pack_pkt(msg.bytes, len, cap, @mutable out)
         }
     }
-    machine resolve_cap(s: @mutable |sess|::Session, slot: u64, msg: |itable|::Message) -> u64 reaches none {
+    machine resolve_cap(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        msg: |itable|::Message
+    ) -> u64
+        reaches none
+    {
         transition {
             msg.has_memory -> pub_mem(|regions|::regions_publish_read(@mutable s.regions, slot, msg.memory)),
             msg.has_attachment -> (msg.attachment),
             msg.has_notification -> (msg.notification),
             _ -> (0u64)
         }
-        machine pub_mem(o: |regions|::RegionIndexOutcome) -> u64 reaches none {
-            transition o { |regions|::RegionIndexOutcome::Ok { index } -> (index), _ -> (0u64) }
+        machine pub_mem(
+            o: |regions|::RegionIndexOutcome
+        ) -> u64
+            reaches none
+        {
+            transition o {
+                |regions|::RegionIndexOutcome::Ok { index } -> (index),
+                _ -> (0u64)
+            }
         }
     }
-    machine clamp_msg(v: u64) -> u64
-    ensures result <= 64u64
-    reaches none {
-        transition v <= 64u64 { true -> (v), _ -> (64u64) }
+    machine clamp_msg(
+        v: u64
+    ) -> u64
+        ensures result <= 64u64
+        reaches none
+    {
+        transition v <= 64u64 {
+            true -> (v),
+            _ -> (64u64)
+        }
     }
-    machine pack_raw(bytes: [u8; 64], len: u64, out: @mutable [u8; 80]) -> TryRecvOutcome
-    requires len <= 64u64
-    reaches none {
+    machine pack_raw(
+        bytes: [u8; 64],
+        len: u64,
+        out: @mutable [u8; 80]
+    ) -> TryRecvOutcome
+        requires len <= 64u64
+        reaches none
+    {
         copy_msg_bytes(bytes, len, out, 0u64);
         TryRecvOutcome::Delivered { len: len, copy_len: len, out: out }
     }
-    machine pack_pkt(bytes: [u8; 64], len: u64, cap: u64, out: @mutable [u8; 80]) -> TryRecvOutcome
-    requires len <= 64u64
-    reaches none {
+    machine pack_pkt(
+        bytes: [u8; 64],
+        len: u64,
+        cap: u64,
+        out: @mutable [u8; 80]
+    ) -> TryRecvOutcome
+        requires len <= 64u64
+        reaches none
+    {
         |sess|::put_le64_80(out, 0u64, len);
         |sess|::put_le64_80(out, 8u64, cap);
         copy_msg_bytes(bytes, len, out, 16u64);
@@ -169,7 +266,9 @@ public machine session_send_cap_op(
     attachment: u64,
     kind: u64,
     user_range_ok: bool
-) -> |sess|::SyscallOutcome reaches none {
+) -> |sess|::SyscallOutcome
+    reaches none
+{
     transition slot < |sess|::MAX_TASKS {
         true -> auth(s, slot, handle, reserved, payload, attachment, kind, user_range_ok),
         _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
@@ -184,8 +283,9 @@ public machine session_send_cap_op(
         kind: u64,
         user_range_ok: bool
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition |itable|::ipc_check(@s.ipc, slot, handle, |itable|::Right::Send) {
             |itable|::IndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |itable|::IndexOutcome::Ok { index } -> validate(s, slot, handle, reserved, payload, attachment, kind, user_range_ok)
@@ -201,8 +301,9 @@ public machine session_send_cap_op(
         kind: u64,
         user_range_ok: bool
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             reserved != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             !user_range_ok -> |sess|::syscall_err(|user|::BAD_ADDRESS),
@@ -212,15 +313,29 @@ public machine session_send_cap_op(
             _ -> send_ep(s, slot, handle, payload, attachment)
         }
     }
-    machine send_notif(s: @mutable |sess|::Session, slot: u64, handle: u64, payload: @[u8], attachment: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine send_notif(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        handle: u64,
+        payload: @[u8],
+        attachment: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let res: |itable|::StatusOutcome = |inotif|::ipc_send_notification(@mutable s.ipc, slot, handle, payload, attachment);
         finish_send(s, slot, payload.length, res)
     }
-    machine send_ep(s: @mutable |sess|::Session, slot: u64, handle: u64, payload: @[u8], attachment: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine send_ep(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        handle: u64,
+        payload: @[u8],
+        attachment: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let res: |itable|::StatusOutcome = |ichan|::ipc_send_cap(@mutable s.ipc, slot, handle, payload, true, attachment);
         finish_send(s, slot, payload.length, res)
     }
@@ -232,8 +347,9 @@ public machine session_send_cap_op(
         attachment: u64,
         is_mut: bool
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition |imem|::ipc_memory_receiver(@s.ipc, slot, handle, payload.length) {
             |itable|::IndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |itable|::IndexOutcome::Ok { index } -> reserve_mem(s, slot, handle, payload, attachment, index, is_mut)
@@ -248,36 +364,64 @@ public machine session_send_cap_op(
         receiver: u64,
         is_mut: bool
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let res: |regions|::RegionIndexOutcome = pick_reserve(s, slot, attachment, receiver, is_mut);
         transition res {
             |regions|::RegionIndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |regions|::RegionIndexOutcome::Ok { index } -> do_mem_send(s, slot, handle, payload, index, is_mut)
         }
-        machine pick_reserve(s: @mutable |sess|::Session, slot: u64, attachment: u64, receiver: u64, is_mut: bool) -> |regions|::RegionIndexOutcome reaches none {
+        machine pick_reserve(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            attachment: u64,
+            receiver: u64,
+            is_mut: bool
+        ) -> |regions|::RegionIndexOutcome
+            reaches none
+        {
             transition is_mut {
                 true -> |regions|::regions_reserve_view(@mutable s.regions, slot, attachment, receiver, true),
                 _ -> |regions|::regions_reserve_read(@mutable s.regions, slot, attachment, receiver)
             }
         }
-        machine do_mem_send(s: @mutable |sess|::Session, slot: u64, handle: u64, payload: @[u8], index: u64, is_mut: bool) -> |sess|::SyscallOutcome
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+        machine do_mem_send(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            handle: u64,
+            payload: @[u8],
+            index: u64,
+            is_mut: bool
+        ) -> |sess|::SyscallOutcome
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             let st: |itable|::StatusOutcome = |imem|::ipc_send_memory_kind(@mutable s.ipc, slot, handle, payload, index, is_mut);
             finish_send(s, slot, payload.length, st)
         }
     }
-    machine finish_send(s: @mutable |sess|::Session, slot: u64, len: u64, o: |itable|::StatusOutcome) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine finish_send(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        len: u64,
+        o: |itable|::StatusOutcome
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition o {
             |itable|::StatusOutcome::Err { code } -> |sess|::syscall_err(code),
             |itable|::StatusOutcome::Ok -> bump_sent(s, slot, len)
         }
-        machine bump_sent(s: @mutable |sess|::Session, slot: u64, len: u64) -> |sess|::SyscallOutcome
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+        machine bump_sent(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            len: u64
+        ) -> |sess|::SyscallOutcome
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             s.tasks[slot].report.ipc_sent = s.tasks[slot].report.ipc_sent +% 1u64;
             |sess|::syscall_ok(len, |sch|::Event::Continue)
         }
@@ -296,13 +440,22 @@ public machine session_receive_op(
     deadline: u64,
     now: u64,
     writable_out: bool
-) -> |sess|::SyscallOutcome reaches none {
+) -> |sess|::SyscallOutcome
+    reaches none
+{
     transition slot < |sess|::MAX_TASKS {
         true -> check_dl(s, slot, handle, addr, capacity, mode, has_deadline, deadline, now, writable_out),
         _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
     }
-    machine clk_ok(o: |clock|::ClockHandleOutcome) -> bool reaches none {
-        transition o { |clock|::ClockHandleOutcome::Ok { name } -> (true), _ -> (false) }
+    machine clk_ok(
+        o: |clock|::ClockHandleOutcome
+    ) -> bool
+        reaches none
+    {
+        transition o {
+            |clock|::ClockHandleOutcome::Ok { name } -> (true),
+            _ -> (false)
+        }
     }
     machine check_dl(
         s: @mutable |sess|::Session,
@@ -316,19 +469,27 @@ public machine session_receive_op(
         now: u64,
         writable_out: bool
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             has_dl && !clk_ok(|clock|::clock_handle(@s.clock, slot)) -> |sess|::syscall_err(|user|::DENIED),
             has_dl && !|clock|::deadline_valid(now, dl) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            _ -> run_recv(s, slot, |sess|::ReceiveWait {
-                handle: handle,
-                address: addr,
-                capacity: capacity,
-                mode: mode,
-                has_deadline: has_dl,
-                deadline: dl,
-            }, now, writable_out)
+            _ ->
+                run_recv(
+                    s,
+                    slot,
+                    |sess|::ReceiveWait {
+                        handle: handle,
+                        address: addr,
+                        capacity: capacity,
+                        mode: mode,
+                        has_deadline: has_dl,
+                        deadline: dl
+                    },
+                    now,
+                    writable_out
+                )
         }
     }
     machine run_recv(
@@ -338,26 +499,39 @@ public machine session_receive_op(
         now: u64,
         writable_out: bool
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition try_receive(s, slot, w, writable_out) {
             TryRecvOutcome::Err { code } -> |sess|::syscall_err(code),
             TryRecvOutcome::Delivered { len, copy_len, out } -> |sess|::syscall_out(len, |sch|::Event::Continue, copy_len, out),
             TryRecvOutcome::Empty -> park_or_fail(s, slot, w, now)
         }
     }
-    machine park_or_fail(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, now: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine park_or_fail(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             mode_is_try(w.mode) -> |sess|::syscall_err(|user|::WOULD_BLOCK),
             |clock|::deadline_timed_out(now, w.has_deadline, w.deadline, false) -> |sess|::syscall_err(|user|::TIMED_OUT),
             _ -> register_recv(s, slot, w, now)
         }
     }
-    machine register_recv(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, now: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine register_recv(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         s.tasks[slot].has_receive = true;
         s.tasks[slot].receive_wait = w;
         _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Receive, w.has_deadline, w.deadline, now);
@@ -372,35 +546,62 @@ public machine session_readiness_op(
     slot: u64,
     w: @|sess|::ReadinessWait,
     now: u64
-) -> |sess|::SyscallOutcome reaches none {
+) -> |sess|::SyscallOutcome
+    reaches none
+{
     transition slot < |sess|::MAX_TASKS {
         true -> check_dl(s, slot, w, now),
         _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
     }
-    machine clk_ok(o: |clock|::ClockHandleOutcome) -> bool reaches none {
-        transition o { |clock|::ClockHandleOutcome::Ok { name } -> (true), _ -> (false) }
+    machine clk_ok(
+        o: |clock|::ClockHandleOutcome
+    ) -> bool
+        reaches none
+    {
+        transition o {
+            |clock|::ClockHandleOutcome::Ok { name } -> (true),
+            _ -> (false)
+        }
     }
-    machine check_dl(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine check_dl(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: @|sess|::ReadinessWait,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             !clk_ok(|clock|::clock_handle(@s.clock, slot)) -> |sess|::syscall_err(|user|::DENIED),
             !|clock|::deadline_valid(now, w.deadline) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             _ -> eval(s, slot, w, now)
         }
     }
-    machine eval(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine eval(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: @|sess|::ReadinessWait,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition |life|::readiness_select(s, slot, w, now) {
             |life|::ReadinessOutcome::Err { code } -> |sess|::syscall_err(code),
             |life|::ReadinessOutcome::Ready { index } -> |sess|::syscall_ok(index, |sch|::Event::Continue),
             |life|::ReadinessOutcome::Pending -> reg(s, slot, w, now)
         }
     }
-    machine reg(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, now: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine reg(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: @|sess|::ReadinessWait,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         observe_all(s, slot, w, 0u64, clamp_wcount(w.count));
         s.tasks[slot].has_notify = true;
         s.tasks[slot].notify_wait = $w;
@@ -408,30 +609,72 @@ public machine session_readiness_op(
         s.tasks[slot].report.readiness_blocked = s.tasks[slot].report.readiness_blocked +% 1u64;
         |sess|::syscall_ok(0u64, |sch|::Event::Block)
     }
-    machine clamp_wcount(c: u64) -> u64
-    ensures result <= |user|::MAX_WAIT_HANDLES
-    reaches none {
-        transition c <= |user|::MAX_WAIT_HANDLES { true -> (c), _ -> (|user|::MAX_WAIT_HANDLES) }
-    }
-    machine observe_all(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, i: u64, n: u64)
-    requires i <= n && n <= |user|::MAX_WAIT_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        transition i < n { true -> step_obs(s, slot, w, i, n), _ -> done_obs() }
-        machine step_obs(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, i: u64, n: u64)
-        requires i < n && n <= |user|::MAX_WAIT_HANDLES
+    machine clamp_wcount(
+        c: u64
+    ) -> u64
+        ensures result <= |user|::MAX_WAIT_HANDLES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    {
+        transition c <= |user|::MAX_WAIT_HANDLES {
+            true -> (c),
+            _ -> (|user|::MAX_WAIT_HANDLES)
+        }
+    }
+    machine observe_all(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: @|sess|::ReadinessWait,
+        i: u64,
+        n: u64
+    )
+        requires i <= n && n <= |user|::MAX_WAIT_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step_obs(s, slot, w, i, n),
+            _ -> done_obs()
+        }
+        machine step_obs(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            w: @|sess|::ReadinessWait,
+            i: u64,
+            n: u64
+        )
+            requires i < n && n <= |user|::MAX_WAIT_HANDLES
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
             maybe_obs(s, slot, w.kinds[i] == |user|::WAIT_NOTIFICATION, w.handles[i]);
             observe_all(s, slot, w, i + 1u64, n)
         }
-        machine maybe_obs(s: @mutable |sess|::Session, slot: u64, is_n: bool, h: u64) reaches none {
-            transition is_n { true -> do_obs(s, slot, h), _ -> done_obs() }
-            machine do_obs(s: @mutable |sess|::Session, slot: u64, h: u64) reaches none {
+        machine maybe_obs(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            is_n: bool,
+            h: u64
+        )
+            reaches none
+        {
+            transition is_n {
+                true -> do_obs(s, slot, h),
+                _ -> done_obs()
+            }
+            machine do_obs(
+                s: @mutable |sess|::Session,
+                slot: u64,
+                h: u64
+            )
+                reaches none
+            {
                 _ = |nready|::notifications_observe(@mutable s.ipc.notifications, slot, h);
             }
         }
-        machine done_obs() reaches none {}
+        machine done_obs()
+            reaches none
+        {
+        }
     }
 }
 
@@ -448,7 +691,9 @@ public machine session_ipc_op(
     wait_set: @|sess|::ReadinessWait,
     user_range_ok: bool,
     now: u64
-) -> |sess|::SyscallOutcome reaches none {
+) -> |sess|::SyscallOutcome
+    reaches none
+{
     transition slot < |sess|::MAX_TASKS {
         true -> dispatch(s, slot, number, first, second, third, payload, attachment, wait_set, user_range_ok, now),
         _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
@@ -466,8 +711,9 @@ public machine session_ipc_op(
         user_range_ok: bool,
         now: u64
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             number == |user|::IPC_BUDGET -> op_budget(s, slot, second, third, user_range_ok),
             number == |user|::IPC_CREATE -> op_create(s, slot, second, third, user_range_ok),
@@ -480,7 +726,8 @@ public machine session_ipc_op(
             number == |user|::IPC_SEND_MEMORY -> session_send_cap_op(s, slot, first, third, payload, attachment, 2u64, user_range_ok),
             number == |user|::IPC_SEND_SHARED -> session_send_cap_op(s, slot, first, third, payload, attachment, 4u64, user_range_ok),
             number == |user|::IPC_RECEIVE -> session_receive_op(s, slot, first, second, third, |sess|::ReceiveMode::Bytes, false, 0u64, now, user_range_ok),
-            number == |user|::IPC_RECEIVE_UNTIL -> session_receive_op(s, slot, first, second, |user|::MAX_MESSAGE, |sess|::ReceiveMode::Bytes, true, third, now, user_range_ok),
+            number == |user|::IPC_RECEIVE_UNTIL ->
+                session_receive_op(s, slot, first, second, |user|::MAX_MESSAGE, |sess|::ReceiveMode::Bytes, true, third, now, user_range_ok),
             number == |user|::IPC_RECEIVE_CAP -> cap_recv(s, slot, first, second, third, |sess|::ReceiveMode::Endpoint, now, user_range_ok),
             number == |user|::IPC_TRY_RECEIVE_CAP -> cap_recv(s, slot, first, second, third, |sess|::ReceiveMode::TryEndpoint, now, user_range_ok),
             number == |user|::IPC_RECEIVE_MEMORY -> cap_recv(s, slot, first, second, third, |sess|::ReceiveMode::Memory, now, user_range_ok),
@@ -491,23 +738,52 @@ public machine session_ipc_op(
             _ -> |sess|::syscall_err(|user|::UNKNOWN)
         }
     }
-    machine op_budget(s: @|sess|::Session, slot: u64, second: u64, third: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+    machine op_budget(
+        s: @|sess|::Session,
+        slot: u64,
+        second: u64,
+        third: u64,
+        ok_dst: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition {
             second != 0u64 || third != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             _ -> fetch_b(s, slot, ok_dst)
         }
-        machine fetch_b(s: @|sess|::Session, slot: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+        machine fetch_b(
+            s: @|sess|::Session,
+            slot: u64,
+            ok_dst: bool
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             transition |ibudget|::ipc_budget(@s.ipc, slot) {
                 |itable|::BudgetOutcome::Err { code } -> |sess|::syscall_err(code),
                 |itable|::BudgetOutcome::Ok { limit, charged, max_handles, handles } -> pack_b(limit, charged, max_handles, handles, ok_dst)
             }
         }
-        machine pack_b(w0: u64, w1: u64, w2: u64, w3: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+        machine pack_b(
+            w0: u64,
+            w1: u64,
+            w2: u64,
+            w3: u64,
+            ok_dst: bool
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             transition !ok_dst {
                 true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
                 _ -> do_pb(w0, w1, w2, w3)
             }
-            machine do_pb(w0: u64, w1: u64, w2: u64, w3: u64) -> |sess|::SyscallOutcome reaches none {
+            machine do_pb(
+                w0: u64,
+                w1: u64,
+                w2: u64,
+                w3: u64
+            ) -> |sess|::SyscallOutcome
+                reaches none
+            {
                 mutable out: [u8; 80];
                 |sess|::put_le64_80(@mutable out, 0u64, w0);
                 |sess|::put_le64_80(@mutable out, 8u64, w1);
@@ -517,69 +793,143 @@ public machine session_ipc_op(
             }
         }
     }
-    machine op_create(s: @mutable |sess|::Session, slot: u64, second: u64, third: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+    machine op_create(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        second: u64,
+        third: u64,
+        ok_dst: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition {
             second != 0u64 || third != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             !ok_dst -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> do_cr(s, slot)
         }
-        machine do_cr(s: @mutable |sess|::Session, slot: u64) -> |sess|::SyscallOutcome reaches none {
+        machine do_cr(
+            s: @mutable |sess|::Session,
+            slot: u64
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             transition |ichan|::ipc_create(@mutable s.ipc, slot) {
                 |itable|::PairOutcome::Err { code } -> |sess|::syscall_err(code),
                 |itable|::PairOutcome::Ok { send, receive } -> pack_cr(send, receive)
             }
         }
-        machine pack_cr(send_h: u64, recv_h: u64) -> |sess|::SyscallOutcome reaches none {
+        machine pack_cr(
+            send_h: u64,
+            recv_h: u64
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             mutable out: [u8; 80];
             |sess|::put_le64_80(@mutable out, 0u64, send_h);
             |sess|::put_le64_80(@mutable out, 8u64, recv_h);
             |sess|::syscall_out(0u64, |sch|::Event::Continue, 16u64, out)
         }
     }
-    machine op_close(s: @mutable |sess|::Session, slot: u64, first: u64, second: u64, third: u64) -> |sess|::SyscallOutcome reaches none {
+    machine op_close(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        first: u64,
+        second: u64,
+        third: u64
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition second != 0u64 || third != 0u64 {
             true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             _ -> map_st(|ilife|::ipc_close(@mutable s.ipc, slot, first))
         }
     }
-    machine op_send(s: @mutable |sess|::Session, slot: u64, handle: u64, payload: @[u8], length: u64, ok_src: bool) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine op_send(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        handle: u64,
+        payload: @[u8],
+        length: u64,
+        ok_src: bool
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition |itable|::ipc_check(@s.ipc, slot, handle, |itable|::Right::Send) {
             |itable|::IndexOutcome::Err { code } -> |sess|::syscall_err(code),
             |itable|::IndexOutcome::Ok { index } -> chk_s(s, slot, handle, payload, length, ok_src)
         }
-        machine chk_s(s: @mutable |sess|::Session, slot: u64, handle: u64, payload: @[u8], length: u64, ok_src: bool) -> |sess|::SyscallOutcome
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+        machine chk_s(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            handle: u64,
+            payload: @[u8],
+            length: u64,
+            ok_src: bool
+        ) -> |sess|::SyscallOutcome
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             transition {
                 length > |user|::MAX_MESSAGE || payload.length != length -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
                 !ok_src -> |sess|::syscall_err(|user|::BAD_ADDRESS),
                 _ -> run_s(s, slot, handle, payload, length)
             }
         }
-        machine run_s(s: @mutable |sess|::Session, slot: u64, handle: u64, payload: @[u8], length: u64) -> |sess|::SyscallOutcome
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+        machine run_s(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            handle: u64,
+            payload: @[u8],
+            length: u64
+        ) -> |sess|::SyscallOutcome
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             transition |ichan|::ipc_send(@mutable s.ipc, slot, handle, payload) {
                 |itable|::StatusOutcome::Err { code } -> |sess|::syscall_err(code),
                 |itable|::StatusOutcome::Ok -> inc_s(s, slot, length)
             }
         }
-        machine inc_s(s: @mutable |sess|::Session, slot: u64, length: u64) -> |sess|::SyscallOutcome
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+        machine inc_s(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            length: u64
+        ) -> |sess|::SyscallOutcome
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             s.tasks[slot].report.ipc_sent = s.tasks[slot].report.ipc_sent +% 1u64;
             |sess|::syscall_ok(length, |sch|::Event::Continue)
         }
     }
-    machine cap_recv(s: @mutable |sess|::Session, slot: u64, first: u64, second: u64, third: u64, mode: |sess|::ReceiveMode, now: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+    machine cap_recv(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        first: u64,
+        second: u64,
+        third: u64,
+        mode: |sess|::ReceiveMode,
+        now: u64,
+        ok_dst: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition third != 0u64 {
             true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             _ -> session_receive_op(s, slot, first, second, |user|::MAX_MESSAGE, mode, false, 0u64, now, ok_dst)
         }
     }
-    machine op_wait_two(s: @mutable |sess|::Session, slot: u64, h0: u64, h1: u64, dl: u64, now: u64) -> |sess|::SyscallOutcome reaches none {
+    machine op_wait_two(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        h0: u64,
+        h1: u64,
+        dl: u64,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         mutable w: |sess|::ReadinessWait = |sess|::empty_readiness_wait();
         w.handles[0] = h0;
         w.handles[1] = h1;
@@ -589,25 +939,45 @@ public machine session_ipc_op(
         w.deadline = dl;
         session_readiness_op(s, slot, @w, now)
     }
-    machine op_wait_set(s: @mutable |sess|::Session, slot: u64, w: @|sess|::ReadinessWait, ok_src: bool, now: u64) -> |sess|::SyscallOutcome reaches none {
+    machine op_wait_set(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: @|sess|::ReadinessWait,
+        ok_src: bool,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition !ok_src {
             true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> session_readiness_op(s, slot, w, now)
         }
     }
-    machine map_h(o: |itable|::HandleOutcome) -> |sess|::SyscallOutcome reaches none {
+    machine map_h(
+        o: |itable|::HandleOutcome
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition o {
             |itable|::HandleOutcome::Ok { ticket } -> |sess|::syscall_ok(ticket, |sch|::Event::Continue),
             |itable|::HandleOutcome::Err { code } -> |sess|::syscall_err(code)
         }
     }
-    machine map_st(o: |itable|::StatusOutcome) -> |sess|::SyscallOutcome reaches none {
+    machine map_st(
+        o: |itable|::StatusOutcome
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition o {
             |itable|::StatusOutcome::Ok -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
             |itable|::StatusOutcome::Err { code } -> |sess|::syscall_err(code)
         }
     }
-    machine map_val(o: |sess|::ValueOutcome) -> |sess|::SyscallOutcome reaches none {
+    machine map_val(
+        o: |sess|::ValueOutcome
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition o {
             |sess|::ValueOutcome::Ok { value } -> |sess|::syscall_ok(value, |sch|::Event::Continue),
             |sess|::ValueOutcome::Err { code } -> |sess|::syscall_err(code)
@@ -629,7 +999,9 @@ public machine session_notify_op(
     attachment: u64,
     user_range_ok: bool,
     now: u64
-) -> |sess|::SyscallOutcome reaches none {
+) -> |sess|::SyscallOutcome
+    reaches none
+{
     transition {
         c != 0u64 && number != |user|::NOTIFY_WAIT -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
         slot >= |sess|::MAX_TASKS -> |sess|::syscall_err(|user|::BAD_HANDLE),
@@ -648,8 +1020,9 @@ public machine session_notify_op(
         user_range_ok: bool,
         now: u64
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             number == |user|::NOTIFY_CREATE -> op_create(s, slot, b, user_range_ok),
             number == |user|::NOTIFY_BUDGET -> op_budget(s, slot, b, user_range_ok),
@@ -659,24 +1032,44 @@ public machine session_notify_op(
             number == |user|::NOTIFY_WAIT -> op_wait(s, slot, false, 0u64, a, b, c, now),
             number == |user|::NOTIFY_SIGNAL_WAIT -> op_sig_wait(s, slot, b, sw_words, user_range_ok, now),
             number == |user|::NOTIFY_SEND -> session_send_cap_op(s, slot, a, c, payload, attachment, 3u64, user_range_ok),
-            number == |user|::NOTIFY_RECEIVE -> session_receive_op(s, slot, a, b, |user|::MAX_MESSAGE, |sess|::ReceiveMode::Notification, false, 0u64, now, user_range_ok),
-            number == |user|::NOTIFY_TRY_RECEIVE -> session_receive_op(s, slot, a, b, |user|::MAX_MESSAGE, |sess|::ReceiveMode::TryNotification, false, 0u64, now, user_range_ok),
+            number == |user|::NOTIFY_RECEIVE ->
+                session_receive_op(s, slot, a, b, |user|::MAX_MESSAGE, |sess|::ReceiveMode::Notification, false, 0u64, now, user_range_ok),
+            number == |user|::NOTIFY_TRY_RECEIVE ->
+                session_receive_op(s, slot, a, b, |user|::MAX_MESSAGE, |sess|::ReceiveMode::TryNotification, false, 0u64, now, user_range_ok),
             _ -> |sess|::syscall_err(|user|::UNKNOWN)
         }
     }
-    machine op_create(s: @mutable |sess|::Session, slot: u64, b: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+    machine op_create(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        b: u64,
+        ok_dst: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition {
             b != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             !ok_dst -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> do_nc(s, slot)
         }
-        machine do_nc(s: @mutable |sess|::Session, slot: u64) -> |sess|::SyscallOutcome reaches none {
+        machine do_nc(
+            s: @mutable |sess|::Session,
+            slot: u64
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             transition |inotif|::ipc_create_notification(@mutable s.ipc, slot) {
                 |ntable|::CreateOutcome::Err { code } -> |sess|::syscall_err(code),
                 |ntable|::CreateOutcome::Ok { wait, signal, control } -> pack3(wait, signal, control)
             }
         }
-        machine pack3(w0: u64, w1: u64, w2: u64) -> |sess|::SyscallOutcome reaches none {
+        machine pack3(
+            w0: u64,
+            w1: u64,
+            w2: u64
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             mutable out: [u8; 80];
             |sess|::put_le64_80(@mutable out, 0u64, w0);
             |sess|::put_le64_80(@mutable out, 8u64, w1);
@@ -684,13 +1077,24 @@ public machine session_notify_op(
             |sess|::syscall_out(0u64, |sch|::Event::Continue, 24u64, out)
         }
     }
-    machine op_budget(s: @|sess|::Session, slot: u64, b: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+    machine op_budget(
+        s: @|sess|::Session,
+        slot: u64,
+        b: u64,
+        ok_dst: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition {
             b != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             !ok_dst -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> pack4(|inotif|::ipc_notification_budget(@s.ipc, slot))
         }
-        machine pack4(w: [u64; 4]) -> |sess|::SyscallOutcome reaches none {
+        machine pack4(
+            w: [u64; 4]
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             mutable out: [u8; 80];
             |sess|::put_le64_80(@mutable out, 0u64, w[0]);
             |sess|::put_le64_80(@mutable out, 8u64, w[1]);
@@ -699,21 +1103,43 @@ public machine session_notify_op(
             |sess|::syscall_out(0u64, |sch|::Event::Continue, 32u64, out)
         }
     }
-    machine op_drop(s: @mutable |sess|::Session, slot: u64, h: u64, b: u64) -> |sess|::SyscallOutcome reaches none {
+    machine op_drop(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        h: u64,
+        b: u64
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition b != 0u64 {
             true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             _ -> map_nst(|ngrants|::notifications_drop_handle(@mutable s.ipc.notifications, slot, h))
         }
     }
-    machine op_signal(s: @mutable |sess|::Session, slot: u64, h: u64, wake_all: u64) -> |sess|::SyscallOutcome reaches none {
+    machine op_signal(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        h: u64,
+        wake_all: u64
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition wake_all > 1u64 {
             true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             _ -> map_nst(|notif|::notifications_signal(@mutable s.ipc.notifications, slot, h, wake_all == 1u64))
         }
     }
-    machine op_sig_wait(s: @mutable |sess|::Session, slot: u64, b: u64, sw: [u64; 4], ok_src: bool, now: u64) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine op_sig_wait(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        b: u64,
+        sw: [u64; 4],
+        ok_src: bool,
+        now: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition {
             b != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             !ok_src -> |sess|::syscall_err(|user|::BAD_ADDRESS),
@@ -730,8 +1156,9 @@ public machine session_notify_op(
         timed: u64,
         now: u64
     ) -> |sess|::SyscallOutcome
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let has_dl: bool = timed == 1u64;
         transition {
             timed > 1u64 || (!has_dl && until != 0u64) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
@@ -739,8 +1166,15 @@ public machine session_notify_op(
             has_dl && !|clock|::deadline_valid(now, until) -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
             _ -> exec_nw(s, slot, has_sig, sig_h, wait_h, has_dl, until, now)
         }
-        machine clk_ok(o: |clock|::ClockHandleOutcome) -> bool reaches none {
-            transition o { |clock|::ClockHandleOutcome::Ok { name } -> (true), _ -> (false) }
+        machine clk_ok(
+            o: |clock|::ClockHandleOutcome
+        ) -> bool
+            reaches none
+        {
+            transition o {
+                |clock|::ClockHandleOutcome::Ok { name } -> (true),
+                _ -> (false)
+            }
         }
         machine exec_nw(
             s: @mutable |sess|::Session,
@@ -752,8 +1186,9 @@ public machine session_notify_op(
             dl: u64,
             now: u64
         ) -> |sess|::SyscallOutcome
-        requires slot < |sess|::MAX_TASKS
-        reaches none {
+            requires slot < |sess|::MAX_TASKS
+            reaches none
+        {
             let res: |ntable|::WaitOutcome = call_nw(s, slot, has_sig, sig_h, wait_h, has_dl, dl, now);
             transition res {
                 |ntable|::WaitOutcome::Err { code } -> |sess|::syscall_err(code),
@@ -770,18 +1205,32 @@ public machine session_notify_op(
             has_dl: bool,
             dl: u64,
             now: u64
-        ) -> |ntable|::WaitOutcome reaches none {
+        ) -> |ntable|::WaitOutcome
+            reaches none
+        {
             transition has_sig {
                 true -> |notif|::notifications_signal_and_wait(@mutable s.ipc.notifications, slot, sig_h, wait_h, has_dl, dl, now),
                 _ -> |notif|::notifications_wait(@mutable s.ipc.notifications, slot, wait_h, has_dl, dl, now)
             }
         }
-        machine park_nw(s: @mutable |sess|::Session, slot: u64, has_dl: bool, dl: u64, now: u64) -> |sess|::SyscallOutcome reaches none {
+        machine park_nw(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            has_dl: bool,
+            dl: u64,
+            now: u64
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
             _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Notification, has_dl, dl, now);
             |sess|::syscall_ok(0u64, |sch|::Event::Block)
         }
     }
-    machine map_nst(o: |ntable|::StatusOutcome) -> |sess|::SyscallOutcome reaches none {
+    machine map_nst(
+        o: |ntable|::StatusOutcome
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition o {
             |ntable|::StatusOutcome::Ok -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
             |ntable|::StatusOutcome::Err { code } -> |sess|::syscall_err(code)
@@ -793,41 +1242,81 @@ public machine session_notify_op(
 // Wait-completion wave (`execution/waits/waits.rs`)
 // =========================================================================
 
-machine slot_writable(mask: u32, slot: u64) -> bool
-requires slot < |sess|::MAX_TASKS
-reaches none {
+machine slot_writable(
+    mask: u32,
+    slot: u64
+) -> bool
+    requires slot < |sess|::MAX_TASKS
+    reaches none
+{
     (mask & (1u32 << (slot as u32))) != 0u32
 }
 
-machine maybe_wait_timing(s: @mutable |sess|::Session, slot: u64, kind: |waits|::WaitKind, has_dl: bool, dl: u64, now: u64)
-requires slot < |sess|::MAX_TASKS
-reaches none {
+machine maybe_wait_timing(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    kind: |waits|::WaitKind,
+    has_dl: bool,
+    dl: u64,
+    now: u64
+)
+    requires slot < |sess|::MAX_TASKS
+    reaches none
+{
     transition s.scheduler.states[slot] {
         |sch|::TaskState::Ready -> rec(s, slot, kind, has_dl, dl, now),
         _ -> done()
     }
-    machine rec(s: @mutable |sess|::Session, slot: u64, kind: |waits|::WaitKind, has_dl: bool, dl: u64, now: u64) reaches none {
+    machine rec(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        kind: |waits|::WaitKind,
+        has_dl: bool,
+        dl: u64,
+        now: u64
+    )
+        reaches none
+    {
         _ = |tel|::timing_wait_ready(@mutable s.timing, slot, kind, has_dl, dl, now, now);
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine session_wake_readiness(s: @mutable |sess|::Session, slot: u64, now: u64) reaches none {
+public machine session_wake_readiness(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    now: u64
+)
+    reaches none
+{
     transition slot < |sess|::MAX_TASKS {
         true -> check_slot(s, slot, now),
         _ -> done()
     }
-    machine check_slot(s: @mutable |sess|::Session, slot: u64, now: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine check_slot(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        now: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition s.tasks[slot].has_notify {
             true -> eval(s, slot, now),
             _ -> done()
         }
     }
-    machine eval(s: @mutable |sess|::Session, slot: u64, now: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine eval(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        now: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let sel: |life|::ReadinessOutcome = |life|::readiness_select(s, slot, @s.tasks[slot].notify_wait, now);
         transition sel {
             |life|::ReadinessOutcome::Pending -> done(),
@@ -835,9 +1324,16 @@ public machine session_wake_readiness(s: @mutable |sess|::Session, slot: u64, no
             |life|::ReadinessOutcome::Err { code } -> finish(s, slot, now, false, code)
         }
     }
-    machine finish(s: @mutable |sess|::Session, slot: u64, now: u64, ok: bool, val: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine finish(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        now: u64,
+        ok: bool,
+        val: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let has_n: bool = has_notif_entry(@s.tasks[slot].notify_wait, 0u64, clamp_wc(s.tasks[slot].notify_wait.count));
         let dl: u64 = s.tasks[slot].notify_wait.deadline;
         maybe_unobs(s, slot, has_n);
@@ -847,123 +1343,237 @@ public machine session_wake_readiness(s: @mutable |sess|::Session, slot: u64, no
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
         maybe_wait_timing(s, slot, |waits|::WaitKind::Readiness, true, dl, now);
     }
-    machine clamp_wc(c: u64) -> u64
-    ensures result <= |user|::MAX_WAIT_HANDLES
-    reaches none {
-        transition c <= |user|::MAX_WAIT_HANDLES { true -> (c), _ -> (|user|::MAX_WAIT_HANDLES) }
-    }
-    machine has_notif_entry(w: @|sess|::ReadinessWait, i: u64, n: u64) -> bool
-    requires i <= n && n <= |user|::MAX_WAIT_HANDLES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        transition i < n { true -> chk_n(w, i, n), _ -> (false) }
-        machine chk_n(w: @|sess|::ReadinessWait, i: u64, n: u64) -> bool
-        requires i < n && n <= |user|::MAX_WAIT_HANDLES
+    machine clamp_wc(
+        c: u64
+    ) -> u64
+        ensures result <= |user|::MAX_WAIT_HANDLES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    {
+        transition c <= |user|::MAX_WAIT_HANDLES {
+            true -> (c),
+            _ -> (|user|::MAX_WAIT_HANDLES)
+        }
+    }
+    machine has_notif_entry(
+        w: @|sess|::ReadinessWait,
+        i: u64,
+        n: u64
+    ) -> bool
+        requires i <= n && n <= |user|::MAX_WAIT_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> chk_n(w, i, n),
+            _ -> (false)
+        }
+        machine chk_n(
+            w: @|sess|::ReadinessWait,
+            i: u64,
+            n: u64
+        ) -> bool
+            requires i < n && n <= |user|::MAX_WAIT_HANDLES
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
             transition w.kinds[i] == |user|::WAIT_NOTIFICATION {
                 true -> (true),
                 _ -> has_notif_entry(w, i + 1u64, n)
             }
         }
     }
-    machine maybe_unobs(s: @mutable |sess|::Session, slot: u64, has_n: bool) reaches none {
-        transition has_n { true -> do_obs_u(s, slot), _ -> done() }
-        machine do_obs_u(s: @mutable |sess|::Session, slot: u64) reaches none {
+    machine maybe_unobs(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        has_n: bool
+    )
+        reaches none
+    {
+        transition has_n {
+            true -> do_obs_u(s, slot),
+            _ -> done()
+        }
+        machine do_obs_u(
+            s: @mutable |sess|::Session,
+            slot: u64
+        )
+            reaches none
+        {
             |nready|::notifications_unobserve(@mutable s.ipc.notifications, slot);
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine session_wake_receive(s: @mutable |sess|::Session, slot: u64, now: u64, writable_out: bool) reaches none {
+public machine session_wake_receive(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    now: u64,
+    writable_out: bool
+)
+    reaches none
+{
     transition slot < |sess|::MAX_TASKS {
         true -> check_slot(s, slot, now, writable_out),
         _ -> done()
     }
-    machine check_slot(s: @mutable |sess|::Session, slot: u64, now: u64, writable_out: bool)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine check_slot(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        now: u64,
+        writable_out: bool
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let w: |sess|::ReceiveWait = s.tasks[slot].receive_wait;
         transition s.tasks[slot].has_receive {
             true -> eval(s, slot, w, now, writable_out),
             _ -> done()
         }
     }
-    machine eval(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, now: u64, writable_out: bool)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine eval(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        now: u64,
+        writable_out: bool
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition try_receive(s, slot, w, writable_out) {
             TryRecvOutcome::Err { code } -> finish_err(s, slot, w, now, code),
             TryRecvOutcome::Delivered { len, copy_len, out } -> finish_ok(s, slot, w, now, len, copy_len, out),
             TryRecvOutcome::Empty -> check_to(s, slot, w, now)
         }
     }
-    machine check_to(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, now: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine check_to(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        now: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition |clock|::deadline_timed_out(now, w.has_deadline, w.deadline, false) {
             true -> finish_err(s, slot, w, now, |user|::TIMED_OUT),
             _ -> done()
         }
     }
-    machine finish_ok(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, now: u64, len: u64, copy_len: u64, out: [u8; 80])
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine finish_ok(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        now: u64,
+        len: u64,
+        copy_len: u64,
+        out: [u8; 80]
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         s.tasks[slot].has_receive = false;
         |waits|::registry_remove(@mutable s.waits, slot);
         |sess|::session_complete_copyout(s, slot, true, len, w.address, copy_len, out);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
         maybe_wait_timing(s, slot, |waits|::WaitKind::Receive, w.has_deadline, w.deadline, now);
     }
-    machine finish_err(s: @mutable |sess|::Session, slot: u64, w: |sess|::ReceiveWait, now: u64, code: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine finish_err(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        w: |sess|::ReceiveWait,
+        now: u64,
+        code: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         s.tasks[slot].has_receive = false;
         |waits|::registry_remove(@mutable s.waits, slot);
         |sess|::session_complete(s, slot, false, code);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
         maybe_wait_timing(s, slot, |waits|::WaitKind::Receive, w.has_deadline, w.deadline, now);
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine session_wake_notification(s: @mutable |sess|::Session, slot: u64, now: u64) reaches none {
+public machine session_wake_notification(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    now: u64
+)
+    reaches none
+{
     transition slot < |sess|::MAX_TASKS {
         true -> run(s, slot, now),
         _ -> done()
     }
-    machine run(s: @mutable |sess|::Session, slot: u64, now: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine run(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        now: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         let dl_o: |ntable|::DeadlineOutcome = |notif|::notifications_wait_deadline(@s.ipc.notifications, slot);
         transition |notif|::notifications_complete(@mutable s.ipc.notifications, slot, now) {
             |ntable|::CompleteOutcome::None -> done(),
             |ntable|::CompleteOutcome::Some { outcome } -> finish(s, slot, dl_o, now, outcome)
         }
     }
-    machine finish(s: @mutable |sess|::Session, slot: u64, dl_o: |ntable|::DeadlineOutcome, now: u64, outcome: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine finish(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        dl_o: |ntable|::DeadlineOutcome,
+        now: u64,
+        outcome: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         |waits|::registry_remove(@mutable s.waits, slot);
         |sess|::session_complete(s, slot, true, outcome);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
         record_dl(s, slot, dl_o, now);
     }
-    machine record_dl(s: @mutable |sess|::Session, slot: u64, dl_o: |ntable|::DeadlineOutcome, now: u64)
-    requires slot < |sess|::MAX_TASKS
-    reaches none {
+    machine record_dl(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        dl_o: |ntable|::DeadlineOutcome,
+        now: u64
+    )
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
         transition dl_o {
             |ntable|::DeadlineOutcome::Some { deadline } -> maybe_wait_timing(s, slot, |waits|::WaitKind::Notification, true, deadline, now),
             |ntable|::DeadlineOutcome::None -> maybe_wait_timing(s, slot, |waits|::WaitKind::Notification, false, 0u64, now)
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // Gather changed event owners + expired deadlines and wake at most
 // COMPLETION_BATCH = 8 tasks in exact order: Readiness -> Receive -> Child -> Notification.
-public machine session_wake_waits(s: @mutable |sess|::Session, now: u64, writable_mask: u32) reaches none {
+public machine session_wake_waits(
+    s: @mutable |sess|::Session,
+    now: u64,
+    writable_mask: u32
+)
+    reaches none
+{
     let ipc_ch: u32 = |ichan|::ipc_take_changed_receivers(@mutable s.ipc);
     let dev_ch: u32 = |devices|::devices_take_changed(@mutable s.devices);
     let not_ch: u32 = |notif|::notifications_take_changed(@mutable s.ipc.notifications);
@@ -975,69 +1585,178 @@ public machine session_wake_waits(s: @mutable |sess|::Session, now: u64, writabl
     drain_children(s, batch[2], now, writable_mask, 0u64);
     drain_notifications(s, batch[3], now, 0u64);
 
-    machine drain_readiness(s: @mutable |sess|::Session, mask: u32, now: u64, i: u64)
-    requires i <= |sess|::MAX_TASKS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_r(s, mask, now, i), _ -> done() }
-        machine step_r(s: @mutable |sess|::Session, mask: u32, now: u64, i: u64)
-        requires i < |sess|::MAX_TASKS
+    machine drain_readiness(
+        s: @mutable |sess|::Session,
+        mask: u32,
+        now: u64,
+        i: u64
+    )
+        requires i <= |sess|::MAX_TASKS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
+        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+    {
+        transition mask != 0u32 && i < |sess|::MAX_TASKS {
+            true -> step_r(s, mask, now, i),
+            _ -> done()
+        }
+        machine step_r(
+            s: @mutable |sess|::Session,
+            mask: u32,
+            now: u64,
+            i: u64
+        )
+            requires i < |sess|::MAX_TASKS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+        {
             maybe_r(s, (mask & (1u32 << (i as u32))) != 0u32, i, now);
             drain_readiness(s, mask, now, i + 1u64)
         }
-        machine maybe_r(s: @mutable |sess|::Session, hit: bool, i: u64, now: u64) reaches none {
-            transition hit { true -> session_wake_readiness(s, i, now), _ -> done() }
+        machine maybe_r(
+            s: @mutable |sess|::Session,
+            hit: bool,
+            i: u64,
+            now: u64
+        )
+            reaches none
+        {
+            transition hit {
+                true -> session_wake_readiness(s, i, now),
+                _ -> done()
+            }
         }
     }
-    machine drain_receives(s: @mutable |sess|::Session, mask: u32, now: u64, wmask: u32, i: u64)
-    requires i <= |sess|::MAX_TASKS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_v(s, mask, now, wmask, i), _ -> done() }
-        machine step_v(s: @mutable |sess|::Session, mask: u32, now: u64, wmask: u32, i: u64)
-        requires i < |sess|::MAX_TASKS
+    machine drain_receives(
+        s: @mutable |sess|::Session,
+        mask: u32,
+        now: u64,
+        wmask: u32,
+        i: u64
+    )
+        requires i <= |sess|::MAX_TASKS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
+        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+    {
+        transition mask != 0u32 && i < |sess|::MAX_TASKS {
+            true -> step_v(s, mask, now, wmask, i),
+            _ -> done()
+        }
+        machine step_v(
+            s: @mutable |sess|::Session,
+            mask: u32,
+            now: u64,
+            wmask: u32,
+            i: u64
+        )
+            requires i < |sess|::MAX_TASKS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+        {
             maybe_v(s, (mask & (1u32 << (i as u32))) != 0u32, i, now, slot_writable(wmask, i));
             drain_receives(s, mask, now, wmask, i + 1u64)
         }
-        machine maybe_v(s: @mutable |sess|::Session, hit: bool, i: u64, now: u64, w: bool) reaches none {
-            transition hit { true -> session_wake_receive(s, i, now, w), _ -> done() }
+        machine maybe_v(
+            s: @mutable |sess|::Session,
+            hit: bool,
+            i: u64,
+            now: u64,
+            w: bool
+        )
+            reaches none
+        {
+            transition hit {
+                true -> session_wake_receive(s, i, now, w),
+                _ -> done()
+            }
         }
     }
-    machine drain_children(s: @mutable |sess|::Session, mask: u32, now: u64, wmask: u32, i: u64)
-    requires i <= |sess|::MAX_TASKS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_c(s, mask, now, wmask, i), _ -> done() }
-        machine step_c(s: @mutable |sess|::Session, mask: u32, now: u64, wmask: u32, i: u64)
-        requires i < |sess|::MAX_TASKS
+    machine drain_children(
+        s: @mutable |sess|::Session,
+        mask: u32,
+        now: u64,
+        wmask: u32,
+        i: u64
+    )
+        requires i <= |sess|::MAX_TASKS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
+        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+    {
+        transition mask != 0u32 && i < |sess|::MAX_TASKS {
+            true -> step_c(s, mask, now, wmask, i),
+            _ -> done()
+        }
+        machine step_c(
+            s: @mutable |sess|::Session,
+            mask: u32,
+            now: u64,
+            wmask: u32,
+            i: u64
+        )
+            requires i < |sess|::MAX_TASKS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+        {
             maybe_c(s, (mask & (1u32 << (i as u32))) != 0u32, i, now, slot_writable(wmask, i));
             drain_children(s, mask, now, wmask, i + 1u64)
         }
-        machine maybe_c(s: @mutable |sess|::Session, hit: bool, i: u64, now: u64, w: bool) reaches none {
-            transition hit { true -> |tasks|::session_wake_child(s, i, now, w), _ -> done() }
+        machine maybe_c(
+            s: @mutable |sess|::Session,
+            hit: bool,
+            i: u64,
+            now: u64,
+            w: bool
+        )
+            reaches none
+        {
+            transition hit {
+                true -> |tasks|::session_wake_child(s, i, now, w),
+                _ -> done()
+            }
         }
     }
-    machine drain_notifications(s: @mutable |sess|::Session, mask: u32, now: u64, i: u64)
-    requires i <= |sess|::MAX_TASKS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
-        transition mask != 0u32 && i < |sess|::MAX_TASKS { true -> step_n(s, mask, now, i), _ -> done() }
-        machine step_n(s: @mutable |sess|::Session, mask: u32, now: u64, i: u64)
-        requires i < |sess|::MAX_TASKS
+    machine drain_notifications(
+        s: @mutable |sess|::Session,
+        mask: u32,
+        now: u64,
+        i: u64
+    )
+        requires i <= |sess|::MAX_TASKS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS) {
+        terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+    {
+        transition mask != 0u32 && i < |sess|::MAX_TASKS {
+            true -> step_n(s, mask, now, i),
+            _ -> done()
+        }
+        machine step_n(
+            s: @mutable |sess|::Session,
+            mask: u32,
+            now: u64,
+            i: u64
+        )
+            requires i < |sess|::MAX_TASKS
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
+        {
             maybe_n(s, (mask & (1u32 << (i as u32))) != 0u32, i, now);
             drain_notifications(s, mask, now, i + 1u64)
         }
-        machine maybe_n(s: @mutable |sess|::Session, hit: bool, i: u64, now: u64) reaches none {
-            transition hit { true -> session_wake_notification(s, i, now), _ -> done() }
+        machine maybe_n(
+            s: @mutable |sess|::Session,
+            hit: bool,
+            i: u64,
+            now: u64
+        )
+            reaches none
+        {
+            transition hit {
+                true -> session_wake_notification(s, i, now),
+                _ -> done()
+            }
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
