@@ -2031,68 +2031,76 @@ machine write_overflow_chain(
 }
 
 // Perform one CoW parent-branch update (replace, insert separator, or split) in place on `step`.
-machine step_one_level(
+machine update_parent_branch(
     engine: @mutable Engine,
     gate: @|kernel|::Gate,
     clock: u64,
     vol: @mutable |volume|::DiskVolume,
-    pages: u64,
-    bp: u64,
-    slot: u64,
+    volume_page_count: u64,
+    parent_page_index: u64,
+    child_slot_index: u64,
     step: @mutable UpStep
 ) -> TxOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
     reaches none
     blocks?
     terminates?
 {
-    transition bp < 2u64 || bp >= pages {
+    transition parent_page_index < 2u64 || parent_page_index >= volume_page_count {
         true -> (TxOutcome::Err { error: |error|::EngineError::Corrupt }),
-        _ -> blocks? load_parent(engine, gate, clock, vol, pages, bp, slot, step)
+        _ -> blocks? load_and_validate_parent(engine, gate, clock, vol, volume_page_count, parent_page_index, child_slot_index, step)
     }
 
-    machine load_parent(
+    machine load_and_validate_parent(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        bp: u64,
-        slot: u64,
+        volume_page_count: u64,
+        parent_page_index: u64,
+        child_slot_index: u64,
         step: @mutable UpStep
     ) -> TxOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && bp >= 2u64 && bp < pages
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && parent_page_index >= 2u64
+            && parent_page_index < volume_page_count
         reaches none
         blocks?
         terminates?
     {
-        mutable old_b: [u8; 4096];
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, bp, @mutable old_b);
-        let verified: bool = vol.last_verified;
-        let v: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(@old_b, pages, verified);
-        transition v {
+        mutable original_parent_page: [u8; 4096];
+        _ = blocks? |volume|::vol_read_page(gate, clock, vol, parent_page_index, @mutable original_parent_page);
+        let parent_digest_verified: bool = vol.last_verified;
+        let branch_validation_result: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(
+            @original_parent_page,
+            volume_page_count,
+            parent_digest_verified
+        );
+        transition branch_validation_result {
             |branch|::BranchValidateOutcome::Err { error } -> (TxOutcome::Err { error: error }),
-            |branch|::BranchValidateOutcome::Valid { key_count } -> blocks? apply_to_parent(engine, gate, clock, vol, bp, slot, key_count, @old_b, step)
+            |branch|::BranchValidateOutcome::Valid { key_count } ->
+                blocks? validate_child_slot(engine, gate, clock, vol, parent_page_index, child_slot_index, key_count, @original_parent_page, step)
         }
     }
 
-    machine apply_to_parent(
+    machine validate_child_slot(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
+        parent_page_index: u64,
+        child_slot_index: u64,
+        parent_key_count: u64,
+        original_parent_page: @[u8; 4096],
         step: @mutable UpStep
     ) -> TxOutcome
         reaches none
         blocks?
         terminates?
     {
-        transition kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc {
-            true -> blocks? dispatch_parent(engine, gate, clock, vol, bp, slot, kc, old_b, step),
+        transition parent_key_count >= 1u64 && parent_key_count <= |branch|::MAX_BRANCH_KEYS && child_slot_index <= parent_key_count {
+            true -> blocks? dispatch_parent(engine, gate, clock, vol, parent_page_index, child_slot_index, parent_key_count, original_parent_page, step),
             _ -> (TxOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -2387,7 +2395,7 @@ machine propagate_up(
     {
         let parent_page_index: u64 = path.branch_pages[parent_level];
         let child_slot_index: u64 = path.child_slots[parent_level];
-        let parent_update_result: TxOutcome = blocks? step_one_level(engine, gate, clock, vol, pages, parent_page_index, child_slot_index, step);
+        let parent_update_result: TxOutcome = blocks? update_parent_branch(engine, gate, clock, vol, pages, parent_page_index, child_slot_index, step);
         transition parent_update_result {
             TxOutcome::Err { error } -> (PropagateOutcome::Err { error: error }),
             TxOutcome::Ok -> blocks? after_level(engine, gate, clock, vol, pages, path, starting_depth, parent_level, step)

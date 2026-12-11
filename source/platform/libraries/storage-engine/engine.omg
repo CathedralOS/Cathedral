@@ -1676,55 +1676,59 @@ data LevelOutcome [copy] {
 }
 
 // Perform one CoW parent-branch update (replace, insert separator, or split).
-machine step_one_level(
+machine update_parent_branch(
     engine: @mutable Engine,
     backing: @mutable [u8],
-    pages: u64,
-    bp: u64,
-    slot: u64,
+    volume_page_count: u64,
+    parent_page_index: u64,
+    child_slot_index: u64,
     step: UpStep
 ) -> LevelOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
     reaches none
 {
-    transition bp < 2u64 || bp >= pages {
+    transition parent_page_index < 2u64 || parent_page_index >= volume_page_count {
         true -> (LevelOutcome::Err { error: |error|::EngineError::Corrupt }),
-        _ -> load_parent(engine, backing, pages, bp, slot, step)
+        _ -> load_and_validate_parent(engine, backing, volume_page_count, parent_page_index, child_slot_index, step)
     }
 
-    machine load_parent(
+    machine load_and_validate_parent(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        pages: u64,
-        bp: u64,
-        slot: u64,
+        volume_page_count: u64,
+        parent_page_index: u64,
+        child_slot_index: u64,
         step: UpStep
     ) -> LevelOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && bp >= 2u64 && bp < pages
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && parent_page_index >= 2u64
+            && parent_page_index < volume_page_count
         reaches none
     {
-        mutable old_b: [u8; 4096];
-        |page|::load_page_from_backing(backing, bp, @mutable old_b);
-        let v: |branch|::BranchValidateOutcome = |branch|::branch_validate(@old_b, pages);
-        transition v {
+        mutable original_parent_page: [u8; 4096];
+        |page|::load_page_from_backing(backing, parent_page_index, @mutable original_parent_page);
+        let branch_validation_result: |branch|::BranchValidateOutcome = |branch|::branch_validate(@original_parent_page, volume_page_count);
+        transition branch_validation_result {
             |branch|::BranchValidateOutcome::Err { error } -> (LevelOutcome::Err { error: error }),
-            |branch|::BranchValidateOutcome::Valid { key_count } -> apply_to_parent(engine, backing, bp, slot, key_count, @old_b, step)
+            |branch|::BranchValidateOutcome::Valid { key_count } ->
+                validate_child_slot(engine, backing, parent_page_index, child_slot_index, key_count, @original_parent_page, step)
         }
     }
 
-    machine apply_to_parent(
+    machine validate_child_slot(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
+        parent_page_index: u64,
+        child_slot_index: u64,
+        parent_key_count: u64,
+        original_parent_page: @[u8; 4096],
         step: UpStep
     ) -> LevelOutcome
         reaches none
     {
-        transition kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc {
-            true -> dispatch_parent(engine, backing, bp, slot, kc, old_b, step),
+        transition parent_key_count >= 1u64 && parent_key_count <= |branch|::MAX_BRANCH_KEYS && child_slot_index <= parent_key_count {
+            true -> dispatch_parent(engine, backing, parent_page_index, child_slot_index, parent_key_count, original_parent_page, step),
             _ -> (LevelOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -2065,7 +2069,7 @@ machine propagate_up(
     {
         let parent_page_index: u64 = path.branch_pages[parent_level];
         let child_slot_index: u64 = path.child_slots[parent_level];
-        let parent_update_result: LevelOutcome = step_one_level(engine, backing, pages, parent_page_index, child_slot_index, pending_child_update);
+        let parent_update_result: LevelOutcome = update_parent_branch(engine, backing, pages, parent_page_index, child_slot_index, pending_child_update);
         transition parent_update_result {
             LevelOutcome::Err { error } -> (PropagateOutcome::Err { error: error }),
             LevelOutcome::Next { step } -> propagate_parent_levels(engine, backing, pages, path, parent_level, step)
