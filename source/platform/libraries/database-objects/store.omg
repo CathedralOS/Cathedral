@@ -461,10 +461,10 @@ public machine store_lookup(
     {
         transition path[0] == 47u8 {
             true -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
-            _ -> check_base(engine, backing, root_namespace, base_object_id, path, path_length)
+            _ -> check_base_object_exists(engine, backing, root_namespace, base_object_id, path, path_length)
         }
     }
-    machine check_base(
+    machine check_base_object_exists(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_namespace: u8,
@@ -519,8 +519,8 @@ public machine store_lookup(
         reaches none
     {
         let empty_media_type: [u8; 0] = [];
-        let segment_parse_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(path_segment, @empty_media_type[..]);
-        transition segment_parse_result {
+        let segment_metadata_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(path_segment, @empty_media_type[..]);
+        transition segment_metadata_result {
             |metadata|::MetadataOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
             |metadata|::MetadataOutcome::Valid { value as segment_metadata } ->
                 lookup_child_name_index(engine, backing, root_namespace, parent_object_id, @segment_metadata.name)
@@ -536,22 +536,22 @@ public machine store_lookup(
         reaches none
     {
         let name_index_key: [u8; 42] = |records|::name_key(root_namespace, parent_object_id, name);
-        mutable child_id_bytes: [u8; 8];
-        let name_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @name_index_key[..], @mutable child_id_bytes[..]);
-        transition name_lookup_result {
+        mutable child_id_record_buffer: [u8; 8];
+        let name_index_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @name_index_key[..], @mutable child_id_record_buffer[..]);
+        transition name_index_lookup_result {
             |eng|::GetOutcome::NotFound -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Missing }),
             |eng|::GetOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> parse_child_id(@child_id_bytes, len)
+            |eng|::GetOutcome::Found { len as encoded_id_length } -> decode_child_object_id(@child_id_record_buffer, encoded_id_length)
         }
     }
-    machine parse_child_id(
-        child_id_bytes: @[u8; 8],
+    machine decode_child_object_id(
+        child_id_record_buffer: @[u8; 8],
         encoded_id_length: u64
     ) -> |ops|::U64Outcome
         reaches none
     {
         transition encoded_id_length == 8u64 {
-            true -> (|ops|::U64Outcome::Ok { value: |ops|::get_u64_be_slice(@child_id_bytes[..], 0u64) }),
+            true -> (|ops|::U64Outcome::Ok { value: |ops|::get_u64_be_slice(@child_id_record_buffer[..], 0u64) }),
             _ -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -617,7 +617,8 @@ public machine store_lookup(
         );
         transition child_lookup_result {
             |ops|::U64Outcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::U64Outcome::Ok { value } -> advance_past_segment(engine, backing, root_namespace, value, path, segment_end_offset, path_length)
+            |ops|::U64Outcome::Ok { value as child_object_id } ->
+                advance_past_segment(engine, backing, root_namespace, child_object_id, path, segment_end_offset, path_length)
         }
     }
     machine advance_past_segment(
