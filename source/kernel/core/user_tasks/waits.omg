@@ -33,13 +33,21 @@ public data Registry [copy] {
     ticks: |wide|::U128;
 }
 
-public machine time_reached(now: u64, deadline: u64) -> bool reaches none {
+public machine time_reached(
+    now: u64,
+    deadline: u64
+) -> bool
+    reaches none
+{
     |wide|::wrapping_sub_u64(now, deadline) < HALF_CLOCK
 }
 
-machine kind_index(kind: WaitKind) -> u64
-ensures result < 4u64
-reaches none {
+machine kind_index(
+    kind: WaitKind
+) -> u64
+    ensures result < 4u64
+    reaches none
+{
     transition kind {
         WaitKind::Receive -> (0u64),
         WaitKind::Readiness -> (1u64),
@@ -48,31 +56,50 @@ reaches none {
     }
 }
 
-machine slot_bit(slot: u64) -> u32
-requires slot < MAX_TASKS
-reaches none {
+machine slot_bit(
+    slot: u64
+) -> u32
+    requires slot < MAX_TASKS
+    reaches none
+{
     (1u32 << (slot as u32))
 }
 
-machine bit_not_u32(x: u32) -> u32 reaches none {
+machine bit_not_u32(
+    x: u32
+) -> u32
+    reaches none
+{
     x ^ 0xffffffffu32
 }
 
-machine lowest_bit(mask: u32) -> u32 reaches none {
-    scan(mask, 0u64)
-    machine scan(mask: u32, i: u64) -> u32
-    requires i <= MAX_TASKS
+machine lowest_bit(
+    mask: u32
+) -> u32
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+{
+    scan(mask, 0u64)
+    machine scan(
+        mask: u32,
+        i: u64
+    ) -> u32
+        requires i <= MAX_TASKS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         transition i < MAX_TASKS {
             true -> check(mask, i),
             _ -> (0u32)
         }
     }
-    machine check(mask: u32, i: u64) -> u32
-    requires i < MAX_TASKS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    machine check(
+        mask: u32,
+        i: u64
+    ) -> u32
+        requires i < MAX_TASKS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         let bit: u32 = slot_bit(i);
         transition (mask & bit) != 0u32 {
             true -> (bit),
@@ -81,9 +108,12 @@ machine lowest_bit(mask: u32) -> u32 reaches none {
     }
 }
 
-public machine registry_new(tasks: u64) -> Registry
-requires tasks <= MAX_TASKS
-reaches none {
+public machine registry_new(
+    tasks: u64
+) -> Registry
+    requires tasks <= MAX_TASKS
+    reaches none
+{
     let pending: [u32; 4];
     let queued: [u32; 4];
     let active: [u32; 4];
@@ -103,21 +133,37 @@ reaches none {
         deadlines: |deadlines|::deadlines_new(tasks),
         has_last: false,
         last: 0u64,
-        ticks: |wide|::u128_zero(),
+        ticks: |wide|::u128_zero()
     }
 }
 
-machine advance_clock(r: @mutable Registry, now: u64) reaches none {
+machine advance_clock(
+    r: @mutable Registry,
+    now: u64
+)
+    reaches none
+{
     let last: u64 = r.last;
     transition r.has_last {
         true -> step(r, now, last),
         _ -> init_last(r, now)
     }
-    machine init_last(r: @mutable Registry, now: u64) reaches none {
+    machine init_last(
+        r: @mutable Registry,
+        now: u64
+    )
+        reaches none
+    {
         r.has_last = true;
         r.last = now;
     }
-    machine step(r: @mutable Registry, now: u64, last: u64) reaches none {
+    machine step(
+        r: @mutable Registry,
+        now: u64,
+        last: u64
+    )
+        reaches none
+    {
         let elapsed: u64 = |wide|::wrapping_sub_u64(now, last);
         r.last = now;
         r.ticks = |wide|::u128_add_u64(r.ticks, elapsed);
@@ -125,91 +171,133 @@ machine advance_clock(r: @mutable Registry, now: u64) reaches none {
 }
 
 public machine registry_register(
-    r: @mutable Registry,
+    registry: @mutable Registry,
     slot: u64,
     kind: WaitKind,
     has_deadline: bool,
     deadline: u64,
     now: u64
-) -> bool reaches none {
-    transition slot < r.tasks && r.tasks <= MAX_TASKS {
-        true -> check_inactive(r, slot, kind, has_deadline, deadline, now),
+) -> bool
+    reaches none
+{
+    transition slot < registry.tasks && registry.tasks <= MAX_TASKS {
+        true -> check_inactive(registry, slot, kind, has_deadline, deadline, now),
         _ -> (false)
     }
     machine check_inactive(
-        r: @mutable Registry,
+        registry: @mutable Registry,
         slot: u64,
         kind: WaitKind,
         has_deadline: bool,
         deadline: u64,
         now: u64
     ) -> bool
-    requires slot < MAX_TASKS
-    reaches none {
+        requires slot < MAX_TASKS
+        reaches none
+    {
         let bit: u32 = slot_bit(slot);
-        let any_act: u32 = r.active[0] | r.active[1] | r.active[2] | r.active[3];
-        transition (any_act & bit) == 0u32 {
-            true -> commit(r, slot, kind_index(kind), bit, has_deadline, deadline, now),
+        let active_slot_mask: u32 = registry.active[0] | registry.active[1] | registry.active[2] | registry.active[3];
+        transition (active_slot_mask & bit) == 0u32 {
+            true -> commit(registry, slot, kind_index(kind), bit, has_deadline, deadline, now),
             _ -> (false)
         }
     }
     machine commit(
-        r: @mutable Registry,
+        registry: @mutable Registry,
         slot: u64,
-        kidx: u64,
+        wait_kind_index: u64,
         bit: u32,
         has_deadline: bool,
         deadline: u64,
         now: u64
     ) -> bool
-    requires slot < MAX_TASKS && kidx < 4u64
-    reaches none {
-        advance_clock(r, now);
-        r.active[kidx] = r.active[kidx] | bit;
-        maybe_set_dl(r, slot, has_deadline, deadline, now);
+        requires slot < MAX_TASKS && wait_kind_index < 4u64
+        reaches none
+    {
+        advance_clock(registry, now);
+        registry.active[wait_kind_index] = registry.active[wait_kind_index] | bit;
+        maybe_set_deadline(registry, slot, has_deadline, deadline, now);
         true
     }
-    machine maybe_set_dl(r: @mutable Registry, slot: u64, has_dl: bool, dl: u64, now: u64)
-    requires slot < MAX_TASKS
-    reaches none {
-        transition has_dl {
-            true -> set_dl(r, slot, dl, now),
+    machine maybe_set_deadline(
+        registry: @mutable Registry,
+        slot: u64,
+        has_deadline: bool,
+        deadline: u64,
+        now: u64
+    )
+        requires slot < MAX_TASKS
+        reaches none
+    {
+        transition has_deadline {
+            true -> set_deadline(registry, slot, deadline, now),
             _ -> done()
         }
     }
-    machine set_dl(r: @mutable Registry, slot: u64, dl: u64, now: u64)
-    requires slot < MAX_TASKS
-    reaches none {
-        let delay: u64 = compute_delay(now, dl);
-        let due: |wide|::U128 = |wide|::u128_add_u64(r.ticks, delay);
-        |deadlines|::deadlines_set(@mutable r.deadlines, slot, due);
+    machine set_deadline(
+        registry: @mutable Registry,
+        slot: u64,
+        deadline: u64,
+        now: u64
+    )
+        requires slot < MAX_TASKS
+        reaches none
+    {
+        let delay: u64 = compute_delay(now, deadline);
+        let due: |wide|::U128 = |wide|::u128_add_u64(registry.ticks, delay);
+        |deadlines|::deadlines_set(@mutable registry.deadlines, slot, due);
     }
-    machine compute_delay(now: u64, dl: u64) -> u64 reaches none {
-        transition time_reached(now, dl) {
+    machine compute_delay(
+        now: u64,
+        deadline: u64
+    ) -> u64
+        reaches none
+    {
+        transition time_reached(now, deadline) {
             true -> (0u64),
-            _ -> |wide|::wrapping_sub_u64(dl, now)
+            _ -> |wide|::wrapping_sub_u64(deadline, now)
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine registry_watch_child(r: @mutable Registry, slot: u64, launch: u64) -> bool reaches none {
+public machine registry_watch_child(
+    r: @mutable Registry,
+    slot: u64,
+    launch: u64
+) -> bool
+    reaches none
+{
     transition {
         slot < r.tasks && r.tasks <= MAX_TASKS && launch < MAX_LAUNCHES -> do_watch(r, slot, launch),
         _ -> (false)
     }
-    machine do_watch(r: @mutable Registry, slot: u64, launch: u64) -> bool
-    requires slot < MAX_TASKS && launch < MAX_LAUNCHES
-    reaches none {
+    machine do_watch(
+        r: @mutable Registry,
+        slot: u64,
+        launch: u64
+    ) -> bool
+        requires slot < MAX_TASKS && launch < MAX_LAUNCHES
+        reaches none
+    {
         let bit: u32 = slot_bit(slot);
         transition (r.active[2] & bit) != 0u32 && !r.has_child_of[slot] {
             true -> commit(r, slot, launch, bit),
             _ -> (false)
         }
     }
-    machine commit(r: @mutable Registry, slot: u64, launch: u64, bit: u32) -> bool
-    requires slot < MAX_TASKS && launch < MAX_LAUNCHES
-    reaches none {
+    machine commit(
+        r: @mutable Registry,
+        slot: u64,
+        launch: u64,
+        bit: u32
+    ) -> bool
+        requires slot < MAX_TASKS && launch < MAX_LAUNCHES
+        reaches none
+    {
         r.children[launch] = r.children[launch] | bit;
         r.has_child_of[slot] = true;
         r.child_of[slot] = launch;
@@ -217,31 +305,57 @@ public machine registry_watch_child(r: @mutable Registry, slot: u64, launch: u64
     }
 }
 
-public machine registry_child_changed(r: @mutable Registry, launch: u64) reaches none {
+public machine registry_child_changed(
+    r: @mutable Registry,
+    launch: u64
+)
+    reaches none
+{
     transition launch < MAX_LAUNCHES {
         true -> mark(r, launch),
         _ -> done()
     }
-    machine mark(r: @mutable Registry, launch: u64)
-    requires launch < MAX_LAUNCHES
-    reaches none {
+    machine mark(
+        r: @mutable Registry,
+        launch: u64
+    )
+        requires launch < MAX_LAUNCHES
+        reaches none
+    {
         r.changed_children = r.changed_children | r.children[launch];
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine registry_notifications_changed(r: @mutable Registry, tasks: u32) reaches none {
+public machine registry_notifications_changed(
+    r: @mutable Registry,
+    tasks: u32
+)
+    reaches none
+{
     r.notification_changes = r.notification_changes | tasks;
 }
 
-public machine registry_remove(r: @mutable Registry, slot: u64) reaches none {
+public machine registry_remove(
+    r: @mutable Registry,
+    slot: u64
+)
+    reaches none
+{
     transition slot < MAX_TASKS {
         true -> do_rem(r, slot),
         _ -> done()
     }
-    machine do_rem(r: @mutable Registry, slot: u64)
-    requires slot < MAX_TASKS
-    reaches none {
+    machine do_rem(
+        r: @mutable Registry,
+        slot: u64
+    )
+        requires slot < MAX_TASKS
+        reaches none
+    {
         let keep: u32 = bit_not_u32(slot_bit(slot));
         r.pending[0] = r.pending[0] & keep;
         r.pending[1] = r.pending[1] & keep;
@@ -260,9 +374,14 @@ public machine registry_remove(r: @mutable Registry, slot: u64) reaches none {
         r.changed_children = r.changed_children & keep;
         r.notification_changes = r.notification_changes & keep;
     }
-    machine clear_child_watch(r: @mutable Registry, slot: u64, keep: u32)
-    requires slot < MAX_TASKS
-    reaches none {
+    machine clear_child_watch(
+        r: @mutable Registry,
+        slot: u64,
+        keep: u32
+    )
+        requires slot < MAX_TASKS
+        reaches none
+    {
         let has_c: bool = r.has_child_of[slot];
         let launch: u64 = r.child_of[slot];
         r.has_child_of[slot] = false;
@@ -271,15 +390,30 @@ public machine registry_remove(r: @mutable Registry, slot: u64) reaches none {
             _ -> done()
         }
     }
-    machine clear_c(r: @mutable Registry, launch: u64, keep: u32)
-    requires launch < MAX_LAUNCHES
-    reaches none {
+    machine clear_c(
+        r: @mutable Registry,
+        launch: u64,
+        keep: u32
+    )
+        requires launch < MAX_LAUNCHES
+        reaches none
+    {
         r.children[launch] = r.children[launch] & keep;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine registry_candidates(r: @mutable Registry, now: u64, ipc: u32, devices: u32) -> [u32; 4] reaches none {
+public machine registry_candidates(
+    r: @mutable Registry,
+    now: u64,
+    ipc: u32,
+    devices: u32
+) -> [u32; 4]
+    reaches none
+{
     advance_clock(r, now);
     let due: u32 = drain_due(r, 0u32, 0u64);
     let notifs: u32 = r.notification_changes;
@@ -292,49 +426,82 @@ public machine registry_candidates(r: @mutable Registry, now: u64, ipc: u32, dev
         (ch | due) & r.active[2],
         (notifs | due) & r.active[3]
     ]
-    machine drain_due(r: @mutable Registry, acc: u32, steps: u64) -> u32
-    requires steps <= MAX_TASKS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    machine drain_due(
+        r: @mutable Registry,
+        acc: u32,
+        steps: u64
+    ) -> u32
+        requires steps <= MAX_TASKS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         transition steps < MAX_TASKS {
             true -> pop_one(r, acc, steps),
             _ -> (acc)
         }
     }
-    machine pop_one(r: @mutable Registry, acc: u32, steps: u64) -> u32
-    requires steps < MAX_TASKS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    machine pop_one(
+        r: @mutable Registry,
+        acc: u32,
+        steps: u64
+    ) -> u32
+        requires steps < MAX_TASKS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         let ticks: |wide|::U128 = r.ticks;
         transition |deadlines|::deadlines_pop_due(@mutable r.deadlines, ticks) {
             |deadlines|::PopOutcome::None -> (acc),
             |deadlines|::PopOutcome::Some { slot } -> add_slot(r, acc, slot, steps)
         }
     }
-    machine add_slot(r: @mutable Registry, acc: u32, slot: u64, steps: u64) -> u32
-    requires steps < MAX_TASKS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    machine add_slot(
+        r: @mutable Registry,
+        acc: u32,
+        slot: u64,
+        steps: u64
+    ) -> u32
+        requires steps < MAX_TASKS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         transition slot < MAX_TASKS {
             true -> or_bit(r, acc, slot, steps),
             _ -> drain_due(r, acc, steps + 1u64)
         }
     }
-    machine or_bit(r: @mutable Registry, acc: u32, slot: u64, steps: u64) -> u32
-    requires steps < MAX_TASKS && slot < MAX_TASKS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS) {
+    machine or_bit(
+        r: @mutable Registry,
+        acc: u32,
+        slot: u64,
+        steps: u64
+    ) -> u32
+        requires steps < MAX_TASKS && slot < MAX_TASKS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+    {
         drain_due(r, acc | slot_bit(slot), steps + 1u64)
     }
 }
 
-public machine registry_pending(r: @Registry) -> bool reaches none {
-    r.pending[0] != 0u32 || r.pending[1] != 0u32 || r.pending[2] != 0u32 || r.pending[3] != 0u32
-        || r.queued[0] != 0u32 || r.queued[1] != 0u32 || r.queued[2] != 0u32 || r.queued[3] != 0u32
+public machine registry_pending(
+    r: @Registry
+) -> bool
+    reaches none
+{
+    r.pending[0] != 0u32 || r.pending[1] != 0u32 || r.pending[2] != 0u32 || r.pending[3] != 0u32 || r.queued[0] != 0u32 || r.queued[1] != 0u32
+        || r.queued[2] != 0u32 || r.queued[3] != 0u32
 }
 
 // Finite wave batching: Readiness (1), Receive (0), Child (2), Notification (3).
-public machine registry_batch(r: @mutable Registry, now: u64, ipc: u32, devices: u32) -> [u32; 4] reaches none {
+public machine registry_batch(
+    r: @mutable Registry,
+    now: u64,
+    ipc: u32,
+    devices: u32
+) -> [u32; 4]
+    reaches none
+{
     let cand: [u32; 4] = registry_candidates(r, now, ipc, devices);
     r.queued[0] = r.queued[0] | cand[0];
     r.queued[1] = r.queued[1] | cand[1];
@@ -347,14 +514,22 @@ public machine registry_batch(r: @mutable Registry, now: u64, ipc: u32, devices:
     let u3: u64 = take_kind(r, @mutable out, 2u64, u2);
     _ = take_kind(r, @mutable out, 3u64, u3);
     out
-    machine maybe_promote(r: @mutable Registry) reaches none {
+    machine maybe_promote(
+        r: @mutable Registry
+    )
+        reaches none
+    {
         let empty: bool = r.pending[0] == 0u32 && r.pending[1] == 0u32 && r.pending[2] == 0u32 && r.pending[3] == 0u32;
         transition empty {
             true -> promote(r),
             _ -> done()
         }
     }
-    machine promote(r: @mutable Registry) reaches none {
+    machine promote(
+        r: @mutable Registry
+    )
+        reaches none
+    {
         r.pending[0] = r.queued[0];
         r.pending[1] = r.queued[1];
         r.pending[2] = r.queued[2];
@@ -364,25 +539,40 @@ public machine registry_batch(r: @mutable Registry, now: u64, ipc: u32, devices:
         r.queued[2] = 0u32;
         r.queued[3] = 0u32;
     }
-    machine take_kind(r: @mutable Registry, out: @mutable [u32; 4], kind: u64, used: u64) -> u64
-    requires kind < 4u64 && used <= COMPLETION_BATCH
-    ensures result <= COMPLETION_BATCH
-    reaches none
-    terminates by used -> |nat|::Nat::IncreasingTo(COMPLETION_BATCH) {
+    machine take_kind(
+        r: @mutable Registry,
+        out: @mutable [u32; 4],
+        kind: u64,
+        used: u64
+    ) -> u64
+        requires kind < 4u64 && used <= COMPLETION_BATCH
+        ensures result <= COMPLETION_BATCH
+        reaches none
+        terminates by used -> |nat|::Nat::IncreasingTo(COMPLETION_BATCH)
+    {
         transition used < COMPLETION_BATCH && r.pending[kind] != 0u32 {
             true -> pop_bit(r, out, kind, used),
             _ -> (used)
         }
     }
-    machine pop_bit(r: @mutable Registry, out: @mutable [u32; 4], kind: u64, used: u64) -> u64
-    requires kind < 4u64 && used < COMPLETION_BATCH
-    ensures result <= COMPLETION_BATCH
-    reaches none
-    terminates by used -> |nat|::Nat::IncreasingTo(COMPLETION_BATCH) {
+    machine pop_bit(
+        r: @mutable Registry,
+        out: @mutable [u32; 4],
+        kind: u64,
+        used: u64
+    ) -> u64
+        requires kind < 4u64 && used < COMPLETION_BATCH
+        ensures result <= COMPLETION_BATCH
+        reaches none
+        terminates by used -> |nat|::Nat::IncreasingTo(COMPLETION_BATCH)
+    {
         let bit: u32 = lowest_bit(r.pending[kind]);
         r.pending[kind] = r.pending[kind] & bit_not_u32(bit);
         out[kind] = out[kind] | bit;
         take_kind(r, out, kind, used + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
