@@ -1,3 +1,4 @@
+use link_current.omg;
 use {aml}/model.omg as aml;
 use {aml}/names.omg;
 use {aml}/namespace.omg;
@@ -257,4 +258,62 @@ machine check_row(
     let selected: |model|::Selection = |literal|::select(input, space, scope, (index / 4) as u16, (index % 4) as u8);
     let expected: u32 = prefix | ((LINKS[index] as u32) << 24);
     matches(selected, index, expected)
+}
+// The two device rows cover all eight APIC-mode links in this Q35 table.
+public machine current_resources(
+    dsdt: @[u8],
+    package: @[u8],
+    all_rows: bool
+) -> bool {
+    mutable space: |aml|::Namespace;
+    let scope: |aml|::Path = fixture_namespace(@mutable space, 0x00495347);
+    transition all_rows {
+        true -> pins(dsdt, package, @space, scope, 0),
+        false -> edu_slots(dsdt, package, @space, scope, 1)
+    }
+}
+
+machine pins(
+    dsdt: @[u8],
+    package: @[u8],
+    space: @|aml|::Namespace,
+    scope: |aml|::Path,
+    pin: u64
+) -> bool
+    requires pin <= 4
+    terminates by 4 - pin
+{
+    transition pin < 4 {
+        true -> {
+            let low: |model|::Selection = |literal|::select(package, space, scope, 25, pin as u8);
+            let high: |model|::Selection = |literal|::select(package, space, scope, 0, pin as u8);
+            transition |link_current|::check(dsdt, low, 16 + pin) && |link_current|::check(dsdt, high, 20 + pin) {
+                true -> pins(dsdt, package, space, scope, pin + 1),
+                false -> false
+            }
+        },
+        false -> true
+    }
+}
+
+machine edu_slots(
+    dsdt: @[u8],
+    package: @[u8],
+    space: @|aml|::Namespace,
+    scope: |aml|::Path,
+    device: u64
+) -> bool
+    requires device <= 4
+    terminates by 4 - device
+{
+    transition device < 4 {
+        true -> {
+            let chosen: |model|::Selection = |literal|::select(package, space, scope, device as u16, 0);
+            transition |link_current|::check(dsdt, chosen, 20 + device) {
+                true -> edu_slots(dsdt, package, space, scope, device + 1),
+                false -> false
+            }
+        },
+        false -> true
+    }
 }

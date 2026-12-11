@@ -14,7 +14,7 @@ data Cursor [copy] {
     level: [Level; 16];
     count: u64;
     pc: u64;
-    want_method: bool;
+    wanted: u64;
     whole: bool;
     seen: bool;
     found: bool;
@@ -29,7 +29,7 @@ public machine find_name(
     target: |model|::Path,
     fuel: u64
 ) -> |model|::Envelope {
-    find(input, start, end, target, fuel, false, false)
+    find(input, start, end, target, fuel, 0x08, false)
 }
 
 // The returned span starts at MethodFlags and ends immediately after the method body.
@@ -40,12 +40,13 @@ public machine find_method(
     target: |model|::Path,
     fuel: u64
 ) -> |model|::Envelope {
-    find(input, start, end, target, fuel, true, false)
+    find(input, start, end, target, fuel, 0x14, false)
 }
 
 public data DeclarationKind [copy] {
     case Name;
     case Method;
+    case Device;
 }
 
 // A complete encoded declaration for a caller building an owned AML snapshot.
@@ -57,7 +58,12 @@ public machine declaration(
     kind: DeclarationKind,
     fuel: u64
 ) -> |model|::Envelope {
-    find(input, start, end, target, fuel, kind == DeclarationKind::Method, true)
+    let opcode: u64 = match kind {
+        DeclarationKind::Name -> 0x08,
+        DeclarationKind::Method -> 0x14,
+        DeclarationKind::Device -> 0x5b82
+    };
+    find(input, start, end, target, fuel, opcode, true)
 }
 
 machine find(
@@ -66,12 +72,12 @@ machine find(
     end: u64,
     target: |model|::Path,
     fuel: u64,
-    want_method: bool,
+    wanted: u64,
     whole: bool
 ) -> |model|::Envelope {
     mutable cursor: Cursor;
     cursor.count = 1;
-    cursor.want_method = want_method;
+    cursor.wanted = wanted;
     cursor.whole = whole;
     cursor.seen = false;
     cursor.found = false;
@@ -157,7 +163,7 @@ machine packaged(
                 name.value.count == 0 && op.value != 0x10 -> |model|::Outcome::InvalidName,
                 scope.outcome != |model|::Outcome::Success -> scope.outcome,
                 name.next > pkg.end -> |model|::Outcome::Truncated,
-                op.value == 0x14 && name.next < pkg.end -> remember(cursor, scope.value, target, true, name.next, pkg.end),
+                op.value == 0x14 && name.next < pkg.end -> remember(cursor, scope.value, target, op.value, name.next, pkg.end),
                 op.value == 0x14 || op.value == 0x5b81 -> {
                     transition name.next < pkg.end {
                         true -> {
@@ -170,13 +176,30 @@ machine packaged(
                 op.value == 0x5b83 -> {
                     let prefix: |model|::Read = |bytes|::read_le_slice(input, pkg.end, name.next, 6);
                     transition prefix.outcome == |model|::Outcome::Success {
-                        true -> enter(cursor, scope.value, prefix.next, pkg.end),
+                        true -> enter_named(cursor, scope.value, target, op.value, prefix.next, pkg.end),
                         false -> prefix.outcome
                     }
                 },
+                op.value == 0x5b82 -> enter_named(cursor, scope.value, target, op.value, name.next, pkg.end),
                 _ -> enter(cursor, scope.value, name.next, pkg.end)
             }
         }
+    }
+}
+
+// Device and Processor introduce names. Reopening a Scope does not.
+machine enter_named(
+    cursor: @mutable Cursor,
+    path: |model|::Path,
+    target: |model|::Path,
+    opcode: u64,
+    body: u64,
+    end: u64
+) -> |model|::Outcome {
+    let status: |model|::Outcome = remember(cursor, path, target, opcode, body, end);
+    transition status {
+        |model|::Outcome::Success -> enter(cursor, path, body, end),
+        _ -> status
     }
 }
 
@@ -202,7 +225,7 @@ machine remember(
     cursor: @mutable Cursor,
     path: |model|::Path,
     target: |model|::Path,
-    method: bool,
+    opcode: u64,
     start: u64,
     end: u64
 ) -> |model|::Outcome {
@@ -213,7 +236,7 @@ machine remember(
         cursor.seen -> |model|::Outcome::NameCollision,
         _ -> {
             cursor.seen = true;
-            cursor.found = method == cursor.want_method;
+            cursor.found = opcode == cursor.wanted;
             cursor.start = match cursor.whole {
                 true -> term,
                 false -> start
@@ -232,45 +255,38 @@ machine named(
     target: |model|::Path
 ) -> |model|::Outcome {
     let name: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
+    let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
     transition {
         name.outcome != |model|::Outcome::Success -> name.outcome,
         name.value.count == 0 -> |model|::Outcome::InvalidName,
+        path.outcome != |model|::Outcome::Success -> path.outcome,
         op.value == 0x08 -> {
-            let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
             let data: |model|::Read = |static_data|::span(input, current.end, name.next);
             transition {
-                path.outcome != |model|::Outcome::Success -> path.outcome,
                 data.outcome != |model|::Outcome::Success -> data.outcome,
-                _ -> remember(cursor, path.value, target, false, name.next, data.next)
+                _ -> remember(cursor, path.value, target, op.value, name.next, data.next)
             }
         },
         _ -> {
             let flags: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 1);
             transition {
                 flags.outcome != |model|::Outcome::Success -> flags.outcome,
-                op.value == 0x5b01 -> advance(cursor, flags),
+                op.value == 0x5b01 -> remember(cursor, path.value, target, op.value, name.next, flags.next),
                 _ -> {
                     let address_term: |model|::Read = |static_data|::integer(input, current.end, flags.next);
                     transition address_term.outcome == |model|::Outcome::Success {
-                        true -> advance(cursor, |static_data|::integer(input, current.end, address_term.next)),
+                        true -> {
+                            let size: |model|::Read = |static_data|::integer(input, current.end, address_term.next);
+                            transition size.outcome {
+                                |model|::Outcome::Success -> remember(cursor, path.value, target, op.value, name.next, size.next),
+                                _ -> size.outcome
+                            }
+                        },
                         false -> address_term.outcome
                     }
                 }
             }
         }
-    }
-}
-
-machine advance(
-    cursor: @mutable Cursor,
-    read: |model|::Read
-) -> |model|::Outcome {
-    transition read.outcome == |model|::Outcome::Success {
-        true -> {
-            cursor.pc = read.next;
-            |model|::Outcome::Success
-        },
-        false -> read.outcome
     }
 }
 
