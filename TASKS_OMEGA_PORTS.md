@@ -532,6 +532,8 @@ pairs, three constant pairs and 47 actual public Rust observations retain exact
 source hashes. It allocates no caller object and does not yet wire executor
 decode/retirement, dynamic BufferSize or Package evaluation.
 
+ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
+
 ACPI-004 partial evidence: [static AML syntax and namespace](source/platform/libraries/acpi/aml/PORT.md)
 passes 27 Omega scenarios with 27 body mutations and an 18-file source check.
 It covers NameString/package framing, literal/package values, static declarations,
