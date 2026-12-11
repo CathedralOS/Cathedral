@@ -15,23 +15,44 @@ public data Line [copy] {
     len: u64;
 }
 
-public machine new_line() -> Line reaches none {
+public machine new_line(
+) -> Line
+    reaches none
+{
     let empty: [u8; 256];
     Line { bytes: empty, len: 0u64 }
 }
 
-public machine flush(gate: @|kernel|::Gate, line: @Line) -> u64 reaches none {
+public machine flush(
+    gate: @|kernel|::Gate,
+    line: @Line
+) -> u64
+    reaches none
+{
     let n: u64 = clamp_256(line.len);
     |kernel|::Kernel::write_bytes(gate, @line.bytes, n)
 }
 
-public machine marker(gate: @|kernel|::Gate, text: @[u8]) reaches none {
+public machine marker(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+)
+    reaches none
+{
     mutable line: Line = new_line();
     push_bytes(@mutable line, text);
     let ignored: u64 = flush(gate, @line);
 }
 
-public machine fail_code(gate: @|kernel|::Gate, suite: u64, step: u64, detail: u64, exit_code: u64) -> u64 reaches none {
+public machine fail_code(
+    gate: @|kernel|::Gate,
+    suite: u64,
+    step: u64,
+    detail: u64,
+    exit_code: u64
+) -> u64
+    reaches none
+{
     mutable line: Line = new_line();
     let p1: [u8; 11] = "FAIL suite=";
     let p2: [u8; 6] = " step=";
@@ -47,94 +68,170 @@ public machine fail_code(gate: @|kernel|::Gate, suite: u64, step: u64, detail: u
     exit_code
 }
 
-public machine push_byte(line: @mutable Line, byte: u8) reaches none {
+public machine push_byte(
+    line: @mutable Line,
+    byte: u8
+)
+    reaches none
+{
     let pos: u64 = line.len;
     transition pos < 256u64 {
         true -> store(line, pos, byte),
         _ -> done()
     }
-    machine store(line: @mutable Line, pos: u64, byte: u8)
-    requires pos < 256u64
-    reaches none {
+    machine store(
+        line: @mutable Line,
+        pos: u64,
+        byte: u8
+    )
+        requires pos < 256u64
+        reaches none
+    {
         line.bytes[pos] = byte;
         line.len = pos + 1u64;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine push_bytes(line: @mutable Line, text: @[u8]) reaches none {
+public machine push_bytes(
+    line: @mutable Line,
+    text: @[u8]
+)
+    reaches none
+{
     let n: u64 = text.length;
     copy_loop(line, text, 0u64, n)
-    machine copy_loop(line: @mutable Line, text: @[u8], idx: u64, n: u64)
-    requires idx <= n && n == text.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
+    machine copy_loop(
+        line: @mutable Line,
+        text: @[u8],
+        idx: u64,
+        n: u64
+    )
+        requires idx <= n && n == text.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(n)
+    {
         transition idx < n {
             true -> step(line, text, idx, n),
             _ -> done()
         }
     }
-    machine step(line: @mutable Line, text: @[u8], idx: u64, n: u64)
-    requires idx < n && n == text.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
+    machine step(
+        line: @mutable Line,
+        text: @[u8],
+        idx: u64,
+        n: u64
+    )
+        requires idx < n && n == text.length
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(n)
+    {
         push_byte(line, text[idx]);
         copy_loop(line, text, idx + 1u64, n)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine push_u64(line: @mutable Line, value: u64) reaches none {
+public machine push_u64(
+    line: @mutable Line,
+    value: u64
+)
+    reaches none
+{
     transition value == 0u64 {
         true -> push_byte(line, 48u8),
         _ -> emit_digits(line, value)
     }
-    machine emit_digits(line: @mutable Line, value: u64) reaches none {
+    machine emit_digits(
+        line: @mutable Line,
+        value: u64
+    )
+        reaches none
+    {
         mutable tmp: [u8; 20];
         let count: u64 = extract(@mutable tmp, value, 0u64);
         emit_rev(line, @tmp, 0u64, count);
     }
-    machine extract(tmp: @mutable [u8; 20], v: u64, idx: u64) -> u64
-    requires idx <= 20u64
-    ensures result <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(20u64) {
+    machine extract(
+        tmp: @mutable [u8; 20],
+        v: u64,
+        idx: u64
+    ) -> u64
+        requires idx <= 20u64
+        ensures result <= 20u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(20u64)
+    {
         transition v > 0u64 && idx < 20u64 {
             true -> extract_step(tmp, v, idx),
             _ -> (idx)
         }
     }
-    machine extract_step(tmp: @mutable [u8; 20], v: u64, idx: u64) -> u64
-    requires idx < 20u64 && v > 0u64
-    ensures result <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(20u64) {
+    machine extract_step(
+        tmp: @mutable [u8; 20],
+        v: u64,
+        idx: u64
+    ) -> u64
+        requires idx < 20u64 && v > 0u64
+        ensures result <= 20u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(20u64)
+    {
         let digit: u64 = v % 10u64;
         tmp[idx] = (48u64 + digit) as u8;
         extract(tmp, v / 10u64, idx + 1u64)
     }
-    machine emit_rev(line: @mutable Line, tmp: @[u8; 20], idx: u64, count: u64)
-    requires idx <= count && count <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine emit_rev(
+        line: @mutable Line,
+        tmp: @[u8; 20],
+        idx: u64,
+        count: u64
+    )
+        requires idx <= count && count <= 20u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         transition idx < count {
             true -> rev_step(line, tmp, idx, count),
             _ -> done()
         }
     }
-    machine rev_step(line: @mutable Line, tmp: @[u8; 20], idx: u64, count: u64)
-    requires idx < count && count <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine rev_step(
+        line: @mutable Line,
+        tmp: @[u8; 20],
+        idx: u64,
+        count: u64
+    )
+        requires idx < count && count <= 20u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         let pos: u64 = count - 1u64 - idx;
         push_byte(line, tmp[pos]);
         emit_rev(line, tmp, idx + 1u64, count)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine clamp_256(n: u64) -> u64 ensures result <= 256u64 reaches none {
-    transition n <= 256u64 { true -> (n), _ -> (256u64) }
+machine clamp_256(
+    n: u64
+) -> u64
+    ensures result <= 256u64
+    reaches none
+{
+    transition n <= 256u64 {
+        true -> (n),
+        _ -> (256u64)
+    }
 }
 
 public data Budgets [copy] {
@@ -144,7 +241,11 @@ public data Budgets [copy] {
     ok: bool;
 }
 
-public machine snapshot_budgets(gate: @|kernel|::Gate) -> Budgets reaches none {
+public machine snapshot_budgets(
+    gate: @|kernel|::Gate
+) -> Budgets
+    reaches none
+{
     mutable res: [u64; 8];
     mutable phys: [u64; 8];
     mutable notif: [u64; 8];
@@ -159,19 +260,31 @@ public machine snapshot_budgets(gate: @|kernel|::Gate) -> Budgets reaches none {
     }
 }
 
-public machine words_equal(a: @[u64; 8], b: @[u64; 8]) -> bool reaches none {
-    a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64]
-        && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64] && a[7u64] == b[7u64]
+public machine words_equal(
+    a: @[u64; 8],
+    b: @[u64; 8]
+) -> bool
+    reaches none
+{
+    a[0u64] == b[0u64] && a[1u64] == b[1u64] && a[2u64] == b[2u64] && a[3u64] == b[3u64] && a[4u64] == b[4u64] && a[5u64] == b[5u64] && a[6u64] == b[6u64]
+        && a[7u64] == b[7u64]
 }
 
-public machine budgets_equal(a: @Budgets, b: @Budgets) -> bool reaches none {
-    a.ok && b.ok
-        && words_equal(@a.resources, @b.resources)
-        && words_equal(@a.physical, @b.physical)
-        && words_equal(@a.notifications, @b.notifications)
+public machine budgets_equal(
+    a: @Budgets,
+    b: @Budgets
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && words_equal(@a.resources, @b.resources) && words_equal(@a.physical, @b.physical) && words_equal(@a.notifications, @b.notifications)
 }
 
-public machine read_now(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none {
+public machine read_now(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> u64
+    reaches none
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
         |time|::Tick::Read { value } -> (value),
@@ -180,14 +293,30 @@ public machine read_now(gate: @|kernel|::Gate, clock: u64) -> u64 reaches none {
 }
 
 // Wait for a child process to finish up to `ticks` monotonic ticks.
-public machine wait_child_until(gate: @|kernel|::Gate, clock: u64, child: u64, ticks: u64) -> |task_main|::Exit
-requires ticks <= 9223372036854775807u64
-reaches none blocks? terminates? {
+public machine wait_child_until(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    child: u64,
+    ticks: u64
+) -> |task_main|::Exit
+    requires ticks <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
     let start: u64 = read_now(gate, clock);
     let deadline: u64 = |time|::after(start, ticks);
     blocks? poll_child(gate, clock, child, deadline)
-    machine poll_child(gate: @|kernel|::Gate, clock: u64, child: u64, deadline: u64) -> |task_main|::Exit
-    reaches none blocks? terminates? {
+    machine poll_child(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        child: u64,
+        deadline: u64
+    ) -> |task_main|::Exit
+        reaches none
+        blocks?
+        terminates?
+    {
         let comp: |task_main|::Completion = |task_main|::try_wait(gate, child);
         transition comp {
             |task_main|::Completion::Ready { outcome } -> (outcome),
@@ -195,26 +324,52 @@ reaches none blocks? terminates? {
             |task_main|::Completion::Pending -> blocks? park_step(gate, clock, child, deadline)
         }
     }
-    machine park_step(gate: @|kernel|::Gate, clock: u64, child: u64, deadline: u64) -> |task_main|::Exit
-    reaches none blocks? terminates? {
+    machine park_step(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        child: u64,
+        deadline: u64
+    ) -> |task_main|::Exit
+        reaches none
+        blocks?
+        terminates?
+    {
         let cur: u64 = read_now(gate, clock);
         transition |time|::reached(cur, deadline) {
             true -> (|task_main|::Exit::Failed { code: |kernel|::TIMED_OUT }),
             _ -> blocks? wait_tick(gate, clock, child, deadline, cur)
         }
     }
-    machine wait_tick(gate: @|kernel|::Gate, clock: u64, child: u64, deadline: u64, cur: u64) -> |task_main|::Exit
-    reaches none blocks? terminates? {
+    machine wait_tick(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        child: u64,
+        deadline: u64,
+        cur: u64
+    ) -> |task_main|::Exit
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |time|::park_until(gate, |time|::after(cur, 1u64));
         blocks? poll_child(gate, clock, child, deadline)
     }
 }
 
 // Perform a v4 client RPC with an explicit overall deadline in ticks.
-public machine call_deadline(gate: @|kernel|::Gate, peer: @mutable |conn_main|::Peer, clock: u64,
-    words: @[u64; 8], object: u64, ticks: u64) -> |conn_call|::CallReply
-requires ticks <= 9223372036854775807u64
-reaches none blocks? terminates? {
+public machine call_deadline(
+    gate: @|kernel|::Gate,
+    peer: @mutable |conn_main|::Peer,
+    clock: u64,
+    words: @[u64; 8],
+    object: u64,
+    ticks: u64
+) -> |conn_call|::CallReply
+    requires ticks <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
     let start: u64 = read_now(gate, clock);
     let deadline: u64 = |time|::after(start, ticks);
     let status: u64 = blocks? |conn_main|::begin_object(gate, peer, words, object);
@@ -222,8 +377,16 @@ reaches none blocks? terminates? {
         true -> blocks? poll_reply(gate, peer, clock, deadline),
         _ -> (|conn_call|::CallReply::Failed { code: status })
     }
-    machine poll_reply(gate: @|kernel|::Gate, peer: @mutable |conn_main|::Peer, clock: u64, deadline: u64) -> |conn_call|::CallReply
-    reaches none blocks? terminates? {
+    machine poll_reply(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn_main|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> |conn_call|::CallReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let cur: u64 = read_now(gate, clock);
         let reply: |conn_main|::Reply = blocks? |conn_main|::poll(gate, peer, cur);
         transition reply {
@@ -234,15 +397,32 @@ reaches none blocks? terminates? {
             |conn_main|::Reply::Pending -> blocks? check_wait(gate, peer, clock, deadline, cur)
         }
     }
-    machine check_wait(gate: @|kernel|::Gate, peer: @mutable |conn_main|::Peer, clock: u64, deadline: u64, cur: u64) -> |conn_call|::CallReply
-    reaches none blocks? terminates? {
+    machine check_wait(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn_main|::Peer,
+        clock: u64,
+        deadline: u64,
+        cur: u64
+    ) -> |conn_call|::CallReply
+        reaches none
+        blocks?
+        terminates?
+    {
         transition |time|::reached(cur, deadline) {
             true -> (|conn_call|::CallReply::Failed { code: |kernel|::TIMED_OUT }),
             _ -> blocks? wait_reply(gate, peer, clock, deadline)
         }
     }
-    machine wait_reply(gate: @|kernel|::Gate, peer: @mutable |conn_main|::Peer, clock: u64, deadline: u64) -> |conn_call|::CallReply
-    reaches none blocks? terminates? {
+    machine wait_reply(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn_main|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> |conn_call|::CallReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? |conn_main|::wait(gate, peer, deadline);
         transition status == 0u64 || status == 1u64 || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
             true -> blocks? poll_reply(gate, peer, clock, deadline),
@@ -260,10 +440,19 @@ public data MuxEvent {
 }
 
 // Multiplex 1 or 2 v4 servers, optionally stopping at `deadline` (when `has_deadline` is true).
-public machine wait_servers(gate: @|kernel|::Gate, clock: u64,
-    s0: @mutable |server_main|::Server, s1_active: bool, s1: @mutable |server_main|::Server,
-    has_deadline: bool, deadline: u64) -> MuxEvent
-reaches none blocks? terminates? {
+public machine wait_servers(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    s0: @mutable |server_main|::Server,
+    s1_active: bool,
+    s1: @mutable |server_main|::Server,
+    has_deadline: bool,
+    deadline: u64
+) -> MuxEvent
+    reaches none
+    blocks?
+    terminates?
+{
     let cur: u64 = read_now(gate, clock);
     let e0: |server_main|::Event = blocks? |server_main|::poll(gate, s0, cur);
     transition e0 {
@@ -271,19 +460,38 @@ reaches none blocks? terminates? {
         |server_main|::Event::Failed { code } -> (MuxEvent::Failed0 { code: code }),
         |server_main|::Event::Pending -> blocks? check_s1(gate, clock, s0, s1_active, s1, has_deadline, deadline, cur)
     }
-    machine check_s1(gate: @|kernel|::Gate, clock: u64,
-        s0: @mutable |server_main|::Server, s1_active: bool, s1: @mutable |server_main|::Server,
-        has_deadline: bool, deadline: u64, cur: u64) -> MuxEvent
-    reaches none blocks? terminates? {
+    machine check_s1(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        s0: @mutable |server_main|::Server,
+        s1_active: bool,
+        s1: @mutable |server_main|::Server,
+        has_deadline: bool,
+        deadline: u64,
+        cur: u64
+    ) -> MuxEvent
+        reaches none
+        blocks?
+        terminates?
+    {
         transition s1_active {
             true -> blocks? poll_s1(gate, clock, s0, s1, has_deadline, deadline, cur),
             _ -> blocks? maybe_park(gate, clock, s0, false, s1, has_deadline, deadline, cur)
         }
     }
-    machine poll_s1(gate: @|kernel|::Gate, clock: u64,
-        s0: @mutable |server_main|::Server, s1: @mutable |server_main|::Server,
-        has_deadline: bool, deadline: u64, cur: u64) -> MuxEvent
-    reaches none blocks? terminates? {
+    machine poll_s1(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        s0: @mutable |server_main|::Server,
+        s1: @mutable |server_main|::Server,
+        has_deadline: bool,
+        deadline: u64,
+        cur: u64
+    ) -> MuxEvent
+        reaches none
+        blocks?
+        terminates?
+    {
         let e1: |server_main|::Event = blocks? |server_main|::poll(gate, s1, cur);
         transition e1 {
             |server_main|::Event::Request { frame } -> (MuxEvent::Client1 { frame: frame }),
@@ -291,19 +499,39 @@ reaches none blocks? terminates? {
             |server_main|::Event::Pending -> blocks? maybe_park(gate, clock, s0, true, s1, has_deadline, deadline, cur)
         }
     }
-    machine maybe_park(gate: @|kernel|::Gate, clock: u64,
-        s0: @mutable |server_main|::Server, s1_active: bool, s1: @mutable |server_main|::Server,
-        has_deadline: bool, deadline: u64, cur: u64) -> MuxEvent
-    reaches none blocks? terminates? {
+    machine maybe_park(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        s0: @mutable |server_main|::Server,
+        s1_active: bool,
+        s1: @mutable |server_main|::Server,
+        has_deadline: bool,
+        deadline: u64,
+        cur: u64
+    ) -> MuxEvent
+        reaches none
+        blocks?
+        terminates?
+    {
         transition has_deadline && |time|::reached(cur, deadline) {
             true -> (MuxEvent::TimedOut),
             _ -> blocks? park(gate, clock, s0, s1_active, s1, has_deadline, deadline, cur)
         }
     }
-    machine park(gate: @|kernel|::Gate, clock: u64,
-        s0: @mutable |server_main|::Server, s1_active: bool, s1: @mutable |server_main|::Server,
-        has_deadline: bool, deadline: u64, cur: u64) -> MuxEvent
-    reaches none blocks? terminates? {
+    machine park(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        s0: @mutable |server_main|::Server,
+        s1_active: bool,
+        s1: @mutable |server_main|::Server,
+        has_deadline: bool,
+        deadline: u64,
+        cur: u64
+    ) -> MuxEvent
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable set: |waiting|::Set;
         let park_until: u64 = choose_deadline(has_deadline, deadline, |time|::after(cur, 100u64));
         |waiting|::reset(@mutable set, park_until);
@@ -312,38 +540,70 @@ reaches none blocks? terminates? {
         let ignored: u64 = blocks? |waiting|::wait(gate, @set);
         blocks? wait_servers(gate, clock, s0, s1_active, s1, has_deadline, deadline)
     }
-    machine choose_deadline(has_deadline: bool, deadline: u64, fallback: u64) -> u64 {
-        transition has_deadline { true -> (deadline), _ -> (fallback) }
+    machine choose_deadline(
+        has_deadline: bool,
+        deadline: u64,
+        fallback: u64
+    ) -> u64 {
+        transition has_deadline {
+            true -> (deadline),
+            _ -> (fallback)
+        }
     }
-    machine watch_if(active: bool, s1: @|server_main|::Server, set: @mutable |waiting|::Set) {
+    machine watch_if(
+        active: bool,
+        s1: @|server_main|::Server,
+        set: @mutable |waiting|::Set
+    ) {
         transition active {
             true -> |server_main|::watch(s1, set),
             _ -> done()
         }
-        machine done() {}
+        machine done() {
+        }
     }
 }
 
 // Allocate `pages` private pages, fill every byte with `fill_byte`, and freeze into a sealed object.
-public machine create_filled_object(gate: @|kernel|::Gate, pages: u64, fill_byte: u8) -> u64
-requires pages >= 1u64 && pages <= 512u64
-reaches none blocks? {
+public machine create_filled_object(
+    gate: @|kernel|::Gate,
+    pages: u64,
+    fill_byte: u8
+) -> u64
+    requires pages >= 1u64 && pages <= 512u64
+    reaches none
+    blocks?
+{
     let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
     transition handle != 0u64 && handle < |kernel|::ERROR_BASE {
         true -> blocks? fill_and_freeze(gate, handle, pages, fill_byte),
         _ -> (handle)
     }
-    machine fill_and_freeze(gate: @|kernel|::Gate, handle: u64, pages: u64, fill_byte: u8) -> u64
-    requires pages >= 1u64 && pages <= 512u64
-    reaches none blocks? {
+    machine fill_and_freeze(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        pages: u64,
+        fill_byte: u8
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64
+        reaches none
+        blocks?
+    {
         transition fill_byte == 0u8 {
             true -> blocks? freeze_only(gate, handle),
             _ -> blocks? write_pages(gate, handle, pages, fill_byte)
         }
     }
-    machine write_pages(gate: @|kernel|::Gate, handle: u64, pages: u64, fill_byte: u8) -> u64
-    requires pages >= 1u64 && pages <= 512u64
-    reaches none blocks? {
+    machine write_pages(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        pages: u64,
+        fill_byte: u8
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64
+        reaches none
+        blocks?
+    {
         mutable buf: [u8; 4096];
         fill_buf(@mutable buf, fill_byte, 0u64);
         let st: u64 = blocks? write_loop(gate, handle, @buf, 0u64, pages);
@@ -352,73 +612,136 @@ reaches none blocks? {
             _ -> blocks? fail_release(gate, handle, st)
         }
     }
-    machine fill_buf(buf: @mutable [u8; 4096], val: u8, i: u64)
-    requires i <= 4096u64
-    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+    machine fill_buf(
+        buf: @mutable [u8; 4096],
+        val: u8,
+        i: u64
+    )
+        requires i <= 4096u64
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
         transition i < 4096u64 {
             true -> step(buf, val, i),
             _ -> done()
         }
-        machine step(buf: @mutable [u8; 4096], val: u8, i: u64)
-        requires i < 4096u64
-        terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+        machine step(
+            buf: @mutable [u8; 4096],
+            val: u8,
+            i: u64
+        )
+            requires i < 4096u64
+            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        {
             buf[i] = val;
             fill_buf(buf, val, i + 1u64)
         }
-        machine done() {}
+        machine done() {
+        }
     }
-    machine write_loop(gate: @|kernel|::Gate, handle: u64, buf: @[u8; 4096], page: u64, pages: u64) -> u64
-    requires page <= pages && pages <= 512u64
-    reaches none blocks?
-    terminates by page -> |nat|::Nat::IncreasingTo(512u64) {
+    machine write_loop(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        buf: @[u8; 4096],
+        page: u64,
+        pages: u64
+    ) -> u64
+        requires page <= pages && pages <= 512u64
+        reaches none
+        blocks?
+        terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    {
         transition page < pages {
             true -> blocks? write_one(gate, handle, buf, page, pages),
             _ -> (0u64)
         }
     }
-    machine write_one(gate: @|kernel|::Gate, handle: u64, buf: @[u8; 4096], page: u64, pages: u64) -> u64
-    requires page < pages && pages <= 512u64
-    reaches none blocks?
-    terminates by page -> |nat|::Nat::IncreasingTo(512u64) {
+    machine write_one(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        buf: @[u8; 4096],
+        page: u64,
+        pages: u64
+    ) -> u64
+        requires page < pages && pages <= 512u64
+        reaches none
+        blocks?
+        terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    {
         let st: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, page * 4096u64, buf, 4096u64);
         transition st == 0u64 {
             true -> blocks? write_loop(gate, handle, buf, page + 1u64, pages),
             _ -> (st)
         }
     }
-    machine freeze_only(gate: @|kernel|::Gate, handle: u64) -> u64 reaches none blocks? {
+    machine freeze_only(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let st: u64 = blocks? |kernel|::Kernel::object_freeze(gate, handle);
         transition st == 0u64 {
             true -> (handle),
             _ -> blocks? fail_release(gate, handle, st)
         }
     }
-    machine fail_release(gate: @|kernel|::Gate, handle: u64, st: u64) -> u64 reaches none blocks? {
+    machine fail_release(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        st: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
         st
     }
 }
 
 // Check that all bytes across all pages of `object` equal `expected`.
-public machine object_all_byte(gate: @|kernel|::Gate, object: u64, expected: u8) -> bool reaches none blocks? {
+public machine object_all_byte(
+    gate: @|kernel|::Gate,
+    object: u64,
+    expected: u8
+) -> bool
+    reaches none
+    blocks?
+{
     let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
     transition pages >= 1u64 && pages <= 512u64 {
         true -> blocks? check_pages(gate, object, expected, 0u64, pages),
         _ -> (false)
     }
-    machine check_pages(gate: @|kernel|::Gate, object: u64, expected: u8, page: u64, pages: u64) -> bool
-    requires page <= pages && pages <= 512u64
-    reaches none blocks?
-    terminates by page -> |nat|::Nat::IncreasingTo(512u64) {
+    machine check_pages(
+        gate: @|kernel|::Gate,
+        object: u64,
+        expected: u8,
+        page: u64,
+        pages: u64
+    ) -> bool
+        requires page <= pages && pages <= 512u64
+        reaches none
+        blocks?
+        terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    {
         transition page < pages {
             true -> blocks? check_one(gate, object, expected, page, pages),
             _ -> (true)
         }
     }
-    machine check_one(gate: @|kernel|::Gate, object: u64, expected: u8, page: u64, pages: u64) -> bool
-    requires page < pages && pages <= 512u64
-    reaches none blocks?
-    terminates by page -> |nat|::Nat::IncreasingTo(512u64) {
+    machine check_one(
+        gate: @|kernel|::Gate,
+        object: u64,
+        expected: u8,
+        page: u64,
+        pages: u64
+    ) -> bool
+        requires page < pages && pages <= 512u64
+        reaches none
+        blocks?
+        terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    {
         mutable buf: [u8; 4096];
         let st: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, object, page * 4096u64, @mutable buf, 4096u64);
         transition st == 0u64 && scan_eq(@buf, expected, 0u64) {
@@ -426,16 +749,26 @@ public machine object_all_byte(gate: @|kernel|::Gate, object: u64, expected: u8)
             _ -> (false)
         }
     }
-    machine scan_eq(buf: @[u8; 4096], expected: u8, i: u64) -> bool
-    requires i <= 4096u64
-    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+    machine scan_eq(
+        buf: @[u8; 4096],
+        expected: u8,
+        i: u64
+    ) -> bool
+        requires i <= 4096u64
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
         transition i < 4096u64 {
             true -> step(buf, expected, i),
             _ -> (true)
         }
-        machine step(buf: @[u8; 4096], expected: u8, i: u64) -> bool
-        requires i < 4096u64
-        terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+        machine step(
+            buf: @[u8; 4096],
+            expected: u8,
+            i: u64
+        ) -> bool
+            requires i < 4096u64
+            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        {
             transition buf[i] == expected {
                 true -> scan_eq(buf, expected, i + 1u64),
                 _ -> (false)
@@ -445,25 +778,50 @@ public machine object_all_byte(gate: @|kernel|::Gate, object: u64, expected: u8)
 }
 
 // Check that at least one byte in `[0..extent]` is nonzero and all bytes in `[extent..pages*4096]` are zero.
-public machine object_nonzero_then_zero(gate: @|kernel|::Gate, object: u64, extent: u64) -> bool reaches none blocks? {
+public machine object_nonzero_then_zero(
+    gate: @|kernel|::Gate,
+    object: u64,
+    extent: u64
+) -> bool
+    reaches none
+    blocks?
+{
     let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
     transition pages >= 1u64 && pages <= 512u64 && extent <= pages * 4096u64 {
         true -> blocks? scan_pages(gate, object, extent, 0u64, pages, false),
         _ -> (false)
     }
-    machine scan_pages(gate: @|kernel|::Gate, object: u64, extent: u64, page: u64, pages: u64, found: bool) -> bool
-    requires page <= pages && pages <= 512u64
-    reaches none blocks?
-    terminates by page -> |nat|::Nat::IncreasingTo(512u64) {
+    machine scan_pages(
+        gate: @|kernel|::Gate,
+        object: u64,
+        extent: u64,
+        page: u64,
+        pages: u64,
+        found: bool
+    ) -> bool
+        requires page <= pages && pages <= 512u64
+        reaches none
+        blocks?
+        terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    {
         transition page < pages {
             true -> blocks? scan_one(gate, object, extent, page, pages, found),
             _ -> (found)
         }
     }
-    machine scan_one(gate: @|kernel|::Gate, object: u64, extent: u64, page: u64, pages: u64, found: bool) -> bool
-    requires page < pages && pages <= 512u64
-    reaches none blocks?
-    terminates by page -> |nat|::Nat::IncreasingTo(512u64) {
+    machine scan_one(
+        gate: @|kernel|::Gate,
+        object: u64,
+        extent: u64,
+        page: u64,
+        pages: u64,
+        found: bool
+    ) -> bool
+        requires page < pages && pages <= 512u64
+        reaches none
+        blocks?
+        terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    {
         mutable buf: [u8; 4096];
         let st: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, object, page * 4096u64, @mutable buf, 4096u64);
         transition st == 0u64 {
@@ -471,10 +829,20 @@ public machine object_nonzero_then_zero(gate: @|kernel|::Gate, object: u64, exte
             _ -> (false)
         }
     }
-    machine check_bytes(gate: @|kernel|::Gate, object: u64, extent: u64, page: u64, pages: u64, found: bool, buf: @[u8; 4096]) -> bool
-    requires page < pages && pages <= 512u64
-    reaches none blocks?
-    terminates by page -> |nat|::Nat::IncreasingTo(512u64) {
+    machine check_bytes(
+        gate: @|kernel|::Gate,
+        object: u64,
+        extent: u64,
+        page: u64,
+        pages: u64,
+        found: bool,
+        buf: @[u8; 4096]
+    ) -> bool
+        requires page < pages && pages <= 512u64
+        reaches none
+        blocks?
+        terminates by page -> |nat|::Nat::IncreasingTo(512u64)
+    {
         let base: u64 = page * 4096u64;
         let res: u64 = check_buf(buf, base, extent, 0u64, found);
         transition res == 2u64 {
@@ -483,17 +851,38 @@ public machine object_nonzero_then_zero(gate: @|kernel|::Gate, object: u64, exte
         }
     }
     // Returns 0 = ok & not yet nonzero, 1 = ok & found nonzero, 2 = failed (nonzero in tail).
-    machine check_buf(buf: @[u8; 4096], base: u64, extent: u64, i: u64, found: bool) -> u64
-    requires base <= 2097152u64 && i <= 4096u64
-    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+    machine check_buf(
+        buf: @[u8; 4096],
+        base: u64,
+        extent: u64,
+        i: u64,
+        found: bool
+    ) -> u64
+        requires base <= 2097152u64 && i <= 4096u64
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
         transition i < 4096u64 {
             true -> step(buf, base, extent, i, found),
             _ -> result_code(found)
         }
-        machine result_code(f: bool) -> u64 { transition f { true -> (1u64), _ -> (0u64) } }
-        machine step(buf: @[u8; 4096], base: u64, extent: u64, i: u64, found: bool) -> u64
-        requires base <= 2097152u64 && i < 4096u64
-        terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+        machine result_code(
+            f: bool
+        ) -> u64 {
+            transition f {
+                true -> (1u64),
+                _ -> (0u64)
+            }
+        }
+        machine step(
+            buf: @[u8; 4096],
+            base: u64,
+            extent: u64,
+            i: u64,
+            found: bool
+        ) -> u64
+            requires base <= 2097152u64 && i < 4096u64
+            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        {
             let pos: u64 = base + i;
             let nz: bool = buf[i] != 0u8;
             transition {
@@ -506,7 +895,13 @@ public machine object_nonzero_then_zero(gate: @|kernel|::Gate, object: u64, exte
 }
 
 // Check that at least one byte across all pages of `object` is nonzero.
-public machine object_any_nonzero(gate: @|kernel|::Gate, object: u64) -> bool reaches none blocks? {
+public machine object_any_nonzero(
+    gate: @|kernel|::Gate,
+    object: u64
+) -> bool
+    reaches none
+    blocks?
+{
     let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
     transition pages >= 1u64 && pages <= 512u64 {
         true -> blocks? object_nonzero_then_zero(gate, object, pages * 4096u64),
@@ -515,60 +910,107 @@ public machine object_any_nonzero(gate: @|kernel|::Gate, object: u64) -> bool re
 }
 
 // Pack up to 64 bytes into [u64; 8] and send over an IPC channel endpoint.
-public machine send_raw_bytes(gate: @|kernel|::Gate, endpoint: u64, bytes: @[u8]) -> u64
-requires bytes.length <= 64u64
-reaches none {
+public machine send_raw_bytes(
+    gate: @|kernel|::Gate,
+    endpoint: u64,
+    bytes: @[u8]
+) -> u64
+    requires bytes.length <= 64u64
+    reaches none
+{
     mutable words: [u64; 8];
     pack(@mutable words, bytes, 0u64);
     |kernel|::Kernel::send(gate, endpoint, @words, bytes.length)
-    machine pack(words: @mutable [u64; 8], bytes: @[u8], i: u64)
-    requires bytes.length <= 64u64 && i <= bytes.length
-    terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+    machine pack(
+        words: @mutable [u64; 8],
+        bytes: @[u8],
+        i: u64
+    )
+        requires bytes.length <= 64u64 && i <= bytes.length
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition i < bytes.length {
             true -> step(words, bytes, i),
             _ -> done()
         }
-        machine step(words: @mutable [u64; 8], bytes: @[u8], i: u64)
-        requires bytes.length <= 64u64 && i < bytes.length
-        terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+        machine step(
+            words: @mutable [u64; 8],
+            bytes: @[u8],
+            i: u64
+        )
+            requires bytes.length <= 64u64 && i < bytes.length
+            terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        {
             let wi: u64 = i / 8u64;
             let shift: u64 = (i % 8u64) * 8u64;
             words[wi] = words[wi] | ((bytes[i] as u64) << shift);
             pack(words, bytes, i + 1u64)
         }
-        machine done() {}
+        machine done() {
+        }
     }
 }
 
-public machine write_u64_le(buf: @mutable [u8; 4096], offset: u64, val: u64)
-requires offset <= 4088u64 {
-    buf[offset] = (val & 255u64) as u8;
-    buf[offset + 1u64] = ((val >> 8u64) & 255u64) as u8;
-    buf[offset + 2u64] = ((val >> 16u64) & 255u64) as u8;
-    buf[offset + 3u64] = ((val >> 24u64) & 255u64) as u8;
-    buf[offset + 4u64] = ((val >> 32u64) & 255u64) as u8;
-    buf[offset + 5u64] = ((val >> 40u64) & 255u64) as u8;
-    buf[offset + 6u64] = ((val >> 48u64) & 255u64) as u8;
-    buf[offset + 7u64] = ((val >> 56u64) & 255u64) as u8;
+public machine write_u64_le(
+    page_bytes: @mutable [u8; 4096],
+    byte_offset: u64,
+    value: u64
+)
+    requires byte_offset <= 4088u64
+{
+    page_bytes[byte_offset] = (value & 255u64) as u8;
+    page_bytes[byte_offset + 1u64] = ((value >> 8u64) & 255u64) as u8;
+    page_bytes[byte_offset + 2u64] = ((value >> 16u64) & 255u64) as u8;
+    page_bytes[byte_offset + 3u64] = ((value >> 24u64) & 255u64) as u8;
+    page_bytes[byte_offset + 4u64] = ((value >> 32u64) & 255u64) as u8;
+    page_bytes[byte_offset + 5u64] = ((value >> 40u64) & 255u64) as u8;
+    page_bytes[byte_offset + 6u64] = ((value >> 48u64) & 255u64) as u8;
+    page_bytes[byte_offset + 7u64] = ((value >> 56u64) & 255u64) as u8;
 }
 
-public machine copy_into_page(buf: @mutable [u8; 4096], offset: u64, src: @[u8])
-requires offset <= 4096u64 && src.length <= 4096u64 - offset {
-    let n: u64 = src.length;
-    loop_copy(buf, offset, src, 0u64, n)
-    machine loop_copy(buf: @mutable [u8; 4096], offset: u64, src: @[u8], i: u64, n: u64)
-    requires offset <= 4096u64 && n == src.length && n <= 4096u64 - offset && i <= n
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        transition i < n {
-            true -> step(buf, offset, src, i, n),
+public machine copy_into_page(
+    page_bytes: @mutable [u8; 4096],
+    destination_offset: u64,
+    source_bytes: @[u8]
+)
+    requires destination_offset <= 4096u64 && source_bytes.length <= 4096u64 - destination_offset
+{
+    let source_byte_count: u64 = source_bytes.length;
+    loop_copy(page_bytes, destination_offset, source_bytes, 0u64, source_byte_count)
+    machine loop_copy(
+        page_bytes: @mutable [u8; 4096],
+        destination_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        source_byte_count: u64
+    )
+        requires destination_offset <= 4096u64
+            && source_byte_count == source_bytes.length
+            && source_byte_count <= 4096u64 - destination_offset
+            && source_byte_index <= source_byte_count
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(source_byte_count)
+    {
+        transition source_byte_index < source_byte_count {
+            true -> step(page_bytes, destination_offset, source_bytes, source_byte_index, source_byte_count),
             _ -> done()
         }
-        machine step(buf: @mutable [u8; 4096], offset: u64, src: @[u8], i: u64, n: u64)
-        requires offset <= 4096u64 && n == src.length && n <= 4096u64 - offset && i < n
-        terminates by i -> |nat|::Nat::IncreasingTo(n) {
-            buf[offset + i] = src[i];
-            loop_copy(buf, offset, src, i + 1u64, n)
+        machine step(
+            page_bytes: @mutable [u8; 4096],
+            destination_offset: u64,
+            source_bytes: @[u8],
+            source_byte_index: u64,
+            source_byte_count: u64
+        )
+            requires destination_offset <= 4096u64
+                && source_byte_count == source_bytes.length
+                && source_byte_count <= 4096u64 - destination_offset
+                && source_byte_index < source_byte_count
+            terminates by source_byte_index -> |nat|::Nat::IncreasingTo(source_byte_count)
+        {
+            page_bytes[destination_offset + source_byte_index] = source_bytes[source_byte_index];
+            loop_copy(page_bytes, destination_offset, source_bytes, source_byte_index + 1u64, source_byte_count)
         }
-        machine done() {}
+        machine done() {
+        }
     }
 }
