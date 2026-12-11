@@ -49,8 +49,8 @@ machine exchange(
     _ = |helpers|::send_word(gate, req.send, 0x676e69646e6570u64, 7u64);
     rec[3] = ans.send;
     let bsy: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
-    mutable buf: [u64; 8];
-    let drn: u64 = blocks? |kernel|::Kernel::receive(gate, req.recv, @mutable buf);
+    mutable receive_words: [u64; 8];
+    let request_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, req.recv, @mutable receive_words);
     rec[0] = |helpers|::select_u64(cancel, 4u64, 3u64);
     let child: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec);
     let c1: u64 = |kernel|::Kernel::close(gate, req.recv);
@@ -61,9 +61,9 @@ machine exchange(
     busy_rec[2] = priv.recv;
     let bsy2: u64 = blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @busy_rec);
     _ = |helpers|::send_word(gate, priv.send, 0x65746176697270u64, 7u64);
-    let prn: u64 = blocks? |kernel|::Kernel::receive(gate, priv.recv, @mutable buf);
-    transition pc == 0u64 && dup == |kernel|::INVALID_ARGUMENT && bh == |kernel|::BAD_HANDLE && bsy == |kernel|::BUSY && drn == 7u64 && |helpers|::ok(child)
-            && c1 == |kernel|::BAD_HANDLE && c2 == |kernel|::BAD_HANDLE && bsy2 == |kernel|::BUSY && prn == 7u64 {
+    let private_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, priv.recv, @mutable receive_words);
+    transition pc == 0u64 && dup == |kernel|::INVALID_ARGUMENT && bh == |kernel|::BAD_HANDLE && bsy == |kernel|::BUSY && request_receive_result == 7u64
+            && |helpers|::ok(child) && c1 == |kernel|::BAD_HANDLE && c2 == |kernel|::BAD_HANDLE && bsy2 == |kernel|::BUSY && private_receive_result == 7u64 {
         true -> blocks? finish(gate, child, cancel, req, ans, priv),
         _ -> |helpers|::write_fail(gate, 4014u64)
     }
@@ -96,9 +96,9 @@ machine exchange(
         blocks?
     {
         let phase_ok: bool = blocks? run_phase(gate, child, cancel, req, ans);
-        mutable buf: [u64; 8];
+        mutable receive_words: [u64; 8];
         let pc1: u64 = |helpers|::send_word(gate, req.send, 0x64616564u64, 4u64);
-        let pc2: u64 = blocks? |kernel|::Kernel::receive(gate, ans.recv, @mutable buf);
+        let pc2: u64 = blocks? |kernel|::Kernel::receive(gate, ans.recv, @mutable receive_words);
         _ = |kernel|::Kernel::close(gate, req.send);
         _ = |kernel|::Kernel::close(gate, ans.recv);
         _ = |kernel|::Kernel::close(gate, priv.send);
@@ -160,30 +160,30 @@ public machine run(
     machine run_normal(
         gate: @|kernel|::Gate,
         launch: u64,
-        i: u64
+        startup_attempt_index: u64
     ) -> u64
-        requires i <= 16u64
-        terminates by 16u64 - i -> |nat|::Nat::Descending
+        requires startup_attempt_index <= 16u64
+        terminates by 16u64 - startup_attempt_index -> |nat|::Nat::Descending
         reaches none
         blocks?
     {
-        transition i < 16u64 {
-            true -> blocks? step(gate, launch, i),
+        transition startup_attempt_index < 16u64 {
+            true -> blocks? step(gate, launch, startup_attempt_index),
             _ -> 0u64
         }
         machine step(
             gate: @|kernel|::Gate,
             launch: u64,
-            i: u64
+            startup_attempt_index: u64
         ) -> u64
-            requires i < 16u64
-            terminates by 16u64 - i -> |nat|::Nat::Descending
+            requires startup_attempt_index < 16u64
+            terminates by 16u64 - startup_attempt_index -> |nat|::Nat::Descending
             reaches none
             blocks?
         {
             let r: u64 = blocks? exchange(gate, launch, false);
             transition r == 0u64 {
-                true -> blocks? run_normal(gate, launch, i + 1u64),
+                true -> blocks? run_normal(gate, launch, startup_attempt_index + 1u64),
                 _ -> r
             }
         }
@@ -320,12 +320,12 @@ public machine worker(
         reaches none
         blocks?
     {
-        mutable buf: [u64; 8];
+        mutable receive_words: [u64; 8];
         _ = |helpers|::send_word(gate, env[1], 0x646e652068746f62u64, 9u64);
-        let n1: u64 = blocks? |kernel|::Kernel::receive(gate, env[2], @mutable buf);
+        let first_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, env[2], @mutable receive_words);
         _ = |helpers|::send_word(gate, env[3], 0x646e652068746f62u64, 9u64);
-        let n2: u64 = blocks? |kernel|::Kernel::receive(gate, env[4], @mutable buf);
-        transition env[0] == 4u64 && n1 == 9u64 && n2 == 9u64 {
+        let second_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, env[4], @mutable receive_words);
+        transition env[0] == 4u64 && first_receive_result == 9u64 && second_receive_result == 9u64 {
             true -> 45u64,
             _ -> 4042u64
         }
@@ -369,8 +369,8 @@ public machine worker(
             blocks?
         {
             _ = |helpers|::send_word(gate, output, 0x7964616572u64, 5u64);
-            mutable buf: [u64; 8];
-            _ = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
+            mutable receive_words: [u64; 8];
+            _ = blocks? |kernel|::Kernel::receive(gate, input, @mutable receive_words);
             254u64
         }
         machine echo(
@@ -381,28 +381,28 @@ public machine worker(
             reaches none
             blocks?
         {
-            mutable buf: [u64; 8];
-            let n: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, input, @mutable buf, |helpers|::after(gate, 300u64));
+            mutable receive_words: [u64; 8];
+            let echo_receive_result: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, input, @mutable receive_words, |helpers|::after(gate, 300u64));
             _ = |kernel|::Kernel::close(gate, input);
             mutable again: [u64; 8];
             _ = |kernel|::Kernel::environment(gate, @mutable again);
             mutable dummy: [u64; 8];
             let bh: u64 = blocks? |kernel|::Kernel::receive(gate, again[1], @mutable dummy);
-            transition |helpers|::ok(n) && n <= 64u64 && again[1] == input && bh == |kernel|::BAD_HANDLE {
-                true -> finish_echo(gate, output, @buf, n),
+            transition |helpers|::ok(echo_receive_result) && echo_receive_result <= 64u64 && again[1] == input && bh == |kernel|::BAD_HANDLE {
+                true -> finish_echo(gate, output, @receive_words, echo_receive_result),
                 _ -> 4048u64
             }
         }
         machine finish_echo(
             gate: @|kernel|::Gate,
             output: u64,
-            buf: @[u64; 8],
-            n: u64
+            receive_words: @[u64; 8],
+            echo_receive_result: u64
         ) -> u64
-            requires n <= 64u64
+            requires echo_receive_result <= 64u64
             reaches none
         {
-            _ = |kernel|::Kernel::send(gate, output, buf, n);
+            _ = |kernel|::Kernel::send(gate, output, receive_words, echo_receive_result);
             44u64
         }
     }

@@ -18,74 +18,75 @@ machine run_scenario(
     blocks?
     terminates?
 {
-    let r1: u64 = blocks? |resources|::run(gate);
-    let r2: u64 = blocks? |delivery|::probes_creation(gate);
-    let r3: u64 = blocks? |delivery|::quota(gate);
-    let r4: u64 = blocks? |notifications|::run(gate);
-    let r5: u64 = blocks? |shared|::run(gate);
-    let r6: u64 = blocks? |connection|::run(gate);
-    let r7: u64 = blocks? |sponsorship|::run(gate);
-    transition r1 == 0u64 && r2 == 0u64 && r3 == 0u64 && r4 == 0u64 && r5 == 0u64 && r6 == 0u64 && r7 == 0u64 {
+    let resource_status: u64 = blocks? |resources|::run(gate);
+    let channel_creation_status: u64 = blocks? |delivery|::probes_creation(gate);
+    let initial_quota_status: u64 = blocks? |delivery|::quota(gate);
+    let notification_status: u64 = blocks? |notifications|::run(gate);
+    let shared_memory_status: u64 = blocks? |shared|::run(gate);
+    let connection_status: u64 = blocks? |connection|::run(gate);
+    let sponsorship_status: u64 = blocks? |sponsorship|::run(gate);
+    transition resource_status == 0u64 && channel_creation_status == 0u64 && initial_quota_status == 0u64 && notification_status == 0u64 && shared_memory_status == 0u64
+            && connection_status == 0u64 && sponsorship_status == 0u64 {
         true -> blocks? run_exchanges(gate, 0u64),
         _ -> 9101u64
     }
 
     machine run_exchanges(
         gate: @|kernel|::Gate,
-        i: u64
+        exchange_index: u64
     ) -> u64
-        requires i <= 32u64
+        requires exchange_index <= 32u64
         reaches none
         blocks?
         terminates?
     {
-        transition i < 32u64 {
-            true -> blocks? one_ex(gate, i),
+        transition exchange_index < 32u64 {
+            true -> blocks? run_exchange(gate, exchange_index),
             _ -> blocks? run_abandoned(gate, 0u64)
         }
-        machine one_ex(
+        machine run_exchange(
             gate: @|kernel|::Gate,
-            i: u64
+            exchange_index: u64
         ) -> u64
-            requires i < 32u64
+            requires exchange_index < 32u64
             reaches none
             blocks?
             terminates?
         {
-            let re: u64 = blocks? |delivery|::exchange(gate);
-            transition re == 0u64 {
-                true -> blocks? run_exchanges(gate, i + 1u64),
-                _ -> re
+            let exchange_status: u64 = blocks? |delivery|::exchange(gate);
+            transition exchange_status == 0u64 {
+                true -> blocks? run_exchanges(gate, exchange_index + 1u64),
+                _ -> exchange_status
             }
         }
     }
 
     machine run_abandoned(
         gate: @|kernel|::Gate,
-        j: u64
+        abandoned_case_index: u64
     ) -> u64
-        requires j <= 16u64
+        requires abandoned_case_index <= 16u64
         reaches none
         blocks?
         terminates?
     {
-        transition j < 16u64 {
-            true -> blocks? one_ab(gate, j),
+        transition abandoned_case_index < 16u64 {
+            true -> blocks? run_abandoned_case(gate, abandoned_case_index),
             _ -> blocks? run_tail(gate)
         }
-        machine one_ab(
+        machine run_abandoned_case(
             gate: @|kernel|::Gate,
-            j: u64
+            abandoned_case_index: u64
         ) -> u64
-            requires j < 16u64
+            requires abandoned_case_index < 16u64
             reaches none
             blocks?
             terminates?
         {
-            let ra: u64 = blocks? |delivery|::abandoned(gate);
-            transition ra == 0u64 {
-                true -> blocks? run_abandoned(gate, j + 1u64),
-                _ -> ra
+            let abandoned_case_status: u64 = blocks? |delivery|::abandoned(gate);
+            transition abandoned_case_status == 0u64 {
+                true -> blocks? run_abandoned(gate, abandoned_case_index + 1u64),
+                _ -> abandoned_case_status
             }
         }
     }
@@ -96,15 +97,15 @@ machine run_scenario(
         reaches none
         blocks?
     {
-        let r8: u64 = blocks? |delivery|::closed_wait(gate);
-        let r9: u64 = blocks? |startup|::run(gate);
-        let r10: u64 = blocks? |tree|::run(gate);
+        let closed_wait_status: u64 = blocks? |delivery|::closed_wait(gate);
+        let startup_status: u64 = blocks? |startup|::run(gate);
+        let process_tree_status: u64 = blocks? |tree|::run(gate);
         let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
-        let rep_w: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 9u64);
-        let rep_out: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, rep_w);
-        let r11: u64 = blocks? |delivery|::quota(gate);
-        transition r8 == 0u64 && r9 == 0u64 && r10 == 0u64 && rep_out.status == 0u64 && rep_out.kind == |helpers|::EXIT_RETURNED && rep_out.value == 0u64
-                && r11 == 0u64 {
+        let reply_worker: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 9u64);
+        let reply_worker_outcome: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, reply_worker);
+        let final_quota_status: u64 = blocks? |delivery|::quota(gate);
+        transition closed_wait_status == 0u64 && startup_status == 0u64 && process_tree_status == 0u64 && reply_worker_outcome.status == 0u64
+                && reply_worker_outcome.kind == |helpers|::EXIT_RETURNED && reply_worker_outcome.value == 0u64 && final_quota_status == 0u64 {
             true -> blocks? announce_and_park(gate),
             _ -> |helpers|::write_fail(gate, 9100u64)
         }
@@ -131,8 +132,8 @@ machine run_scenario(
         c1[2] = 0x0000000a64657373u64;
         |helpers|::write_two(gate, @c0, 64u64, @c1, 21u64);
         let idle: |helpers|::Pair = |helpers|::channel(gate);
-        mutable buf: [u64; 8];
-        _ = blocks? |kernel|::Kernel::receive(gate, idle.recv, @mutable buf);
+        mutable receive_words: [u64; 8];
+        _ = blocks? |kernel|::Kernel::receive(gate, idle.recv, @mutable receive_words);
         0u64
     }
 }
