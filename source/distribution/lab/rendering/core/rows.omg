@@ -26,132 +26,238 @@ public data NarrowResult {
     case Err(error: |error|::Error, returned: Row);
 }
 
-public machine new_span(start: u64, len: u64) -> RowResult reaches none {
+public machine new_span(
+    start: u64,
+    len: u64
+) -> RowResult
+    reaches none
+{
     transition (len & 3u64) != 0u64 {
         true -> (RowResult::Err { error: |error|::Error::Bounds }),
         _ -> (RowResult::Ok { row: Row { start: start, len: len } })
     }
 }
 
-public machine new(bytes: @[u8]) -> RowResult reaches none {
+public machine new(
+    bytes: @[u8]
+) -> RowResult
+    reaches none
+{
     new_span(0u64, bytes.length)
 }
 
-public machine release(row: Row) reaches none {
+public machine release(
+    row: Row
+)
+    reaches none
+{
     let { start as _, len as _ } = row;
 }
 
 // Consumes parent write access; children cover disjoint ranges of the same allocation.
-public machine split(row: Row, pixels: u64) -> SplitResult reaches none {
+public machine split(
+    row: Row,
+    pixels: u64
+) -> SplitResult
+    reaches none
+{
     let { start, len } = row;
     transition |error|::checked_mul(pixels, 4u64) {
         |error|::OptU64::Some { value as cut } -> check_cut(start, len, cut),
         _ -> (SplitResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
     }
 
-    machine check_cut(start: u64, len: u64, cut: u64) -> SplitResult reaches none {
+    machine check_cut(
+        start: u64,
+        len: u64,
+        cut: u64
+    ) -> SplitResult
+        reaches none
+    {
         transition cut <= len {
             true -> check_start(start, len, cut),
             _ -> (SplitResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
         }
     }
 
-    machine check_start(start: u64, len: u64, cut: u64) -> SplitResult
-    requires cut <= len
-    reaches none {
+    machine check_start(
+        start: u64,
+        len: u64,
+        cut: u64
+    ) -> SplitResult
+        requires cut <= len
+        reaches none
+    {
         transition |error|::checked_add(start, cut) {
-            |error|::OptU64::Some { value as mid } -> (SplitResult::Ok {
-                left: Row { start: start, len: cut },
-                right: Row { start: mid, len: len - cut },
-            }),
+            |error|::OptU64::Some { value as mid } -> (SplitResult::Ok { left: Row { start: start, len: cut }, right: Row { start: mid, len: len - cut }, }),
             _ -> (SplitResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
         }
     }
 }
 
 // Transfer a narrower span; no reference to the surrendered remainder escapes.
-public machine narrow(row: Row, start_pixel: u64, count: u64) -> NarrowResult reaches none {
+public machine narrow(
+    row: Row,
+    start_pixel: u64,
+    count: u64
+) -> NarrowResult
+    reaches none
+{
     let { start, len } = row;
     transition |error|::checked_mul(start_pixel, 4u64) {
         |error|::OptU64::Some { value as off } -> with_count(start, len, off, count),
         _ -> (NarrowResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
     }
 
-    machine with_count(start: u64, len: u64, off: u64, count: u64) -> NarrowResult reaches none {
+    machine with_count(
+        start: u64,
+        len: u64,
+        off: u64,
+        count: u64
+    ) -> NarrowResult
+        reaches none
+    {
         transition |error|::checked_mul(count, 4u64) {
             |error|::OptU64::Some { value as sub_len } -> with_end(start, len, off, sub_len),
             _ -> (NarrowResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
         }
     }
 
-    machine with_end(start: u64, len: u64, off: u64, sub_len: u64) -> NarrowResult reaches none {
+    machine with_end(
+        start: u64,
+        len: u64,
+        off: u64,
+        sub_len: u64
+    ) -> NarrowResult
+        reaches none
+    {
         transition |error|::checked_add(off, sub_len) {
             |error|::OptU64::Some { value as end_rel } -> check_bounds(start, len, off, sub_len, end_rel),
             _ -> (NarrowResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
         }
     }
 
-    machine check_bounds(start: u64, len: u64, off: u64, sub_len: u64, end_rel: u64) -> NarrowResult reaches none {
+    machine check_bounds(
+        start: u64,
+        len: u64,
+        off: u64,
+        sub_len: u64,
+        end_rel: u64
+    ) -> NarrowResult
+        reaches none
+    {
         transition end_rel <= len {
             true -> finish_narrow(start, len, off, sub_len),
             _ -> (NarrowResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
         }
     }
 
-    machine finish_narrow(start: u64, len: u64, off: u64, sub_len: u64) -> NarrowResult reaches none {
+    machine finish_narrow(
+        start: u64,
+        len: u64,
+        off: u64,
+        sub_len: u64
+    ) -> NarrowResult
+        reaches none
+    {
         transition |error|::checked_add(start, off) {
-            |error|::OptU64::Some { value as new_start } -> (NarrowResult::Ok {
-                row: Row { start: new_start, len: sub_len },
-            }),
+            |error|::OptU64::Some { value as new_start } -> (NarrowResult::Ok { row: Row { start: new_start, len: sub_len }, }),
             _ -> (NarrowResult::Err { error: |error|::Error::Bounds, returned: Row { start: start, len: len } })
         }
     }
 }
 
-public machine put(row: @Row, bytes: @mutable [u8], pixel: u64, color: u32) -> |error|::UnitResult reaches none {
+public machine put(
+    row: @Row,
+    bytes: @mutable [u8],
+    pixel: u64,
+    color: u32
+) -> |error|::UnitResult
+    reaches none
+{
     transition |error|::checked_mul(pixel, 4u64) {
         |error|::OptU64::Some { value as rel } -> with_rel_end(row, bytes, rel, color),
         _ -> (|error|::UnitResult::Err { error: |error|::Error::Bounds })
     }
 
-    machine with_rel_end(row: @Row, bytes: @mutable [u8], rel: u64, color: u32) -> |error|::UnitResult reaches none {
+    machine with_rel_end(
+        row: @Row,
+        bytes: @mutable [u8],
+        rel: u64,
+        color: u32
+    ) -> |error|::UnitResult
+        reaches none
+    {
         transition |error|::checked_add(rel, 4u64) {
             |error|::OptU64::Some { value as rel_end } -> check_row_len(row, bytes, rel, rel_end, color),
             _ -> (|error|::UnitResult::Err { error: |error|::Error::Bounds })
         }
     }
 
-    machine check_row_len(row: @Row, bytes: @mutable [u8], rel: u64, rel_end: u64, color: u32) -> |error|::UnitResult reaches none {
+    machine check_row_len(
+        row: @Row,
+        bytes: @mutable [u8],
+        rel: u64,
+        rel_end: u64,
+        color: u32
+    ) -> |error|::UnitResult
+        reaches none
+    {
         transition rel_end <= row.len {
             true -> with_abs(row, bytes, rel, color),
             _ -> (|error|::UnitResult::Err { error: |error|::Error::Bounds })
         }
     }
 
-    machine with_abs(row: @Row, bytes: @mutable [u8], rel: u64, color: u32) -> |error|::UnitResult reaches none {
+    machine with_abs(
+        row: @Row,
+        bytes: @mutable [u8],
+        rel: u64,
+        color: u32
+    ) -> |error|::UnitResult
+        reaches none
+    {
         transition |error|::checked_add(row.start, rel) {
             |error|::OptU64::Some { value as abs } -> with_abs_end(bytes, abs, color),
             _ -> (|error|::UnitResult::Err { error: |error|::Error::Bounds })
         }
     }
 
-    machine with_abs_end(bytes: @mutable [u8], abs: u64, color: u32) -> |error|::UnitResult reaches none {
+    machine with_abs_end(
+        bytes: @mutable [u8],
+        abs: u64,
+        color: u32
+    ) -> |error|::UnitResult
+        reaches none
+    {
         transition |error|::checked_add(abs, 4u64) {
             |error|::OptU64::Some { value as abs_end } -> write_pixel(bytes, abs, abs_end, color),
             _ -> (|error|::UnitResult::Err { error: |error|::Error::Bounds })
         }
     }
 
-    machine write_pixel(bytes: @mutable [u8], abs: u64, abs_end: u64, color: u32) -> |error|::UnitResult reaches none {
+    machine write_pixel(
+        bytes: @mutable [u8],
+        abs: u64,
+        abs_end: u64,
+        color: u32
+    ) -> |error|::UnitResult
+        reaches none
+    {
         transition abs_end <= bytes.length && bytes.length >= 4u64 && abs <= bytes.length - 4u64 {
             true -> do_write(bytes, abs, color),
             _ -> (|error|::UnitResult::Err { error: |error|::Error::Bounds })
         }
     }
 
-    machine do_write(bytes: @mutable [u8], abs: u64, color: u32) -> |error|::UnitResult
-    requires bytes.length >= 4u64 && abs <= bytes.length - 4u64
-    reaches none {
+    machine do_write(
+        bytes: @mutable [u8],
+        abs: u64,
+        color: u32
+    ) -> |error|::UnitResult
+        requires bytes.length >= 4u64 && abs <= bytes.length - 4u64
+        reaches none
+    {
         bytes[abs] = (color & 255u32) as u8;
         bytes[abs + 1u64] = ((color >> 8u32) & 255u32) as u8;
         bytes[abs + 2u64] = ((color >> 16u32) & 255u32) as u8;
