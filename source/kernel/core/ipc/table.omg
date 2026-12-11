@@ -412,9 +412,9 @@ public machine grant_lookup(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(BOOT_GRANTS)
     {
-        let g: Grant = ipc.boot_grants[i];
-        transition g.active && g.owner == task && g.visible && g.ticket == ticket {
-            true -> (LookupOutcome::Ok { loc: GrantSlot { is_boot: true, task: task, slot: i }, grant: g }),
+        let grant_entry: Grant = ipc.boot_grants[i];
+        transition grant_entry.active && grant_entry.owner == task && grant_entry.visible && grant_entry.ticket == ticket {
+            true -> (LookupOutcome::Ok { loc: GrantSlot { is_boot: true, task: task, slot: i }, grant: grant_entry }),
             _ -> scan_boot(ipc, task, ticket, i + 1u64)
         }
     }
@@ -443,9 +443,9 @@ public machine grant_lookup(
         reaches none
         terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES)
     {
-        let g: Grant = ipc.dyn_grants[task].slots[s];
-        transition g.active && g.owner == task && g.visible && g.ticket == ticket {
-            true -> (LookupOutcome::Ok { loc: GrantSlot { is_boot: false, task: task, slot: s }, grant: g }),
+        let grant_entry: Grant = ipc.dyn_grants[task].slots[s];
+        transition grant_entry.active && grant_entry.owner == task && grant_entry.visible && grant_entry.ticket == ticket {
+            true -> (LookupOutcome::Ok { loc: GrantSlot { is_boot: false, task: task, slot: s }, grant: grant_entry }),
             _ -> scan_dyn(ipc, task, ticket, s + 1u64)
         }
     }
@@ -576,10 +576,10 @@ public machine grant_install_boot(
     requires task < MAX_TASKS && endpoint < MAX_ENDPOINTS
     reaches none
 {
-    let off: u64 = right_offset(right);
+    let grant_right_offset: u64 = right_offset(right);
     let ticket: u64 = ipc.boot_next[task];
     ipc.boot_next[task] = ticket +% 2u64;
-    ipc.boot_grants[endpoint * 3u64 + off] = Grant {
+    ipc.boot_grants[endpoint * 3u64 + grant_right_offset] = Grant {
         active: true,
         owner: task,
         ticket: ticket,
@@ -588,12 +588,12 @@ public machine grant_install_boot(
         visible: visible
     };
     machine right_offset(
-        r: Right
+        grant_right: Right
     ) -> u64
         ensures result <= 2u64
         reaches none
     {
-        transition r {
+        transition grant_right {
             Right::Send -> (0u64),
             Right::Receive -> (1u64),
             Right::Revoke -> (2u64)
@@ -833,23 +833,23 @@ public machine ipc_discard(
         requires index < TOTAL_ENDPOINTS
         reaches none
     {
-        let q: Queued = ipc.endpoints[index].message;
+        let queued_message: Queued = ipc.endpoints[index].message;
         ipc.endpoints[index].message = empty_queued();
-        transition q.active {
-            true -> retire_queued(ipc, q),
+        transition queued_message.active {
+            true -> retire_queued(ipc, queued_message),
             _ -> done()
         }
     }
     machine retire_queued(
         ipc: @mutable Ipc,
-        q: Queued
+        queued_message: Queued
     )
         reaches none
     {
-        maybe_retire_mem(ipc, q.has_memory, q.memory);
-        maybe_drop_notif(ipc, q.has_notification, q.notif_task, q.notif_slot);
-        transition q.has_attachment {
-            true -> walk_chain(ipc, true, q.attach_task, q.attach_slot, 0u64),
+        maybe_retire_mem(ipc, queued_message.has_memory, queued_message.memory);
+        maybe_drop_notif(ipc, queued_message.has_notification, queued_message.notif_task, queued_message.notif_slot);
+        transition queued_message.has_attachment {
+            true -> walk_chain(ipc, true, queued_message.attach_task, queued_message.attach_slot, 0u64),
             _ -> done()
         }
     }
@@ -905,10 +905,10 @@ public machine ipc_discard(
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
     {
-        let g: Grant = ipc.dyn_grants[task].slots[slot];
+        let grant_entry: Grant = ipc.dyn_grants[task].slots[slot];
         ipc.dyn_grants[task].slots[slot] = empty_grant();
         transition {
-            g.active && g.endpoint < TOTAL_ENDPOINTS -> process_grant(ipc, g.endpoint, g.right, steps),
+            grant_entry.active && grant_entry.endpoint < TOTAL_ENDPOINTS -> process_grant(ipc, grant_entry.endpoint, grant_entry.right, steps),
             _ -> done()
         }
     }
@@ -950,26 +950,26 @@ public machine ipc_discard(
         terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
     {
         ipc.endpoints[ep].receiver_alive = false;
-        let q: Queued = ipc.endpoints[ep].message;
+        let queued_message: Queued = ipc.endpoints[ep].message;
         ipc.endpoints[ep].message = empty_queued();
         ipc_reclaim(ipc, ep);
-        transition q.active {
-            true -> continue_chain(ipc, q, steps),
+        transition queued_message.active {
+            true -> continue_chain(ipc, queued_message, steps),
             _ -> done()
         }
     }
     machine continue_chain(
         ipc: @mutable Ipc,
-        q: Queued,
+        queued_message: Queued,
         steps: u64
     )
         requires steps < MAX_DYNAMIC_CHANNELS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
     {
-        maybe_retire_mem(ipc, q.has_memory, q.memory);
-        maybe_drop_notif(ipc, q.has_notification, q.notif_task, q.notif_slot);
-        walk_chain(ipc, q.has_attachment, q.attach_task, q.attach_slot, steps + 1u64)
+        maybe_retire_mem(ipc, queued_message.has_memory, queued_message.memory);
+        maybe_drop_notif(ipc, queued_message.has_notification, queued_message.notif_task, queued_message.notif_slot);
+        walk_chain(ipc, queued_message.has_attachment, queued_message.attach_task, queued_message.attach_slot, steps + 1u64)
     }
     machine done()
         reaches none
