@@ -6,16 +6,27 @@ use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 use controller.omg;
 
-public machine run(gate: @|kernel|::Gate) -> u64
-reaches none blocks? terminates? {
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     transition clock < |kernel|::ERROR_BASE {
         true -> blocks? with_clock(gate, clock),
         _ -> (1u64)
     }
 
-    machine with_clock(gate: @|kernel|::Gate, clock: u64) -> u64
-    reaches none blocks? terminates? {
+    machine with_clock(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let init_status: u64 = blocks? |controller|::initialize(gate, clock);
         transition init_status == 0u64 {
             true -> blocks? open_channels(gate, clock),
@@ -23,8 +34,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine open_channels(gate: @|kernel|::Gate, clock: u64) -> u64
-    reaches none blocks? terminates? {
+    machine open_channels(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let receiver: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
         let sender: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
         transition receiver < |kernel|::ERROR_BASE && sender < |kernel|::ERROR_BASE {
@@ -33,8 +50,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine announce_reset(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64) -> u64
-    reaches none blocks? terminates? {
+    machine announce_reset(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |input|::Event = |input|::reset();
         let bytes: [u8; 2] = |input|::encode(@ev);
         let s: u64 = send_two(gate, sender, bytes);
@@ -44,28 +69,56 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine start_loop(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64) -> u64
-    reaches none blocks? terminates? {
+    machine start_loop(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable dec: |kbd|::Decoder = |kbd|::init_default();
         blocks? serve_loop(gate, clock, receiver, sender, @mutable dec)
     }
 
-    machine serve_loop(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder) -> u64
-    reaches none blocks? terminates? {
-        mutable buf: [u64; 8];
-        let n: u64 = blocks? |kernel|::Kernel::receive(gate, receiver, @mutable buf);
+    machine serve_loop(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable request_words: [u64; 8];
+        let receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, receiver, @mutable request_words);
         transition {
-            n == |kernel|::PEER_CLOSED -> (0u64),
-            n >= |kernel|::ERROR_BASE -> (1u64),
-            _ -> blocks? handle_req(gate, clock, receiver, sender, dec, buf[0u64], n)
+            receive_result == |kernel|::PEER_CLOSED -> (0u64),
+            receive_result >= |kernel|::ERROR_BASE -> (1u64),
+            _ -> blocks? handle_req(gate, clock, receiver, sender, dec, request_words[0u64], receive_result)
         }
     }
 
-    machine handle_req(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder, first_word: u64, len: u64) -> u64
-    reaches none blocks? terminates? {
-        mutable req: [u8; 1];
-        req[0u64] = (first_word & 0xffu64) as u8;
-        let kind: |policy|::KeyRequestKind = classify(@req, len);
+    machine handle_req(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder,
+        first_word: u64,
+        request_byte_count: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable request_bytes: [u8; 1];
+        request_bytes[0u64] = (first_word & 0xffu64) as u8;
+        let kind: |policy|::KeyRequestKind = classify(@request_bytes, request_byte_count);
         transition kind {
             |policy|::KeyRequestKind::HealthReply { bytes } -> blocks? reply_and_loop(gate, clock, receiver, sender, dec, bytes),
             |policy|::KeyRequestKind::InvalidReply { bytes } -> blocks? reply_and_loop(gate, clock, receiver, sender, dec, bytes),
@@ -73,15 +126,29 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine classify(req: @[u8; 1], len: u64) -> |policy|::KeyRequestKind reaches none {
-        transition len == 1u64 {
-            true -> |policy|::classify_key_request(true, @req[..]),
+    machine classify(
+        request_bytes: @[u8; 1],
+        request_byte_count: u64
+    ) -> |policy|::KeyRequestKind
+        reaches none
+    {
+        transition request_byte_count == 1u64 {
+            true -> |policy|::classify_key_request(true, @request_bytes[..]),
             _ -> (|policy|::KeyRequestKind::InvalidReply { bytes: [0xffu8, 0u8] })
         }
     }
 
-    machine poll_next(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder) -> u64
-    reaches none blocks? terminates? {
+    machine poll_next(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? wait_event(gate, clock, receiver, sender, dec, |time|::after(value, 25u64)),
@@ -89,8 +156,18 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine wait_event(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder, deadline: u64) -> u64
-    reaches none blocks? terminates? {
+    machine wait_event(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? check_deadline(gate, clock, receiver, sender, dec, deadline, value),
@@ -98,16 +175,37 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_deadline(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder, deadline: u64, now: u64) -> u64
-    reaches none blocks? terminates? {
+    machine check_deadline(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder,
+        deadline: u64,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition |time|::reached(now, deadline) {
             true -> blocks? reply_idle(gate, clock, receiver, sender, dec),
             _ -> blocks? read_byte(gate, clock, receiver, sender, dec, deadline)
         }
     }
 
-    machine read_byte(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder, deadline: u64) -> u64
-    reaches none blocks? terminates? {
+    machine read_byte(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder,
+        deadline: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let word: u64 = blocks? |kernel|::Kernel::keyboard_read_until(gate, deadline);
         transition {
             word == |kernel|::TIMED_OUT -> blocks? reply_idle(gate, clock, receiver, sender, dec),
@@ -116,8 +214,19 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine feed_word(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder, deadline: u64, word: u64) -> u64
-    reaches none blocks? terminates? {
+    machine feed_word(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder,
+        deadline: u64,
+        word: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let out: |kbd|::FeedOutcome = |policy|::key_poll_step(dec, word);
         transition out {
             |kbd|::FeedOutcome::Event { event } -> blocks? reply_and_loop(gate, clock, receiver, sender, dec, |input|::encode(@event)),
@@ -125,14 +234,33 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine reply_idle(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder) -> u64
-    reaches none blocks? terminates? {
+    machine reply_idle(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |input|::Event = |input|::idle();
         blocks? reply_and_loop(gate, clock, receiver, sender, dec, |input|::encode(@ev))
     }
 
-    machine reply_and_loop(gate: @|kernel|::Gate, clock: u64, receiver: u64, sender: u64, dec: @mutable |kbd|::Decoder, bytes: [u8; 2]) -> u64
-    reaches none blocks? terminates? {
+    machine reply_and_loop(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        receiver: u64,
+        sender: u64,
+        dec: @mutable |kbd|::Decoder,
+        bytes: [u8; 2]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let s: u64 = send_two(gate, sender, bytes);
         transition s == 2u64 {
             true -> blocks? serve_loop(gate, clock, receiver, sender, dec),
@@ -140,9 +268,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine send_two(gate: @|kernel|::Gate, sender: u64, bytes: [u8; 2]) -> u64 reaches none {
-        mutable buf: [u64; 8];
-        buf[0u64] = (bytes[0u64] as u64) | ((bytes[1u64] as u64) << 8u64);
-        |kernel|::Kernel::send(gate, sender, @buf, 2u64)
+    machine send_two(
+        gate: @|kernel|::Gate,
+        sender: u64,
+        bytes: [u8; 2]
+    ) -> u64
+        reaches none
+    {
+        mutable reply_words: [u64; 8];
+        reply_words[0u64] = (bytes[0u64] as u64) | ((bytes[1u64] as u64) << 8u64);
+        |kernel|::Kernel::send(gate, sender, @reply_words, 2u64)
     }
 }
