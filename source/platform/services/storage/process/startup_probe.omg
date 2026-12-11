@@ -49,18 +49,18 @@ public machine run(
         blocks?
         terminates?
     {
-        let recv: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
-        let send: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-        transition recv >= |kernel|::ERROR_BASE || send >= |kernel|::ERROR_BASE {
+        let receive_handle: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let send_handle: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition receive_handle >= |kernel|::ERROR_BASE || send_handle >= |kernel|::ERROR_BASE {
             true -> (ProbeOutcome::Exit { code: 1u64 }),
-            _ -> blocks? wait_loop(gate, recv, send, mode)
+            _ -> blocks? wait_loop(gate, receive_handle, send_handle, mode)
         }
     }
 
     machine wait_loop(
         gate: @|kernel|::Gate,
-        recv: u64,
-        send: u64,
+        receive_handle: u64,
+        send_handle: u64,
         mode: u64
     ) -> ProbeOutcome
         reaches none
@@ -69,13 +69,13 @@ public machine run(
     {
         let msg: [u8; 41] = "Cathedral storage: startup probe waiting\n";
         |log|::write_bytes(gate, @msg[..]);
-        blocks? recv_loop(gate, recv, send, mode)
+        blocks? recv_loop(gate, receive_handle, send_handle, mode)
     }
 
     machine recv_loop(
         gate: @|kernel|::Gate,
-        recv: u64,
-        send: u64,
+        receive_handle: u64,
+        send_handle: u64,
         mode: u64
     ) -> ProbeOutcome
         reaches none
@@ -83,19 +83,19 @@ public machine run(
         terminates?
     {
         mutable received_words: [u64; 8];
-        let receive_status: u64 = blocks? |kernel|::Kernel::receive(gate, recv, @mutable received_words);
+        let receive_status: u64 = blocks? |kernel|::Kernel::receive(gate, receive_handle, @mutable received_words);
         transition {
             receive_status == |kernel|::PEER_CLOSED -> (ProbeOutcome::Exit { code: 0u64 }),
             receive_status >= |kernel|::ERROR_BASE -> (ProbeOutcome::Exit { code: 1u64 }),
-            mode == 4u64 -> blocks? send_wrong(gate, recv, send, mode),
-            _ -> blocks? recv_loop(gate, recv, send, mode)
+            mode == 4u64 -> blocks? send_wrong(gate, receive_handle, send_handle, mode),
+            _ -> blocks? recv_loop(gate, receive_handle, send_handle, mode)
         }
     }
 
     machine send_wrong(
         gate: @|kernel|::Gate,
-        recv: u64,
-        send: u64,
+        receive_handle: u64,
+        send_handle: u64,
         mode: u64
     ) -> ProbeOutcome
         reaches none
@@ -105,8 +105,8 @@ public machine run(
         mutable reply_words: [u64; 8];
         // "wrong" in little-endian: 'w'=0x77, 'r'=0x72, 'o'=0x6f, 'n'=0x6e, 'g'=0x67
         reply_words[0u64] = 0x676e6f7277u64;
-        let ignored: u64 = |kernel|::Kernel::send(gate, send, @reply_words, 5u64);
-        blocks? recv_loop(gate, recv, send, mode)
+        let ignored: u64 = |kernel|::Kernel::send(gate, send_handle, @reply_words, 5u64);
+        blocks? recv_loop(gate, receive_handle, send_handle, mode)
     }
 
     machine bad_ready(

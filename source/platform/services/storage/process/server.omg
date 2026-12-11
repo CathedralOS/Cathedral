@@ -84,37 +84,37 @@ machine try_connect_link(
     )
         reaches none
     {
-        let first: u64 = |kernel|::Kernel::link_connect(gate, slot.link);
-        transition first < |kernel|::ERROR_BASE {
-            true -> bind_handles(gate, slot, first),
+        let first_bootstrap_index: u64 = |kernel|::Kernel::link_connect(gate, slot.link);
+        transition first_bootstrap_index < |kernel|::ERROR_BASE {
+            true -> bind_handles(gate, slot, first_bootstrap_index),
             _ -> done()
         }
     }
     machine bind_handles(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
-        first: u64
+        first_bootstrap_index: u64
     )
-        requires first < |kernel|::ERROR_BASE
+        requires first_bootstrap_index < |kernel|::ERROR_BASE
         reaches none
     {
-        // Service side of a boot link gets (receive = first, send = first + 1).
-        let r: u64 = |kernel|::Kernel::bootstrap(gate, first);
-        let s: u64 = |kernel|::Kernel::bootstrap(gate, first + 1u64);
-        transition r < |kernel|::ERROR_BASE && s < |kernel|::ERROR_BASE {
-            true -> mark_armed(slot, r, s),
+        // Service side of a boot link gets (receive = first_bootstrap_index, send = first_bootstrap_index + 1).
+        let receive_handle: u64 = |kernel|::Kernel::bootstrap(gate, first_bootstrap_index);
+        let send_handle: u64 = |kernel|::Kernel::bootstrap(gate, first_bootstrap_index + 1u64);
+        transition receive_handle < |kernel|::ERROR_BASE && send_handle < |kernel|::ERROR_BASE {
+            true -> mark_armed(slot, receive_handle, send_handle),
             _ -> done()
         }
     }
     machine mark_armed(
         slot: @mutable PeerSlot,
-        r: u64,
-        s: u64
+        receive_handle: u64,
+        send_handle: u64
     )
         reaches none
     {
-        slot.recv = r;
-        slot.send = s;
+        slot.recv = receive_handle;
+        slot.send = send_handle;
         slot.state = SLOT_ARMED;
     }
     machine done()
@@ -161,14 +161,14 @@ machine check_armed(
     )
         reaches none
     {
-        let r: u64 = slot.recv;
-        let s: u64 = slot.send;
+        let receive_handle: u64 = slot.recv;
+        let send_handle: u64 = slot.send;
         slot.recv = 0u64;
         slot.send = 0u64;
-        let st: u64 = |srv|::begin(@mutable slot.listener, s, r, |time|::after(now, 300u64), objects);
-        transition st == 0u64 {
+        let listener_start_status: u64 = |srv|::begin(@mutable slot.listener, send_handle, receive_handle, |time|::after(now, 300u64), objects);
+        transition listener_start_status == 0u64 {
             true -> set_active(slot),
-            _ -> close_failed(gate, slot, r, s)
+            _ -> close_failed(gate, slot, receive_handle, send_handle)
         }
     }
     machine set_active(
@@ -181,13 +181,13 @@ machine check_armed(
     machine close_failed(
         gate: @|kernel|::Gate,
         slot: @mutable PeerSlot,
-        r: u64,
-        s: u64
+        receive_handle: u64,
+        send_handle: u64
     )
         reaches none
     {
-        let i1: u64 = |kernel|::Kernel::close(gate, r);
-        let i2: u64 = |kernel|::Kernel::close(gate, s);
+        let receive_close_status: u64 = |kernel|::Kernel::close(gate, receive_handle);
+        let send_close_status: u64 = |kernel|::Kernel::close(gate, send_handle);
         slot.state = SLOT_DISCONNECTED;
     }
     machine done()
@@ -836,11 +836,11 @@ public machine serve_configured(
         blocks? |ws|::recover_watch_state(@st.engine, gate, clock, @mutable st.vol, @mutable st.watches);
         let rec_lbl: [u8; 9] = "recovered";
         |log|::report_metrics(gate, @rec_lbl[..]);
-        let r0: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
-        let s0: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
-        transition r0 >= |kernel|::ERROR_BASE || s0 >= |kernel|::ERROR_BASE {
+        let control_receive_handle: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        let control_send_handle: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
+        transition control_receive_handle >= |kernel|::ERROR_BASE || control_send_handle >= |kernel|::ERROR_BASE {
             true -> (1u64),
-            _ -> blocks? bind_links(gate, clock, st, r0, s0)
+            _ -> blocks? bind_links(gate, clock, st, control_receive_handle, control_send_handle)
         }
     }
 
@@ -848,15 +848,15 @@ public machine serve_configured(
         gate: @|kernel|::Gate,
         clock: u64,
         st: @mutable ServiceState,
-        r0: u64,
-        s0: u64
+        control_receive_handle: u64,
+        control_send_handle: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        st.ctrl.recv = r0;
-        st.ctrl.send = s0;
+        st.ctrl.recv = control_receive_handle;
+        st.ctrl.send = control_send_handle;
         st.ctrl.state = SLOT_ARMED;
         st.root0.link = opt_link(|kernel|::Kernel::link_handle(gate, 0u64));
         st.root1.link = opt_link(|kernel|::Kernel::link_handle(gate, 1u64));
