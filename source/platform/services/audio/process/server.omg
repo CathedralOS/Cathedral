@@ -267,16 +267,16 @@ machine zero_accum(
 }
 
 machine add_sat(
-    a: i32,
-    b: i32
+    first_sample: i32,
+    second_sample: i32
 ) -> i32
     reaches none
 {
-    let s: i64 = (a as i64) + (b as i64);
+    let sum: i64 = (first_sample as i64) + (second_sample as i64);
     transition {
-        s > 262144i64 -> (262144i32),
-        s < -262144i64 -> (-262144i32),
-        _ -> (s as i32)
+        sum > 262144i64 -> (262144i32),
+        sum < -262144i64 -> (-262144i32),
+        _ -> (sum as i32)
     }
 }
 
@@ -714,15 +714,15 @@ machine mix_and_submit_period(
     machine mix_all_streams(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        i: u64
+        stream_index: u64
     )
-        requires i <= |amix|::MAX_STREAMS
+        requires stream_index <= |amix|::MAX_STREAMS
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+        terminates by stream_index -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        transition i < |amix|::MAX_STREAMS {
-            true -> blocks? mix_one(gate, rt, i),
+        transition stream_index < |amix|::MAX_STREAMS {
+            true -> blocks? mix_one(gate, rt, stream_index),
             _ -> done()
         }
     }
@@ -730,85 +730,85 @@ machine mix_and_submit_period(
     machine mix_one(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        i: u64
+        stream_index: u64
     )
-        requires i < |amix|::MAX_STREAMS
+        requires stream_index < |amix|::MAX_STREAMS
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+        terminates by stream_index -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        transition rt.mixer.streams[i].active {
-            true -> blocks? process_active(gate, rt, i),
-            _ -> blocks? mix_all_streams(gate, rt, i + 1u64)
+        transition rt.mixer.streams[stream_index].active {
+            true -> blocks? process_active(gate, rt, stream_index),
+            _ -> blocks? mix_all_streams(gate, rt, stream_index + 1u64)
         }
     }
 
     machine process_active(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        i: u64
+        stream_index: u64
     )
-        requires i < |amix|::MAX_STREAMS
+        requires stream_index < |amix|::MAX_STREAMS
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+        terminates by stream_index -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        let stream_slot: |amix|::StreamSlot = rt.mixer.streams[i];
+        let stream_slot: |amix|::StreamSlot = rt.mixer.streams[stream_index];
         let reader: |rmem|::Reader = |rmem|::Reader { handle: stream_slot.handle };
         mutable hdr: [u64; 8];
         let rc: u64 = blocks? |rmem|::read(gate, @reader, 0u64, @mutable hdr, 8u64);
         transition rc == 0u64 && stream_slot.pages >= |aring|::MIN_RING_PAGES && stream_slot.pages <= |aring|::MAX_RING_PAGES {
-            true -> blocks? check_hdr(gate, rt, i, stream_slot, @hdr),
-            _ -> blocks? mark_malformed(gate, rt, i)
+            true -> blocks? check_hdr(gate, rt, stream_index, stream_slot, @hdr),
+            _ -> blocks? mark_malformed(gate, rt, stream_index)
         }
     }
 
     machine mark_malformed(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        i: u64
+        stream_index: u64
     )
-        requires i < |amix|::MAX_STREAMS
+        requires stream_index < |amix|::MAX_STREAMS
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+        terminates by stream_index -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        rt.mixer.streams[i].malformed = rt.mixer.streams[i].malformed +% 1u64;
+        rt.mixer.streams[stream_index].malformed = rt.mixer.streams[stream_index].malformed +% 1u64;
         rt.mixer.total_malformed = rt.mixer.total_malformed +% 1u64;
-        blocks? mix_all_streams(gate, rt, i + 1u64)
+        blocks? mix_all_streams(gate, rt, stream_index + 1u64)
     }
 
     machine check_hdr(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        i: u64,
+        stream_index: u64,
         stream_slot: |amix|::StreamSlot,
         hdr: @[u64; 8]
     )
-        requires i < |amix|::MAX_STREAMS && stream_slot.pages >= |aring|::MIN_RING_PAGES && stream_slot.pages <= |aring|::MAX_RING_PAGES
+        requires stream_index < |amix|::MAX_STREAMS && stream_slot.pages >= |aring|::MIN_RING_PAGES && stream_slot.pages <= |aring|::MAX_RING_PAGES
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+        terminates by stream_index -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
         transition |aring|::validate_ring_header(hdr, stream_slot.pages, stream_slot.read_pos) {
-            |aring|::RingHeaderCheck::Malformed { reason } -> blocks? mark_malformed(gate, rt, i),
+            |aring|::RingHeaderCheck::Malformed { reason } -> blocks? mark_malformed(gate, rt, stream_index),
             |aring|::RingHeaderCheck::Valid { avail_frames, write_pos, flags, gain_q16 } ->
-                blocks? consume_stream(gate, rt, i, stream_slot, avail_frames, flags)
+                blocks? consume_stream(gate, rt, stream_index, stream_slot, avail_frames, flags)
         }
     }
 
     machine consume_stream(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        i: u64,
+        stream_index: u64,
         stream_slot: |amix|::StreamSlot,
         avail_frames: u64,
         flags: u64
     )
-        requires i < |amix|::MAX_STREAMS
+        requires stream_index < |amix|::MAX_STREAMS
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
+        terminates by stream_index -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
         let take: u64 = match avail_frames <= |afmt|::PERIOD_FRAMES {
             true -> (avail_frames),
@@ -816,14 +816,14 @@ machine mix_and_submit_period(
         };
         let is_eos: bool = (flags & |aring|::RING_FLAG_EOS) != 0u64;
         let is_ring_paused: bool = (flags & |aring|::RING_FLAG_PAUSED) != 0u64;
-        maybe_underrun(rt, i, take < |afmt|::PERIOD_FRAMES && !is_eos && !stream_slot.paused && !is_ring_paused);
-        let effective_policy: |amix|::EffectivePolicy = |amix|::mixer_effective_policy(@rt.mixer, i);
+        maybe_underrun(rt, stream_index, take < |afmt|::PERIOD_FRAMES && !is_eos && !stream_slot.paused && !is_ring_paused);
+        let effective_policy: |amix|::EffectivePolicy = |amix|::mixer_effective_policy(@rt.mixer, stream_index);
         let audible: bool = take > 0u64 && !effective_policy.muted && !is_ring_paused && effective_policy.gain_q16 > 0u64 && stream_slot.capacity_frames >= 2048u64
             && stream_slot.capacity_frames <= 8192u64;
         blocks? maybe_mix_samples(gate, rt, stream_slot, take, effective_policy.gain_q16, audible);
-        rt.mixer.streams[i].read_pos = stream_slot.read_pos +% take;
-        rt.mixer.streams[i].consumed_frames = stream_slot.consumed_frames +% take;
-        blocks? mix_all_streams(gate, rt, i + 1u64)
+        rt.mixer.streams[stream_index].read_pos = stream_slot.read_pos +% take;
+        rt.mixer.streams[stream_index].consumed_frames = stream_slot.consumed_frames +% take;
+        blocks? mix_all_streams(gate, rt, stream_index + 1u64)
     }
 
     machine maybe_underrun(
