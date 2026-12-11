@@ -551,7 +551,7 @@ reaches |launch_auth|::ProgramLaunch {
     }
 }
 
-machine run_build(compiler: @[u8], repo_root: @[u8], work_dir: @[u8], lib_root: @[u8]) -> i32
+machine run_build(compiler: @[u8], repo_root: @[u8], work_dir: @[u8], lib_root: @[u8], stage: u8) -> i32
 blocks?
 reaches |proc_auth|::StandardError
     + |fs_auth|::FilesystemContentRead
@@ -574,7 +574,7 @@ terminates? {
         && path_append(@mutable env_p, "OMEGA_LIBRARY_ROOT=")
         && path_append(@mutable env_p, lib_root);
     transition ok_p {
-        true -> blocks? do_steps(compiler, repo_root, @entry_p, @psi_p, @boot_p, @deliv_p, @out_p, @env_p),
+        true -> blocks? do_steps(compiler, repo_root, @entry_p, @psi_p, @boot_p, @deliv_p, @out_p, @env_p, stage),
         false -> fail("omega-kernel: path exceeds buffer capacity")
     }
 
@@ -592,7 +592,8 @@ terminates? {
         boot_p: @'p PathBuf,
         deliv_p: @'p PathBuf,
         out_p: @'p PathBuf,
-        env_p: @'p PathBuf
+        env_p: @'p PathBuf,
+        stage: u8
     ) -> i32
     blocks?
     reaches |proc_auth|::StandardError
@@ -610,12 +611,17 @@ terminates? {
         let env_s: @'p [u8]   = @env_p.bytes[0..|oi|::clamp_u64(env_p.len, 1024)];
         let env_arr: [@'p [u8]; 1] = [env_s];
 
-        // Step 1: emit Terminal Psi for the pure-Omega UEFI kernel.
-        let args1: [@'p [u8]; 5] = ["--emit-psi", psi_s, "--target", "uefi_x86_64", entry_s];
-        let ok1: bool = blocks? run_child_checked(compiler, @args1[..], repo_root, @env_arr[..]);
-        transition ok1 {
-            true -> blocks? step2_and_3(compiler, repo_root, entry_s, psi_s, boot_s, deliv_s, out_s, @env_arr[..]),
-            false -> fail("omega-kernel: step 1 (--emit-psi) failed")
+        transition stage == 2 {
+            true -> blocks? step3_build(compiler, repo_root, entry_s, boot_s, deliv_s, out_s, @env_arr[..]),
+            false -> {
+                // Step 1: emit Terminal Psi for the pure-Omega UEFI kernel.
+                let args1: [@'p [u8]; 5] = ["--emit-psi", psi_s, "--target", "uefi_x86_64", entry_s];
+                let ok1: bool = blocks? run_child_checked(compiler, @args1[..], repo_root, @env_arr[..]);
+                transition ok1 {
+                    true -> blocks? step2_and_3(compiler, repo_root, entry_s, psi_s, boot_s, deliv_s, out_s, @env_arr[..], stage),
+                    false -> fail("omega-kernel: step 1 (--emit-psi) failed")
+                }
+            }
         }
     }
 
@@ -627,7 +633,8 @@ terminates? {
         boot_s: @'p [u8],
         deliv_s: @'p [u8],
         out_s: @'p [u8],
-        env_arr: @[@'p [u8]]
+        env_arr: @[@'p [u8]],
+        stage: u8
     ) -> i32
     blocks?
     reaches |proc_auth|::StandardError
@@ -640,7 +647,10 @@ terminates? {
         // Step 2: synthesize OMGINST1 bootstrap & interrupt-delivery assumption records.
         let rc_syn: i32 = blocks? run_synthesize(psi_s, boot_s, deliv_s);
         transition rc_syn == 0 {
-            true -> blocks? step3_build(compiler, repo_root, entry_s, boot_s, deliv_s, out_s, env_arr),
+            true -> match stage == 1 {
+                true -> 0,
+                false -> blocks? step3_build(compiler, repo_root, entry_s, boot_s, deliv_s, out_s, env_arr)
+            },
             false -> rc_syn
         }
     }
@@ -859,15 +869,22 @@ terminates? {
         + |fs_auth|::FilesystemNamespaceMutation
         + |launch_auth|::ProgramLaunch
     terminates? {
-        transition |oi|::bytes_eq(tok_slice(t1), "--build") {
-            true -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5)),
-            false -> usage()
+        let cmd: @[u8] = tok_slice(t1);
+        transition |oi|::bytes_eq(cmd, "--build") {
+            true -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 0),
+            false -> match |oi|::bytes_eq(cmd, "--build-psi") {
+                true -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 1),
+                false -> match |oi|::bytes_eq(cmd, "--build-efi") {
+                    true -> blocks? run_build(tok_slice(t2), tok_slice(t3), tok_slice(t4), tok_slice(t5), 2),
+                    false -> usage()
+                }
+            }
         }
     }
 
     machine usage() -> i32
     reaches |proc_auth|::StandardError {
-        |stderr|::ErrorConsole::write_line("usage: omega-kernel [--self-test | --sha256 <file> | --sha256-str <text> | --digest-tree <repo> <dir> | --synthesize <psi> <boot> <deliv> | --build <compiler> <repo> <work> <lib> | --db-receipt-plan <sidecar> <mig|-> <0|1> <spec> <desired> <known> | --db-receipt-commit <desired> <log> <sidecar>]");
+        |stderr|::ErrorConsole::write_line("usage: omega-kernel [--self-test | --sha256 <file> | --sha256-str <text> | --digest-tree <repo> <dir> | --synthesize <psi> <boot> <deliv> | --build|--build-psi|--build-efi <compiler> <repo> <work> <lib> | --db-receipt-plan <sidecar> <mig|-> <0|1> <spec> <desired> <known> | --db-receipt-commit <desired> <log> <sidecar>]");
         2
     }
 }
