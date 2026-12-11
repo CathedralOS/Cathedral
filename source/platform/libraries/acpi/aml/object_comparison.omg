@@ -55,10 +55,10 @@ public machine compare(
         size: |integers|::IntegerSize,
         target: |implicit_conversions|::ConversionTarget
     ) -> ObjectComparison {
-        let a: |implicit_conversions|::ImplicitResult = |implicit_conversions|::convert(input, length, unit, store, left, size, target);
-        transition a {
+        let left_conversion: |implicit_conversions|::ImplicitResult = |implicit_conversions|::convert(input, length, unit, store, left, size, target);
+        transition left_conversion {
             |implicit_conversions|::ImplicitResult::Failure { reason } -> (ObjectComparison::Failure { reason: reason }),
-            _ -> other(input, length, unit, store, right, size, target, a)
+            _ -> other(input, length, unit, store, right, size, target, left_conversion)
         }
     }
     machine other(
@@ -69,94 +69,94 @@ public machine compare(
         right: u64,
         size: |integers|::IntegerSize,
         target: |implicit_conversions|::ConversionTarget,
-        a: |implicit_conversions|::ImplicitResult
+        left_conversion: |implicit_conversions|::ImplicitResult
     ) -> ObjectComparison {
-        let b: |implicit_conversions|::ImplicitResult = |implicit_conversions|::convert(input, length, unit, store, right, size, target);
-        transition b {
+        let right_conversion: |implicit_conversions|::ImplicitResult = |implicit_conversions|::convert(input, length, unit, store, right, size, target);
+        transition right_conversion {
             |implicit_conversions|::ImplicitResult::Failure { reason } -> (ObjectComparison::Failure { reason: reason }),
-            _ -> order(a, b)
+            _ -> order(left_conversion, right_conversion)
         }
     }
     machine order(
-        a: |implicit_conversions|::ImplicitResult,
-        b: |implicit_conversions|::ImplicitResult
+        left_conversion: |implicit_conversions|::ImplicitResult,
+        right_conversion: |implicit_conversions|::ImplicitResult
     ) -> ObjectComparison {
-        let result: ObjectComparison = oc_order(a, b);
+        let result: ObjectComparison = oc_order(left_conversion, right_conversion);
         result
     }
 }
 machine oc_order(
-    a: |implicit_conversions|::ImplicitResult,
-    b: |implicit_conversions|::ImplicitResult
+    left_conversion: |implicit_conversions|::ImplicitResult,
+    right_conversion: |implicit_conversions|::ImplicitResult
 ) -> ObjectComparison {
-    transition a {
-        |implicit_conversions|::ImplicitResult::Integer { number } -> integer(number, b),
-        |implicit_conversions|::ImplicitResult::Buffer { length, bytes } -> buffer(@bytes, length, b),
-        |implicit_conversions|::ImplicitResult::String { length, bytes } -> string(@bytes, length, b),
+    transition left_conversion {
+        |implicit_conversions|::ImplicitResult::Integer { number } -> integer(number, right_conversion),
+        |implicit_conversions|::ImplicitResult::Buffer { length, bytes } -> buffer(@bytes, length, right_conversion),
+        |implicit_conversions|::ImplicitResult::String { length, bytes } -> string(@bytes, length, right_conversion),
         _ -> (ObjectComparison::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
     }
     machine integer(
-        a: u64,
-        b: |implicit_conversions|::ImplicitResult
+        left_number: u64,
+        right_conversion: |implicit_conversions|::ImplicitResult
     ) -> ObjectComparison {
-        transition b {
-            |implicit_conversions|::ImplicitResult::Integer { number } -> numbers(a, number),
+        transition right_conversion {
+            |implicit_conversions|::ImplicitResult::Integer { number } -> numbers(left_number, number),
             _ -> (ObjectComparison::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
     machine numbers(
-        a: u64,
-        b: u64
+        left_number: u64,
+        right_number: u64
     ) -> ObjectComparison {
         transition {
-            a < b -> (ObjectComparison::Less),
-            a > b -> (ObjectComparison::Greater),
+            left_number < right_number -> (ObjectComparison::Less),
+            left_number > right_number -> (ObjectComparison::Greater),
             _ -> (ObjectComparison::Equal)
         }
     }
     machine buffer(
-        a: @[u8; 256],
+        left_bytes: @[u8; 256],
         length: u64,
-        b: |implicit_conversions|::ImplicitResult
+        right_conversion: |implicit_conversions|::ImplicitResult
     ) -> ObjectComparison {
-        transition b {
-            |implicit_conversions|::ImplicitResult::Buffer { length as right_length, bytes } -> buffers(a, length, @bytes, right_length),
+        transition right_conversion {
+            |implicit_conversions|::ImplicitResult::Buffer { length as right_length, bytes } -> buffers(left_bytes, length, @bytes, right_length),
             _ -> (ObjectComparison::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
     machine buffers(
-        a: @[u8; 256],
-        a_length: u64,
-        b: @[u8; 256],
-        b_length: u64
+        left_bytes: @[u8; 256],
+        left_byte_count: u64,
+        right_bytes: @[u8; 256],
+        right_byte_count: u64
     ) -> ObjectComparison {
         let order: |byte_comparison|::Comparison = |byte_comparison|::compare_buffers(
-            a,
-            a_length,
-            b,
-            b_length,
+            left_bytes,
+            left_byte_count,
+            right_bytes,
+            right_byte_count,
             |byte_comparison|::BufferOrdering::Lexicographic
         );
         let result: ObjectComparison = oc_bytes(order);
         result
     }
     machine string(
-        a: @[u8; 256],
+        left_bytes: @[u8; 256],
         length: u64,
-        b: |implicit_conversions|::ImplicitResult
+        right_conversion: |implicit_conversions|::ImplicitResult
     ) -> ObjectComparison {
-        transition b {
-            |implicit_conversions|::ImplicitResult::String { length as right_length, bytes } -> strings(a, length, @bytes, right_length),
+        transition right_conversion {
+            |implicit_conversions|::ImplicitResult::String { length as right_length, bytes } -> strings(left_bytes, length, @bytes, right_length),
             _ -> (ObjectComparison::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
     machine strings(
-        a: @[u8; 256],
-        a_length: u64,
-        b: @[u8; 256],
-        b_length: u64
+        left_bytes: @[u8; 256],
+        left_byte_count: u64,
+        right_bytes: @[u8; 256],
+        right_byte_count: u64
     ) -> ObjectComparison {
-        let order: |byte_comparison|::Comparison = |byte_comparison|::compare_strings(a, a_length, b, b_length);
+        let order: |byte_comparison|::Comparison = |byte_comparison|::compare_strings(left_bytes, left_byte_count, right_bytes, right_byte_count);
         let result: ObjectComparison = oc_bytes(order);
         result
     }
