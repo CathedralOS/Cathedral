@@ -425,14 +425,14 @@ public machine mixer_effective_policy(
         scope: u64,
         gain: u64,
         muted: bool,
-        i: u64
+        policy_rule_index: u64
     ) -> EffectivePolicy
-        requires i <= MAX_POLICY_RULES
+        requires policy_rule_index <= MAX_POLICY_RULES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        transition i < MAX_POLICY_RULES {
-            true -> step_r(m, scope, gain, muted, i),
+        transition policy_rule_index < MAX_POLICY_RULES {
+            true -> step_r(m, scope, gain, muted, policy_rule_index),
             _ -> (EffectivePolicy { gain_q16: gain, muted: muted })
         }
     }
@@ -448,14 +448,14 @@ public machine mixer_effective_policy(
         reaches none
         terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        let r: PolicyRule = m.rules[policy_rule_index];
-        let hit: bool = r.active && |aproto|::scope_matches(scope, r.target_scope, r.scope_mask);
-        let ng: u64 = match hit {
-            true -> |afmt|::combine_gain(gain, r.gain_q16),
+        let matched_rule: PolicyRule = m.rules[policy_rule_index];
+        let hit: bool = matched_rule.active && |aproto|::scope_matches(scope, matched_rule.target_scope, matched_rule.scope_mask);
+        let effective_gain: u64 = match hit {
+            true -> |afmt|::combine_gain(gain, matched_rule.gain_q16),
             _ -> gain
         };
-        let nm: bool = muted || (hit && r.muted);
-        fold_rules(m, scope, ng, nm, policy_rule_index + 1u64)
+        let effective_mute: bool = muted || (hit && matched_rule.muted);
+        fold_rules(m, scope, effective_gain, effective_mute, policy_rule_index + 1u64)
     }
 }
 
@@ -580,15 +580,15 @@ public machine mixer_policy_set(
         mask: u64,
         gain: u64,
         muted: bool,
-        i: u64,
+        policy_rule_index: u64,
         free_slot: u64
     ) -> u64
-        requires i <= MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
+        requires policy_rule_index <= MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        transition i < MAX_POLICY_RULES {
-            true -> probe(m, target, mask, gain, muted, i, free_slot),
+        transition policy_rule_index < MAX_POLICY_RULES {
+            true -> probe(m, target, mask, gain, muted, policy_rule_index, free_slot),
             _ -> commit_free(m, target, mask, gain, muted, free_slot)
         }
     }
@@ -599,31 +599,31 @@ public machine mixer_policy_set(
         mask: u64,
         gain: u64,
         muted: bool,
-        i: u64,
+        policy_rule_index: u64,
         free_slot: u64
     ) -> u64
-        requires i < MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
+        requires policy_rule_index < MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        let r: PolicyRule = m.rules[i];
-        transition r.active && r.target_scope == target && r.scope_mask == mask {
-            true -> write_slot(m, target, mask, gain, muted, i),
-            _ -> next_probe(m, target, mask, gain, muted, i, pick_free(free_slot, i, !r.active))
+        let matched_rule: PolicyRule = m.rules[policy_rule_index];
+        transition matched_rule.active && matched_rule.target_scope == target && matched_rule.scope_mask == mask {
+            true -> write_slot(m, target, mask, gain, muted, policy_rule_index),
+            _ -> next_probe(m, target, mask, gain, muted, policy_rule_index, pick_free(free_slot, policy_rule_index, !matched_rule.active))
         }
     }
 
     machine pick_free(
         cur: u64,
-        i: u64,
+        policy_rule_index: u64,
         is_free: bool
     ) -> u64
-        requires cur <= MAX_POLICY_RULES && i < MAX_POLICY_RULES
+        requires cur <= MAX_POLICY_RULES && policy_rule_index < MAX_POLICY_RULES
         ensures result <= MAX_POLICY_RULES
         reaches none
     {
         transition cur == MAX_POLICY_RULES && is_free {
-            true -> (i),
+            true -> (policy_rule_index),
             _ -> (cur)
         }
     }
@@ -634,14 +634,14 @@ public machine mixer_policy_set(
         mask: u64,
         gain: u64,
         muted: bool,
-        i: u64,
+        policy_rule_index: u64,
         free_slot: u64
     ) -> u64
-        requires i < MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
+        requires policy_rule_index < MAX_POLICY_RULES && free_slot <= MAX_POLICY_RULES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        upsert(m, target, mask, gain, muted, i + 1u64, free_slot)
+        upsert(m, target, mask, gain, muted, policy_rule_index + 1u64, free_slot)
     }
 
     machine commit_free(
@@ -703,14 +703,14 @@ public machine mixer_policy_revoke(
         m: @mutable MixerState,
         target: u64,
         mask: u64,
-        i: u64
+        policy_rule_index: u64
     )
-        requires i <= MAX_POLICY_RULES
+        requires policy_rule_index <= MAX_POLICY_RULES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        transition i < MAX_POLICY_RULES {
-            true -> clear_one(m, target, mask, i),
+        transition policy_rule_index < MAX_POLICY_RULES {
+            true -> clear_one(m, target, mask, policy_rule_index),
             _ -> {
             }
         }
@@ -719,20 +719,20 @@ public machine mixer_policy_revoke(
         m: @mutable MixerState,
         target: u64,
         mask: u64,
-        i: u64
+        policy_rule_index: u64
     )
-        requires i < MAX_POLICY_RULES
+        requires policy_rule_index < MAX_POLICY_RULES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_POLICY_RULES)
     {
-        let rule: PolicyRule = m.rules[i];
+        let rule: PolicyRule = m.rules[policy_rule_index];
         let contained: bool = rule.active && (rule.scope_mask & mask) == mask && |aproto|::scope_matches(rule.target_scope, target, mask);
-        m.rules[i] = match contained {
+        m.rules[policy_rule_index] = match contained {
             true -> empty_rule(),
             _ -> rule
         };
         transition {
-            _ -> clear_subtree_rules(m, target, mask, i + 1u64)
+            _ -> clear_subtree_rules(m, target, mask, policy_rule_index + 1u64)
         }
     }
 
@@ -741,16 +741,16 @@ public machine mixer_policy_revoke(
         target: u64,
         mask: u64,
         out_h: @mutable [u64; 8],
-        i: u64,
+        policy_rule_index: u64,
         cnt: u64
     ) -> u64
-        requires i <= MAX_STREAMS && cnt <= i
+        requires policy_rule_index <= MAX_STREAMS && cnt <= policy_rule_index
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        transition i < MAX_STREAMS {
-            true -> check_one(m, target, mask, out_h, i, cnt),
+        transition policy_rule_index < MAX_STREAMS {
+            true -> check_one(m, target, mask, out_h, policy_rule_index, cnt),
             _ -> (cnt)
         }
     }
@@ -760,19 +760,19 @@ public machine mixer_policy_revoke(
         target: u64,
         mask: u64,
         out_h: @mutable [u64; 8],
-        i: u64,
+        policy_rule_index: u64,
         cnt: u64
     ) -> u64
-        requires i < MAX_STREAMS && cnt <= i
+        requires policy_rule_index < MAX_STREAMS && cnt <= policy_rule_index
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        let stream_slot: StreamSlot = m.streams[i];
+        let stream_slot: StreamSlot = m.streams[policy_rule_index];
         let hit: bool = stream_slot.active && !stream_slot.is_system && |aproto|::scope_matches(stream_slot.owner_scope, target, mask);
         transition hit {
-            true -> retire_one(m, target, mask, out_h, i, cnt, stream_slot.handle),
-            _ -> sweep(m, target, mask, out_h, i + 1u64, cnt)
+            true -> retire_one(m, target, mask, out_h, policy_rule_index, cnt, stream_slot.handle),
+            _ -> sweep(m, target, mask, out_h, policy_rule_index + 1u64, cnt)
         }
     }
 
@@ -781,18 +781,18 @@ public machine mixer_policy_revoke(
         target: u64,
         mask: u64,
         out_h: @mutable [u64; 8],
-        i: u64,
+        policy_rule_index: u64,
         cnt: u64,
         h: u64
     ) -> u64
-        requires i < MAX_STREAMS && cnt <= i
+        requires policy_rule_index < MAX_STREAMS && cnt <= policy_rule_index
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by policy_rule_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        m.streams[i] = empty_stream();
+        m.streams[policy_rule_index] = empty_stream();
         out_h[cnt] = h;
-        sweep(m, target, mask, out_h, i + 1u64, cnt + 1u64)
+        sweep(m, target, mask, out_h, policy_rule_index + 1u64, cnt + 1u64)
     }
 }
 
