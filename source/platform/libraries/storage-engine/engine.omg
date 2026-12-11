@@ -1886,7 +1886,7 @@ machine update_parent_branch(
         transition separator_insert_result {
             |branch|::BranchInsertOutcome::Done -> seal_and_commit_branch(engine, backing, parent_page_index, @mutable updated_parent_page),
             |branch|::BranchInsertOutcome::NeedsSplit ->
-                do_split_branch(engine, backing, parent_page_index, insertion_child_slot_index, original_parent_page, step)
+                split_parent_branch(engine, backing, parent_page_index, insertion_child_slot_index, original_parent_page, step)
         }
     }
 
@@ -1955,58 +1955,79 @@ machine update_parent_branch(
         }
     }
 
-    machine do_split_branch(
+    machine split_parent_branch(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
+        original_parent_page_index: u64,
+        insertion_child_slot_index: u64,
+        original_parent_page: @[u8; 4096],
         step: UpStep
     ) -> LevelOutcome
-        requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
+        requires insertion_child_slot_index <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
         let left_branch_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition left_branch_allocation {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> allocate_right_branch(engine, backing, bp, slot, old_b, step, page_index)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                allocate_right_branch(engine, backing, original_parent_page_index, insertion_child_slot_index, original_parent_page, step, page_index)
         }
     }
 
     machine allocate_right_branch(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
+        original_parent_page_index: u64,
+        insertion_child_slot_index: u64,
+        original_parent_page: @[u8; 4096],
         step: UpStep,
         left_branch_page_index: u64
     ) -> LevelOutcome
-        requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
+        requires insertion_child_slot_index <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
         let right_branch_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition right_branch_allocation {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> store_split_branches(engine, backing, bp, slot, old_b, step, left_branch_page_index, page_index)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                store_split_branches(
+                    engine,
+                    backing,
+                    original_parent_page_index,
+                    insertion_child_slot_index,
+                    original_parent_page,
+                    step,
+                    left_branch_page_index,
+                    page_index
+                )
         }
     }
 
     machine store_split_branches(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
+        original_parent_page_index: u64,
+        insertion_child_slot_index: u64,
+        original_parent_page: @[u8; 4096],
         step: UpStep,
         left_branch_page_index: u64,
         right_branch_page_index: u64
     ) -> LevelOutcome
-        requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
+        requires insertion_child_slot_index <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
         transition left_branch_page_index < |superblock|::MAX_PAGES && right_branch_page_index < |superblock|::MAX_PAGES {
-            true -> write_split_branches(engine, backing, bp, slot, old_b, step, left_branch_page_index, right_branch_page_index),
+            true ->
+                write_split_branches(
+                    engine,
+                    backing,
+                    original_parent_page_index,
+                    insertion_child_slot_index,
+                    original_parent_page,
+                    step,
+                    left_branch_page_index,
+                    right_branch_page_index
+                ),
             _ -> (LevelOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -2014,14 +2035,14 @@ machine update_parent_branch(
     machine write_split_branches(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
+        original_parent_page_index: u64,
+        insertion_child_slot_index: u64,
+        original_parent_page: @[u8; 4096],
         step: UpStep,
         left_branch_page_index: u64,
         right_branch_page_index: u64
     ) -> LevelOutcome
-        requires slot <= |branch|::MAX_BRANCH_KEYS
+        requires insertion_child_slot_index <= |branch|::MAX_BRANCH_KEYS
             && step.sep_key.len <= |page|::MAX_KEY_BYTES
             && left_branch_page_index < |superblock|::MAX_PAGES
             && right_branch_page_index < |superblock|::MAX_PAGES
@@ -2030,8 +2051,8 @@ machine update_parent_branch(
         mutable left_branch_bytes: [u8; 4096];
         mutable right_branch_bytes: [u8; 4096];
         let branch_split_result: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
-            old_b,
-            slot,
+            original_parent_page,
+            insertion_child_slot_index,
             step.left_page,
             @step.sep_key,
             step.right_page,
@@ -2042,7 +2063,7 @@ machine update_parent_branch(
         |page|::seal_data_page(@mutable right_branch_bytes);
         |page|::store_page_to_backing(backing, left_branch_page_index, @left_branch_bytes);
         |page|::store_page_to_backing(backing, right_branch_page_index, @right_branch_bytes);
-        free_page_staged(engine, bp);
+        free_page_staged(engine, original_parent_page_index);
         transition branch_split_result {
             |branch|::BranchSplitOutcome::Split { promoted_key } ->
                 (LevelOutcome::Next {
