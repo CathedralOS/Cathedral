@@ -4,8 +4,8 @@
 use {omega}/language/core/math/nat.omg;
 use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg as conn;
-use {runtime}/connection/mailbox.omg as mailbox;
-use {runtime}/server/opening.omg as opening;
+use {runtime}/connection/mailbox.omg;
+use {runtime}/server/opening.omg;
 use {runtime}/time.omg;
 use {runtime}/waiting.omg;
 
@@ -44,15 +44,7 @@ public data Transport {
 }
 
 public data TransportEvent [copy] {
-    case Request(
-        is_control: bool,
-        has_client: bool,
-        client: u64,
-        incarnation: u64,
-        req_id: u64,
-        frame: |conn|::Frame,
-        object: u64
-    );
+    case Request(is_control: bool, has_client: bool, client: u64, incarnation: u64, req_id: u64, frame: |conn|::Frame, object: u64);
     case Disconnected(client: u64, incarnation: u64);
     case ControlClosed(code: u64);
     case TimedOut;
@@ -74,12 +66,19 @@ data ScanOutcome [copy] {
     case None;
 }
 
-machine empty_outgoing() -> OutgoingReply reaches none {
+machine empty_outgoing(
+) -> OutgoingReply
+    reaches none
+{
     let empty_words: [u64; 8];
     OutgoingReply { active: false, id: 0u64, bytes: 0u64, payload: empty_words }
 }
 
-machine reset_slot_state(slot: @mutable Slot) reaches none {
+machine reset_slot_state(
+    slot: @mutable Slot
+)
+    reaches none
+{
     let fresh_peer: |conn|::Peer;
     slot.peer = fresh_peer;
     slot.connected = false;
@@ -104,7 +103,9 @@ machine activate_slot(
     now: u64,
     allow_pipeline: bool,
     allow_objects: bool
-) reaches none {
+)
+    reaches none
+{
     reset_slot_state(slot);
     slot.allow_pipeline = allow_pipeline;
     slot.allow_objects = allow_objects;
@@ -119,28 +120,40 @@ machine activate_slot(
     slot.closed_incarnation = 0u64;
 }
 
-public machine init(t: @mutable Transport, client_count: u64)
-requires client_count <= 6u64
-ensures t.client_count <= 6u64
-reaches none {
+public machine init(
+    t: @mutable Transport,
+    client_count: u64
+)
+    requires client_count <= 6u64
+    ensures t.client_count <= 6u64
+    reaches none
+{
     t.cursor = 0u64;
     t.client_count = client_count;
     clear_all(t, 0u64)
 
-    machine clear_all(t: @mutable Transport, i: u64)
-    requires i <= MAX_SLOTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+    machine clear_all(
+        t: @mutable Transport,
+        i: u64
+    )
+        requires i <= MAX_SLOTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
+    {
         transition i < MAX_SLOTS {
             true -> clear_one(t, i),
             _ -> done()
         }
     }
 
-    machine clear_one(t: @mutable Transport, i: u64)
-    requires i < MAX_SLOTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+    machine clear_one(
+        t: @mutable Transport,
+        i: u64
+    )
+        requires i < MAX_SLOTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
+    {
         t.slots[i].has_link = false;
         t.slots[i].link_handle = 0u64;
         t.slots[i].allow_pipeline = false;
@@ -151,7 +164,10 @@ reaches none {
         clear_all(t, i + 1u64)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine set_control(
@@ -160,7 +176,9 @@ public machine set_control(
     receiver: u64,
     now: u64,
     allow_objects: bool
-) reaches none {
+)
+    reaches none
+{
     t.slots[0u64].has_link = false;
     t.slots[0u64].link_handle = 0u64;
     activate_slot(@mutable t.slots[0u64], sender, receiver, now, false, allow_objects)
@@ -175,8 +193,9 @@ public machine install_client(
     allow_pipeline: bool,
     allow_objects: bool
 )
-requires client_idx < 6u64
-reaches none {
+    requires client_idx < 6u64
+    reaches none
+{
     let ch: u64 = client_idx + 1u64;
     t.slots[ch].has_link = false;
     t.slots[ch].link_handle = 0u64;
@@ -190,8 +209,9 @@ public machine set_client_link(
     allow_pipeline: bool,
     allow_objects: bool
 )
-requires client_idx < 6u64
-reaches none {
+    requires client_idx < 6u64
+    reaches none
+{
     let ch: u64 = client_idx + 1u64;
     t.slots[ch].has_link = true;
     t.slots[ch].link_handle = link_handle;
@@ -199,36 +219,65 @@ reaches none {
     t.slots[ch].allow_objects = allow_objects;
 }
 
-machine count_pending(slot: @Slot) -> u64
-ensures result <= MAX_IN_FLIGHT
-reaches none {
+machine count_pending(
+    slot: @Slot
+) -> u64
+    ensures result <= MAX_IN_FLIGHT
+    reaches none
+{
     let c0: u64 = nz(slot.pending[0u64]);
     let c1: u64 = nz(slot.pending[1u64]);
     let c2: u64 = nz(slot.pending[2u64]);
     let c3: u64 = nz(slot.pending[3u64]);
     c0 + c1 + c2 + c3
 
-    machine nz(v: u64) -> u64 ensures result <= 1u64 reaches none {
-        transition v != 0u64 { true -> (1u64), _ -> (0u64) }
+    machine nz(
+        v: u64
+    ) -> u64
+        ensures result <= 1u64
+        reaches none
+    {
+        transition v != 0u64 {
+            true -> (1u64),
+            _ -> (0u64)
+        }
     }
 }
 
-machine count_outgoing(slot: @Slot) -> u64
-ensures result <= MAX_IN_FLIGHT
-reaches none {
+machine count_outgoing(
+    slot: @Slot
+) -> u64
+    ensures result <= MAX_IN_FLIGHT
+    reaches none
+{
     let c0: u64 = b2u(slot.outgoing[0u64].active);
     let c1: u64 = b2u(slot.outgoing[1u64].active);
     let c2: u64 = b2u(slot.outgoing[2u64].active);
     let c3: u64 = b2u(slot.outgoing[3u64].active);
     c0 + c1 + c2 + c3
 
-    machine b2u(b: bool) -> u64 ensures result <= 1u64 reaches none {
-        transition b { true -> (1u64), _ -> (0u64) }
+    machine b2u(
+        b: bool
+    ) -> u64
+        ensures result <= 1u64
+        reaches none
+    {
+        transition b {
+            true -> (1u64),
+            _ -> (0u64)
+        }
     }
 }
 
-machine retire_slot(gate: @|kernel|::Gate, slot: @mutable Slot, is_client: bool)
-reaches none blocks? terminates? {
+machine retire_slot(
+    gate: @|kernel|::Gate,
+    slot: @mutable Slot,
+    is_client: bool
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let old_inc: u64 = slot.incarnation;
     let grant: u64 = slot.peer.grant;
     slot.peer.grant = 0u64;
@@ -237,79 +286,152 @@ reaches none blocks? terminates? {
     reset_slot_state(slot);
     mark_closed(slot, is_client, old_inc)
 
-    machine maybe_release(gate: @|kernel|::Gate, h: u64) reaches none blocks? {
+    machine maybe_release(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+        blocks?
+    {
         transition h != 0u64 {
             true -> blocks? rel(gate, h),
             _ -> done()
         }
-        machine rel(gate: @|kernel|::Gate, h: u64) reaches none blocks? {
+        machine rel(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+            blocks?
+        {
             let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
         }
     }
 
-    machine mark_closed(slot: @mutable Slot, is_client: bool, inc: u64) reaches none {
+    machine mark_closed(
+        slot: @mutable Slot,
+        is_client: bool,
+        inc: u64
+    )
+        reaches none
+    {
         transition is_client && inc != 0u64 {
             true -> set_closed(slot, inc),
             _ -> done()
         }
-        machine set_closed(slot: @mutable Slot, inc: u64) reaches none {
+        machine set_closed(
+            slot: @mutable Slot,
+            inc: u64
+        )
+            reaches none
+        {
             slot.has_closed = true;
             slot.closed_incarnation = inc;
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine close_all(gate: @|kernel|::Gate, t: @mutable Transport)
-reaches none blocks? terminates? {
+public machine close_all(
+    gate: @|kernel|::Gate,
+    t: @mutable Transport
+)
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? loop_close(gate, t, 0u64)
 
-    machine loop_close(gate: @|kernel|::Gate, t: @mutable Transport, i: u64)
-    requires i <= MAX_SLOTS
-    reaches none blocks? terminates? {
+    machine loop_close(
+        gate: @|kernel|::Gate,
+        t: @mutable Transport,
+        i: u64
+    )
+        requires i <= MAX_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
         transition i < MAX_SLOTS {
             true -> blocks? step_close(gate, t, i),
             _ -> done()
         }
     }
 
-    machine step_close(gate: @|kernel|::Gate, t: @mutable Transport, i: u64)
-    requires i < MAX_SLOTS
-    reaches none blocks? terminates? {
+    machine step_close(
+        gate: @|kernel|::Gate,
+        t: @mutable Transport,
+        i: u64
+    )
+        requires i < MAX_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? maybe_retire(gate, @mutable t.slots[i]);
         blocks? loop_close(gate, t, i + 1u64)
     }
 
-    machine maybe_retire(gate: @|kernel|::Gate, slot: @mutable Slot) reaches none blocks? terminates? {
+    machine maybe_retire(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         transition slot.connected {
             true -> blocks? retire_slot(gate, slot, false),
             _ -> done()
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // Flush buffered outgoing replies on a ready slot.
-machine flush_outgoing(gate: @|kernel|::Gate, slot: @mutable Slot) -> u64
-reaches none blocks? {
+machine flush_outgoing(
+    gate: @|kernel|::Gate,
+    slot: @mutable Slot
+) -> u64
+    reaches none
+    blocks?
+{
     blocks? loop_flush(gate, slot, 0u64)
 
-    machine loop_flush(gate: @|kernel|::Gate, slot: @mutable Slot, i: u64) -> u64
-    requires i <= MAX_IN_FLIGHT
-    reaches none blocks?
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT) {
+    machine loop_flush(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        i: u64
+    ) -> u64
+        requires i <= MAX_IN_FLIGHT
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT)
+    {
         transition i < MAX_IN_FLIGHT {
             true -> blocks? step_flush(gate, slot, i),
             _ -> (0u64)
         }
     }
 
-    machine step_flush(gate: @|kernel|::Gate, slot: @mutable Slot, i: u64) -> u64
-    requires i < MAX_IN_FLIGHT
-    reaches none blocks?
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT) {
+    machine step_flush(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        i: u64
+    ) -> u64
+        requires i < MAX_IN_FLIGHT
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT)
+    {
         let out: OutgoingReply = slot.outgoing[i];
         transition out.active && out.bytes <= 64u64 {
             true -> blocks? try_send(gate, slot, i, out),
@@ -317,24 +439,43 @@ reaches none blocks? {
         }
     }
 
-    machine try_send(gate: @|kernel|::Gate, slot: @mutable Slot, i: u64, out: OutgoingReply) -> u64
-    requires i < MAX_IN_FLIGHT && out.bytes <= 64u64
-    reaches none blocks?
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT) {
-        let st: u64 = blocks? |mailbox|::send_attached_sized(
-            gate, @mutable slot.peer, out.id, @out.payload, |mailbox|::NONE, 0u64, out.bytes
+    machine try_send(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        i: u64,
+        out: OutgoingReply
+    ) -> u64
+        requires i < MAX_IN_FLIGHT && out.bytes <= 64u64
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT)
+    {
+        let attachment_send_status: u64 = blocks? |mailbox|::send_attached_sized(
+            gate,
+            @mutable slot.peer,
+            out.id,
+            @out.payload,
+            |mailbox|::NONE,
+            0u64,
+            out.bytes
         );
         transition {
-            st == 0u64 -> blocks? sent_ok(gate, slot, i),
-            st == |kernel|::WOULD_BLOCK -> (0u64),
-            _ -> (st)
+            attachment_send_status == 0u64 -> blocks? sent_ok(gate, slot, i),
+            attachment_send_status == |kernel|::WOULD_BLOCK -> (0u64),
+            _ -> (attachment_send_status)
         }
     }
 
-    machine sent_ok(gate: @|kernel|::Gate, slot: @mutable Slot, i: u64) -> u64
-    requires i < MAX_IN_FLIGHT
-    reaches none blocks?
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT) {
+    machine sent_ok(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        i: u64
+    ) -> u64
+        requires i < MAX_IN_FLIGHT
+        reaches none
+        blocks?
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT)
+    {
         slot.outgoing[i] = empty_outgoing();
         let sig: u64 = |kernel|::Kernel::notify_signal(gate, slot.peer.signal);
         transition sig == 0u64 {
@@ -344,54 +485,103 @@ reaches none blocks? {
     }
 }
 
-machine poll_slot(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-reaches none blocks? terminates? {
+machine poll_slot(
+    gate: @|kernel|::Gate,
+    slot: @mutable Slot,
+    now: u64
+) -> SlotPoll
+    reaches none
+    blocks?
+    terminates?
+{
     transition !slot.connected {
         true -> (SlotPoll::Pending),
         _ -> blocks? connected_poll(gate, slot, now)
     }
 
-    machine connected_poll(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-    reaches none blocks? terminates? {
+    machine connected_poll(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+        blocks?
+        terminates?
+    {
         transition slot.ready {
             true -> blocks? poll_ready(gate, slot, now),
             _ -> blocks? poll_opening(gate, slot, now)
         }
     }
 
-    machine poll_opening(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-    reaches none blocks? terminates? {
+    machine poll_opening(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+        blocks?
+        terminates?
+    {
         refresh_open_deadline(slot, now);
-        let st: u64 = blocks? |opening|::poll(gate, @mutable slot.peer, @mutable slot.opening, now);
+        let handshake_poll_status: u64 = blocks? |opening|::poll(gate, @mutable slot.peer, @mutable slot.opening, now);
         transition {
-            st == 0u64 -> mark_ready(slot),
-            st == |kernel|::WOULD_BLOCK -> (SlotPoll::Pending),
-            _ -> (SlotPoll::Failed { code: st })
+            handshake_poll_status == 0u64 -> mark_ready(slot),
+            handshake_poll_status == |kernel|::WOULD_BLOCK -> (SlotPoll::Pending),
+            _ -> (SlotPoll::Failed { code: handshake_poll_status })
         }
     }
 
-    machine refresh_open_deadline(slot: @mutable Slot, now: u64) reaches none {
+    machine refresh_open_deadline(
+        slot: @mutable Slot,
+        now: u64
+    )
+        reaches none
+    {
         transition slot.opening.phase {
             |opening|::Phase::Open -> set_dl(slot, now),
             _ -> done()
         }
-        machine set_dl(slot: @mutable Slot, now: u64) reaches none {
+        machine set_dl(
+            slot: @mutable Slot,
+            now: u64
+        )
+            reaches none
+        {
             slot.opening.deadline = |time|::after(now, 300u64);
         }
     }
 
-    machine mark_ready(slot: @mutable Slot) -> SlotPoll reaches none {
+    machine mark_ready(
+        slot: @mutable Slot
+    ) -> SlotPoll
+        reaches none
+    {
         slot.ready = true;
         slot.limit = pick_limit(slot.peer.pipeline);
         SlotPoll::Pending
 
-        machine pick_limit(pipe: bool) -> u64 reaches none {
-            transition pipe { true -> (MAX_IN_FLIGHT), _ -> (1u64) }
+        machine pick_limit(
+            pipe: bool
+        ) -> u64
+            reaches none
+        {
+            transition pipe {
+                true -> (MAX_IN_FLIGHT),
+                _ -> (1u64)
+            }
         }
     }
 
-    machine poll_ready(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-    reaches none blocks? terminates? {
+    machine poll_ready(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+        blocks?
+        terminates?
+    {
         let flush_st: u64 = blocks? flush_outgoing(gate, slot);
         transition flush_st != 0u64 {
             true -> (SlotPoll::Failed { code: flush_st }),
@@ -399,16 +589,30 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_partial_dl(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-    reaches none blocks? terminates? {
+    machine check_partial_dl(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+        blocks?
+        terminates?
+    {
         transition slot.peer.partial && |time|::reached(now, slot.peer.partial_deadline) {
             true -> (SlotPoll::Failed { code: |kernel|::TIMED_OUT }),
             _ -> blocks? check_capacity(gate, slot, now)
         }
     }
 
-    machine check_capacity(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-    reaches none blocks? terminates? {
+    machine check_capacity(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+        blocks?
+        terminates?
+    {
         let in_flight: u64 = count_pending(slot) + count_outgoing(slot);
         transition in_flight >= slot.limit {
             true -> blocks? check_liveness(gate, slot, now),
@@ -416,8 +620,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_liveness(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-    reaches none blocks? {
+    machine check_liveness(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+        blocks?
+    {
         let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, slot.peer.bell.wait, now, 1u64);
         transition hint > 1u64 {
             true -> (SlotPoll::Failed { code: |kernel|::PEER_CLOSED }),
@@ -425,8 +635,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine receive_next(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> SlotPoll
-    reaches none blocks? {
+    machine receive_next(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+        blocks?
+    {
         let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, slot.peer.bell.wait, now, 1u64);
         let transfer: u64 = blocks? receive_attachment(gate, slot, now);
         transition transfer == 0u64 || transfer == |kernel|::TIMED_OUT || transfer == |kernel|::PEER_CLOSED {
@@ -435,46 +651,76 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine receive_attachment(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) -> u64
-    reaches none blocks? {
+    machine receive_attachment(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         mutable interests: [u64; 8];
         interests[1u64] = slot.peer.receiver;
-        let st: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
-        transition st == 0u64 {
+        let wait_status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
+        transition wait_status == 0u64 {
             true -> blocks? read_obj(gate, slot),
-            _ -> (st)
+            _ -> (wait_status)
         }
     }
 
-    machine read_obj(gate: @|kernel|::Gate, slot: @mutable Slot) -> u64
-    reaches none blocks? {
+    machine read_obj(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot
+    ) -> u64
+        reaches none
+        blocks?
+    {
         mutable pkt: [u64; 10];
-        let st: u64 = blocks? |kernel|::Kernel::object_receive(gate, slot.peer.receiver, @mutable pkt);
+        let object_receive_result: u64 = blocks? |kernel|::Kernel::object_receive(gate, slot.peer.receiver, @mutable pkt);
         transition {
-            st < |kernel|::ERROR_BASE -> blocks? accept_obj(gate, slot, st, pkt),
-            st == |kernel|::TOO_SMALL -> (|kernel|::IO_ERROR),
-            _ -> (st)
+            object_receive_result < |kernel|::ERROR_BASE -> blocks? accept_obj(gate, slot, object_receive_result, pkt),
+            object_receive_result == |kernel|::TOO_SMALL -> (|kernel|::IO_ERROR),
+            _ -> (object_receive_result)
         }
     }
 
-    machine accept_obj(gate: @|kernel|::Gate, slot: @mutable Slot, st: u64, pkt: [u64; 10]) -> u64
-    reaches none blocks? {
+    machine accept_obj(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        received_byte_count: u64,
+        request_words: [u64; 10]
+    ) -> u64
+        reaches none
+        blocks?
+    {
         transition slot.peer.grant != 0u64 {
-            true -> blocks? dup_obj(gate, pkt[1u64]),
-            _ -> retain_obj(slot, st, pkt)
+            true -> blocks? dup_obj(gate, request_words[1u64]),
+            _ -> retain_obj(slot, received_byte_count, request_words)
         }
     }
 
-    machine dup_obj(gate: @|kernel|::Gate, obj: u64) -> u64 reaches none blocks? {
+    machine dup_obj(
+        gate: @|kernel|::Gate,
+        obj: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
         |kernel|::IO_ERROR
     }
 
-    machine retain_obj(slot: @mutable Slot, st: u64, pkt: [u64; 10]) -> u64 reaches none {
-        slot.peer.grant = pkt[1u64];
+    machine retain_obj(
+        slot: @mutable Slot,
+        received_byte_count: u64,
+        request_words: [u64; 10]
+    ) -> u64
+        reaches none
+    {
+        slot.peer.grant = request_words[1u64];
         slot.peer.grant_kind = 1u64;
-        slot.peer.grant_id = pkt[2u64];
-        transition slot.allow_objects && st == 8u64 && pkt[0u64] == 8u64 && pkt[1u64] != 0u64 && pkt[2u64] > slot.last_id {
+        slot.peer.grant_id = request_words[2u64];
+        transition slot.allow_objects && received_byte_count == 8u64 && request_words[0u64] == 8u64 && request_words[1u64] != 0u64 && request_words[2u64] > slot.last_id {
             true -> (0u64),
             _ -> (|kernel|::IO_ERROR)
         }
@@ -486,7 +732,10 @@ reaches none blocks? terminates? {
         now: u64,
         hint: u64,
         transfer: u64
-    ) -> SlotPoll reaches none blocks? {
+    ) -> SlotPoll
+        reaches none
+        blocks?
+    {
         transition slot.peer.has_frame {
             true -> reconcile(gate, slot, now, hint, transfer),
             _ -> blocks? pull_frame(gate, slot, now, hint, transfer)
@@ -499,11 +748,14 @@ reaches none blocks? terminates? {
         now: u64,
         hint: u64,
         transfer: u64
-    ) -> SlotPoll reaches none blocks? {
-        let st: u64 = blocks? |mailbox|::receive(gate, @mutable slot.peer);
-        transition st == 0u64 || st == |kernel|::WOULD_BLOCK {
+    ) -> SlotPoll
+        reaches none
+        blocks?
+    {
+        let mailbox_receive_status: u64 = blocks? |mailbox|::receive(gate, @mutable slot.peer);
+        transition mailbox_receive_status == 0u64 || mailbox_receive_status == |kernel|::WOULD_BLOCK {
             true -> reconcile(gate, slot, now, hint, transfer),
-            _ -> (SlotPoll::Failed { code: st })
+            _ -> (SlotPoll::Failed { code: mailbox_receive_status })
         }
     }
 
@@ -513,7 +765,9 @@ reaches none blocks? terminates? {
         now: u64,
         hint: u64,
         transfer: u64
-    ) -> SlotPoll reaches none {
+    ) -> SlotPoll
+        reaches none
+    {
         transition slot.peer.has_frame {
             true -> check_id(gate, slot, now, hint, transfer),
             _ -> incomplete(slot, now, hint, transfer)
@@ -526,7 +780,9 @@ reaches none blocks? terminates? {
         now: u64,
         hint: u64,
         transfer: u64
-    ) -> SlotPoll reaches none {
+    ) -> SlotPoll
+        reaches none
+    {
         transition slot.last_id < 0xffffffffffffffffu64 && slot.peer.frame.id == slot.last_id + 1u64 {
             true -> check_attachment(gate, slot, now, hint, transfer),
             _ -> (SlotPoll::Failed { code: |kernel|::IO_ERROR })
@@ -539,7 +795,9 @@ reaches none blocks? terminates? {
         now: u64,
         hint: u64,
         transfer: u64
-    ) -> SlotPoll reaches none {
+    ) -> SlotPoll
+        reaches none
+    {
         transition {
             slot.peer.frame.attachment == 0u64 && slot.peer.grant == 0u64 -> accept_frame(gate, slot),
             slot.peer.frame.attachment == 1u64 && slot.allow_objects -> match_obj(gate, slot, now, hint, transfer),
@@ -553,21 +811,33 @@ reaches none blocks? terminates? {
         now: u64,
         hint: u64,
         transfer: u64
-    ) -> SlotPoll reaches none {
+    ) -> SlotPoll
+        reaches none
+    {
         transition slot.peer.grant != 0u64 {
             true -> verify_obj_id(gate, slot),
             _ -> incomplete(slot, now, hint, transfer)
         }
     }
 
-    machine verify_obj_id(gate: @|kernel|::Gate, slot: @mutable Slot) -> SlotPoll reaches none {
+    machine verify_obj_id(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot
+    ) -> SlotPoll
+        reaches none
+    {
         transition slot.peer.grant_id == slot.peer.frame.id {
             true -> accept_frame(gate, slot),
             _ -> (SlotPoll::Failed { code: |kernel|::IO_ERROR })
         }
     }
 
-    machine accept_frame(gate: @|kernel|::Gate, slot: @mutable Slot) -> SlotPoll reaches none {
+    machine accept_frame(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot
+    ) -> SlotPoll
+        reaches none
+    {
         let id: u64 = slot.peer.frame.id;
         let stored: bool = insert_pending(slot, id);
         transition stored {
@@ -576,7 +846,12 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine insert_pending(slot: @mutable Slot, id: u64) -> bool reaches none {
+    machine insert_pending(
+        slot: @mutable Slot,
+        id: u64
+    ) -> bool
+        reaches none
+    {
         transition {
             slot.pending[0u64] == 0u64 -> put_p(slot, 0u64, id),
             slot.pending[1u64] == 0u64 -> put_p(slot, 1u64, id),
@@ -584,13 +859,26 @@ reaches none blocks? terminates? {
             slot.pending[3u64] == 0u64 -> put_p(slot, 3u64, id),
             _ -> (false)
         }
-        machine put_p(slot: @mutable Slot, i: u64, id: u64) -> bool requires i < 4u64 reaches none {
+        machine put_p(
+            slot: @mutable Slot,
+            i: u64,
+            id: u64
+        ) -> bool
+            requires i < 4u64
+            reaches none
+        {
             slot.pending[i] = id;
             true
         }
     }
 
-    machine finalize_accept(gate: @|kernel|::Gate, slot: @mutable Slot, id: u64) -> SlotPoll reaches none {
+    machine finalize_accept(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        id: u64
+    ) -> SlotPoll
+        reaches none
+    {
         let frame: |conn|::Frame = slot.peer.frame;
         let obj: u64 = slot.peer.grant;
         slot.last_id = id;
@@ -599,39 +887,65 @@ reaches none blocks? terminates? {
         slot.peer.grant_id = 0u64;
         slot.peer.has_frame = false;
         slot.peer.partial = false;
-        let st: u64 = |kernel|::Kernel::notify_signal(gate, slot.peer.signal);
-        transition st == 0u64 {
+        let notify_status: u64 = |kernel|::Kernel::notify_signal(gate, slot.peer.signal);
+        transition notify_status == 0u64 {
             true -> (SlotPoll::Request { frame: frame, object: obj }),
-            _ -> restore_and_fail(slot, obj, st)
+            _ -> restore_and_fail(slot, obj, notify_status)
         }
     }
 
     // Put obj back into slot.peer.grant so retire_slot releases it cleanly.
-    machine restore_and_fail(slot: @mutable Slot, obj: u64, st: u64) -> SlotPoll reaches none {
+    machine restore_and_fail(
+        slot: @mutable Slot,
+        obj: u64,
+        notify_status: u64
+    ) -> SlotPoll
+        reaches none
+    {
         slot.peer.grant = obj;
-        SlotPoll::Failed { code: st }
+        SlotPoll::Failed { code: notify_status }
     }
 
-    machine incomplete(slot: @mutable Slot, now: u64, hint: u64, transfer: u64) -> SlotPoll reaches none {
+    machine incomplete(
+        slot: @mutable Slot,
+        now: u64,
+        hint: u64,
+        transfer: u64
+    ) -> SlotPoll
+        reaches none
+    {
         transition hint > 1u64 || transfer == |kernel|::PEER_CLOSED {
             true -> (SlotPoll::Failed { code: |kernel|::PEER_CLOSED }),
             _ -> arm_partial(slot, now)
         }
     }
 
-    machine arm_partial(slot: @mutable Slot, now: u64) -> SlotPoll reaches none {
+    machine arm_partial(
+        slot: @mutable Slot,
+        now: u64
+    ) -> SlotPoll
+        reaches none
+    {
         transition !slot.peer.partial && (slot.peer.has_frame || slot.peer.grant != 0u64) {
             true -> do_arm(slot, now),
             _ -> (SlotPoll::Pending)
         }
-        machine do_arm(slot: @mutable Slot, now: u64) -> SlotPoll reaches none {
+        machine do_arm(
+            slot: @mutable Slot,
+            now: u64
+        ) -> SlotPoll
+            reaches none
+        {
             slot.peer.partial = true;
             slot.peer.partial_deadline = |time|::after(now, 300u64);
             SlotPoll::Pending
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine reply(
@@ -643,8 +957,11 @@ public machine reply(
     req_id: u64,
     words: @[u64; 6]
 ) -> u64
-requires client_idx < 6u64
-reaches none blocks? terminates? {
+    requires client_idx < 6u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ch: u64 = pick_ch(is_control, client_idx);
     mutable payload: [u64; 8];
     payload[0u64] = words[0u64];
@@ -655,11 +972,18 @@ reaches none blocks? terminates? {
     payload[5u64] = words[5u64];
     blocks? send_reply(gate, @mutable t.slots[ch], is_control, incarnation, req_id, @payload)
 
-    machine pick_ch(is_control: bool, client_idx: u64) -> u64
-    requires client_idx < 6u64
-    ensures result < MAX_SLOTS
-    reaches none {
-        transition is_control { true -> (0u64), _ -> (client_idx + 1u64) }
+    machine pick_ch(
+        is_control: bool,
+        client_idx: u64
+    ) -> u64
+        requires client_idx < 6u64
+        ensures result < MAX_SLOTS
+        reaches none
+    {
+        transition is_control {
+            true -> (0u64),
+            _ -> (client_idx + 1u64)
+        }
     }
 
     machine send_reply(
@@ -669,7 +993,11 @@ reaches none blocks? terminates? {
         incarnation: u64,
         req_id: u64,
         payload: @[u64; 8]
-    ) -> u64 reaches none blocks? terminates? {
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition slot.connected && slot.ready && slot.incarnation == incarnation && req_id != 0u64 {
             true -> blocks? match_pending(gate, slot, is_control, req_id, payload),
             _ -> (0u64)
@@ -682,7 +1010,11 @@ reaches none blocks? terminates? {
         is_control: bool,
         req_id: u64,
         payload: @[u64; 8]
-    ) -> u64 reaches none blocks? terminates? {
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let pidx: u64 = find_pending(slot, req_id);
         transition pidx < MAX_IN_FLIGHT {
             true -> blocks? try_publish(gate, slot, is_control, pidx, req_id, payload),
@@ -690,9 +1022,13 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine find_pending(slot: @Slot, req_id: u64) -> u64
-    ensures result <= MAX_IN_FLIGHT
-    reaches none {
+    machine find_pending(
+        slot: @Slot,
+        req_id: u64
+    ) -> u64
+        ensures result <= MAX_IN_FLIGHT
+        reaches none
+    {
         transition {
             slot.pending[0u64] == req_id -> (0u64),
             slot.pending[1u64] == req_id -> (1u64),
@@ -710,21 +1046,30 @@ reaches none blocks? terminates? {
         req_id: u64,
         payload: @[u64; 8]
     ) -> u64
-    requires pidx < MAX_IN_FLIGHT
-    reaches none blocks? terminates? {
-        let st: u64 = blocks? |mailbox|::send_attached_sized(
-            gate, @mutable slot.peer, req_id, payload, |mailbox|::NONE, 0u64, 48u64
-        );
+        requires pidx < MAX_IN_FLIGHT
+        reaches none
+        blocks?
+        terminates?
+    {
+        let attachment_send_status: u64 = blocks? |mailbox|::send_attached_sized(gate, @mutable slot.peer, req_id, payload, |mailbox|::NONE, 0u64, 48u64);
         transition {
-            st == 0u64 -> blocks? sent_direct(gate, slot, is_control, pidx),
-            st == |kernel|::WOULD_BLOCK -> queue_outgoing(slot, pidx, req_id, payload),
-            _ -> blocks? fail_reply(gate, slot, is_control, st)
+            attachment_send_status == 0u64 -> blocks? sent_direct(gate, slot, is_control, pidx),
+            attachment_send_status == |kernel|::WOULD_BLOCK -> queue_outgoing(slot, pidx, req_id, payload),
+            _ -> blocks? fail_reply(gate, slot, is_control, attachment_send_status)
         }
     }
 
-    machine sent_direct(gate: @|kernel|::Gate, slot: @mutable Slot, is_control: bool, pidx: u64) -> u64
-    requires pidx < MAX_IN_FLIGHT
-    reaches none blocks? terminates? {
+    machine sent_direct(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        is_control: bool,
+        pidx: u64
+    ) -> u64
+        requires pidx < MAX_IN_FLIGHT
+        reaches none
+        blocks?
+        terminates?
+    {
         slot.pending[pidx] = 0u64;
         let sig: u64 = |kernel|::Kernel::notify_signal(gate, slot.peer.signal);
         transition sig == 0u64 {
@@ -733,9 +1078,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine queue_outgoing(slot: @mutable Slot, pidx: u64, req_id: u64, payload: @[u64; 8]) -> u64
-    requires pidx < MAX_IN_FLIGHT
-    reaches none {
+    machine queue_outgoing(
+        slot: @mutable Slot,
+        pidx: u64,
+        req_id: u64,
+        payload: @[u64; 8]
+    ) -> u64
+        requires pidx < MAX_IN_FLIGHT
+        reaches none
+    {
         let oidx: u64 = find_free_outgoing(slot);
         transition oidx < MAX_IN_FLIGHT {
             true -> store_out(slot, pidx, oidx, req_id, payload),
@@ -743,9 +1094,12 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine find_free_outgoing(slot: @Slot) -> u64
-    ensures result <= MAX_IN_FLIGHT
-    reaches none {
+    machine find_free_outgoing(
+        slot: @Slot
+    ) -> u64
+        ensures result <= MAX_IN_FLIGHT
+        reaches none
+    {
         transition {
             !slot.outgoing[0u64].active -> (0u64),
             !slot.outgoing[1u64].active -> (1u64),
@@ -755,25 +1109,41 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine store_out(slot: @mutable Slot, pidx: u64, oidx: u64, req_id: u64, payload: @[u64; 8]) -> u64
-    requires pidx < MAX_IN_FLIGHT && oidx < MAX_IN_FLIGHT
-    reaches none {
+    machine store_out(
+        slot: @mutable Slot,
+        pidx: u64,
+        oidx: u64,
+        req_id: u64,
+        payload: @[u64; 8]
+    ) -> u64
+        requires pidx < MAX_IN_FLIGHT && oidx < MAX_IN_FLIGHT
+        reaches none
+    {
         slot.pending[pidx] = 0u64;
         let copy_words: [u64; 8] = [
-            payload[0u64], payload[1u64], payload[2u64], payload[3u64],
-            payload[4u64], payload[5u64], payload[6u64], payload[7u64]
+            payload[0u64],
+            payload[1u64],
+            payload[2u64],
+            payload[3u64],
+            payload[4u64],
+            payload[5u64],
+            payload[6u64],
+            payload[7u64]
         ];
-        slot.outgoing[oidx] = OutgoingReply {
-            active: true,
-            id: req_id,
-            bytes: 48u64,
-            payload: copy_words,
-        };
+        slot.outgoing[oidx] = OutgoingReply { active: true, id: req_id, bytes: 48u64, payload: copy_words };
         0u64
     }
 
-    machine fail_reply(gate: @|kernel|::Gate, slot: @mutable Slot, is_control: bool, code: u64) -> u64
-    reaches none blocks? terminates? {
+    machine fail_reply(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        is_control: bool,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? retire_slot(gate, slot, !is_control);
         transition is_control {
             true -> (code),
@@ -782,9 +1152,16 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine next_event(gate: @|kernel|::Gate, clock: u64, t: @mutable Transport) -> TransportEvent
-requires t.client_count <= 6u64
-reaches none blocks? terminates? {
+public machine next_event(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    t: @mutable Transport
+) -> TransportEvent
+    requires t.client_count <= 6u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? next_event_until(gate, clock, t, false, 0u64)
 }
 
@@ -795,8 +1172,11 @@ public machine next_event_until(
     has_deadline: bool,
     deadline: u64
 ) -> TransportEvent
-requires t.client_count <= 6u64
-reaches none blocks? terminates? {
+    requires t.client_count <= 6u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? loop_turn(gate, clock, t, has_deadline, deadline)
 
     machine loop_turn(
@@ -806,8 +1186,11 @@ reaches none blocks? terminates? {
         has_deadline: bool,
         deadline: u64
     ) -> TransportEvent
-    requires t.client_count <= 6u64
-    reaches none blocks? terminates? {
+        requires t.client_count <= 6u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? check_deadline(gate, clock, t, value, has_deadline, deadline),
@@ -823,8 +1206,11 @@ reaches none blocks? terminates? {
         has_deadline: bool,
         deadline: u64
     ) -> TransportEvent
-    requires t.client_count <= 6u64
-    reaches none blocks? terminates? {
+        requires t.client_count <= 6u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition has_deadline && |time|::reached(now, deadline) {
             true -> (TransportEvent::TimedOut),
             _ -> blocks? step_turn(gate, clock, t, now, has_deadline, deadline)
@@ -839,8 +1225,11 @@ reaches none blocks? terminates? {
         has_deadline: bool,
         deadline: u64
     ) -> TransportEvent
-    requires t.client_count <= 6u64
-    reaches none blocks? terminates? {
+        requires t.client_count <= 6u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let dis: DisconnCheck = take_disconnection(t, 0u64);
         transition dis {
             DisconnCheck::Found { client, incarnation } -> (TransportEvent::Disconnected { client: client, incarnation: incarnation }),
@@ -848,20 +1237,28 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine take_disconnection(t: @mutable Transport, c: u64) -> DisconnCheck
-    requires t.client_count <= 6u64 && c <= t.client_count
-    reaches none
-    terminates by c -> |nat|::Nat::IncreasingTo(6u64) {
+    machine take_disconnection(
+        t: @mutable Transport,
+        c: u64
+    ) -> DisconnCheck
+        requires t.client_count <= 6u64 && c <= t.client_count
+        reaches none
+        terminates by c -> |nat|::Nat::IncreasingTo(6u64)
+    {
         transition c < t.client_count {
             true -> check_dis(t, c),
             _ -> (DisconnCheck::None)
         }
     }
 
-    machine check_dis(t: @mutable Transport, c: u64) -> DisconnCheck
-    requires t.client_count <= 6u64 && c < t.client_count
-    reaches none
-    terminates by c -> |nat|::Nat::IncreasingTo(6u64) {
+    machine check_dis(
+        t: @mutable Transport,
+        c: u64
+    ) -> DisconnCheck
+        requires t.client_count <= 6u64 && c < t.client_count
+        reaches none
+        terminates by c -> |nat|::Nat::IncreasingTo(6u64)
+    {
         let ch: u64 = c + 1u64;
         transition t.slots[ch].has_closed {
             true -> pop_dis(t, c, ch),
@@ -869,9 +1266,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine pop_dis(t: @mutable Transport, c: u64, ch: u64) -> DisconnCheck
-    requires ch < MAX_SLOTS
-    reaches none {
+    machine pop_dis(
+        t: @mutable Transport,
+        c: u64,
+        ch: u64
+    ) -> DisconnCheck
+        requires ch < MAX_SLOTS
+        reaches none
+    {
         let inc: u64 = t.slots[ch].closed_incarnation;
         t.slots[ch].has_closed = false;
         t.slots[ch].closed_incarnation = 0u64;
@@ -886,8 +1288,11 @@ reaches none blocks? terminates? {
         has_deadline: bool,
         deadline: u64
     ) -> TransportEvent
-    requires t.client_count <= 6u64
-    reaches none blocks? terminates? {
+        requires t.client_count <= 6u64
+        reaches none
+        blocks?
+        terminates?
+    {
         connect_links(gate, t, now, 0u64);
         let total: u64 = t.client_count + 1u64;
         let scan: ScanOutcome = blocks? scan_channels(gate, t, now, total, 0u64);
@@ -897,33 +1302,57 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine connect_links(gate: @|kernel|::Gate, t: @mutable Transport, now: u64, c: u64)
-    requires t.client_count <= 6u64 && c <= t.client_count
-    reaches none
-    terminates by c -> |nat|::Nat::IncreasingTo(6u64) {
+    machine connect_links(
+        gate: @|kernel|::Gate,
+        t: @mutable Transport,
+        now: u64,
+        c: u64
+    )
+        requires t.client_count <= 6u64 && c <= t.client_count
+        reaches none
+        terminates by c -> |nat|::Nat::IncreasingTo(6u64)
+    {
         transition c < t.client_count {
             true -> try_connect_one(gate, t, now, c),
             _ -> done()
         }
     }
 
-    machine try_connect_one(gate: @|kernel|::Gate, t: @mutable Transport, now: u64, c: u64)
-    requires t.client_count <= 6u64 && c < t.client_count
-    reaches none
-    terminates by c -> |nat|::Nat::IncreasingTo(6u64) {
+    machine try_connect_one(
+        gate: @|kernel|::Gate,
+        t: @mutable Transport,
+        now: u64,
+        c: u64
+    )
+        requires t.client_count <= 6u64 && c < t.client_count
+        reaches none
+        terminates by c -> |nat|::Nat::IncreasingTo(6u64)
+    {
         let ch: u64 = c + 1u64;
         maybe_connect_slot(gate, @mutable t.slots[ch], now);
         connect_links(gate, t, now, c + 1u64)
     }
 
-    machine maybe_connect_slot(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) reaches none {
+    machine maybe_connect_slot(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    )
+        reaches none
+    {
         transition slot.has_link && !slot.connected && !slot.has_closed {
             true -> do_link_connect(gate, slot, now),
             _ -> done()
         }
     }
 
-    machine do_link_connect(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64) reaches none {
+    machine do_link_connect(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64
+    )
+        reaches none
+    {
         let first: u64 = |kernel|::Kernel::link_connect(gate, slot.link_handle);
         transition first < |kernel|::ERROR_BASE && first < 0xffffffffffffffffu64 {
             true -> open_pair(gate, slot, now, first, first + 1u64),
@@ -932,7 +1361,15 @@ reaches none blocks? terminates? {
     }
 
     // Service side of LINK_CONNECT: first is receiver, second is sender.
-    machine open_pair(gate: @|kernel|::Gate, slot: @mutable Slot, now: u64, first: u64, second: u64) reaches none {
+    machine open_pair(
+        gate: @|kernel|::Gate,
+        slot: @mutable Slot,
+        now: u64,
+        first: u64,
+        second: u64
+    )
+        reaches none
+    {
         let receiver: u64 = |kernel|::Kernel::bootstrap(gate, first);
         let sender: u64 = |kernel|::Kernel::bootstrap(gate, second);
         let ap: bool = slot.allow_pipeline;
@@ -950,8 +1387,11 @@ reaches none blocks? terminates? {
         total: u64,
         offset: u64
     ) -> ScanOutcome
-    requires total >= 1u64 && total <= MAX_SLOTS && offset <= total
-    reaches none blocks? terminates? {
+        requires total >= 1u64 && total <= MAX_SLOTS && offset <= total
+        reaches none
+        blocks?
+        terminates?
+    {
         transition offset < total {
             true -> blocks? scan_one(gate, t, now, total, offset),
             _ -> (ScanOutcome::None)
@@ -965,8 +1405,11 @@ reaches none blocks? terminates? {
         total: u64,
         offset: u64
     ) -> ScanOutcome
-    requires total >= 1u64 && total <= MAX_SLOTS && offset < total
-    reaches none blocks? terminates? {
+        requires total >= 1u64 && total <= MAX_SLOTS && offset < total
+        reaches none
+        blocks?
+        terminates?
+    {
         let start_cur: u64 = t.cursor % total;
         let ch: u64 = (start_cur + offset) % total;
         let p: SlotPoll = blocks? poll_slot(gate, @mutable t.slots[ch], now);
@@ -984,57 +1427,84 @@ reaches none blocks? terminates? {
         frame: |conn|::Frame,
         object: u64
     ) -> ScanOutcome
-    requires total >= 1u64 && total <= MAX_SLOTS && ch < MAX_SLOTS
-    reaches none {
+        requires total >= 1u64 && total <= MAX_SLOTS && ch < MAX_SLOTS
+        reaches none
+    {
         t.cursor = (ch + 1u64) % total;
         let inc: u64 = t.slots[ch].incarnation;
         transition ch == 0u64 {
-            true -> (ScanOutcome::Event {
-                ev: TransportEvent::Request {
-                    is_control: true,
-                    has_client: false,
-                    client: 0u64,
-                    incarnation: inc,
-                    req_id: frame.id,
-                    frame: frame,
-                    object: object,
-                }
-            }),
-            _ -> (ScanOutcome::Event {
-                ev: TransportEvent::Request {
-                    is_control: false,
-                    has_client: true,
-                    client: ch - 1u64,
-                    incarnation: inc,
-                    req_id: frame.id,
-                    frame: frame,
-                    object: object,
-                }
-            })
+            true ->
+                (ScanOutcome::Event {
+                    ev: TransportEvent::Request {
+                        is_control: true,
+                        has_client: false,
+                        client: 0u64,
+                        incarnation: inc,
+                        req_id: frame.id,
+                        frame: frame,
+                        object: object
+                    }
+                }),
+            _ ->
+                (ScanOutcome::Event {
+                    ev: TransportEvent::Request {
+                        is_control: false,
+                        has_client: true,
+                        client: ch - 1u64,
+                        incarnation: inc,
+                        req_id: frame.id,
+                        frame: frame,
+                        object: object
+                    }
+                })
         }
     }
 
-    machine handle_fail(gate: @|kernel|::Gate, t: @mutable Transport, ch: u64, code: u64) -> ScanOutcome
-    requires ch < MAX_SLOTS
-    reaches none blocks? terminates? {
+    machine handle_fail(
+        gate: @|kernel|::Gate,
+        t: @mutable Transport,
+        ch: u64,
+        code: u64
+    ) -> ScanOutcome
+        requires ch < MAX_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
         transition ch == 0u64 {
             true -> blocks? fail_control(gate, t, code),
             _ -> blocks? fail_client(gate, t, ch)
         }
     }
 
-    machine fail_control(gate: @|kernel|::Gate, t: @mutable Transport, code: u64) -> ScanOutcome
-    reaches none blocks? terminates? {
+    machine fail_control(
+        gate: @|kernel|::Gate,
+        t: @mutable Transport,
+        code: u64
+    ) -> ScanOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? retire_slot(gate, @mutable t.slots[0u64], false);
         ScanOutcome::Event { ev: TransportEvent::ControlClosed { code: code } }
     }
 
-    machine fail_client(gate: @|kernel|::Gate, t: @mutable Transport, ch: u64) -> ScanOutcome
-    requires ch >= 1u64 && ch < MAX_SLOTS
-    reaches none blocks? terminates? {
+    machine fail_client(
+        gate: @|kernel|::Gate,
+        t: @mutable Transport,
+        ch: u64
+    ) -> ScanOutcome
+        requires ch >= 1u64 && ch < MAX_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
         let inc: u64 = t.slots[ch].incarnation;
         blocks? retire_slot(gate, @mutable t.slots[ch], false);
-        ScanOutcome::Event { ev: TransportEvent::Disconnected { client: ch - 1u64, incarnation: inc } }
+        ScanOutcome::Event {
+            ev: TransportEvent::Disconnected { client: ch - 1u64, incarnation: inc }
+        }
     }
 
     machine wait_and_repeat(
@@ -1046,8 +1516,11 @@ reaches none blocks? terminates? {
         has_deadline: bool,
         deadline: u64
     ) -> TransportEvent
-    requires t.client_count <= 6u64 && total >= 1u64 && total <= MAX_SLOTS
-    reaches none blocks? terminates? {
+        requires t.client_count <= 6u64 && total >= 1u64 && total <= MAX_SLOTS
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable set: |waiting|::Set;
         mutable ch_map: [u64; 48];
         |waiting|::reset(@mutable set, |time|::after(now, 100u64));
@@ -1058,7 +1531,13 @@ reaches none blocks? terminates? {
         blocks? loop_turn(gate, clock, t, has_deadline, deadline)
     }
 
-    machine maybe_cap_deadline(set: @mutable |waiting|::Set, has_deadline: bool, deadline: u64) reaches none {
+    machine maybe_cap_deadline(
+        set: @mutable |waiting|::Set,
+        has_deadline: bool,
+        deadline: u64
+    )
+        reaches none
+    {
         transition has_deadline {
             true -> |waiting|::expire_by(set, deadline),
             _ -> done()
@@ -1072,9 +1551,10 @@ reaches none blocks? terminates? {
         total: u64,
         ch: u64
     )
-    requires total <= MAX_SLOTS && ch <= total
-    reaches none
-    terminates by ch -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+        requires total <= MAX_SLOTS && ch <= total
+        reaches none
+        terminates by ch -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
+    {
         transition ch < total {
             true -> watch_one(t, set, ch_map, total, ch),
             _ -> done()
@@ -1088,9 +1568,10 @@ reaches none blocks? terminates? {
         total: u64,
         ch: u64
     )
-    requires total <= MAX_SLOTS && ch < total
-    reaches none
-    terminates by ch -> |nat|::Nat::IncreasingTo(MAX_SLOTS) {
+        requires total <= MAX_SLOTS && ch < total
+        reaches none
+        terminates by ch -> |nat|::Nat::IncreasingTo(MAX_SLOTS)
+    {
         add_slot_watches(@t.slots[ch], set, ch_map, ch);
         collect_watches(t, set, ch_map, total, ch + 1u64)
     }
@@ -1100,7 +1581,9 @@ reaches none blocks? terminates? {
         set: @mutable |waiting|::Set,
         ch_map: @mutable [u64; 48],
         ch: u64
-    ) reaches none {
+    )
+        reaches none
+    {
         transition slot.connected && slot.peer.receiver != 0u64 {
             true -> do_add(slot, set, ch_map, ch),
             _ -> done()
@@ -1112,7 +1595,9 @@ reaches none blocks? terminates? {
         set: @mutable |waiting|::Set,
         ch_map: @mutable [u64; 48],
         ch: u64
-    ) reaches none {
+    )
+        reaches none
+    {
         record_watch(set, ch_map, |waiting|::IPC, slot.peer.receiver, ch);
         transition slot.ready {
             true -> add_ready(slot, set, ch_map, ch),
@@ -1125,7 +1610,9 @@ reaches none blocks? terminates? {
         set: @mutable |waiting|::Set,
         ch_map: @mutable [u64; 48],
         ch: u64
-    ) reaches none {
+    )
+        reaches none
+    {
         let in_flight: u64 = count_pending(slot) + count_outgoing(slot);
         let has_out: bool = count_outgoing(slot) > 0u64;
         maybe_add_bell(slot, set, ch_map, ch, in_flight < slot.limit || has_out);
@@ -1138,21 +1625,33 @@ reaches none blocks? terminates? {
         ch_map: @mutable [u64; 48],
         ch: u64,
         need: bool
-    ) reaches none {
+    )
+        reaches none
+    {
         transition need && slot.peer.bell.wait != 0u64 {
             true -> record_watch(set, ch_map, |waiting|::NOTIFICATION, slot.peer.bell.wait, ch),
             _ -> done()
         }
     }
 
-    machine maybe_add_partial_dl(slot: @Slot, set: @mutable |waiting|::Set) reaches none {
+    machine maybe_add_partial_dl(
+        slot: @Slot,
+        set: @mutable |waiting|::Set
+    )
+        reaches none
+    {
         transition slot.peer.partial {
             true -> |waiting|::expire_by(set, slot.peer.partial_deadline),
             _ -> done()
         }
     }
 
-    machine add_opening_dl(slot: @Slot, set: @mutable |waiting|::Set) reaches none {
+    machine add_opening_dl(
+        slot: @Slot,
+        set: @mutable |waiting|::Set
+    )
+        reaches none
+    {
         transition slot.opening.phase {
             |opening|::Phase::Open -> done(),
             _ -> |waiting|::expire_by(set, slot.opening.deadline)
@@ -1166,8 +1665,9 @@ reaches none blocks? terminates? {
         handle: u64,
         ch: u64
     )
-    requires kind <= 2u64
-    reaches none {
+        requires kind <= 2u64
+        reaches none
+    {
         transition set.count < 48u64 && handle != 0u64 {
             true -> put_watch(set, ch_map, kind, handle, ch),
             _ -> done()
@@ -1181,8 +1681,9 @@ reaches none blocks? terminates? {
         handle: u64,
         ch: u64
     )
-    requires kind <= 2u64 && set.count < 48u64
-    reaches none {
+        requires kind <= 2u64 && set.count < 48u64
+        reaches none
+    {
         ch_map[set.count] = ch;
         |waiting|::add(set, kind, handle)
     }
@@ -1194,18 +1695,27 @@ reaches none blocks? terminates? {
         woken: u64,
         count: u64
     )
-    requires total >= 1u64 && total <= MAX_SLOTS
-    reaches none {
+        requires total >= 1u64 && total <= MAX_SLOTS
+        reaches none
+    {
         transition woken < count && woken < 48u64 {
             true -> set_cur(t, total, ch_map[woken]),
             _ -> done()
         }
-        machine set_cur(t: @mutable Transport, total: u64, ch: u64)
-        requires total >= 1u64 && total <= MAX_SLOTS
-        reaches none {
+        machine set_cur(
+            t: @mutable Transport,
+            total: u64,
+            ch: u64
+        )
+            requires total >= 1u64 && total <= MAX_SLOTS
+            reaches none
+        {
             t.cursor = ch % total;
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
