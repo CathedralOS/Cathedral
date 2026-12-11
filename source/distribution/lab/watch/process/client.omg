@@ -200,10 +200,10 @@ machine seal_page(
 
 machine call_inline(
     gate: @|kernel|::Gate,
-    c: @mutable Client,
-    op: u64,
-    obj: u64,
-    exp: u64,
+    client: @mutable Client,
+    operation_code: u64,
+    object_id: u64,
+    expected_revision: u64,
     arg: u64,
     len: u64,
     s0: u64,
@@ -213,9 +213,18 @@ machine call_inline(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
-    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
-    transition rep {
+    let request_words: [u64; 8] = [
+        operation_code,
+        object_id,
+        expected_revision,
+        arg,
+        len,
+        s0,
+        s1,
+        0u64
+    ];
+    let exchange_reply: |call|::CallReply = blocks? |call|::exchange(gate, @mutable client.peer, client.clock, @request_words);
+    transition exchange_reply {
         |call|::CallReply::Received { frame, notification } -> check_frame(frame),
         |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
         _ -> (ExchangeResult::Failed { code: 900u64 })
@@ -232,12 +241,12 @@ machine call_inline(
     }
 }
 
-machine call_with_obj(
+machine call_with_object(
     gate: @|kernel|::Gate,
-    c: @mutable Client,
-    op: u64,
-    obj: u64,
-    exp: u64,
+    client: @mutable Client,
+    operation_code: u64,
+    object_id: u64,
+    expected_revision: u64,
     arg: u64,
     len: u64,
     s0: u64,
@@ -248,10 +257,19 @@ machine call_with_obj(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
-    let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable c.peer, c.clock, @req, handle);
+    let request_words: [u64; 8] = [
+        operation_code,
+        object_id,
+        expected_revision,
+        arg,
+        len,
+        s0,
+        s1,
+        0u64
+    ];
+    let exchange_reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable client.peer, client.clock, @request_words, handle);
     let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
-    transition rep {
+    transition exchange_reply {
         |call|::CallReply::Received { frame, notification } -> check_frame(frame),
         |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
         _ -> (ExchangeResult::Failed { code: 902u64 })
@@ -289,7 +307,7 @@ machine create_named(
     let h: u64 = blocks? seal_page(gate, @page, total);
     transition h == 0u64 {
         true -> (ExchangeResult::Failed { code: 910u64 }),
-        _ -> blocks? call_with_obj(gate, c, |wire|::CREATE_NAMED, 0u64, 0u64, parent, total, 0u64, 0u64, h)
+        _ -> blocks? call_with_object(gate, c, |wire|::CREATE_NAMED, 0u64, 0u64, parent, total, 0u64, 0u64, h)
     }
 }
 
@@ -310,7 +328,7 @@ machine publish_body(
     let h: u64 = blocks? seal_page(gate, @page, body.length);
     transition h == 0u64 {
         true -> (ExchangeResult::Failed { code: 911u64 }),
-        _ -> blocks? call_with_obj(gate, c, |wire|::PUBLISH, obj, exp, 0u64, body.length, 0u64, 0u64, h)
+        _ -> blocks? call_with_object(gate, c, |wire|::PUBLISH, obj, exp, 0u64, body.length, 0u64, 0u64, h)
     }
 }
 
@@ -333,17 +351,17 @@ machine set_meta_name(
     let h: u64 = blocks? seal_page(gate, @page, 64u64);
     transition h == 0u64 {
         true -> (ExchangeResult::Failed { code: 912u64 }),
-        _ -> blocks? call_with_obj(gate, c, |wire|::SET_METADATA, obj, exp, 0u64, 64u64, 0u64, 0u64, h)
+        _ -> blocks? call_with_object(gate, c, |wire|::SET_METADATA, obj, exp, 0u64, 64u64, 0u64, 0u64, h)
     }
 }
 
 machine poll_watch(
     gate: @|kernel|::Gate,
-    c: @mutable Client,
-    wid: u64,
-    head: u64,
+    client: @mutable Client,
+    watch_id: u64,
+    consumer_head: u64,
     flags: u64,
-    max_rec: u64,
+    max_record_count: u64,
     s0: u64,
     s1: u64
 ) -> PollResult
@@ -351,22 +369,31 @@ machine poll_watch(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [|wire|::WATCH_POLL, wid, head, flags, max_rec, s0, s1, 0u64];
-    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
-    transition rep {
+    let poll_request_words: [u64; 8] = [
+        |wire|::WATCH_POLL,
+        watch_id,
+        consumer_head,
+        flags,
+        max_record_count,
+        s0,
+        s1,
+        0u64
+    ];
+    let poll_reply: |call|::CallReply = blocks? |call|::exchange(gate, @mutable client.peer, client.clock, @poll_request_words);
+    transition poll_reply {
         |call|::CallReply::Received { frame, notification } -> on_err_frame(frame),
         |call|::CallReply::Object { frame, object } -> blocks? on_obj_frame(gate, frame, object),
         |call|::CallReply::Failed { code } -> err_poll(code),
         _ -> err_poll(920u64)
     }
     machine err_poll(
-        st: u64
+        failure_status: u64
     ) -> PollResult
         reaches none
     {
         mutable out: PollResult;
         out.ok = false;
-        out.status = st;
+        out.status = failure_status;
         out
     }
     machine on_err_frame(
@@ -388,9 +415,9 @@ machine poll_watch(
         blocks?
     {
         mutable page: [u8; 4096];
-        let rd: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 0u64, @mutable page, 4096u64);
+        let object_read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 0u64, @mutable page, 4096u64);
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
-        transition rd == 0u64 && frame.bytes == 64u64 && frame.payload[0u64] == 0u64 {
+        transition object_read_status == 0u64 && frame.bytes == 64u64 && frame.payload[0u64] == 0u64 {
             true -> decode_page(@frame.payload, @page),
             _ -> err_poll(922u64)
         }
@@ -401,8 +428,8 @@ machine poll_watch(
     ) -> PollResult
         reaches none
     {
-        let dh: |watch_wire|::WatchHeaderDecode = |watch_wire|::decode_watch_header(@page[0..64]);
-        transition dh {
+        let header_decode_result: |watch_wire|::WatchHeaderDecode = |watch_wire|::decode_watch_header(@page[0..64]);
+        transition header_decode_result {
             |watch_wire|::WatchHeaderDecode::Invalid -> err_poll(923u64),
             |watch_wire|::WatchHeaderDecode::Valid { header } -> check_hdr(words, page, header)
         }
@@ -557,7 +584,7 @@ machine run_two_object_batch(
     copy_into_page(@mutable page, 152u64, @b1[..]);
     let h: u64 = blocks? seal_page(gate, @page, 160u64);
     transition enc_len == 144u64 && h != 0u64 {
-        true -> blocks? call_with_obj(gate, c, |wire|::BATCH, 0u64, req_id, 0u64, 160u64, 0u64, 0u64, h),
+        true -> blocks? call_with_object(gate, c, |wire|::BATCH, 0u64, req_id, 0u64, 160u64, 0u64, 0u64, h),
         _ -> (ExchangeResult::Failed { code: 915u64 })
     }
 }
