@@ -336,10 +336,10 @@ machine seal_two_pages(
 
 machine call_inline(
     gate: @|kernel|::Gate,
-    c: @mutable Client,
-    op: u64,
-    obj: u64,
-    exp: u64,
+    client: @mutable Client,
+    operation_code: u64,
+    object_id: u64,
+    expected_revision: u64,
     arg: u64,
     len: u64,
     s0: u64,
@@ -349,9 +349,18 @@ machine call_inline(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
-    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
-    transition rep {
+    let request_words: [u64; 8] = [
+        operation_code,
+        object_id,
+        expected_revision,
+        arg,
+        len,
+        s0,
+        s1,
+        0u64
+    ];
+    let exchange_reply: |call|::CallReply = blocks? |call|::exchange(gate, @mutable client.peer, client.clock, @request_words);
+    transition exchange_reply {
         |call|::CallReply::Received { frame, notification } -> check_frame(frame),
         |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
         _ -> (ExchangeResult::Failed { code: 900u64 })
@@ -368,12 +377,12 @@ machine call_inline(
     }
 }
 
-machine call_with_obj(
+machine call_with_object(
     gate: @|kernel|::Gate,
-    c: @mutable Client,
-    op: u64,
-    obj: u64,
-    exp: u64,
+    client: @mutable Client,
+    operation_code: u64,
+    object_id: u64,
+    expected_revision: u64,
     arg: u64,
     len: u64,
     s0: u64,
@@ -384,10 +393,19 @@ machine call_with_obj(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [op, obj, exp, arg, len, s0, s1, 0u64];
-    let rep: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable c.peer, c.clock, @req, handle);
+    let request_words: [u64; 8] = [
+        operation_code,
+        object_id,
+        expected_revision,
+        arg,
+        len,
+        s0,
+        s1,
+        0u64
+    ];
+    let exchange_reply: |call|::CallReply = blocks? |call|::exchange_object(gate, @mutable client.peer, client.clock, @request_words, handle);
     let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
-    transition rep {
+    transition exchange_reply {
         |call|::CallReply::Received { frame, notification } -> check_frame(frame),
         |call|::CallReply::Failed { code } -> (ExchangeResult::Failed { code: code }),
         _ -> (ExchangeResult::Failed { code: 902u64 })
@@ -406,72 +424,81 @@ machine call_with_obj(
 
 machine verify_bulk_8k(
     gate: @|kernel|::Gate,
-    c: @mutable Client,
-    op: u64,
-    obj: u64,
-    exp: u64,
+    client: @mutable Client,
+    operation_code: u64,
+    object_id: u64,
+    expected_revision: u64,
     arg: u64,
-    fill0: u8,
-    fill1: u8
+    first_page_fill: u8,
+    second_page_fill: u8
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [op, obj, exp, arg, 8192u64, 0u64, 0u64, 0u64];
-    let rep: |call|::CallReply = blocks? |call|::exchange(gate, @mutable c.peer, c.clock, @req);
-    transition rep {
-        |call|::CallReply::Object { frame, object } -> blocks? check_obj(gate, frame, object, obj, exp, fill0, fill1),
+    let bulk_request_words: [u64; 8] = [
+        operation_code,
+        object_id,
+        expected_revision,
+        arg,
+        8192u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let bulk_reply: |call|::CallReply = blocks? |call|::exchange(gate, @mutable client.peer, client.clock, @bulk_request_words);
+    transition bulk_reply {
+        |call|::CallReply::Object { frame, object } -> blocks? check_obj(gate, frame, object, object_id, expected_revision, first_page_fill, second_page_fill),
         _ -> (false)
     }
     machine check_obj(
         gate: @|kernel|::Gate,
         frame: |conn|::Frame,
         handle: u64,
-        obj: u64,
-        exp: u64,
-        fill0: u8,
-        fill1: u8
+        object_id: u64,
+        expected_revision: u64,
+        first_page_fill: u8,
+        second_page_fill: u8
     ) -> bool
         reaches none
         blocks?
     {
-        let hdr_ok: bool = frame.bytes == 64u64 && frame.payload[0u64] == 0u64 && frame.payload[1u64] == obj && frame.payload[2u64] == exp && frame.payload[3u64] == 8192u64
-            && frame.payload[4u64] == 8192u64;
-        let data_ok: bool = blocks? read_and_check(gate, handle, hdr_ok, fill0, fill1);
+        let reply_header_valid: bool = frame.bytes == 64u64 && frame.payload[0u64] == 0u64 && frame.payload[1u64] == object_id && frame.payload[2u64] == expected_revision
+            && frame.payload[3u64] == 8192u64 && frame.payload[4u64] == 8192u64;
+        let data_ok: bool = blocks? read_and_check(gate, handle, reply_header_valid, first_page_fill, second_page_fill);
         let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
         data_ok
     }
     machine read_and_check(
         gate: @|kernel|::Gate,
         handle: u64,
-        hdr_ok: bool,
-        fill0: u8,
-        fill1: u8
+        reply_header_valid: bool,
+        first_page_fill: u8,
+        second_page_fill: u8
     ) -> bool
         reaches none
         blocks?
     {
-        transition hdr_ok {
-            true -> blocks? check_pages(gate, handle, fill0, fill1),
+        transition reply_header_valid {
+            true -> blocks? check_pages(gate, handle, first_page_fill, second_page_fill),
             _ -> (false)
         }
     }
     machine check_pages(
         gate: @|kernel|::Gate,
         handle: u64,
-        fill0: u8,
-        fill1: u8
+        first_page_fill: u8,
+        second_page_fill: u8
     ) -> bool
         reaches none
         blocks?
     {
-        mutable p: [u8; 4096];
-        let s0: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 0u64, @mutable p, 4096u64);
-        let ok0: bool = s0 == 0u64 && page_all_eq(@p, fill0);
-        let s1: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 4096u64, @mutable p, 4096u64);
-        let ok1: bool = s1 == 0u64 && page_all_eq(@p, fill1);
-        ok0 && ok1
+        mutable page_buffer: [u8; 4096];
+        let first_page_read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 0u64, @mutable page_buffer, 4096u64);
+        let first_page_matches: bool = first_page_read_status == 0u64 && page_all_eq(@page_buffer, first_page_fill);
+        let second_page_read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 4096u64, @mutable page_buffer, 4096u64);
+        let second_page_matches: bool = second_page_read_status == 0u64 && page_all_eq(@page_buffer, second_page_fill);
+        first_page_matches && second_page_matches
     }
 }
 
@@ -489,7 +516,7 @@ machine publish_8k(
 {
     let h: u64 = blocks? seal_two_pages(gate, fill0, fill1);
     transition h != 0u64 {
-        true -> blocks? call_with_obj(gate, c, |wire|::PUBLISH, obj, exp, 0u64, 8192u64, 0u64, 0u64, h),
+        true -> blocks? call_with_object(gate, c, |wire|::PUBLISH, obj, exp, 0u64, 8192u64, 0u64, 0u64, h),
         _ -> (ExchangeResult::Failed { code: 904u64 })
     }
 }
@@ -510,7 +537,7 @@ machine publish_small(
     copy_into_page(@mutable p, 0u64, payload);
     let h: u64 = blocks? seal_page(gate, @p, payload.length);
     transition h != 0u64 {
-        true -> blocks? call_with_obj(gate, c, |wire|::PUBLISH, obj, exp, 0u64, payload.length, 0u64, 0u64, h),
+        true -> blocks? call_with_object(gate, c, |wire|::PUBLISH, obj, exp, 0u64, payload.length, 0u64, 0u64, h),
         _ -> (ExchangeResult::Failed { code: 905u64 })
     }
 }
@@ -673,7 +700,7 @@ machine publish_8k_pat32(
 {
     let h: u64 = blocks? seal_two_pages_pat32(gate, pat);
     transition h != 0u64 {
-        true -> blocks? call_with_obj(gate, c, |wire|::PUBLISH, obj, exp, 0u64, 8192u64, 0u64, 0u64, h),
+        true -> blocks? call_with_object(gate, c, |wire|::PUBLISH, obj, exp, 0u64, 8192u64, 0u64, 0u64, h),
         _ -> (ExchangeResult::Failed { code: 907u64 })
     }
 }
@@ -796,7 +823,7 @@ machine create_named_mode(
     let total: u64 = 64u64 + body.length;
     let h: u64 = blocks? seal_page(gate, @p, total);
     transition h != 0u64 {
-        true -> blocks? call_with_obj(gate, c, |wire|::CREATE_NAMED, 0u64, expected, parent, total, 0u64, 0u64, h),
+        true -> blocks? call_with_object(gate, c, |wire|::CREATE_NAMED, 0u64, expected, parent, total, 0u64, 0u64, h),
         _ -> (ExchangeResult::Failed { code: 906u64 })
     }
 }
