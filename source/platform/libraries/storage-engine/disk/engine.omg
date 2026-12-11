@@ -2887,31 +2887,40 @@ public machine engine_put(
         pages: u64,
         path: @TreePath,
         old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         key: @[u8],
-        val: @[u8],
-        desc: |leaf|::ValueDesc
+        inline_value_bytes: @[u8],
+        value_descriptor: |leaf|::ValueDesc
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES
             && pages <= |superblock|::MAX_PAGES
-            && ec >= 1u64
-            && ec <= |leaf|::MAX_LEAF_ENTRIES
-            && ub >= |leaf|::LEAF_HEADER_BYTES
-            && ub <= |page|::PAGE_USABLE
+            && leaf_entry_count >= 1u64
+            && leaf_entry_count <= |leaf|::MAX_LEAF_ENTRIES
+            && used_leaf_byte_count >= |leaf|::LEAF_HEADER_BYTES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= inline_value_bytes.length))
         reaches none
         blocks?
         terminates?
     {
-        mutable ll: [u8; 4096];
-        mutable rl: [u8; 4096];
-        let sp: |leaf|::LeafSplitOutcome = |leaf|::leaf_split_upsert(old_leaf, ec, ub, key, desc, val, @mutable ll, @mutable rl);
-        transition sp {
+        mutable left_leaf_bytes: [u8; 4096];
+        mutable right_leaf_bytes: [u8; 4096];
+        let leaf_split_result: |leaf|::LeafSplitOutcome = |leaf|::leaf_split_upsert(
+            old_leaf,
+            leaf_entry_count,
+            used_leaf_byte_count,
+            key,
+            value_descriptor,
+            inline_value_bytes,
+            @mutable left_leaf_bytes,
+            @mutable right_leaf_bytes
+        );
+        transition leaf_split_result {
             |leaf|::LeafSplitOutcome::Split { sep_key, replaced, old_overflow_page } ->
-                blocks? alloc_left_leaf(engine, gate, clock, vol, pages, path, @ll, @rl, sep_key, replaced, old_overflow_page)
+                blocks? alloc_left_leaf(engine, gate, clock, vol, pages, path, @left_leaf_bytes, @right_leaf_bytes, sep_key, replaced, old_overflow_page)
         }
     }
 
@@ -2922,11 +2931,11 @@ public machine engine_put(
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        ll: @[u8; 4096],
-        rl: @[u8; 4096],
+        left_leaf_bytes: @[u8; 4096],
+        right_leaf_bytes: @[u8; 4096],
         sep_key: |page|::KeyBuf,
         replaced: bool,
-        old_ov: u64
+        previous_overflow_page: u64
     ) -> PutOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
@@ -2935,7 +2944,7 @@ public machine engine_put(
     {
         transition !replaced && engine.staged.record_count >= 0xfffffffffffffffeu64 {
             true -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
-            _ -> blocks? write_pair(engine, gate, clock, vol, pages, path, ll, rl, sep_key, replaced, old_ov)
+            _ -> blocks? write_pair(engine, gate, clock, vol, pages, path, left_leaf_bytes, right_leaf_bytes, sep_key, replaced, previous_overflow_page)
         }
         machine write_pair(
             engine: @mutable Engine,
@@ -2944,22 +2953,22 @@ public machine engine_put(
             vol: @mutable |volume|::DiskVolume,
             pages: u64,
             path: @TreePath,
-            ll: @[u8; 4096],
-            rl: @[u8; 4096],
+            left_leaf_bytes: @[u8; 4096],
+            right_leaf_bytes: @[u8; 4096],
             sep_key: |page|::KeyBuf,
             replaced: bool,
-            old_ov: u64
+            previous_overflow_page: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
             reaches none
             blocks?
             terminates?
         {
-            let a1: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, ll);
-            transition a1 {
+            let left_page_write: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, left_leaf_bytes);
+            transition left_page_write {
                 |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
                 |superblock|::AllocOutcome::Page { page_index } ->
-                    blocks? write_right(engine, gate, clock, vol, pages, path, rl, page_index, sep_key, replaced, old_ov)
+                    blocks? write_right(engine, gate, clock, vol, pages, path, right_leaf_bytes, page_index, sep_key, replaced, previous_overflow_page)
             }
         }
         machine write_right(
@@ -2969,22 +2978,22 @@ public machine engine_put(
             vol: @mutable |volume|::DiskVolume,
             pages: u64,
             path: @TreePath,
-            rl: @[u8; 4096],
-            left_p: u64,
+            right_leaf_bytes: @[u8; 4096],
+            left_leaf_page_index: u64,
             sep_key: |page|::KeyBuf,
             replaced: bool,
-            old_ov: u64
+            previous_overflow_page: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
             reaches none
             blocks?
             terminates?
         {
-            let a2: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, rl);
-            transition a2 {
+            let right_page_write: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, right_leaf_bytes);
+            transition right_page_write {
                 |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
                 |superblock|::AllocOutcome::Page { page_index } ->
-                    blocks? prop_split(engine, gate, clock, vol, pages, path, left_p, page_index, sep_key, replaced, old_ov)
+                    blocks? prop_split(engine, gate, clock, vol, pages, path, left_leaf_page_index, page_index, sep_key, replaced, previous_overflow_page)
             }
         }
         machine prop_split(
@@ -2994,11 +3003,11 @@ public machine engine_put(
             vol: @mutable |volume|::DiskVolume,
             pages: u64,
             path: @TreePath,
-            left_p: u64,
-            right_p: u64,
+            left_leaf_page_index: u64,
+            right_leaf_page_index: u64,
             sep_key: |page|::KeyBuf,
             replaced: bool,
-            old_ov: u64
+            previous_overflow_page: u64
         ) -> PutOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
             reaches none
@@ -3008,13 +3017,23 @@ public machine engine_put(
             mutable step: UpStep;
             step.is_split = true;
             step.done_in_place = false;
-            step.left_page = left_p;
+            step.left_page = left_leaf_page_index;
             step.sep_key = sep_key;
-            step.right_page = right_p;
+            step.right_page = right_leaf_page_index;
             step.freed_count = 0u64;
             record_freed(@mutable step, path.leaf_page);
-            let res: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, path.depth, @mutable step, old_ov);
-            finish_tx_put(engine, res, replaced)
+            let tree_update_result: TxOutcome = blocks? finish_tree_update(
+                engine,
+                gate,
+                clock,
+                vol,
+                pages,
+                path,
+                path.depth,
+                @mutable step,
+                previous_overflow_page
+            );
+            finish_tx_put(engine, tree_update_result, replaced)
         }
     }
 

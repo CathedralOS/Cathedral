@@ -1065,7 +1065,7 @@ public machine leaf_split_upsert(
         && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
     reaches none
 {
-    let new_sz: u64 = entry_encoded_size(key.length, desc);
+    let new_entry_byte_count: u64 = entry_encoded_size(key.length, desc);
     let found: LeafLookupOutcome = leaf_find(old_page, count, used, key);
     |page|::zero_page(left_out);
     |page|::zero_page(right_out);
@@ -1074,23 +1074,37 @@ public machine leaf_split_upsert(
 
     transition found {
         LeafLookupOutcome::Found { entry } ->
-            split_with(old_page, count, used, key, desc, inline_val, new_sz, true, entry.offset, entry.entry_size, entry.overflow_page, left_out, right_out),
+            build_split_leaves(
+                old_page,
+                count,
+                used,
+                key,
+                desc,
+                inline_val,
+                new_entry_byte_count,
+                true,
+                entry.offset,
+                entry.entry_size,
+                entry.overflow_page,
+                left_out,
+                right_out
+            ),
         LeafLookupOutcome::NotFound { insert_offset } ->
-            split_with(old_page, count, used, key, desc, inline_val, new_sz, false, insert_offset, 0u64, 0u64, left_out, right_out)
+            build_split_leaves(old_page, count, used, key, desc, inline_val, new_entry_byte_count, false, insert_offset, 0u64, 0u64, left_out, right_out)
     }
 
-    machine split_with(
+    machine build_split_leaves(
         old_page: @[u8; 4096],
         count: u64,
         used: u64,
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         replaced: bool,
-        target_off: u64,
-        skip_sz: u64,
-        old_ov: u64,
+        target_entry_offset: u64,
+        replaced_entry_byte_count: u64,
+        previous_overflow_page: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096]
     ) -> LeafSplitOutcome
@@ -1101,16 +1115,16 @@ public machine leaf_split_upsert(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
         reaches none
     {
-        let old_payload: u64 = used - LEAF_HEADER_BYTES;
-        let trimmed: u64 = sub_clamped(old_payload, skip_sz);
-        let total_bytes: u64 = trimmed + new_sz;
-        let half_bytes: u64 = total_bytes / 2u64;
+        let old_payload_byte_count: u64 = used - LEAF_HEADER_BYTES;
+        let remaining_old_payload_byte_count: u64 = sub_clamped(old_payload_byte_count, replaced_entry_byte_count);
+        let total_bytes: u64 = remaining_old_payload_byte_count + new_entry_byte_count;
+        let split_target_byte_count: u64 = total_bytes / 2u64;
         let total_entries: u64 = calc_total_entries(count, replaced);
-        mutable st: SplitState = SplitState {
+        mutable split_state: SplitState = SplitState {
             left_count: 0u64,
             left_off: LEAF_HEADER_BYTES,
             right_count: 0u64,
@@ -1128,19 +1142,32 @@ public machine leaf_split_upsert(
             key,
             desc,
             inline_val,
-            new_sz,
+            new_entry_byte_count,
             replaced,
-            target_off,
-            half_bytes,
+            target_entry_offset,
+            split_target_byte_count,
             total_entries,
             left_out,
             right_out,
-            @mutable st
+            @mutable split_state
         );
         // If new key belongs at the very end (after all existing entries).
-        transition !st.wrote_new {
-            true -> append_tail(key, desc, inline_val, new_sz, half_bytes, total_entries, left_out, right_out, @mutable st, replaced, old_ov),
-            _ -> finalize_split(left_out, right_out, @st, replaced, old_ov)
+        transition !split_state.wrote_new {
+            true ->
+                append_tail(
+                    key,
+                    desc,
+                    inline_val,
+                    new_entry_byte_count,
+                    split_target_byte_count,
+                    total_entries,
+                    left_out,
+                    right_out,
+                    @mutable split_state,
+                    replaced,
+                    previous_overflow_page
+                ),
+            _ -> finalize_split(left_out, right_out, @split_state, replaced, previous_overflow_page)
         }
     }
 
@@ -1175,72 +1202,72 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
-        half_bytes: u64,
+        new_entry_byte_count: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState,
+        split_state: @mutable SplitState,
         replaced: bool,
-        old_ov: u64
+        previous_overflow_page: u64
     ) -> LeafSplitOutcome
         requires key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
         reaches none
     {
-        emit_new_entry(key, desc, inline_val, new_sz, half_bytes, total_entries, left_out, right_out, st);
-        finalize_split(left_out, right_out, st, replaced, old_ov)
+        emit_new_entry(key, desc, inline_val, new_entry_byte_count, split_target_byte_count, total_entries, left_out, right_out, split_state);
+        finalize_split(left_out, right_out, split_state, replaced, previous_overflow_page)
     }
 
     machine finalize_split(
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @SplitState,
+        split_state: @SplitState,
         replaced: bool,
-        old_ov: u64
+        previous_overflow_page: u64
     ) -> LeafSplitOutcome
         reaches none
     {
-        |page|::put_u64_le(left_out, 8u64, st.left_count);
-        |page|::put_u64_le(left_out, 16u64, st.left_off);
-        |page|::put_u64_le(right_out, 8u64, st.right_count);
-        |page|::put_u64_le(right_out, 16u64, st.right_off);
+        |page|::put_u64_le(left_out, 8u64, split_state.left_count);
+        |page|::put_u64_le(left_out, 16u64, split_state.left_off);
+        |page|::put_u64_le(right_out, 8u64, split_state.right_count);
+        |page|::put_u64_le(right_out, 16u64, split_state.right_off);
         LeafSplitOutcome::Split {
-            sep_key: st.sep_key,
+            sep_key: split_state.sep_key,
             replaced: replaced,
-            old_overflow_page: old_ov
+            old_overflow_page: previous_overflow_page
         }
     }
 
     machine should_switch_right(
-        st: @SplitState,
+        split_state: @SplitState,
         next_sz: u64,
-        half_bytes: u64,
+        split_target_byte_count: u64,
         total_entries: u64
     ) -> bool
         reaches none
     {
-        transition st.in_right {
+        transition split_state.in_right {
             true -> (true),
-            _ -> check_left_full(st, next_sz, half_bytes, total_entries)
+            _ -> check_left_full(split_state, next_sz, split_target_byte_count, total_entries)
         }
     }
     machine check_left_full(
-        st: @SplitState,
+        split_state: @SplitState,
         next_sz: u64,
-        half_bytes: u64,
+        split_target_byte_count: u64,
         total_entries: u64
     ) -> bool
         reaches none
     {
-        let left_payload: u64 = sub_clamped(st.left_off, LEAF_HEADER_BYTES);
-        let would_overflow: bool = st.left_off > |page|::PAGE_USABLE || next_sz > |page|::PAGE_USABLE - st.left_off;
-        let hit_half: bool = st.left_count >= 1u64 && left_payload >= half_bytes;
-        let hit_cap: bool = st.left_count >= MAX_LEAF_ENTRIES;
-        let last_entry: bool = st.left_count < 256u64 && st.left_count + 1u64 >= total_entries && st.left_count >= 1u64;
+        let left_payload: u64 = sub_clamped(split_state.left_off, LEAF_HEADER_BYTES);
+        let would_overflow: bool = split_state.left_off > |page|::PAGE_USABLE || next_sz > |page|::PAGE_USABLE - split_state.left_off;
+        let hit_half: bool = split_state.left_count >= 1u64 && left_payload >= split_target_byte_count;
+        let hit_cap: bool = split_state.left_count >= MAX_LEAF_ENTRIES;
+        let last_entry: bool = split_state.left_count < 256u64 && split_state.left_count + 1u64 >= total_entries && split_state.left_count >= 1u64;
         would_overflow || hit_half || hit_cap || last_entry
     }
 
@@ -1259,45 +1286,45 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
-        half_bytes: u64,
+        new_entry_byte_count: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
         reaches none
     {
-        let go_right: bool = should_switch_right(st, new_sz, half_bytes, total_entries);
-        st.wrote_new = true;
+        let go_right: bool = should_switch_right(split_state, new_entry_byte_count, split_target_byte_count, total_entries);
+        split_state.wrote_new = true;
         transition go_right {
-            true -> put_new_right(key, desc, inline_val, new_sz, right_out, st),
-            _ -> put_new_left(key, desc, inline_val, new_sz, left_out, st)
+            true -> put_new_right(key, desc, inline_val, new_entry_byte_count, right_out, split_state),
+            _ -> put_new_left(key, desc, inline_val, new_entry_byte_count, left_out, split_state)
         }
     }
     machine put_new_left(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         left_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
         reaches none
     {
-        let loff: u64 = st.left_off;
+        let loff: u64 = split_state.left_off;
         transition loff >= LEAF_HEADER_BYTES && loff <= |page|::PAGE_USABLE {
-            true -> do_new_left(key, desc, inline_val, new_sz, loff, left_out, st),
+            true -> do_new_left(key, desc, inline_val, new_entry_byte_count, loff, left_out, split_state),
             _ -> done()
         }
     }
@@ -1305,106 +1332,106 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         loff: u64,
         left_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
             && loff >= LEAF_HEADER_BYTES
             && loff <= |page|::PAGE_USABLE
         reaches none
     {
-        st.left_off = write_entry(left_out, loff, key, desc, inline_val, new_sz);
-        st.left_count = inc_u64_capped(st.left_count);
+        split_state.left_off = write_entry(left_out, loff, key, desc, inline_val, new_entry_byte_count);
+        split_state.left_count = inc_u64_capped(split_state.left_count);
     }
     machine put_new_right(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
         reaches none
     {
-        maybe_set_sep_new(key, st);
-        let roff: u64 = st.right_off;
+        maybe_set_sep_new(key, split_state);
+        let roff: u64 = split_state.right_off;
         transition roff >= LEAF_HEADER_BYTES && roff <= |page|::PAGE_USABLE {
-            true -> do_new_right(key, desc, inline_val, new_sz, roff, right_out, st),
+            true -> do_new_right(key, desc, inline_val, new_entry_byte_count, roff, right_out, split_state),
             _ -> done()
         }
     }
     machine maybe_set_sep_new(
         key: @[u8],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        transition !st.in_right {
-            true -> set_sep_new(key, st),
+        transition !split_state.in_right {
+            true -> set_sep_new(key, split_state),
             _ -> done()
         }
     }
     machine set_sep_new(
         key: @[u8],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        st.in_right = true;
-        st.sep_key = |page|::key_from_slice(key);
+        split_state.in_right = true;
+        split_state.sep_key = |page|::key_from_slice(key);
     }
     machine do_new_right(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         roff: u64,
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
             && roff >= LEAF_HEADER_BYTES
             && roff <= |page|::PAGE_USABLE
         reaches none
     {
-        st.right_off = write_entry(right_out, roff, key, desc, inline_val, new_sz);
-        st.right_count = inc_u64_capped(st.right_count);
+        split_state.right_off = write_entry(right_out, roff, key, desc, inline_val, new_entry_byte_count);
+        split_state.right_count = inc_u64_capped(split_state.right_count);
     }
 
     machine emit_old_entry(
         old_page: @[u8; 4096],
         off: u64,
         e: LeafEntry,
-        half_bytes: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && e.entry_size <= 324u64 && e.key_len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let go_right: bool = should_switch_right(st, e.entry_size, half_bytes, total_entries);
+        let go_right: bool = should_switch_right(split_state, e.entry_size, split_target_byte_count, total_entries);
         transition go_right {
-            true -> put_old_right(old_page, off, e, right_out, st),
-            _ -> put_old_left(old_page, off, e, left_out, st)
+            true -> put_old_right(old_page, off, e, right_out, split_state),
+            _ -> put_old_left(old_page, off, e, left_out, split_state)
         }
     }
     machine put_old_left(
@@ -1412,14 +1439,14 @@ public machine leaf_split_upsert(
         off: u64,
         e: LeafEntry,
         left_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && e.entry_size <= 324u64
         reaches none
     {
-        let loff: u64 = st.left_off;
+        let loff: u64 = split_state.left_off;
         transition loff >= LEAF_HEADER_BYTES && loff <= |page|::PAGE_USABLE && loff + e.entry_size <= |page|::PAGE_USABLE {
-            true -> do_old_left(old_page, off, e.entry_size, loff, left_out, st),
+            true -> do_old_left(old_page, off, e.entry_size, loff, left_out, split_state),
             _ -> done()
         }
     }
@@ -1429,7 +1456,7 @@ public machine leaf_split_upsert(
         sz: u64,
         loff: u64,
         left_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires off >= LEAF_HEADER_BYTES
             && off <= |page|::PAGE_USABLE
@@ -1440,23 +1467,23 @@ public machine leaf_split_upsert(
         reaches none
     {
         |page|::copy_page_bytes(left_out, loff, old_page, off, sz);
-        st.left_off = loff + sz;
-        st.left_count = inc_u64_capped(st.left_count);
+        split_state.left_off = loff + sz;
+        split_state.left_count = inc_u64_capped(split_state.left_count);
     }
     machine put_old_right(
         old_page: @[u8; 4096],
         off: u64,
         e: LeafEntry,
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires off >= LEAF_HEADER_BYTES && off <= |page|::PAGE_USABLE && e.entry_size <= 324u64 && e.key_len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        maybe_set_sep_old(old_page, off + ENTRY_HEADER_BYTES, e.key_len, st);
-        let roff: u64 = st.right_off;
+        maybe_set_sep_old(old_page, off + ENTRY_HEADER_BYTES, e.key_len, split_state);
+        let roff: u64 = split_state.right_off;
         transition roff >= LEAF_HEADER_BYTES && roff <= |page|::PAGE_USABLE && roff + e.entry_size <= |page|::PAGE_USABLE {
-            true -> do_old_right(old_page, off, e.entry_size, roff, right_out, st),
+            true -> do_old_right(old_page, off, e.entry_size, roff, right_out, split_state),
             _ -> done()
         }
     }
@@ -1464,13 +1491,13 @@ public machine leaf_split_upsert(
         old_page: @[u8; 4096],
         koff: u64,
         klen: u64,
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires klen <= |page|::MAX_KEY_BYTES && koff <= 4096u64
         reaches none
     {
-        transition !st.in_right {
-            true -> set_sep_old(old_page, koff, klen, st),
+        transition !split_state.in_right {
+            true -> set_sep_old(old_page, koff, klen, split_state),
             _ -> done()
         }
     }
@@ -1478,13 +1505,13 @@ public machine leaf_split_upsert(
         old_page: @[u8; 4096],
         koff: u64,
         klen: u64,
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires klen <= |page|::MAX_KEY_BYTES && koff <= 4096u64
         reaches none
     {
-        st.in_right = true;
-        st.sep_key = extract_key(old_page, koff, klen);
+        split_state.in_right = true;
+        split_state.sep_key = extract_key(old_page, koff, klen);
     }
     machine do_old_right(
         old_page: @[u8; 4096],
@@ -1492,7 +1519,7 @@ public machine leaf_split_upsert(
         sz: u64,
         roff: u64,
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires off >= LEAF_HEADER_BYTES
             && off <= |page|::PAGE_USABLE
@@ -1503,8 +1530,8 @@ public machine leaf_split_upsert(
         reaches none
     {
         |page|::copy_page_bytes(right_out, roff, old_page, off, sz);
-        st.right_off = roff + sz;
-        st.right_count = inc_u64_capped(st.right_count);
+        split_state.right_off = roff + sz;
+        split_state.right_count = inc_u64_capped(split_state.right_count);
     }
 
     machine walk_old(
@@ -1516,14 +1543,14 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         replaced: bool,
-        target_off: u64,
-        half_bytes: u64,
+        target_entry_offset: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires idx <= count
             && count <= MAX_LEAF_ENTRIES
@@ -1533,8 +1560,8 @@ public machine leaf_split_upsert(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(count)
     {
@@ -1549,14 +1576,14 @@ public machine leaf_split_upsert(
                     key,
                     desc,
                     inline_val,
-                    new_sz,
+                    new_entry_byte_count,
                     replaced,
-                    target_off,
-                    half_bytes,
+                    target_entry_offset,
+                    split_target_byte_count,
                     total_entries,
                     left_out,
                     right_out,
-                    st
+                    split_state
                 ),
             _ -> done()
         }
@@ -1570,14 +1597,14 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         replaced: bool,
-        target_off: u64,
-        half_bytes: u64,
+        target_entry_offset: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState
+        split_state: @mutable SplitState
     )
         requires idx < count
             && count <= MAX_LEAF_ENTRIES
@@ -1589,8 +1616,8 @@ public machine leaf_split_upsert(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(count)
     {
@@ -1607,14 +1634,14 @@ public machine leaf_split_upsert(
                     key,
                     desc,
                     inline_val,
-                    new_sz,
+                    new_entry_byte_count,
                     replaced,
-                    target_off,
-                    half_bytes,
+                    target_entry_offset,
+                    split_target_byte_count,
                     total_entries,
                     left_out,
                     right_out,
-                    st,
+                    split_state,
                     e
                 )
         }
@@ -1628,14 +1655,14 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         replaced: bool,
-        target_off: u64,
-        half_bytes: u64,
+        target_entry_offset: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState,
+        split_state: @mutable SplitState,
         e: LeafEntry
     )
         requires idx < count
@@ -1648,15 +1675,15 @@ public machine leaf_split_upsert(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
             && e.entry_size <= 324u64
             && e.key_len <= |page|::MAX_KEY_BYTES
             && off + ENTRY_HEADER_BYTES + e.key_len <= used
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(count)
     {
-        transition off == target_off && !st.wrote_new {
+        transition off == target_entry_offset && !split_state.wrote_new {
             true ->
                 at_target(
                     old_page,
@@ -1667,14 +1694,14 @@ public machine leaf_split_upsert(
                     key,
                     desc,
                     inline_val,
-                    new_sz,
+                    new_entry_byte_count,
                     replaced,
-                    target_off,
-                    half_bytes,
+                    target_entry_offset,
+                    split_target_byte_count,
                     total_entries,
                     left_out,
                     right_out,
-                    st,
+                    split_state,
                     e
                 ),
             _ ->
@@ -1687,14 +1714,14 @@ public machine leaf_split_upsert(
                     key,
                     desc,
                     inline_val,
-                    new_sz,
+                    new_entry_byte_count,
                     replaced,
-                    target_off,
-                    half_bytes,
+                    target_entry_offset,
+                    split_target_byte_count,
                     total_entries,
                     left_out,
                     right_out,
-                    st,
+                    split_state,
                     e
                 )
         }
@@ -1708,14 +1735,14 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         replaced: bool,
-        target_off: u64,
-        half_bytes: u64,
+        target_entry_offset: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState,
+        split_state: @mutable SplitState,
         e: LeafEntry
     )
         requires idx < count
@@ -1728,15 +1755,15 @@ public machine leaf_split_upsert(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
             && e.entry_size <= 324u64
             && e.key_len <= |page|::MAX_KEY_BYTES
             && off + ENTRY_HEADER_BYTES + e.key_len <= used
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(count)
     {
-        emit_new_entry(key, desc, inline_val, new_sz, half_bytes, total_entries, left_out, right_out, st);
+        emit_new_entry(key, desc, inline_val, new_entry_byte_count, split_target_byte_count, total_entries, left_out, right_out, split_state);
         transition replaced {
             true ->
                 walk_old(
@@ -1748,14 +1775,14 @@ public machine leaf_split_upsert(
                     key,
                     desc,
                     inline_val,
-                    new_sz,
+                    new_entry_byte_count,
                     replaced,
-                    target_off,
-                    half_bytes,
+                    target_entry_offset,
+                    split_target_byte_count,
                     total_entries,
                     left_out,
                     right_out,
-                    st
+                    split_state
                 ),
             _ ->
                 normal_old(
@@ -1767,14 +1794,14 @@ public machine leaf_split_upsert(
                     key,
                     desc,
                     inline_val,
-                    new_sz,
+                    new_entry_byte_count,
                     replaced,
-                    target_off,
-                    half_bytes,
+                    target_entry_offset,
+                    split_target_byte_count,
                     total_entries,
                     left_out,
                     right_out,
-                    st,
+                    split_state,
                     e
                 )
         }
@@ -1788,14 +1815,14 @@ public machine leaf_split_upsert(
         key: @[u8],
         desc: ValueDesc,
         inline_val: @[u8],
-        new_sz: u64,
+        new_entry_byte_count: u64,
         replaced: bool,
-        target_off: u64,
-        half_bytes: u64,
+        target_entry_offset: u64,
+        split_target_byte_count: u64,
         total_entries: u64,
         left_out: @mutable [u8; 4096],
         right_out: @mutable [u8; 4096],
-        st: @mutable SplitState,
+        split_state: @mutable SplitState,
         e: LeafEntry
     )
         requires idx < count
@@ -1808,15 +1835,15 @@ public machine leaf_split_upsert(
             && key.length <= |page|::MAX_KEY_BYTES
             && desc.total_len <= |page|::MAX_VALUE_BYTES
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && new_sz >= 4u64
-            && new_sz <= 324u64
+            && new_entry_byte_count >= 4u64
+            && new_entry_byte_count <= 324u64
             && e.entry_size <= 324u64
             && e.key_len <= |page|::MAX_KEY_BYTES
             && off + ENTRY_HEADER_BYTES + e.key_len <= used
         reaches none
         terminates by idx -> |nat|::Nat::IncreasingTo(count)
     {
-        emit_old_entry(old_page, off, e, half_bytes, total_entries, left_out, right_out, st);
+        emit_old_entry(old_page, off, e, split_target_byte_count, total_entries, left_out, right_out, split_state);
         walk_old(
             old_page,
             off + e.entry_size,
@@ -1826,14 +1853,14 @@ public machine leaf_split_upsert(
             key,
             desc,
             inline_val,
-            new_sz,
+            new_entry_byte_count,
             replaced,
-            target_off,
-            half_bytes,
+            target_entry_offset,
+            split_target_byte_count,
             total_entries,
             left_out,
             right_out,
-            st
+            split_state
         )
     }
     machine done()
