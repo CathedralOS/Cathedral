@@ -58,13 +58,20 @@ public data FrameAllocator {
     cursor: u64;
 }
 
-machine bit_not_u64(x: u64) -> u64 reaches none {
+machine bit_not_u64(
+    x: u64
+) -> u64
+    reaches none
+{
     x ^ 0xffffffffffffffffu64
 }
 
-machine clamp_regions(v: u64) -> u64
-ensures result <= |inventory|::MAX_MEMORY_REGIONS
-reaches none {
+machine clamp_regions(
+    v: u64
+) -> u64
+    ensures result <= |inventory|::MAX_MEMORY_REGIONS
+    reaches none
+{
     transition v <= |inventory|::MAX_MEMORY_REGIONS {
         true -> (v),
         _ -> (|inventory|::MAX_MEMORY_REGIONS)
@@ -72,25 +79,42 @@ reaches none {
 }
 
 // Effective allocatable span of a region: only Usable regions, excluding physical page 0.
-machine usable_span(r: |inventory|::MemoryRegion) -> UsableSpan reaches none {
+machine usable_span(
+    r: |inventory|::MemoryRegion
+) -> UsableSpan
+    reaches none
+{
     transition |inventory|::kind_is_usable(r.kind) {
         true -> compute_span(r),
         _ -> (UsableSpan { valid: false, base: 0u64, count: 0u64 })
     }
-    machine compute_span(r: |inventory|::MemoryRegion) -> UsableSpan reaches none {
+    machine compute_span(
+        r: |inventory|::MemoryRegion
+    ) -> UsableSpan
+        reaches none
+    {
         transition |inventory|::region_end(r) {
             |inventory|::EndOutcome::Overflow -> (UsableSpan { valid: false, base: 0u64, count: 0u64 }),
             |inventory|::EndOutcome::Some { end } -> strip_null(r.base, end)
         }
     }
-    machine strip_null(base: u64, end: u64) -> UsableSpan reaches none {
+    machine strip_null(
+        base: u64,
+        end: u64
+    ) -> UsableSpan
+        reaches none
+    {
         let eff_base: u64 = max_page(base);
         transition end > eff_base {
             true -> (UsableSpan { valid: true, base: eff_base, count: (end - eff_base) / |inventory|::PAGE_SIZE }),
             _ -> (UsableSpan { valid: false, base: eff_base, count: 0u64 })
         }
     }
-    machine max_page(b: u64) -> u64 reaches none {
+    machine max_page(
+        b: u64
+    ) -> u64
+        reaches none
+    {
         transition b < |inventory|::PAGE_SIZE {
             true -> (|inventory|::PAGE_SIZE),
             _ -> (b)
@@ -98,11 +122,13 @@ machine usable_span(r: |inventory|::MemoryRegion) -> UsableSpan reaches none {
     }
 }
 
-public machine frame_allocator_init(a: @mutable FrameAllocator, memory: @|inventory|::BootMemory) reaches none {
-    a.memory = |inventory|::BootMemory {
-        regions: memory.regions,
-        len: memory.len,
-    };
+public machine frame_allocator_init(
+    a: @mutable FrameAllocator,
+    memory: @|inventory|::BootMemory
+)
+    reaches none
+{
+    a.memory = |inventory|::BootMemory { regions: memory.regions, len: memory.len };
     a.region_index = 0u64;
     a.page_index = 0u64;
     a.allocated = 0u64;
@@ -111,45 +137,77 @@ public machine frame_allocator_init(a: @mutable FrameAllocator, memory: @|invent
     a.permanent = 0u64;
     a.cursor = 0u64;
     zero_words(a, 0u64);
-    machine zero_words(a: @mutable FrameAllocator, i: u64)
-    requires i <= MAX_RECLAIM_WORDS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS) {
+    machine zero_words(
+        a: @mutable FrameAllocator,
+        i: u64
+    )
+        requires i <= MAX_RECLAIM_WORDS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS)
+    {
         transition i < MAX_RECLAIM_WORDS {
             true -> step(a, i),
             _ -> done()
         }
     }
-    machine step(a: @mutable FrameAllocator, i: u64)
-    requires i < MAX_RECLAIM_WORDS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS) {
+    machine step(
+        a: @mutable FrameAllocator,
+        i: u64
+    )
+        requires i < MAX_RECLAIM_WORDS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS)
+    {
         a.used[i] = 0u64;
         zero_words(a, i + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine frame_allocator_allocated(a: @FrameAllocator) -> u64 reaches none {
+public machine frame_allocator_allocated(
+    a: @FrameAllocator
+) -> u64
+    reaches none
+{
     a.allocated
 }
 
-machine address_at(a: @FrameAllocator, idx: u64) -> AllocOutcome reaches none {
+machine address_at(
+    a: @FrameAllocator,
+    idx: u64
+) -> AllocOutcome
+    reaches none
+{
     let lim: u64 = clamp_regions(a.memory.len);
     scan(a, idx, 0u64, lim)
-    machine scan(a: @FrameAllocator, rem: u64, i: u64, lim: u64) -> AllocOutcome
-    requires i <= lim && lim <= |inventory|::MAX_MEMORY_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine scan(
+        a: @FrameAllocator,
+        rem: u64,
+        i: u64,
+        lim: u64
+    ) -> AllocOutcome
+        requires i <= lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step(a, rem, i, lim),
             _ -> (AllocOutcome::None)
         }
     }
-    machine step(a: @FrameAllocator, rem: u64, i: u64, lim: u64) -> AllocOutcome
-    requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step(
+        a: @FrameAllocator,
+        rem: u64,
+        i: u64,
+        lim: u64
+    ) -> AllocOutcome
+        requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let sp: UsableSpan = usable_span(a.memory.regions[i]);
         transition {
             sp.valid && rem < sp.count && rem <= |inventory|::MAX_PAGES_PER_REGION -> make_addr(sp.base, rem),
@@ -157,9 +215,13 @@ machine address_at(a: @FrameAllocator, idx: u64) -> AllocOutcome reaches none {
             _ -> scan(a, rem, i + 1u64, lim)
         }
     }
-    machine make_addr(base: u64, rem: u64) -> AllocOutcome
-    requires rem <= |inventory|::MAX_PAGES_PER_REGION
-    reaches none {
+    machine make_addr(
+        base: u64,
+        rem: u64
+    ) -> AllocOutcome
+        requires rem <= |inventory|::MAX_PAGES_PER_REGION
+        reaches none
+    {
         let off: u64 = rem * |inventory|::PAGE_SIZE;
         transition base <= |inventory|::MAX_U64 - off {
             true -> (AllocOutcome::Some { frame: PhysicalFrame { address: base +% off } }),
@@ -168,32 +230,59 @@ machine address_at(a: @FrameAllocator, idx: u64) -> AllocOutcome reaches none {
     }
 }
 
-machine index_of_address(a: @FrameAllocator, address: u64) -> IndexOutcome reaches none {
+machine index_of_address(
+    a: @FrameAllocator,
+    address: u64
+) -> IndexOutcome
+    reaches none
+{
     let lim: u64 = clamp_regions(a.memory.len);
     scan(a, address, 0u64, lim, 0u64)
-    machine scan(a: @FrameAllocator, address: u64, i: u64, lim: u64, offset: u64) -> IndexOutcome
-    requires i <= lim && lim <= |inventory|::MAX_MEMORY_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine scan(
+        a: @FrameAllocator,
+        address: u64,
+        i: u64,
+        lim: u64,
+        offset: u64
+    ) -> IndexOutcome
+        requires i <= lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step(a, address, i, lim, offset),
             _ -> (IndexOutcome::NotFound)
         }
     }
-    machine step(a: @FrameAllocator, address: u64, i: u64, lim: u64, offset: u64) -> IndexOutcome
-    requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step(
+        a: @FrameAllocator,
+        address: u64,
+        i: u64,
+        lim: u64,
+        offset: u64
+    ) -> IndexOutcome
+        requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let sp: UsableSpan = usable_span(a.memory.regions[i]);
         transition {
             sp.valid && sp.count <= |inventory|::MAX_PAGES_PER_REGION -> check_span(a, address, sp, i, lim, offset),
             _ -> scan(a, address, i + 1u64, lim, offset)
         }
     }
-    machine check_span(a: @FrameAllocator, address: u64, sp: UsableSpan, i: u64, lim: u64, offset: u64) -> IndexOutcome
-    requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS && sp.count <= |inventory|::MAX_PAGES_PER_REGION
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine check_span(
+        a: @FrameAllocator,
+        address: u64,
+        sp: UsableSpan,
+        i: u64,
+        lim: u64,
+        offset: u64
+    ) -> IndexOutcome
+        requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS && sp.count <= |inventory|::MAX_PAGES_PER_REGION
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let bytes: u64 = sp.count * |inventory|::PAGE_SIZE;
         let in_span: bool = address >= sp.base && (address - sp.base) < bytes;
         transition in_span {
@@ -203,13 +292,21 @@ machine index_of_address(a: @FrameAllocator, address: u64) -> IndexOutcome reach
     }
 }
 
-public machine frame_allocator_allocate(a: @mutable FrameAllocator) -> AllocOutcome reaches none {
+public machine frame_allocator_allocate(
+    a: @mutable FrameAllocator
+) -> AllocOutcome
+    reaches none
+{
     transition a.reclaim_enabled {
         true -> alloc_reclaim(a),
         _ -> alloc_bootstrap(a, 0u64)
     }
 
-    machine alloc_reclaim(a: @mutable FrameAllocator) -> AllocOutcome reaches none {
+    machine alloc_reclaim(
+        a: @mutable FrameAllocator
+    ) -> AllocOutcome
+        reaches none
+    {
         let tot: u64 = a.total;
         let cur: u64 = a.cursor;
         transition tot > 0u64 && tot <= MAX_RECLAIM_FRAMES {
@@ -217,41 +314,64 @@ public machine frame_allocator_allocate(a: @mutable FrameAllocator) -> AllocOutc
             _ -> (AllocOutcome::None)
         }
     }
-    machine scan_bitmap(a: @mutable FrameAllocator, cur: u64, tot: u64, off: u64) -> AllocOutcome
-    requires tot > 0u64 && tot <= MAX_RECLAIM_FRAMES && off <= tot
-    reaches none
-    terminates by off -> |nat|::Nat::IncreasingTo(tot) {
+    machine scan_bitmap(
+        a: @mutable FrameAllocator,
+        cur: u64,
+        tot: u64,
+        off: u64
+    ) -> AllocOutcome
+        requires tot > 0u64 && tot <= MAX_RECLAIM_FRAMES && off <= tot
+        reaches none
+        terminates by off -> |nat|::Nat::IncreasingTo(tot)
+    {
         transition off < tot {
             true -> probe_bit(a, cur, tot, off),
             _ -> (AllocOutcome::None)
         }
     }
-    machine probe_bit(a: @mutable FrameAllocator, cur: u64, tot: u64, off: u64) -> AllocOutcome
-    requires tot > 0u64 && tot <= MAX_RECLAIM_FRAMES && off < tot
-    reaches none
-    terminates by off -> |nat|::Nat::IncreasingTo(tot) {
-        let idx: u64 = (cur +% off) % tot;
-        let word: u64 = idx / 64u64;
-        let bit: u64 = 1u64 << (idx % 64u64);
-        transition (a.used[word] & bit) == 0u64 {
-            true -> claim_bit(a, idx, word, bit, tot),
+    machine probe_bit(
+        a: @mutable FrameAllocator,
+        cur: u64,
+        tot: u64,
+        off: u64
+    ) -> AllocOutcome
+        requires tot > 0u64 && tot <= MAX_RECLAIM_FRAMES && off < tot
+        reaches none
+        terminates by off -> |nat|::Nat::IncreasingTo(tot)
+    {
+        let frame_index: u64 = (cur +% off) % tot;
+        let bitmap_word_index: u64 = frame_index / 64u64;
+        let frame_bit_mask: u64 = 1u64 << (frame_index % 64u64);
+        transition (a.used[bitmap_word_index] & frame_bit_mask) == 0u64 {
+            true -> claim_bit(a, frame_index, bitmap_word_index, frame_bit_mask, tot),
             _ -> scan_bitmap(a, cur, tot, off + 1u64)
         }
     }
-    machine claim_bit(a: @mutable FrameAllocator, idx: u64, word: u64, bit: u64, tot: u64) -> AllocOutcome
-    requires tot > 0u64 && idx < tot && word < MAX_RECLAIM_WORDS
-    reaches none {
-        a.used[word] = a.used[word] | bit;
-        a.cursor = (idx + 1u64) % tot;
+    machine claim_bit(
+        a: @mutable FrameAllocator,
+        frame_index: u64,
+        bitmap_word_index: u64,
+        frame_bit_mask: u64,
+        tot: u64
+    ) -> AllocOutcome
+        requires tot > 0u64 && frame_index < tot && bitmap_word_index < MAX_RECLAIM_WORDS
+        reaches none
+    {
+        a.used[bitmap_word_index] = a.used[bitmap_word_index] | frame_bit_mask;
+        a.cursor = (frame_index + 1u64) % tot;
         a.allocated = a.allocated +% 1u64;
-        address_at(a, idx)
+        address_at(a, frame_index)
     }
 
     // Bootstrap bump scan: at most MAX_MEMORY_REGIONS advances plus 1 skip for physical page 0.
-    machine alloc_bootstrap(a: @mutable FrameAllocator, steps: u64) -> AllocOutcome
-    requires steps <= 258u64
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(258u64) {
+    machine alloc_bootstrap(
+        a: @mutable FrameAllocator,
+        steps: u64
+    ) -> AllocOutcome
+        requires steps <= 258u64
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(258u64)
+    {
         let lim: u64 = clamp_regions(a.memory.len);
         let ri: u64 = a.region_index;
         transition {
@@ -259,10 +379,15 @@ public machine frame_allocator_allocate(a: @mutable FrameAllocator) -> AllocOutc
             _ -> (AllocOutcome::None)
         }
     }
-    machine try_region(a: @mutable FrameAllocator, ri: u64, steps: u64) -> AllocOutcome
-    requires ri < |inventory|::MAX_MEMORY_REGIONS && steps < 258u64
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(258u64) {
+    machine try_region(
+        a: @mutable FrameAllocator,
+        ri: u64,
+        steps: u64
+    ) -> AllocOutcome
+        requires ri < |inventory|::MAX_MEMORY_REGIONS && steps < 258u64
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(258u64)
+    {
         let r: |inventory|::MemoryRegion = a.memory.regions[ri];
         let pi: u64 = a.page_index;
         transition {
@@ -270,10 +395,16 @@ public machine frame_allocator_allocate(a: @mutable FrameAllocator) -> AllocOutc
             _ -> advance_region(a, ri, steps)
         }
     }
-    machine take_page(a: @mutable FrameAllocator, base: u64, pi: u64, steps: u64) -> AllocOutcome
-    requires pi <= |inventory|::MAX_PAGES_PER_REGION && steps < 258u64
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(258u64) {
+    machine take_page(
+        a: @mutable FrameAllocator,
+        base: u64,
+        pi: u64,
+        steps: u64
+    ) -> AllocOutcome
+        requires pi <= |inventory|::MAX_PAGES_PER_REGION && steps < 258u64
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(258u64)
+    {
         let off: u64 = pi * |inventory|::PAGE_SIZE;
         a.page_index = pi +% 1u64;
         transition {
@@ -281,35 +412,58 @@ public machine frame_allocator_allocate(a: @mutable FrameAllocator) -> AllocOutc
             _ -> (AllocOutcome::None)
         }
     }
-    machine check_nonzero(a: @mutable FrameAllocator, addr: u64, steps: u64) -> AllocOutcome
-    requires steps < 258u64
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(258u64) {
+    machine check_nonzero(
+        a: @mutable FrameAllocator,
+        addr: u64,
+        steps: u64
+    ) -> AllocOutcome
+        requires steps < 258u64
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(258u64)
+    {
         transition addr != 0u64 {
             true -> return_frame(a, addr),
             _ -> alloc_bootstrap(a, steps + 1u64)
         }
     }
-    machine return_frame(a: @mutable FrameAllocator, addr: u64) -> AllocOutcome reaches none {
+    machine return_frame(
+        a: @mutable FrameAllocator,
+        addr: u64
+    ) -> AllocOutcome
+        reaches none
+    {
         a.allocated = a.allocated +% 1u64;
         AllocOutcome::Some { frame: PhysicalFrame { address: addr } }
     }
-    machine advance_region(a: @mutable FrameAllocator, ri: u64, steps: u64) -> AllocOutcome
-    requires ri < |inventory|::MAX_MEMORY_REGIONS && steps < 258u64
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(258u64) {
+    machine advance_region(
+        a: @mutable FrameAllocator,
+        ri: u64,
+        steps: u64
+    ) -> AllocOutcome
+        requires ri < |inventory|::MAX_MEMORY_REGIONS && steps < 258u64
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(258u64)
+    {
         a.region_index = ri + 1u64;
         a.page_index = 0u64;
         alloc_bootstrap(a, steps + 1u64)
     }
 }
 
-public machine frame_allocator_enable_reclamation(a: @mutable FrameAllocator) -> EnableOutcome reaches none {
+public machine frame_allocator_enable_reclamation(
+    a: @mutable FrameAllocator
+) -> EnableOutcome
+    reaches none
+{
     transition a.reclaim_enabled {
         true -> (EnableOutcome::AlreadyEnabled),
         _ -> count_total(a)
     }
-    machine count_total(a: @mutable FrameAllocator) -> EnableOutcome reaches none {
+    machine count_total(
+        a: @mutable FrameAllocator
+    ) -> EnableOutcome
+        reaches none
+    {
         let lim: u64 = clamp_regions(a.memory.len);
         let tot: u64 = sum_usable(a, 0u64, lim, 0u64);
         transition tot <= MAX_RECLAIM_FRAMES {
@@ -317,32 +471,54 @@ public machine frame_allocator_enable_reclamation(a: @mutable FrameAllocator) ->
             _ -> (EnableOutcome::TooManyFrames)
         }
     }
-    machine sum_usable(a: @FrameAllocator, i: u64, lim: u64, acc: u64) -> u64
-    requires i <= lim && lim <= |inventory|::MAX_MEMORY_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine sum_usable(
+        a: @FrameAllocator,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i <= lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         transition i < lim {
             true -> step_sum(a, i, lim, acc),
             _ -> (acc)
         }
     }
-    machine step_sum(a: @FrameAllocator, i: u64, lim: u64, acc: u64) -> u64
-    requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(lim) {
+    machine step_sum(
+        a: @FrameAllocator,
+        i: u64,
+        lim: u64,
+        acc: u64
+    ) -> u64
+        requires i < lim && lim <= |inventory|::MAX_MEMORY_REGIONS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(lim)
+    {
         let sp: UsableSpan = usable_span(a.memory.regions[i]);
         let next_acc: u64 = add_if_valid(acc, sp.valid, sp.count);
         sum_usable(a, i + 1u64, lim, next_acc)
     }
-    machine add_if_valid(acc: u64, valid: bool, cnt: u64) -> u64 reaches none {
+    machine add_if_valid(
+        acc: u64,
+        valid: bool,
+        cnt: u64
+    ) -> u64
+        reaches none
+    {
         transition valid && acc <= |inventory|::MAX_U64 - cnt {
             true -> (acc + cnt),
             _ -> (acc)
         }
     }
-    machine install(a: @mutable FrameAllocator, tot: u64) -> EnableOutcome
-    requires tot <= MAX_RECLAIM_FRAMES
-    reaches none {
+    machine install(
+        a: @mutable FrameAllocator,
+        tot: u64
+    ) -> EnableOutcome
+        requires tot <= MAX_RECLAIM_FRAMES
+        reaches none
+    {
         clear_bitmap(a, 0u64);
         let pinned: u64 = min_u64(a.allocated, tot);
         pin_boot_frames(a, 0u64, pinned);
@@ -352,63 +528,114 @@ public machine frame_allocator_enable_reclamation(a: @mutable FrameAllocator) ->
         a.reclaim_enabled = true;
         EnableOutcome::Ok
     }
-    machine min_u64(x: u64, y: u64) -> u64
-    ensures result <= x && result <= y
-    reaches none {
-        transition x <= y { true -> (x), _ -> (y) }
+    machine min_u64(
+        x: u64,
+        y: u64
+    ) -> u64
+        ensures result <= x && result <= y
+        reaches none
+    {
+        transition x <= y {
+            true -> (x),
+            _ -> (y)
+        }
     }
-    machine init_cursor(pinned: u64, tot: u64) -> u64 reaches none {
-        transition pinned < tot { true -> (pinned), _ -> (0u64) }
+    machine init_cursor(
+        pinned: u64,
+        tot: u64
+    ) -> u64
+        reaches none
+    {
+        transition pinned < tot {
+            true -> (pinned),
+            _ -> (0u64)
+        }
     }
-    machine clear_bitmap(a: @mutable FrameAllocator, i: u64)
-    requires i <= MAX_RECLAIM_WORDS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS) {
+    machine clear_bitmap(
+        a: @mutable FrameAllocator,
+        i: u64
+    )
+        requires i <= MAX_RECLAIM_WORDS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS)
+    {
         transition i < MAX_RECLAIM_WORDS {
             true -> step_clr(a, i),
             _ -> done()
         }
     }
-    machine step_clr(a: @mutable FrameAllocator, i: u64)
-    requires i < MAX_RECLAIM_WORDS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS) {
+    machine step_clr(
+        a: @mutable FrameAllocator,
+        i: u64
+    )
+        requires i < MAX_RECLAIM_WORDS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_RECLAIM_WORDS)
+    {
         a.used[i] = 0u64;
         clear_bitmap(a, i + 1u64)
     }
-    machine pin_boot_frames(a: @mutable FrameAllocator, i: u64, pinned: u64)
-    requires i <= pinned && pinned <= MAX_RECLAIM_FRAMES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(pinned) {
+    machine pin_boot_frames(
+        a: @mutable FrameAllocator,
+        i: u64,
+        pinned: u64
+    )
+        requires i <= pinned && pinned <= MAX_RECLAIM_FRAMES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(pinned)
+    {
         transition i < pinned {
             true -> step_pin(a, i, pinned),
             _ -> done()
         }
     }
-    machine step_pin(a: @mutable FrameAllocator, i: u64, pinned: u64)
-    requires i < pinned && pinned <= MAX_RECLAIM_FRAMES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(pinned) {
+    machine step_pin(
+        a: @mutable FrameAllocator,
+        i: u64,
+        pinned: u64
+    )
+        requires i < pinned && pinned <= MAX_RECLAIM_FRAMES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(pinned)
+    {
         let word: u64 = i / 64u64;
         let bit: u64 = 1u64 << (i % 64u64);
         a.used[word] = a.used[word] | bit;
         pin_boot_frames(a, i + 1u64, pinned)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine frame_allocator_release_address(a: @mutable FrameAllocator, address: u64) -> ReleaseOutcome reaches none {
+public machine frame_allocator_release_address(
+    a: @mutable FrameAllocator,
+    address: u64
+) -> ReleaseOutcome
+    reaches none
+{
     transition (address % |inventory|::PAGE_SIZE) != 0u64 {
         true -> (ReleaseOutcome::Err { err: ReleaseError::InvalidFrame }),
         _ -> lookup(a, address)
     }
-    machine lookup(a: @mutable FrameAllocator, address: u64) -> ReleaseOutcome reaches none {
+    machine lookup(
+        a: @mutable FrameAllocator,
+        address: u64
+    ) -> ReleaseOutcome
+        reaches none
+    {
         transition index_of_address(a, address) {
             IndexOutcome::NotFound -> (ReleaseOutcome::Err { err: ReleaseError::InvalidFrame }),
             IndexOutcome::Found { index } -> check_reclaim(a, index)
         }
     }
-    machine check_reclaim(a: @mutable FrameAllocator, index: u64) -> ReleaseOutcome reaches none {
+    machine check_reclaim(
+        a: @mutable FrameAllocator,
+        index: u64
+    ) -> ReleaseOutcome
+        reaches none
+    {
         transition {
             !a.reclaim_enabled -> (ReleaseOutcome::Err { err: ReleaseError::NotEnabled }),
             index < a.permanent -> (ReleaseOutcome::Err { err: ReleaseError::PermanentFrame }),
@@ -416,9 +643,13 @@ public machine frame_allocator_release_address(a: @mutable FrameAllocator, addre
             _ -> (ReleaseOutcome::Err { err: ReleaseError::InvalidFrame })
         }
     }
-    machine clear_bit(a: @mutable FrameAllocator, index: u64) -> ReleaseOutcome
-    requires index < MAX_RECLAIM_FRAMES
-    reaches none {
+    machine clear_bit(
+        a: @mutable FrameAllocator,
+        index: u64
+    ) -> ReleaseOutcome
+        requires index < MAX_RECLAIM_FRAMES
+        reaches none
+    {
         let word: u64 = index / 64u64;
         let bit: u64 = 1u64 << (index % 64u64);
         transition (a.used[word] & bit) == 0u64 {
@@ -426,31 +657,62 @@ public machine frame_allocator_release_address(a: @mutable FrameAllocator, addre
             _ -> commit_release(a, index, word, bit)
         }
     }
-    machine commit_release(a: @mutable FrameAllocator, index: u64, word: u64, bit: u64) -> ReleaseOutcome
-    requires word < MAX_RECLAIM_WORDS
-    reaches none {
+    machine commit_release(
+        a: @mutable FrameAllocator,
+        index: u64,
+        word: u64,
+        bit: u64
+    ) -> ReleaseOutcome
+        requires word < MAX_RECLAIM_WORDS
+        reaches none
+    {
         a.used[word] = a.used[word] & bit_not_u64(bit);
         let cur: u64 = a.cursor;
         a.cursor = min_val(cur, index);
         dec_alloc(a);
         ReleaseOutcome::Ok
     }
-    machine min_val(x: u64, y: u64) -> u64 reaches none {
-        transition x <= y { true -> (x), _ -> (y) }
+    machine min_val(
+        x: u64,
+        y: u64
+    ) -> u64
+        reaches none
+    {
+        transition x <= y {
+            true -> (x),
+            _ -> (y)
+        }
     }
-    machine dec_alloc(a: @mutable FrameAllocator) reaches none {
+    machine dec_alloc(
+        a: @mutable FrameAllocator
+    )
+        reaches none
+    {
         let cur: u64 = a.allocated;
         transition cur > 0u64 {
             true -> set_alloc(a, cur - 1u64),
             _ -> done()
         }
     }
-    machine set_alloc(a: @mutable FrameAllocator, v: u64) reaches none {
+    machine set_alloc(
+        a: @mutable FrameAllocator,
+        v: u64
+    )
+        reaches none
+    {
         a.allocated = v;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine frame_allocator_release(a: @mutable FrameAllocator, frame: PhysicalFrame) -> ReleaseOutcome reaches none {
+public machine frame_allocator_release(
+    a: @mutable FrameAllocator,
+    frame: PhysicalFrame
+) -> ReleaseOutcome
+    reaches none
+{
     frame_allocator_release_address(a, frame.address)
 }
