@@ -132,8 +132,8 @@ public machine relay(
     blocks?
     terminates?
 {
-    let info_res: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::STORAGE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    transition info_res {
+    let storage_info_reply: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::STORAGE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition storage_info_reply {
         |fix|::PacketResult::Ok { words } -> blocks? send_op(gate, f, leaf, op, object, expected, arg, len, p0, p1, p2),
         |fix|::PacketResult::Failed { code } -> (ReplyResult::Failed)
     }
@@ -156,8 +156,8 @@ public machine relay(
         blocks?
         terminates?
     {
-        let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::STORAGE_BASE + op, object, expected, arg, len, p0, p1, p2]);
-        transition res {
+        let query_reply: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::STORAGE_BASE + op, object, expected, arg, len, p0, p1, p2]);
+        transition query_reply {
             |fix|::PacketResult::Ok { words } -> decode_status(words),
             |fix|::PacketResult::Failed { code } -> (ReplyResult::Failed)
         }
@@ -185,8 +185,8 @@ public machine realm(
     blocks?
     terminates?
 {
-    let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::STORAGE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    transition res {
+    let query_reply: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::STORAGE_INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    transition query_reply {
         |fix|::PacketResult::Ok { words } -> check_info(words),
         |fix|::PacketResult::Failed { code } -> (ReplyResult::Failed)
     }
@@ -449,7 +449,7 @@ public machine expect_query_err(
     gate: @|kernel|::Gate,
     f: @mutable |fix|::Fixture,
     index: u64,
-    req: [u64; 8],
+    request_words: [u64; 8],
     expected_code: u64
 ) -> bool
     requires index <= 3u64
@@ -457,10 +457,10 @@ public machine expect_query_err(
     blocks?
     terminates?
 {
-    let exp: [u64; 8] = |matrix|::error(expected_code);
-    let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, req);
-    transition res {
-        |fix|::PacketResult::Ok { words } -> (|fix|::words_equal(@words, @exp)),
+    let expected_error_words: [u64; 8] = |matrix|::error(expected_code);
+    let query_reply: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, request_words);
+    transition query_reply {
+        |fix|::PacketResult::Ok { words } -> (|fix|::words_equal(@words, @expected_error_words)),
         |fix|::PacketResult::Failed { code } -> (false)
     }
 }
@@ -468,25 +468,25 @@ public machine expect_query_err(
 public machine start_provider(
     gate: @|kernel|::Gate,
     clock: u64,
-    prov: @mutable Provider
+    provider: @mutable Provider
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    prov.child = 0u64;
-    |fix|::reset_peer(@mutable prov.control);
-    let l4: u64 = |task|::launch(gate, 4u64);
-    transition l4 < |kernel|::ERROR_BASE {
-        true -> blocks? do_spawn(gate, clock, prov, l4),
+    provider.child = 0u64;
+    |fix|::reset_peer(@mutable provider.control);
+    let provider_launch_handle: u64 = |task|::launch(gate, 4u64);
+    transition provider_launch_handle < |kernel|::ERROR_BASE {
+        true -> blocks? do_spawn(gate, clock, provider, provider_launch_handle),
         _ -> (false)
     }
 
     machine do_spawn(
         gate: @|kernel|::Gate,
         clock: u64,
-        prov: @mutable Provider,
-        l4: u64
+        provider: @mutable Provider,
+        provider_launch_handle: u64
     ) -> bool
         reaches none
         blocks?
@@ -509,28 +509,28 @@ public machine start_provider(
             0u64,
             0u64
         ];
-        let child: u64 = blocks? |task|::spawn(gate, l4, 0u64, @empty_ep, 0u64, @empty_loans, 0u64);
+        let child: u64 = blocks? |task|::spawn(gate, provider_launch_handle, 0u64, @empty_ep, 0u64, @empty_loans, 0u64);
         transition child < |kernel|::ERROR_BASE {
-            true -> blocks? open_ctrl(gate, clock, prov, l4, child),
+            true -> blocks? open_provider_control(gate, clock, provider, provider_launch_handle, child),
             _ -> (false)
         }
     }
 
-    machine open_ctrl(
+    machine open_provider_control(
         gate: @|kernel|::Gate,
         clock: u64,
-        prov: @mutable Provider,
-        l4: u64,
+        provider: @mutable Provider,
+        provider_launch_handle: u64,
         child: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        prov.child = child;
-        let ctrl: |task|::Control = |task|::control(gate, l4);
-        transition ctrl {
-            |task|::Control::Ready { channel } -> blocks? do_connect(gate, clock, prov, channel),
+        provider.child = child;
+        let control_result: |task|::Control = |task|::control(gate, provider_launch_handle);
+        transition control_result {
+            |task|::Control::Ready { channel } -> blocks? do_connect(gate, clock, provider, channel),
             |task|::Control::Failed { code } -> (false)
         }
     }
@@ -538,7 +538,7 @@ public machine start_provider(
     machine do_connect(
         gate: @|kernel|::Gate,
         clock: u64,
-        prov: @mutable Provider,
+        provider: @mutable Provider,
         ch: |ipc|::Channel
     ) -> bool
         reaches none
@@ -547,7 +547,7 @@ public machine start_provider(
     {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? connect_and_health(gate, clock, prov, ch, |time|::after(value, 300u64)),
+            |time|::Tick::Read { value } -> blocks? connect_and_health(gate, clock, provider, ch, |time|::after(value, 300u64)),
             |time|::Tick::Failed { code } -> (false)
         }
     }
@@ -555,7 +555,7 @@ public machine start_provider(
     machine connect_and_health(
         gate: @|kernel|::Gate,
         clock: u64,
-        prov: @mutable Provider,
+        provider: @mutable Provider,
         ch: |ipc|::Channel,
         deadline: u64
     ) -> bool
@@ -563,9 +563,9 @@ public machine start_provider(
         blocks?
         terminates?
     {
-        let st: u64 = blocks? |conn|::connect(gate, @mutable prov.control, ch.sender, ch.receiver, deadline);
+        let st: u64 = blocks? |conn|::connect(gate, @mutable provider.control, ch.sender, ch.receiver, deadline);
         transition st == 0u64 {
-            true -> blocks? check_ready(gate, clock, prov, deadline),
+            true -> blocks? check_ready(gate, clock, provider, deadline),
             _ -> (false)
         }
     }
@@ -573,14 +573,14 @@ public machine start_provider(
     machine check_ready(
         gate: @|kernel|::Gate,
         clock: u64,
-        prov: @mutable Provider,
+        provider: @mutable Provider,
         deadline: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let ok: bool = blocks? provider_health(gate, clock, prov, deadline);
+        let ok: bool = blocks? provider_health(gate, clock, provider, deadline);
         transition ok {
             true -> announce(gate),
             _ -> (false)
@@ -601,16 +601,16 @@ public machine start_provider(
 public machine provider_health(
     gate: @|kernel|::Gate,
     clock: u64,
-    prov: @mutable Provider,
+    provider: @mutable Provider,
     deadline: u64
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    let words: [u64; 8] = [STORAGE_HEALTH_WORD, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let res: |fix|::CallResult = blocks? |fix|::call_until(gate, @mutable prov.control, clock, @words, STORAGE_HEALTH_BYTES, deadline);
-    transition res {
+    let request_words: [u64; 8] = [STORAGE_HEALTH_WORD, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let health_reply: |fix|::CallResult = blocks? |fix|::call_until(gate, @mutable provider.control, clock, @request_words, STORAGE_HEALTH_BYTES, deadline);
+    transition health_reply {
         |fix|::CallResult::Ok { frame } -> (frame.bytes == STORAGE_READY_BYTES && frame.payload[0] == STORAGE_READY_WORD),
         |fix|::CallResult::Failed { code } -> (false)
     }
