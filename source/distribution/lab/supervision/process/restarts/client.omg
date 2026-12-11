@@ -79,8 +79,8 @@ public machine run(
         port: u64,
         owner: @mutable |server|::Server,
         round: u64,
-        prev_send: u64,
-        prev_recv: u64
+        previous_send_handle: u64,
+        previous_receive_handle: u64
     ) -> u64
         requires round <= ROUNDS
         reaches none
@@ -88,7 +88,7 @@ public machine run(
         terminates?
     {
         transition round < ROUNDS {
-            true -> blocks? round_step(gate, clock, port, owner, round, prev_send, prev_recv),
+            true -> blocks? round_step(gate, clock, port, owner, round, previous_send_handle, previous_receive_handle),
             _ -> (0u64)
         }
     }
@@ -99,8 +99,8 @@ public machine run(
         port: u64,
         owner: @mutable |server|::Server,
         round: u64,
-        prev_send: u64,
-        prev_recv: u64
+        previous_send_handle: u64,
+        previous_receive_handle: u64
     ) -> u64
         requires round < ROUNDS
         reaches none
@@ -109,7 +109,7 @@ public machine run(
     {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, owner, clock);
         transition ev {
-            |server|::Event::Request { frame } -> blocks? check_command(gate, clock, port, owner, round, prev_send, prev_recv, frame),
+            |server|::Event::Request { frame } -> blocks? check_command(gate, clock, port, owner, round, previous_send_handle, previous_receive_handle, frame),
             _ -> (4u64)
         }
     }
@@ -120,8 +120,8 @@ public machine run(
         port: u64,
         owner: @mutable |server|::Server,
         round: u64,
-        prev_send: u64,
-        prev_recv: u64,
+        previous_send_handle: u64,
+        previous_receive_handle: u64,
         frame: |connection|::Frame
     ) -> u64
         requires round < ROUNDS
@@ -133,9 +133,9 @@ public machine run(
         let stolen_child: |task|::Exit = blocks? |task|::wait(gate, frame.payload[2]);
         // New service grants stay hidden until this client explicitly accepts.
         let hidden: u64 = |kernel|::Kernel::bootstrap(gate, 2u64);
-        let stale_ok: bool = blocks? check_previous(gate, prev_send, prev_recv);
+        let previous_endpoints_rejected: bool = blocks? check_previous(gate, previous_send_handle, previous_receive_handle);
         transition frame.bytes == 24u64 && frame.payload[0] == round && stolen_launch == |kernel|::BAD_HANDLE && is_bad_handle(stolen_child) && hidden == |kernel|::BAD_HANDLE
-                && stale_ok {
+                && previous_endpoints_rejected {
             true -> blocks? connect_service(gate, clock, port, owner, round),
             _ -> (5u64)
         }
@@ -143,30 +143,30 @@ public machine run(
 
     machine check_previous(
         gate: @|kernel|::Gate,
-        prev_send: u64,
-        prev_recv: u64
+        previous_send_handle: u64,
+        previous_receive_handle: u64
     ) -> bool
         reaches none
         blocks?
     {
-        transition prev_send != 0u64 {
-            true -> blocks? probe_stale(gate, prev_send, prev_recv),
+        transition previous_send_handle != 0u64 {
+            true -> blocks? probe_stale(gate, previous_send_handle, previous_receive_handle),
             _ -> (true)
         }
         machine probe_stale(
             gate: @|kernel|::Gate,
-            prev_send: u64,
-            prev_recv: u64
+            previous_send_handle: u64,
+            previous_receive_handle: u64
         ) -> bool
             reaches none
             blocks?
         {
-            mutable msg: [u64; 8];
-            msg[0] = MSG_STALE;
-            let s: u64 = |kernel|::Kernel::send(gate, prev_send, @msg, 5u64);
-            mutable buf: [u64; 8];
-            let r: u64 = blocks? |kernel|::Kernel::receive(gate, prev_recv, @mutable buf);
-            s == |kernel|::BAD_HANDLE && r == |kernel|::BAD_HANDLE
+            mutable probe_message: [u64; 8];
+            probe_message[0] = MSG_STALE;
+            let send_status: u64 = |kernel|::Kernel::send(gate, previous_send_handle, @probe_message, 5u64);
+            mutable receive_buffer: [u64; 8];
+            let receive_status: u64 = blocks? |kernel|::Kernel::receive(gate, previous_receive_handle, @mutable receive_buffer);
+            send_status == |kernel|::BAD_HANDLE && receive_status == |kernel|::BAD_HANDLE
         }
     }
 
