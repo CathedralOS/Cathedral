@@ -25,218 +25,465 @@ public data SurveyResult [copy] {
     case Failed(code: u64);
 }
 
-public machine start(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, clock: u64, has_owner: bool, owner_ticket: |server_main|::Ticket) -> u64
-reaches none blocks? terminates? {
+public machine start(
+    gate: @|kernel|::Gate,
+    survey: @mutable Survey,
+    children: @mutable |children|::Children,
+    clock: u64,
+    has_owner: bool,
+    owner_ticket: |server_main|::Ticket
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? init(gate, survey, children, |time|::after(value, 100u64), has_owner, owner_ticket),
         |time|::Tick::Failed { code } -> (code)
     }
-    machine init(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, dl: u64, has_owner: bool, owner_ticket: |server_main|::Ticket) -> u64
-    reaches none blocks? terminates? {
+    machine init(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        survey_deadline: u64,
+        has_owner: bool,
+        owner_ticket: |server_main|::Ticket
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         survey.active = true;
         survey.has_owner = has_owner;
         survey.owner_ticket = owner_ticket;
         survey.waiting = 0u64;
         survey.unasked = 0u64;
-        survey.deadline = dl;
+        survey.deadline = survey_deadline;
         survey.clean = true;
         blocks? ask_loop(gate, survey, children, 0u64);
         maybe_log_unasked(gate, survey.unasked);
         0u64
     }
-    machine ask_loop(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, slot: u64)
-    requires slot <= 2u64
-    reaches none blocks? terminates? {
-        transition slot < 2u64 {
-            true -> blocks? ask_one(gate, survey, children, slot),
+    machine ask_loop(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        child_slot_index: u64
+    )
+        requires child_slot_index <= 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition child_slot_index < 2u64 {
+            true -> blocks? ask_one(gate, survey, children, child_slot_index),
             _ -> done()
         }
     }
-    machine ask_one(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, slot: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        transition children.slots[slot].live {
-            true -> blocks? check_uncertain(gate, survey, children, slot),
-            _ -> blocks? ask_loop(gate, survey, children, slot + 1u64)
+    machine ask_one(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        child_slot_index: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition children.slots[child_slot_index].live {
+            true -> blocks? check_uncertain(gate, survey, children, child_slot_index),
+            _ -> blocks? ask_loop(gate, survey, children, child_slot_index + 1u64)
         }
     }
-    machine check_uncertain(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, slot: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        transition children.uncertain[slot] {
-            true -> blocks? mark_dirty(gate, survey, children, slot),
-            _ -> blocks? do_ask(gate, survey, children, slot)
+    machine check_uncertain(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        child_slot_index: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition children.uncertain[child_slot_index] {
+            true -> blocks? mark_dirty(gate, survey, children, child_slot_index),
+            _ -> blocks? do_ask(gate, survey, children, child_slot_index)
         }
     }
-    machine mark_dirty(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, slot: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
+    machine mark_dirty(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        child_slot_index: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         survey.clean = false;
-        blocks? ask_loop(gate, survey, children, slot + 1u64)
+        blocks? ask_loop(gate, survey, children, child_slot_index + 1u64)
     }
-    machine do_ask(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, slot: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        let res: |control|::AskOutcome = blocks? |control|::ask(gate, @mutable children.controls[slot]);
-        let bit: u64 = 1u64 << slot;
-        transition res {
-            |control|::AskOutcome::Sent -> blocks? set_waiting(gate, survey, children, slot, bit),
-            |control|::AskOutcome::Opening -> blocks? set_unasked(gate, survey, children, slot, bit),
-            |control|::AskOutcome::Failed -> blocks? mark_dirty(gate, survey, children, slot)
+    machine do_ask(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        child_slot_index: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ask_outcome: |control|::AskOutcome = blocks? |control|::ask(gate, @mutable children.controls[child_slot_index]);
+        let child_slot_mask: u64 = 1u64 << child_slot_index;
+        transition ask_outcome {
+            |control|::AskOutcome::Sent -> blocks? set_waiting(gate, survey, children, child_slot_index, child_slot_mask),
+            |control|::AskOutcome::Opening -> blocks? set_unasked(gate, survey, children, child_slot_index, child_slot_mask),
+            |control|::AskOutcome::Failed -> blocks? mark_dirty(gate, survey, children, child_slot_index)
         }
     }
-    machine set_waiting(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        survey.waiting = survey.waiting | bit;
-        blocks? ask_loop(gate, survey, children, slot + 1u64)
+    machine set_waiting(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        survey.waiting = survey.waiting | child_slot_mask;
+        blocks? ask_loop(gate, survey, children, child_slot_index + 1u64)
     }
-    machine set_unasked(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        survey.unasked = survey.unasked | bit;
-        blocks? ask_loop(gate, survey, children, slot + 1u64)
+    machine set_unasked(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        survey.unasked = survey.unasked | child_slot_mask;
+        blocks? ask_loop(gate, survey, children, child_slot_index + 1u64)
     }
-    machine maybe_log_unasked(gate: @|kernel|::Gate, unasked: u64) reaches none {
+    machine maybe_log_unasked(
+        gate: @|kernel|::Gate,
+        unasked: u64
+    )
+        reaches none
+    {
         transition unasked != 0u64 {
             true -> log_it(gate, unasked),
             _ -> done()
         }
-        machine log_it(gate: @|kernel|::Gate, unasked: u64) reaches none {
+        machine log_it(
+            gate: @|kernel|::Gate,
+            unasked: u64
+        )
+            reaches none
+        {
             let lbl: [u8; 27] = "split-loss-awaiting-control";
             let vals: [u64; 8] = [unasked, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
             |diagnostic|::storage_sample(gate, @lbl[..], @vals, 1u64);
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine progress(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, clock: u64) -> SurveyResult
-reaches none blocks? terminates? {
+public machine progress(
+    gate: @|kernel|::Gate,
+    survey: @mutable Survey,
+    children: @mutable |children|::Children,
+    clock: u64
+) -> SurveyResult
+    reaches none
+    blocks?
+    terminates?
+{
     transition !survey.active {
         true -> (SurveyResult::Pending),
         _ -> blocks? read_clock(gate, survey, children, clock)
     }
-    machine read_clock(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, clock: u64) -> SurveyResult
-    reaches none blocks? terminates? {
+    machine read_clock(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        clock: u64
+    ) -> SurveyResult
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? step(gate, survey, children, value),
             |time|::Tick::Failed { code } -> (SurveyResult::Failed { code: code })
         }
     }
-    machine step(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64) -> SurveyResult
-    reaches none blocks? terminates? {
+    machine step(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64
+    ) -> SurveyResult
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? slot_loop(gate, survey, children, now, 0u64);
         transition (survey.waiting | survey.unasked) == 0u64 {
             true -> (SurveyResult::Complete { clean: survey.clean }),
             _ -> (SurveyResult::Pending)
         }
     }
-    machine slot_loop(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64)
-    requires slot <= 2u64
-    reaches none blocks? terminates? {
-        transition slot < 2u64 {
-            true -> blocks? check_unasked(gate, survey, children, now, slot),
+    machine slot_loop(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64
+    )
+        requires child_slot_index <= 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition child_slot_index < 2u64 {
+            true -> blocks? check_unasked(gate, survey, children, now, child_slot_index),
             _ -> done()
         }
     }
-    machine check_unasked(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        let bit: u64 = 1u64 << slot;
-        transition (survey.unasked & bit) != 0u64 {
-            true -> blocks? retry_unasked(gate, survey, children, now, slot, bit),
-            _ -> blocks? check_waiting(gate, survey, children, now, slot, bit)
+    machine check_unasked(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let child_slot_mask: u64 = 1u64 << child_slot_index;
+        transition (survey.unasked & child_slot_mask) != 0u64 {
+            true -> blocks? retry_unasked(gate, survey, children, now, child_slot_index, child_slot_mask),
+            _ -> blocks? check_waiting(gate, survey, children, now, child_slot_index, child_slot_mask)
         }
     }
-    machine retry_unasked(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
+    machine retry_unasked(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition |time|::reached(now, survey.deadline) {
-            true -> blocks? expire_unasked(gate, survey, children, now, slot, bit),
-            _ -> blocks? try_ask(gate, survey, children, now, slot, bit)
+            true -> blocks? expire_unasked(gate, survey, children, now, child_slot_index, child_slot_mask),
+            _ -> blocks? try_ask(gate, survey, children, now, child_slot_index, child_slot_mask)
         }
     }
-    machine expire_unasked(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
+    machine expire_unasked(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         survey.clean = false;
-        survey.unasked = survey.unasked & ~bit;
-        blocks? check_waiting(gate, survey, children, now, slot, bit)
+        survey.unasked = survey.unasked & ~child_slot_mask;
+        blocks? check_waiting(gate, survey, children, now, child_slot_index, child_slot_mask)
     }
-    machine try_ask(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        let res: |control|::AskOutcome = blocks? |control|::ask(gate, @mutable children.controls[slot]);
-        transition res {
-            |control|::AskOutcome::Opening -> blocks? slot_loop(gate, survey, children, now, slot + 1u64),
-            |control|::AskOutcome::Sent -> blocks? sent_unasked(gate, survey, children, now, slot, bit),
-            |control|::AskOutcome::Failed -> blocks? expire_unasked(gate, survey, children, now, slot, bit)
+    machine try_ask(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ask_outcome: |control|::AskOutcome = blocks? |control|::ask(gate, @mutable children.controls[child_slot_index]);
+        transition ask_outcome {
+            |control|::AskOutcome::Opening -> blocks? slot_loop(gate, survey, children, now, child_slot_index + 1u64),
+            |control|::AskOutcome::Sent -> blocks? sent_unasked(gate, survey, children, now, child_slot_index, child_slot_mask),
+            |control|::AskOutcome::Failed -> blocks? expire_unasked(gate, survey, children, now, child_slot_index, child_slot_mask)
         }
     }
-    machine sent_unasked(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        survey.unasked = survey.unasked & ~bit;
-        survey.waiting = survey.waiting | bit;
-        blocks? check_waiting(gate, survey, children, now, slot, bit)
+    machine sent_unasked(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        survey.unasked = survey.unasked & ~child_slot_mask;
+        survey.waiting = survey.waiting | child_slot_mask;
+        blocks? check_waiting(gate, survey, children, now, child_slot_index, child_slot_mask)
     }
-    machine check_waiting(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        transition (survey.waiting & bit) != 0u64 {
-            true -> blocks? poll_waiting(gate, survey, children, now, slot, bit),
-            _ -> blocks? slot_loop(gate, survey, children, now, slot + 1u64)
+    machine check_waiting(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition (survey.waiting & child_slot_mask) != 0u64 {
+            true -> blocks? poll_waiting(gate, survey, children, now, child_slot_index, child_slot_mask),
+            _ -> blocks? slot_loop(gate, survey, children, now, child_slot_index + 1u64)
         }
     }
-    machine poll_waiting(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        transition children.controls[slot].state == |control|::STATE_NONE {
-            true -> blocks? clear_waiting(gate, survey, children, now, slot, bit),
-            _ -> blocks? check_answer(gate, survey, children, now, slot, bit)
+    machine poll_waiting(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition children.controls[child_slot_index].state == |control|::STATE_NONE {
+            true -> blocks? clear_waiting(gate, survey, children, now, child_slot_index, child_slot_mask),
+            _ -> blocks? check_answer(gate, survey, children, now, child_slot_index, child_slot_mask)
         }
     }
-    machine clear_waiting(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        survey.waiting = survey.waiting & ~bit;
-        blocks? slot_loop(gate, survey, children, now, slot + 1u64)
+    machine clear_waiting(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        survey.waiting = survey.waiting & ~child_slot_mask;
+        blocks? slot_loop(gate, survey, children, now, child_slot_index + 1u64)
     }
-    machine check_answer(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
-        let ans: |control|::AnswerOutcome = blocks? |control|::answer(gate, @mutable children.controls[slot], now);
+    machine check_answer(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ans: |control|::AnswerOutcome = blocks? |control|::answer(gate, @mutable children.controls[child_slot_index], now);
         transition ans {
-            |control|::AnswerOutcome::Replied { clean } -> blocks? got_answer(gate, survey, children, now, slot, bit, clean),
-            |control|::AnswerOutcome::Pending -> blocks? check_wait_timeout(gate, survey, children, now, slot, bit),
-            |control|::AnswerOutcome::Failed -> blocks? fail_waiting(gate, survey, children, now, slot, bit)
+            |control|::AnswerOutcome::Replied { clean } -> blocks? got_answer(gate, survey, children, now, child_slot_index, child_slot_mask, clean),
+            |control|::AnswerOutcome::Pending -> blocks? check_wait_timeout(gate, survey, children, now, child_slot_index, child_slot_mask),
+            |control|::AnswerOutcome::Failed -> blocks? fail_waiting(gate, survey, children, now, child_slot_index, child_slot_mask)
         }
     }
-    machine got_answer(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64, clean: bool)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
+    machine got_answer(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64,
+        clean: bool
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         survey.clean = survey.clean && clean;
-        survey.waiting = survey.waiting & ~bit;
-        blocks? slot_loop(gate, survey, children, now, slot + 1u64)
+        survey.waiting = survey.waiting & ~child_slot_mask;
+        blocks? slot_loop(gate, survey, children, now, child_slot_index + 1u64)
     }
-    machine check_wait_timeout(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
+    machine check_wait_timeout(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition |time|::reached(now, survey.deadline) {
-            true -> blocks? fail_waiting(gate, survey, children, now, slot, bit),
-            _ -> blocks? slot_loop(gate, survey, children, now, slot + 1u64)
+            true -> blocks? fail_waiting(gate, survey, children, now, child_slot_index, child_slot_mask),
+            _ -> blocks? slot_loop(gate, survey, children, now, child_slot_index + 1u64)
         }
     }
-    machine fail_waiting(gate: @|kernel|::Gate, survey: @mutable Survey, children: @mutable |children|::Children, now: u64, slot: u64, bit: u64)
-    requires slot < 2u64
-    reaches none blocks? terminates? {
+    machine fail_waiting(
+        gate: @|kernel|::Gate,
+        survey: @mutable Survey,
+        children: @mutable |children|::Children,
+        now: u64,
+        child_slot_index: u64,
+        child_slot_mask: u64
+    )
+        requires child_slot_index < 2u64
+        reaches none
+        blocks?
+        terminates?
+    {
         survey.clean = false;
-        children.uncertain[slot] = true;
-        survey.waiting = survey.waiting & ~bit;
-        blocks? slot_loop(gate, survey, children, now, slot + 1u64)
+        children.uncertain[child_slot_index] = true;
+        survey.waiting = survey.waiting & ~child_slot_mask;
+        blocks? slot_loop(gate, survey, children, now, child_slot_index + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
