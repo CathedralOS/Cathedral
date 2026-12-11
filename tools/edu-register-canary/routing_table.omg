@@ -1,5 +1,6 @@
 use {aml}/model.omg as aml;
 use {aml}/names.omg;
+use {aml}/namespace.omg;
 use {routing}/routes.omg;
 use {routing}/selection.omg;
 use {routing}/model.omg;
@@ -11,7 +12,35 @@ const LINKS: [u8; 128] = "EFGHFGHEGHEFHEFGEFGHFGHEGHEFHEFGEFGHFGHEGHEFHEFGEFGHFG
 public machine check(
 ) -> bool {
     mutable rows: [|model|::Route; 128];
-    _ = fill(@mutable rows, 0);
+    mutable store: |aml|::ObjectStore;
+    store.space = |namespace|::empty();
+    mutable sb: |aml|::Path = |names|::root();
+    sb.count = 1;
+    sb.segments[0] = 0x5f42535f;
+    mutable pci: |aml|::Path = sb;
+    pci.count = 2;
+    pci.segments[1] = 0x30494350;
+    store.space.entries[1].has_level = true;
+    store.space.entries[1].path = sb;
+    store.space.entries[2].has_level = true;
+    store.space.entries[2].path = pci;
+    _ = links(@mutable store, sb, 0);
+    store.space.count = 11;
+    store.space.object_count = 5;
+    store.space.objects[0].value = |aml|::Value::Package { first: 1, count: 4 };
+    store.space.objects[1].has_next = true;
+    store.space.objects[1].next = 2;
+    store.space.objects[2].has_next = true;
+    store.space.objects[2].next = 3;
+    store.space.objects[3].has_next = true;
+    store.space.objects[3].next = 4;
+    store.space.objects[4].value = |aml|::Value::Integer { number: 0 };
+    let decoded: bool = fill(@mutable rows, @mutable store, pci, 0);
+    let limited: |routes|::RowRead = |routes|::decode_row(@store, 0, 3);
+    store.space.objects[4].has_next = true;
+    let tail: |routes|::RowRead = |routes|::decode_row(@store, 0, 4);
+    store.space.count = 33;
+    let invalid: |routes|::RowRead = |routes|::decode_row(@store, 0, 4);
     let complete: bool = check_rows(@rows, 0);
     let absent: |model|::Selection = |selection|::select_rows(@rows[..], 32, 0);
     let invalid_pin: |model|::Selection = |selection|::select_rows(@rows[..], 1, 4);
@@ -25,12 +54,37 @@ public machine check(
     let old: |model|::Selection = |routes|::select(@legacy, 1, 0);
     legacy.count = 33;
     let oversized: |model|::Selection = |routes|::select(@legacy, 1, 0);
-    complete && matches(duplicate, 4, 0x46495347) && matches(old, 0, 0x46495347) && absent.outcome == |aml|::Outcome::MissingObject && invalid_pin.outcome == |aml|::Outcome::InvalidState
+    decoded && limited.outcome == |aml|::Outcome::WorkLimit && tail.outcome == |aml|::Outcome::BadEncoding && invalid.outcome == |aml|::Outcome::InvalidState
+        && complete && matches(duplicate, 4, 0x46495347) && matches(old, 0, 0x46495347) && absent.outcome == |aml|::Outcome::MissingObject && invalid_pin.outcome == |aml|::Outcome::InvalidState
         && bad_tail.outcome == |aml|::Outcome::InvalidState && bad_tail.fault == |model|::Fault::Table && oversized.outcome == |aml|::Outcome::InvalidState
+}
+
+machine links(
+    store: @mutable |aml|::ObjectStore,
+    sb: |aml|::Path,
+    index: u64
+) -> bool
+    requires index <= 8
+    terminates by 8 - index
+{
+    transition index < 8 {
+        true -> {
+            mutable path: |aml|::Path = sb;
+            path.count = 2;
+            path.segments[1] = 0x00495347 | (((65 + index) as u32) << 24);
+            store.space.entries[3 + index].path = path;
+            store.space.entries[3 + index].has_level = true;
+            store.space.entries[3 + index].level = |aml|::LevelKind::Device;
+            links(store, sb, index + 1)
+        },
+        false -> true
+    }
 }
 
 machine fill(
     rows: @mutable [|model|::Route; 128],
+    store: @mutable |aml|::ObjectStore,
+    scope: |aml|::Path,
     index: u64
 ) -> bool
     requires index <= 128
@@ -38,16 +92,18 @@ machine fill(
 {
     transition index < 128 {
         true -> {
-            mutable path: |aml|::Path = |names|::root();
-            path.count = 2;
-            path.segments[0] = 0x5f42535f;
-            path.segments[1] = 0x00495347 | ((LINKS[index] as u32) << 24);
-            rows[index] = |model|::Route {
-                device: (index / 4) as u16,
-                pin: (index % 4) as u8,
-                target: |model|::Target::Link { path: path, source_index: 0 }
-            };
-            fill(rows, index + 1)
+            mutable name: |aml|::Path;
+            name.count = 1;
+            name.segments[0] = 0x00495347 | ((LINKS[index] as u32) << 24);
+            store.space.objects[1].value = |aml|::Value::Integer { number: ((index / 4) << 16) | 0xffff };
+            store.space.objects[2].value = |aml|::Value::Integer { number: index % 4 };
+            store.space.objects[3].value = |aml|::Value::NameReference { name: name, scope: scope };
+            let decoded: |routes|::RowRead = |routes|::decode_row(store, 0, 4);
+            rows[index] = decoded.route;
+            transition decoded.outcome == |aml|::Outcome::Success {
+                true -> fill(rows, store, scope, index + 1),
+                false -> false
+            }
         },
         false -> true
     }

@@ -37,8 +37,11 @@ The q35 DSDT from the first slot test was 8,309 bytes (SHA-256
 `093577785b30fd2eaae8eebe8e9d6f4875865b1ab69302537ff76e7e0444dd44`).
 After `_PIC(1)`, the PCI root's `_PRT` returns 128 entries. ACPICA 20250404
 evaluated all 128 rows, four pins per device across slots 0 through 31.
-The canary retains the observed link suffix in firmware order and checks each
-device/pin query against its row and absolute link path. Rows 4, 8 and 12
+The canary retains the observed link suffix in firmware order. It stages each
+four-field package in the canonical AML object store, resolves the relative link
+from the PCI0 scope, and checks each device/pin query against its row and
+absolute link path. Truncated traversal budgets, a trailing package member
+and an oversized namespace exercise failure paths. Rows 4, 8 and 12
 cover INTA on devices 1, 2 and 3. Each row specified
 all functions and source index zero. The link devices were `\_SB.GSIF`,
 `\_SB.GSIG` and `\_SB.GSIH` respectively. Their `_CRS` buffers were:
