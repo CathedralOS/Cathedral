@@ -217,15 +217,15 @@ public machine run_peer(
         blocks?
         terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
     {
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable in_w, 2u64);
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable incoming_words, 2u64);
         let expected: u64 = turn ^ MAGIC;
-        let match_in: bool = r_rc == 0u64 && in_w[0u64] == turn && in_w[1u64] == expected;
-        mutable out_w: [u64; 8];
-        out_w[0u64] = turn;
-        out_w[1u64] = expected ^ REPLY_XOR;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
-        transition match_in && w_rc == 0u64 {
+        let match_in: bool = shared_read_status == 0u64 && incoming_words[0u64] == turn && incoming_words[1u64] == expected;
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = turn;
+        outgoing_words[1u64] = expected ^ REPLY_XOR;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
+        transition match_in && shared_write_status == 0u64 {
             true -> blocks? reply_and_next(gate, writer, bell, coord_rd, coord_sig, turn),
             _ -> (false)
         }
@@ -263,8 +263,8 @@ public machine run_peer(
         blocks?
         terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
     {
-        let sw: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, coord_sig, bell, |c|::deadline_in(gate, 200u64), 1u64);
-        transition sw_is_signaled(sw) {
+        let signal_and_wait_outcome: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, coord_sig, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        transition sw_is_signaled(signal_and_wait_outcome) {
             true -> blocks? peer_turns(gate, writer, bell, coord_rd, coord_sig, turn + 1u64),
             _ -> (false)
         }
@@ -295,17 +295,17 @@ public machine run_peer(
         let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
         blocks? |c|::sleep_ticks(gate, 2u64);
         let w: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable in_w, 2u64);
-        let ok1: bool = m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && r_rc == 0u64 && in_w[0u64] == 101u64 && in_w[1u64] == 0x10101u64;
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable incoming_words, 2u64);
+        let ok1: bool = m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && shared_read_status == 0u64 && incoming_words[0u64] == 101u64 && incoming_words[1u64] == 0x10101u64;
         // Write early reply and signal coordinator BEFORE sending control barrier.
-        mutable out_w: [u64; 8];
-        out_w[0u64] = 101u64;
-        out_w[1u64] = 0x20202u64;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
-        let s_rc: u64 = |notif|::signal(gate, coord_sig);
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = 101u64;
+        outgoing_words[1u64] = 0x20202u64;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
+        let notification_signal_status: u64 = |notif|::signal(gate, coord_sig);
         let ack: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, 101u64, 0u64, 0u64);
-        ok1 && w_rc == 0u64 && s_rc == 0u64 && ack
+        ok1 && shared_write_status == 0u64 && notification_signal_status == 0u64 && ack
     }
 
     machine peer_races(
@@ -329,16 +329,16 @@ public machine run_peer(
         // Race B: coordinator calls signal_and_wait with short timeout -> peer wakes, delays, replies.
         let m2: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
         let w_late: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 200u64), 1u64);
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable in_w, 2u64);
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable incoming_words, 2u64);
         blocks? |c|::sleep_ticks(gate, 12u64);
-        mutable out_w: [u64; 8];
-        out_w[0u64] = 202u64;
-        out_w[1u64] = 0x30303u64;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
-        let s_rc: u64 = |notif|::signal(gate, coord_sig);
-        m1.ok && timed_out && ack1 && m2.ok && is_signaled(w_late) && r_rc == 0u64 && in_w[0u64] == 202u64 && in_w[1u64] == 0x30303u64 && w_rc == 0u64
-            && s_rc == 0u64
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = 202u64;
+        outgoing_words[1u64] = 0x30303u64;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
+        let notification_signal_status: u64 = |notif|::signal(gate, coord_sig);
+        m1.ok && timed_out && ack1 && m2.ok && is_signaled(w_late) && shared_read_status == 0u64 && incoming_words[0u64] == 202u64 && incoming_words[1u64] == 0x30303u64
+            && shared_write_status == 0u64 && notification_signal_status == 0u64
     }
 
     machine cleanup_peer(
@@ -568,14 +568,15 @@ public machine run_phase1(
         terminates by turn -> |nat|::Nat::IncreasingTo(TURNS + 1u64)
     {
         let payload: u64 = turn ^ MAGIC;
-        mutable out_w: [u64; 8];
-        out_w[0u64] = turn;
-        out_w[1u64] = payload;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
-        let sw: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, peer_sig, bell, |c|::deadline_in(gate, 200u64), 1u64);
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable in_w, 2u64);
-        let ok: bool = w_rc == 0u64 && sw_is_signaled(sw) && r_rc == 0u64 && in_w[0u64] == turn && in_w[1u64] == (payload ^ REPLY_XOR);
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = turn;
+        outgoing_words[1u64] = payload;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
+        let signal_and_wait_outcome: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, peer_sig, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable incoming_words, 2u64);
+        let ok: bool = shared_write_status == 0u64 && sw_is_signaled(signal_and_wait_outcome) && shared_read_status == 0u64 && incoming_words[0u64] == turn
+            && incoming_words[1u64] == (payload ^ REPLY_XOR);
         transition ok {
             true -> blocks? coord_turns(gate, writer, bell, peer_rd, peer_sig, turn + 1u64),
             _ -> (false)
@@ -594,19 +595,20 @@ public machine run_phase1(
         blocks?
     {
         // Write request 101 and signal peer BEFORE telling peer to wait.
-        mutable out_w: [u64; 8];
-        out_w[0u64] = 101u64;
-        out_w[1u64] = 0x10101u64;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
-        let s_rc: u64 = |notif|::signal(gate, peer_sig);
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = 101u64;
+        outgoing_words[1u64] = 0x10101u64;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
+        let notification_signal_status: u64 = |notif|::signal(gate, peer_sig);
         let go: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 101u64, 0u64, 0u64);
         // Receive peer's barrier AFTER peer already signaled early reply.
         let m: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
         blocks? |c|::sleep_ticks(gate, 2u64);
         let w: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable in_w, 2u64);
-        w_rc == 0u64 && s_rc == 0u64 && go && m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && r_rc == 0u64 && in_w[0u64] == 101u64 && in_w[1u64] == 0x20202u64
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable incoming_words, 2u64);
+        shared_write_status == 0u64 && notification_signal_status == 0u64 && go && m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && shared_read_status == 0u64
+            && incoming_words[0u64] == 101u64 && incoming_words[1u64] == 0x20202u64
     }
 
     machine coord_races(
@@ -636,15 +638,16 @@ public machine run_phase1(
         // Race B: post-signal timeout commits the signal, peer wakes & replies late, coordinator collects reply.
         let go2: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 2u64, 0u64, 0u64);
         blocks? |c|::sleep_ticks(gate, 2u64);
-        mutable out_w: [u64; 8];
-        out_w[0u64] = 202u64;
-        out_w[1u64] = 0x30303u64;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @out_w, 2u64);
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = 202u64;
+        outgoing_words[1u64] = 0x30303u64;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
         let sw_to: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, peer_sig, bell, |c|::deadline_in(gate, 3u64), 1u64);
         let w_after: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 200u64), 1u64);
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable in_w, 2u64);
-        let race_b_ok: bool = go2 && w_rc == 0u64 && sw_is_timed_out(sw_to) && is_signaled(w_after) && r_rc == 0u64 && in_w[0u64] == 202u64 && in_w[1u64] == 0x30303u64;
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable incoming_words, 2u64);
+        let race_b_ok: bool = go2 && shared_write_status == 0u64 && sw_is_timed_out(sw_to) && is_signaled(w_after) && shared_read_status == 0u64
+            && incoming_words[0u64] == 202u64 && incoming_words[1u64] == 0x30303u64;
         race_a_ok && race_b_ok
     }
 

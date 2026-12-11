@@ -104,8 +104,8 @@ public machine run_waiter(
             m.w0 == |c|::OP_STOP -> finish(gate, cur_handle),
             m.w0 == |c|::OP_READY -> blocks? accept_handle(gate, rx, tx, cur_handle, rem),
             m.w0 == |c|::OP_WAIT_HANDLE -> blocks? do_wait(gate, rx, tx, cur_handle, m.w1, rem),
-            m.w0 == |c|::OP_SIGNAL_HANDLE -> blocks? do_sig(gate, rx, tx, cur_handle, rem),
-            m.w0 == |c|::OP_DROP_HANDLE -> blocks? do_drop(gate, rx, tx, cur_handle, rem),
+            m.w0 == |c|::OP_SIGNAL_HANDLE -> blocks? signal_notification(gate, rx, tx, cur_handle, rem),
+            m.w0 == |c|::OP_DROP_HANDLE -> blocks? drop_notification(gate, rx, tx, cur_handle, rem),
             _ -> (22u64)
         }
     }
@@ -134,53 +134,53 @@ public machine run_waiter(
         gate: @|kernel|::Gate,
         rx: u64,
         tx: u64,
-        cur_handle: u64,
+        notification_handle: u64,
         ticks: u64,
-        rem: u64
+        commands_remaining: u64
     ) -> u64
         reaches none
         blocks?
-        terminates by rem
+        terminates by commands_remaining
     {
-        let bounded: u64 = clamp_ticks(ticks);
+        let bounded_ticks: u64 = clamp_ticks(ticks);
         // Send ready ack right before parking in kernel wait.
         let _ack: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, 1u64, 0u64, 0u64);
-        let dl: u64 = |c|::deadline_in(gate, bounded);
-        let st: u64 = blocks? |kernel|::Kernel::notify_wait(gate, cur_handle, dl, 1u64);
-        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_WAIT_HANDLE, st, 0u64, 0u64);
-        blocks? cmd_loop(gate, rx, tx, cur_handle, rem)
+        let wait_deadline: u64 = |c|::deadline_in(gate, bounded_ticks);
+        let notification_wait_status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, notification_handle, wait_deadline, 1u64);
+        let _reply_sent: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_WAIT_HANDLE, notification_wait_status, 0u64, 0u64);
+        blocks? cmd_loop(gate, rx, tx, notification_handle, commands_remaining)
     }
 
-    machine do_sig(
+    machine signal_notification(
         gate: @|kernel|::Gate,
         rx: u64,
         tx: u64,
-        cur_handle: u64,
-        rem: u64
+        notification_handle: u64,
+        commands_remaining: u64
     ) -> u64
         reaches none
         blocks?
-        terminates by rem
+        terminates by commands_remaining
     {
-        let st: u64 = |kernel|::Kernel::notify_signal(gate, cur_handle);
-        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_SIGNAL_HANDLE, st, 0u64, 0u64);
-        blocks? cmd_loop(gate, rx, tx, cur_handle, rem)
+        let notification_signal_status: u64 = |kernel|::Kernel::notify_signal(gate, notification_handle);
+        let _reply_sent: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_SIGNAL_HANDLE, notification_signal_status, 0u64, 0u64);
+        blocks? cmd_loop(gate, rx, tx, notification_handle, commands_remaining)
     }
 
-    machine do_drop(
+    machine drop_notification(
         gate: @|kernel|::Gate,
         rx: u64,
         tx: u64,
-        cur_handle: u64,
-        rem: u64
+        notification_handle: u64,
+        commands_remaining: u64
     ) -> u64
         reaches none
         blocks?
-        terminates by rem
+        terminates by commands_remaining
     {
-        let st: u64 = |kernel|::Kernel::notify_drop(gate, cur_handle);
-        let _rep: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_DROP_HANDLE, st, 0u64, 0u64);
-        blocks? cmd_loop(gate, rx, tx, 0u64, rem)
+        let notification_drop_status: u64 = |kernel|::Kernel::notify_drop(gate, notification_handle);
+        let _reply_sent: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_DROP_HANDLE, notification_drop_status, 0u64, 0u64);
+        blocks? cmd_loop(gate, rx, tx, 0u64, commands_remaining)
     }
 
     machine finish(
