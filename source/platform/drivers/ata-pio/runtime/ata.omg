@@ -26,57 +26,136 @@ public data AtaOpenOutcome [copy] {
     case Failed(code: u64);
 }
 
-machine read_reg(gate: @|kernel|::Gate, reg: u64) -> u64 reaches none {
+machine read_reg(
+    gate: @|kernel|::Gate,
+    reg: u64
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::disk_register_read(gate, reg)
 }
 
-machine write_reg(gate: @|kernel|::Gate, reg: u64, value: u8) -> u64 reaches none {
+machine write_reg(
+    gate: @|kernel|::Gate,
+    reg: u64,
+    value: u8
+) -> u64
+    reaches none
+{
     |kernel|::Kernel::disk_register_write(gate, reg, value as u64)
 }
 
-machine delay4(gate: @|kernel|::Gate) -> u64 reaches none {
+machine delay4(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
+    let last: u64 = read_reg(gate, |abi_user|::DISK_ALT_STATUS_READ_FOUR);
+    transition {
+        last < |kernel|::ERROR_BASE -> (0u64),
+        last == |abi_user|::INVALID_ARGUMENT -> scalar_delay(gate),
+        _ -> (last)
+    }
+}
+
+// Older kernels reject the batch selector before issuing any port read.
+machine scalar_delay(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
     let r0: u64 = read_reg(gate, 8u64);
     transition r0 >= |kernel|::ERROR_BASE {
         true -> (r0),
         _ -> d1(gate)
     }
-    machine d1(gate: @|kernel|::Gate) -> u64 reaches none {
+    machine d1(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
         let r1: u64 = read_reg(gate, 8u64);
-        transition r1 >= |kernel|::ERROR_BASE { true -> (r1), _ -> d2(gate) }
+        transition r1 >= |kernel|::ERROR_BASE {
+            true -> (r1),
+            _ -> d2(gate)
+        }
     }
-    machine d2(gate: @|kernel|::Gate) -> u64 reaches none {
+    machine d2(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
         let r2: u64 = read_reg(gate, 8u64);
-        transition r2 >= |kernel|::ERROR_BASE { true -> (r2), _ -> d3(gate) }
+        transition r2 >= |kernel|::ERROR_BASE {
+            true -> (r2),
+            _ -> d3(gate)
+        }
     }
-    machine d3(gate: @|kernel|::Gate) -> u64 reaches none {
+    machine d3(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
         let r3: u64 = read_reg(gate, 8u64);
-        transition r3 >= |kernel|::ERROR_BASE { true -> (r3), _ -> (0u64) }
+        transition r3 >= |kernel|::ERROR_BASE {
+            true -> (r3),
+            _ -> (0u64)
+        }
     }
 }
 
-machine wrapping_sub(a: u64, b: u64) -> u64 reaches none {
+machine wrapping_sub(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+{
     transition a >= b {
         true -> (a - b),
         _ -> wrap(a, b)
     }
-    machine wrap(a: u64, b: u64) -> u64
-    requires a < b
-    reaches none {
+    machine wrap(
+        a: u64,
+        b: u64
+    ) -> u64
+        requires a < b
+        reaches none
+    {
         let bm1: u64 = b - 1u64;
         let dm1: u64 = bm1 - a;
         0xffffffffffffffffu64 - dm1
     }
 }
 
-machine wait_phase_counted(gate: @|kernel|::Gate, clock: u64, data: bool, op: u8, stats: @mutable AtaStats) -> u64
-reaches none blocks? terminates? {
+machine wait_phase_counted(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    data: bool,
+    op: u8,
+    stats: @mutable AtaStats
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let t0: |time|::Tick = |time|::read(gate, clock);
     transition t0 {
         |time|::Tick::Failed { code } -> (code),
         |time|::Tick::Read { value } -> blocks? poll(gate, clock, data, value, |ata_status|::deadline(op), 0u64, stats)
     }
-    machine poll(gate: @|kernel|::Gate, clock: u64, data: bool, start: u64, limit: u64, spins: u64, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine poll(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        data: bool,
+        start: u64,
+        limit: u64,
+        spins: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         stats.polls = stats.polls +% 1u64;
         let raw: u64 = read_reg(gate, 8u64);
         transition raw >= |kernel|::ERROR_BASE {
@@ -84,16 +163,41 @@ reaches none blocks? terminates? {
             _ -> blocks? check_time(gate, clock, data, start, limit, spins, (raw & 0xffu64) as u8, stats)
         }
     }
-    machine check_time(gate: @|kernel|::Gate, clock: u64, data: bool, start: u64, limit: u64, spins: u64, st: u8, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine check_time(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        data: bool,
+        start: u64,
+        limit: u64,
+        spins: u64,
+        st: u8,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let t: |time|::Tick = |time|::read(gate, clock);
         transition t {
             |time|::Tick::Failed { code } -> (code),
             |time|::Tick::Read { value } -> blocks? classify_step(gate, clock, data, start, limit, spins, st, wrapping_sub(value, start), stats)
         }
     }
-    machine classify_step(gate: @|kernel|::Gate, clock: u64, data: bool, start: u64, limit: u64, spins: u64, st: u8, elapsed: u64, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine classify_step(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        data: bool,
+        start: u64,
+        limit: u64,
+        spins: u64,
+        st: u8,
+        elapsed: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ps: |ata_status|::PhaseState = |ata_status|::classify(st, data, elapsed, limit);
         transition ps {
             |ata_status|::PhaseState::Ready -> finish_wait(stats, elapsed, 0u64),
@@ -102,67 +206,142 @@ reaches none blocks? terminates? {
             |ata_status|::PhaseState::Wait -> blocks? maybe_yield(gate, clock, data, start, limit, spins, stats)
         }
     }
-    machine finish_wait(stats: @mutable AtaStats, elapsed: u64, code: u64) -> u64 reaches none {
+    machine finish_wait(
+        stats: @mutable AtaStats,
+        elapsed: u64,
+        code: u64
+    ) -> u64
+        reaches none
+    {
         stats.wait_ticks = stats.wait_ticks +% elapsed;
         code
     }
-    machine maybe_yield(gate: @|kernel|::Gate, clock: u64, data: bool, start: u64, limit: u64, spins: u64, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine maybe_yield(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        data: bool,
+        start: u64,
+        limit: u64,
+        spins: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition spins >= 64u64 {
             true -> blocks? do_yield(gate, clock, data, start, limit, stats),
             _ -> blocks? poll(gate, clock, data, start, limit, spins + 1u64, stats)
         }
     }
-    machine do_yield(gate: @|kernel|::Gate, clock: u64, data: bool, start: u64, limit: u64, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine do_yield(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        data: bool,
+        start: u64,
+        limit: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
         blocks? poll(gate, clock, data, start, limit, 0u64, stats)
     }
 }
 
-machine wait_phase(gate: @|kernel|::Gate, clock: u64, data: bool, op: u8) -> u64
-reaches none blocks? terminates? {
+machine wait_phase(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    data: bool,
+    op: u8
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable ignored: AtaStats;
     blocks? wait_phase_counted(gate, clock, data, op, @mutable ignored)
 }
 
-public machine ata_open(gate: @|kernel|::Gate, clock: u64) -> AtaOpenOutcome
-reaches none blocks? terminates? {
+public machine ata_open(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> AtaOpenOutcome
+    reaches none
+    blocks?
+    terminates?
+{
     let s0: u64 = write_reg(gate, 8u64, 6u8);
     transition s0 == 0u64 {
         true -> blocks? wait_reset_tick(gate, clock),
         _ -> (AtaOpenOutcome::Failed { code: s0 })
     }
-    machine wait_reset_tick(gate: @|kernel|::Gate, clock: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine wait_reset_tick(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let t: |time|::Tick = |time|::read(gate, clock);
         transition t {
             |time|::Tick::Failed { code } -> (AtaOpenOutcome::Failed { code: code }),
             |time|::Tick::Read { value } -> blocks? spin_reset(gate, clock, |time|::after(value, 1u64))
         }
     }
-    machine spin_reset(gate: @|kernel|::Gate, clock: u64, deadline: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine spin_reset(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        deadline: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let t: |time|::Tick = |time|::read(gate, clock);
         transition t {
             |time|::Tick::Failed { code } -> (AtaOpenOutcome::Failed { code: code }),
             |time|::Tick::Read { value } -> blocks? check_reset_done(gate, clock, value, deadline)
         }
     }
-    machine check_reset_done(gate: @|kernel|::Gate, clock: u64, now: u64, deadline: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine check_reset_done(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        now: u64,
+        deadline: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         transition |time|::reached(now, deadline) {
             true -> blocks? clear_reset(gate, clock),
             _ -> blocks? yield_reset(gate, clock, deadline)
         }
     }
-    machine yield_reset(gate: @|kernel|::Gate, clock: u64, deadline: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine yield_reset(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        deadline: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
         blocks? spin_reset(gate, clock, deadline)
     }
-    machine clear_reset(gate: @|kernel|::Gate, clock: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine clear_reset(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let s1: u64 = write_reg(gate, 8u64, 2u8);
         let s2: u64 = write_reg(gate, 6u64, 0xe0u8);
         let s3: u64 = delay4(gate);
@@ -171,16 +350,28 @@ reaches none blocks? terminates? {
             _ -> (AtaOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
-    machine wait_idle(gate: @|kernel|::Gate, clock: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine wait_idle(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let w: u64 = blocks? wait_phase(gate, clock, false, |ata_status|::OP_IDENTIFY);
         transition w == 0u64 {
             true -> blocks? send_identify(gate, clock),
             _ -> (AtaOpenOutcome::Failed { code: w })
         }
     }
-    machine send_identify(gate: @|kernel|::Gate, clock: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine send_identify(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let s1: u64 = write_reg(gate, 7u64, |ata_status|::OP_IDENTIFY);
         let s2: u64 = delay4(gate);
         transition s1 == 0u64 && s2 == 0u64 {
@@ -188,16 +379,28 @@ reaches none blocks? terminates? {
             _ -> (AtaOpenOutcome::Failed { code: |abi_user|::IO_ERROR })
         }
     }
-    machine read_identify(gate: @|kernel|::Gate, clock: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine read_identify(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let w1: u64 = blocks? wait_phase(gate, clock, true, |ata_status|::OP_IDENTIFY);
         transition w1 == 0u64 {
             true -> blocks? xfer_identify(gate, clock),
             _ -> (AtaOpenOutcome::Failed { code: w1 })
         }
     }
-    machine xfer_identify(gate: @|kernel|::Gate, clock: u64) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine xfer_identify(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable buf: [u8; 512];
         let x: u64 = blocks? |kernel|::Kernel::disk_transfer(gate, @mutable buf, 0u64);
         transition x == 0u64 {
@@ -205,15 +408,26 @@ reaches none blocks? terminates? {
             _ -> (AtaOpenOutcome::Failed { code: x })
         }
     }
-    machine finish_identify(gate: @|kernel|::Gate, clock: u64, buf: @[u8; 512]) -> AtaOpenOutcome
-    reaches none blocks? terminates? {
+    machine finish_identify(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        buf: @[u8; 512]
+    ) -> AtaOpenOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
         let w2: u64 = blocks? wait_phase(gate, clock, false, |ata_status|::OP_IDENTIFY);
         transition w2 == 0u64 {
             true -> parse(buf),
             _ -> (AtaOpenOutcome::Failed { code: w2 })
         }
     }
-    machine parse(buf: @[u8; 512]) -> AtaOpenOutcome reaches none {
+    machine parse(
+        buf: @[u8; 512]
+    ) -> AtaOpenOutcome
+        reaches none
+    {
         let id: |ata_id|::IdentifyOutcome = |ata_id|::parse_identify(buf);
         transition id {
             |ata_id|::IdentifyOutcome::Accepted { sectors } -> (AtaOpenOutcome::Ready { disk: AtaDisk { sectors: sectors } }),
@@ -223,42 +437,95 @@ reaches none blocks? terminates? {
     }
 }
 
-machine record_op(stats: @mutable AtaStats, op: u8, count: u64) reaches none {
+machine record_op(
+    stats: @mutable AtaStats,
+    op: u8,
+    count: u64
+)
+    reaches none
+{
     transition {
         op == |ata_status|::OP_READ -> add_reads(stats, count),
         op == |ata_status|::OP_WRITE -> add_writes(stats, count),
         op == |ata_status|::OP_FLUSH -> add_flushes(stats, count),
         _ -> done()
     }
-    machine add_reads(stats: @mutable AtaStats, count: u64) reaches none {
+    machine add_reads(
+        stats: @mutable AtaStats,
+        count: u64
+    )
+        reaches none
+    {
         stats.read_sectors = stats.read_sectors +% count;
     }
-    machine add_writes(stats: @mutable AtaStats, count: u64) reaches none {
+    machine add_writes(
+        stats: @mutable AtaStats,
+        count: u64
+    )
+        reaches none
+    {
         stats.written_sectors = stats.written_sectors +% count;
     }
-    machine add_flushes(stats: @mutable AtaStats, count: u64) reaches none {
+    machine add_flushes(
+        stats: @mutable AtaStats,
+        count: u64
+    )
+        reaches none
+    {
         stats.flushes = stats.flushes +% count;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine issue_command_counted(gate: @|kernel|::Gate, clock: u64, disk: @AtaDisk, sector: u64, op: u8, count: u64, stats: @mutable AtaStats) -> u64
-reaches none blocks? terminates? {
+machine issue_command_counted(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    disk: @AtaDisk,
+    sector: u64,
+    op: u8,
+    count: u64,
+    stats: @mutable AtaStats
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let plan: |ata_cmd|::CommandPlan = |ata_cmd|::encode_lba28(sector, op, count, disk.sectors);
     transition plan {
         |ata_cmd|::CommandPlan::InvalidArgument -> (|abi_user|::INVALID_ARGUMENT),
         |ata_cmd|::CommandPlan::Ready { registers } -> blocks? wait_before(gate, clock, registers, count, stats)
     }
-    machine wait_before(gate: @|kernel|::Gate, clock: u64, regs: |ata_cmd|::Lba28Registers, count: u64, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine wait_before(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        regs: |ata_cmd|::Lba28Registers,
+        count: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let w: u64 = blocks? wait_phase_counted(gate, clock, false, regs.command, stats);
         transition w == 0u64 {
             true -> blocks? write_regs(gate, clock, regs, count, stats),
             _ -> (w)
         }
     }
-    machine write_regs(gate: @|kernel|::Gate, clock: u64, regs: |ata_cmd|::Lba28Registers, count: u64, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine write_regs(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        regs: |ata_cmd|::Lba28Registers,
+        count: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         record_op(stats, regs.command, count);
         let s0: u64 = write_reg(gate, 6u64, regs.drive_head);
         let s1: u64 = delay4(gate);
@@ -268,16 +535,25 @@ reaches none blocks? terminates? {
         let s5: u64 = write_reg(gate, 5u64, regs.lba_high);
         let s6: u64 = write_reg(gate, 7u64, regs.command);
         let s7: u64 = delay4(gate);
-        transition s0 == 0u64 && s1 == 0u64 && s2 == 0u64 && s3 == 0u64
-            && s4 == 0u64 && s5 == 0u64 && s6 == 0u64 && s7 == 0u64 {
+        transition s0 == 0u64 && s1 == 0u64 && s2 == 0u64 && s3 == 0u64 && s4 == 0u64 && s5 == 0u64 && s6 == 0u64 && s7 == 0u64 {
             true -> blocks? wait_phase_counted(gate, clock, true, regs.command, stats),
             _ -> (|abi_user|::IO_ERROR)
         }
     }
 }
 
-machine issue_command(gate: @|kernel|::Gate, clock: u64, disk: @AtaDisk, sector: u64, op: u8, count: u64) -> u64
-reaches none blocks? terminates? {
+machine issue_command(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    disk: @AtaDisk,
+    sector: u64,
+    op: u8,
+    count: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable ignored: AtaStats;
     blocks? issue_command_counted(gate, clock, disk, sector, op, count, @mutable ignored)
 }
@@ -289,40 +565,80 @@ public machine ata_read_page_counted(
     sector: u64,
     out: @mutable [u8; 4096],
     stats: @mutable AtaStats
-) -> u64 reaches none blocks? terminates? {
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let st: u64 = blocks? issue_command_counted(gate, clock, disk, sector, |ata_status|::OP_READ, 8u64, stats);
     transition st == 0u64 {
         true -> blocks? read_sectors(gate, clock, out, 0u64, stats),
         _ -> (st)
     }
-    machine read_sectors(gate: @|kernel|::Gate, clock: u64, out: @mutable [u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx <= 8u64
-    reaches none blocks? terminates? {
+    machine read_sectors(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        out: @mutable [u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition idx < 8u64 {
             true -> blocks? read_one(gate, clock, out, idx, stats),
             _ -> blocks? wait_phase_counted(gate, clock, false, |ata_status|::OP_READ, stats)
         }
     }
-    machine read_one(gate: @|kernel|::Gate, clock: u64, out: @mutable [u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx < 8u64
-    reaches none blocks? terminates? {
+    machine read_one(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        out: @mutable [u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition idx == 0u64 {
             true -> blocks? xfer(gate, clock, out, idx, stats),
             _ -> blocks? wait_drq(gate, clock, out, idx, stats)
         }
     }
-    machine wait_drq(gate: @|kernel|::Gate, clock: u64, out: @mutable [u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx < 8u64
-    reaches none blocks? terminates? {
+    machine wait_drq(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        out: @mutable [u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let w: u64 = blocks? wait_phase_counted(gate, clock, true, |ata_status|::OP_READ, stats);
         transition w == 0u64 {
             true -> blocks? xfer(gate, clock, out, idx, stats),
             _ -> (w)
         }
     }
-    machine xfer(gate: @|kernel|::Gate, clock: u64, out: @mutable [u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx < 8u64
-    reaches none blocks? terminates? {
+    machine xfer(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        out: @mutable [u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable sec: [u8; 512];
         let x: u64 = blocks? |kernel|::Kernel::disk_transfer(gate, @mutable sec, 0u64);
         let d: u64 = delay4(gate);
@@ -331,26 +647,54 @@ public machine ata_read_page_counted(
             _ -> (|abi_user|::IO_ERROR)
         }
     }
-    machine copy_and_next(gate: @|kernel|::Gate, clock: u64, out: @mutable [u8; 4096], sec: @[u8; 512], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx < 8u64
-    reaches none blocks? terminates? {
+    machine copy_and_next(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        out: @mutable [u8; 4096],
+        sec: @[u8; 512],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         copy_sec_to_page(out, idx * 512u64, sec, 0u64);
         blocks? read_sectors(gate, clock, out, idx + 1u64, stats)
     }
-    machine copy_sec_to_page(out: @mutable [u8; 4096], base: u64, sec: @[u8; 512], i: u64)
-    requires i <= 512u64 && base <= 3584u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
-        transition i < 512u64 { true -> step(out, base, sec, i), _ -> done() }
+    machine copy_sec_to_page(
+        out: @mutable [u8; 4096],
+        base: u64,
+        sec: @[u8; 512],
+        i: u64
+    )
+        requires i <= 512u64 && base <= 3584u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        transition i < 512u64 {
+            true -> step(out, base, sec, i),
+            _ -> done()
+        }
     }
-    machine step(out: @mutable [u8; 4096], base: u64, sec: @[u8; 512], i: u64)
-    requires i < 512u64 && base <= 3584u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+    machine step(
+        out: @mutable [u8; 4096],
+        base: u64,
+        sec: @[u8; 512],
+        i: u64
+    )
+        requires i < 512u64 && base <= 3584u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
         out[base + i] = sec[i];
         copy_sec_to_page(out, base, sec, i + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine ata_read_page(
@@ -359,7 +703,11 @@ public machine ata_read_page(
     disk: @AtaDisk,
     sector: u64,
     out: @mutable [u8; 4096]
-) -> u64 reaches none blocks? terminates? {
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable ignored: AtaStats;
     blocks? ata_read_page_counted(gate, clock, disk, sector, out, @mutable ignored)
 }
@@ -371,40 +719,80 @@ public machine ata_write_page_counted(
     sector: u64,
     src: @[u8; 4096],
     stats: @mutable AtaStats
-) -> u64 reaches none blocks? terminates? {
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let st: u64 = blocks? issue_command_counted(gate, clock, disk, sector, |ata_status|::OP_WRITE, 8u64, stats);
     transition st == 0u64 {
         true -> blocks? write_sectors(gate, clock, src, 0u64, stats),
         _ -> (st)
     }
-    machine write_sectors(gate: @|kernel|::Gate, clock: u64, src: @[u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx <= 8u64
-    reaches none blocks? terminates? {
+    machine write_sectors(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        src: @[u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx <= 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition idx < 8u64 {
             true -> blocks? write_one(gate, clock, src, idx, stats),
             _ -> blocks? wait_phase_counted(gate, clock, false, |ata_status|::OP_WRITE, stats)
         }
     }
-    machine write_one(gate: @|kernel|::Gate, clock: u64, src: @[u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx < 8u64
-    reaches none blocks? terminates? {
+    machine write_one(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        src: @[u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition idx == 0u64 {
             true -> blocks? xfer(gate, clock, src, idx, stats),
             _ -> blocks? wait_drq(gate, clock, src, idx, stats)
         }
     }
-    machine wait_drq(gate: @|kernel|::Gate, clock: u64, src: @[u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx < 8u64
-    reaches none blocks? terminates? {
+    machine wait_drq(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        src: @[u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let w: u64 = blocks? wait_phase_counted(gate, clock, true, |ata_status|::OP_WRITE, stats);
         transition w == 0u64 {
             true -> blocks? xfer(gate, clock, src, idx, stats),
             _ -> (w)
         }
     }
-    machine xfer(gate: @|kernel|::Gate, clock: u64, src: @[u8; 4096], idx: u64, stats: @mutable AtaStats) -> u64
-    requires idx < 8u64
-    reaches none blocks? terminates? {
+    machine xfer(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        src: @[u8; 4096],
+        idx: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        requires idx < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable sec: [u8; 512];
         copy_page_to_sec(@mutable sec, src, idx * 512u64, 0u64);
         let x: u64 = blocks? |kernel|::Kernel::disk_transfer(gate, @mutable sec, 1u64);
@@ -414,20 +802,38 @@ public machine ata_write_page_counted(
             _ -> (|abi_user|::IO_ERROR)
         }
     }
-    machine copy_page_to_sec(sec: @mutable [u8; 512], src: @[u8; 4096], base: u64, i: u64)
-    requires i <= 512u64 && base <= 3584u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
-        transition i < 512u64 { true -> step(sec, src, base, i), _ -> done() }
+    machine copy_page_to_sec(
+        sec: @mutable [u8; 512],
+        src: @[u8; 4096],
+        base: u64,
+        i: u64
+    )
+        requires i <= 512u64 && base <= 3584u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        transition i < 512u64 {
+            true -> step(sec, src, base, i),
+            _ -> done()
+        }
     }
-    machine step(sec: @mutable [u8; 512], src: @[u8; 4096], base: u64, i: u64)
-    requires i < 512u64 && base <= 3584u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+    machine step(
+        sec: @mutable [u8; 512],
+        src: @[u8; 4096],
+        base: u64,
+        i: u64
+    )
+        requires i < 512u64 && base <= 3584u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
         sec[i] = src[base + i];
         copy_page_to_sec(sec, src, base, i + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine ata_write_page(
@@ -436,7 +842,11 @@ public machine ata_write_page(
     disk: @AtaDisk,
     sector: u64,
     src: @[u8; 4096]
-) -> u64 reaches none blocks? terminates? {
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable ignored: AtaStats;
     blocks? ata_write_page_counted(gate, clock, disk, sector, src, @mutable ignored)
 }
@@ -447,14 +857,25 @@ public machine ata_read_sector(
     disk: @AtaDisk,
     sector: u64,
     out: @mutable [u8; 512]
-) -> u64 reaches none blocks? terminates? {
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let st: u64 = blocks? issue_command(gate, clock, disk, sector, |ata_status|::OP_READ, 1u64);
     transition st == 0u64 {
         true -> blocks? xfer(gate, clock, out),
         _ -> (st)
     }
-    machine xfer(gate: @|kernel|::Gate, clock: u64, out: @mutable [u8; 512]) -> u64
-    reaches none blocks? terminates? {
+    machine xfer(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        out: @mutable [u8; 512]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let x: u64 = blocks? |kernel|::Kernel::disk_transfer(gate, out, 0u64);
         let d: u64 = delay4(gate);
         transition x == 0u64 && d == 0u64 {
@@ -470,14 +891,25 @@ public machine ata_write_sector(
     disk: @AtaDisk,
     sector: u64,
     src: @[u8; 512]
-) -> u64 reaches none blocks? terminates? {
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let st: u64 = blocks? issue_command(gate, clock, disk, sector, |ata_status|::OP_WRITE, 1u64);
     transition st == 0u64 {
         true -> blocks? xfer(gate, clock, src),
         _ -> (st)
     }
-    machine xfer(gate: @|kernel|::Gate, clock: u64, src: @[u8; 512]) -> u64
-    reaches none blocks? terminates? {
+    machine xfer(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        src: @[u8; 512]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable sec: [u8; 512];
         copy_sec(@mutable sec, src, 0u64);
         let x: u64 = blocks? |kernel|::Kernel::disk_transfer(gate, @mutable sec, 1u64);
@@ -487,31 +919,61 @@ public machine ata_write_sector(
             _ -> (|abi_user|::IO_ERROR)
         }
     }
-    machine copy_sec(dst: @mutable [u8; 512], src: @[u8; 512], i: u64)
-    requires i <= 512u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
-        transition i < 512u64 { true -> step(dst, src, i), _ -> done() }
+    machine copy_sec(
+        dst: @mutable [u8; 512],
+        src: @[u8; 512],
+        i: u64
+    )
+        requires i <= 512u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
+        transition i < 512u64 {
+            true -> step(dst, src, i),
+            _ -> done()
+        }
     }
-    machine step(dst: @mutable [u8; 512], src: @[u8; 512], i: u64)
-    requires i < 512u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(512u64) {
+    machine step(
+        dst: @mutable [u8; 512],
+        src: @[u8; 512],
+        i: u64
+    )
+        requires i < 512u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(512u64)
+    {
         dst[i] = src[i];
         copy_sec(dst, src, i + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine ata_flush_counted(gate: @|kernel|::Gate, clock: u64, stats: @mutable AtaStats) -> u64
-reaches none blocks? terminates? {
+public machine ata_flush_counted(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    stats: @mutable AtaStats
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let w0: u64 = blocks? wait_phase_counted(gate, clock, false, |ata_status|::OP_FLUSH, stats);
     transition w0 == 0u64 {
         true -> blocks? send_flush(gate, clock, stats),
         _ -> (w0)
     }
-    machine send_flush(gate: @|kernel|::Gate, clock: u64, stats: @mutable AtaStats) -> u64
-    reaches none blocks? terminates? {
+    machine send_flush(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        stats: @mutable AtaStats
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         record_op(stats, |ata_status|::OP_FLUSH, 1u64);
         let s1: u64 = write_reg(gate, 7u64, |ata_status|::OP_FLUSH);
         let s2: u64 = delay4(gate);
@@ -522,8 +984,14 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine ata_flush(gate: @|kernel|::Gate, clock: u64) -> u64
-reaches none blocks? terminates? {
+public machine ata_flush(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable ignored: AtaStats;
     blocks? ata_flush_counted(gate, clock, @mutable ignored)
 }
