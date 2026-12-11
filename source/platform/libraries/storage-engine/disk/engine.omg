@@ -649,177 +649,250 @@ machine read_entry_value(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
+        volume_page_count: u64,
         first_page: u64,
-        total_len: u64,
-        out_val: @mutable [u8]
+        value_byte_count: u64,
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && total_len <= |page|::MAX_VALUE_BYTES && out_val.length >= total_len
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && value_byte_count <= |page|::MAX_VALUE_BYTES
+            && destination_bytes.length >= value_byte_count
         reaches none
         blocks?
         terminates?
     {
-        mutable ov_buf: [u8; 4096];
-        blocks? walk_ov(gate, clock, vol, pages, first_page, 0u64, total_len, 0u64, @mutable ov_buf, out_val)
+        mutable overflow_page_buffer: [u8; 4096];
+        blocks? read_remaining_overflow_pages(
+            gate,
+            clock,
+            vol,
+            volume_page_count,
+            first_page,
+            0u64,
+            value_byte_count,
+            0u64,
+            @mutable overflow_page_buffer,
+            destination_bytes
+        )
     }
-    machine walk_ov(
+    machine read_remaining_overflow_pages(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
-        written: u64,
-        total_len: u64,
-        hops: u64,
-        ov_buf: @mutable [u8; 4096],
-        out_val: @mutable [u8]
+        volume_page_count: u64,
+        overflow_page_index: u64,
+        copied_byte_count: u64,
+        value_byte_count: u64,
+        visited_page_count: u64,
+        overflow_page_buffer: @mutable [u8; 4096],
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && total_len <= |page|::MAX_VALUE_BYTES
-            && written <= total_len
-            && out_val.length >= total_len
-            && hops <= |page|::MAX_OVERFLOW_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && value_byte_count <= |page|::MAX_VALUE_BYTES
+            && copied_byte_count <= value_byte_count
+            && destination_bytes.length >= value_byte_count
+            && visited_page_count <= |page|::MAX_OVERFLOW_PAGES
         reaches none
         blocks?
         terminates?
     {
-        transition cur == 0u64 {
-            true -> finish_ov(written, total_len),
-            _ -> blocks? step_ov(gate, clock, vol, pages, cur, written, total_len, hops, ov_buf, out_val)
+        transition overflow_page_index == 0u64 {
+            true -> check_complete_overflow_read(copied_byte_count, value_byte_count),
+            _ ->
+                blocks? check_overflow_page_index(
+                    gate,
+                    clock,
+                    vol,
+                    volume_page_count,
+                    overflow_page_index,
+                    copied_byte_count,
+                    value_byte_count,
+                    visited_page_count,
+                    overflow_page_buffer,
+                    destination_bytes
+                )
         }
     }
-    machine finish_ov(
-        written: u64,
-        total_len: u64
+    machine check_complete_overflow_read(
+        copied_byte_count: u64,
+        value_byte_count: u64
     ) -> GetOutcome
         reaches none
     {
-        transition written == total_len {
-            true -> (GetOutcome::Found { len: total_len }),
+        transition copied_byte_count == value_byte_count {
+            true -> (GetOutcome::Found { len: value_byte_count }),
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine step_ov(
+    machine check_overflow_page_index(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
-        written: u64,
-        total_len: u64,
-        hops: u64,
-        ov_buf: @mutable [u8; 4096],
-        out_val: @mutable [u8]
+        volume_page_count: u64,
+        overflow_page_index: u64,
+        copied_byte_count: u64,
+        value_byte_count: u64,
+        visited_page_count: u64,
+        overflow_page_buffer: @mutable [u8; 4096],
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && total_len <= |page|::MAX_VALUE_BYTES
-            && written <= total_len
-            && out_val.length >= total_len
-            && hops <= |page|::MAX_OVERFLOW_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && value_byte_count <= |page|::MAX_VALUE_BYTES
+            && copied_byte_count <= value_byte_count
+            && destination_bytes.length >= value_byte_count
+            && visited_page_count <= |page|::MAX_OVERFLOW_PAGES
         reaches none
         blocks?
         terminates?
     {
-        transition hops >= |page|::MAX_OVERFLOW_PAGES || cur < 2u64 || cur >= pages {
+        transition visited_page_count >= |page|::MAX_OVERFLOW_PAGES || overflow_page_index < 2u64 || overflow_page_index >= volume_page_count {
             true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> blocks? load_ov(gate, clock, vol, pages, cur, written, total_len, hops, ov_buf, out_val)
+            _ ->
+                blocks? load_and_validate_overflow_page(
+                    gate,
+                    clock,
+                    vol,
+                    volume_page_count,
+                    overflow_page_index,
+                    copied_byte_count,
+                    value_byte_count,
+                    visited_page_count,
+                    overflow_page_buffer,
+                    destination_bytes
+                )
         }
     }
-    machine load_ov(
+    machine load_and_validate_overflow_page(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
-        written: u64,
-        total_len: u64,
-        hops: u64,
-        ov_buf: @mutable [u8; 4096],
-        out_val: @mutable [u8]
+        volume_page_count: u64,
+        overflow_page_index: u64,
+        copied_byte_count: u64,
+        value_byte_count: u64,
+        visited_page_count: u64,
+        overflow_page_buffer: @mutable [u8; 4096],
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && cur >= 2u64
-            && cur < pages
-            && total_len <= |page|::MAX_VALUE_BYTES
-            && written <= total_len
-            && out_val.length >= total_len
-            && hops < |page|::MAX_OVERFLOW_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && overflow_page_index >= 2u64
+            && overflow_page_index < volume_page_count
+            && value_byte_count <= |page|::MAX_VALUE_BYTES
+            && copied_byte_count <= value_byte_count
+            && destination_bytes.length >= value_byte_count
+            && visited_page_count < |page|::MAX_OVERFLOW_PAGES
         reaches none
         blocks?
         terminates?
     {
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, cur, ov_buf);
-        let v: |overflow|::OverflowValidateOutcome = |overflow|::overflow_validate(ov_buf, pages);
-        transition v {
+        _ = blocks? |volume|::vol_read_page(gate, clock, vol, overflow_page_index, overflow_page_buffer);
+        let overflow_validation_result: |overflow|::OverflowValidateOutcome = |overflow|::overflow_validate(overflow_page_buffer, volume_page_count);
+        transition overflow_validation_result {
             |overflow|::OverflowValidateOutcome::Err { error } -> (GetOutcome::Err { error: error }),
-            |overflow|::OverflowValidateOutcome::Valid { meta } ->
-                blocks? copy_ov(gate, clock, vol, pages, meta.next_page, meta.chunk_len, written, total_len, hops, ov_buf, out_val)
+            |overflow|::OverflowValidateOutcome::Valid { meta as overflow_metadata } ->
+                blocks? check_overflow_chunk_bounds(
+                    gate,
+                    clock,
+                    vol,
+                    volume_page_count,
+                    overflow_metadata.next_page,
+                    overflow_metadata.chunk_len,
+                    copied_byte_count,
+                    value_byte_count,
+                    visited_page_count,
+                    overflow_page_buffer,
+                    destination_bytes
+                )
         }
     }
-    machine copy_ov(
+    machine check_overflow_chunk_bounds(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        next_page: u64,
-        chunk_len: u64,
-        written: u64,
-        total_len: u64,
-        hops: u64,
-        ov_buf: @mutable [u8; 4096],
-        out_val: @mutable [u8]
+        volume_page_count: u64,
+        next_overflow_page: u64,
+        chunk_byte_count: u64,
+        copied_byte_count: u64,
+        value_byte_count: u64,
+        visited_page_count: u64,
+        overflow_page_buffer: @mutable [u8; 4096],
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && total_len <= |page|::MAX_VALUE_BYTES
-            && written <= total_len
-            && out_val.length >= total_len
-            && hops < |page|::MAX_OVERFLOW_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && value_byte_count <= |page|::MAX_VALUE_BYTES
+            && copied_byte_count <= value_byte_count
+            && destination_bytes.length >= value_byte_count
+            && visited_page_count < |page|::MAX_OVERFLOW_PAGES
         reaches none
         blocks?
         terminates?
     {
         transition {
-            chunk_len == 0u64 || chunk_len > |overflow|::OVERFLOW_PAYLOAD_CAPACITY || chunk_len > total_len - written ->
+            chunk_byte_count == 0u64 || chunk_byte_count > |overflow|::OVERFLOW_PAYLOAD_CAPACITY || chunk_byte_count > value_byte_count - copied_byte_count ->
                 (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-            written <= out_val.length && chunk_len <= out_val.length - written ->
-                blocks? copy_and_next(gate, clock, vol, pages, next_page, chunk_len, written, total_len, hops, ov_buf, out_val),
+            copied_byte_count <= destination_bytes.length && chunk_byte_count <= destination_bytes.length - copied_byte_count ->
+                blocks? copy_overflow_chunk_and_continue(
+                    gate,
+                    clock,
+                    vol,
+                    volume_page_count,
+                    next_overflow_page,
+                    chunk_byte_count,
+                    copied_byte_count,
+                    value_byte_count,
+                    visited_page_count,
+                    overflow_page_buffer,
+                    destination_bytes
+                ),
             _ -> (GetOutcome::Err { error: |error|::EngineError::Capacity })
         }
     }
-    machine copy_and_next(
+    machine copy_overflow_chunk_and_continue(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        next_page: u64,
-        chunk_len: u64,
-        written: u64,
-        total_len: u64,
-        hops: u64,
-        ov_buf: @mutable [u8; 4096],
-        out_val: @mutable [u8]
+        volume_page_count: u64,
+        next_overflow_page: u64,
+        chunk_byte_count: u64,
+        copied_byte_count: u64,
+        value_byte_count: u64,
+        visited_page_count: u64,
+        overflow_page_buffer: @mutable [u8; 4096],
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && total_len <= |page|::MAX_VALUE_BYTES
-            && written <= total_len
-            && out_val.length >= total_len
-            && chunk_len >= 1u64
-            && chunk_len <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
-            && chunk_len <= total_len - written
-            && written <= out_val.length
-            && chunk_len <= out_val.length - written
-            && hops < |page|::MAX_OVERFLOW_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && value_byte_count <= |page|::MAX_VALUE_BYTES
+            && copied_byte_count <= value_byte_count
+            && destination_bytes.length >= value_byte_count
+            && chunk_byte_count >= 1u64
+            && chunk_byte_count <= |overflow|::OVERFLOW_PAYLOAD_CAPACITY
+            && chunk_byte_count <= value_byte_count - copied_byte_count
+            && copied_byte_count <= destination_bytes.length
+            && chunk_byte_count <= destination_bytes.length - copied_byte_count
+            && visited_page_count < |page|::MAX_OVERFLOW_PAGES
         reaches none
         blocks?
         terminates?
     {
-        |page|::copy_page_to_slice(out_val, written, ov_buf, |overflow|::OVERFLOW_HEADER_BYTES, chunk_len);
-        blocks? walk_ov(gate, clock, vol, pages, next_page, written + chunk_len, total_len, hops + 1u64, ov_buf, out_val)
+        |page|::copy_page_to_slice(destination_bytes, copied_byte_count, overflow_page_buffer, |overflow|::OVERFLOW_HEADER_BYTES, chunk_byte_count);
+        blocks? read_remaining_overflow_pages(
+            gate,
+            clock,
+            vol,
+            volume_page_count,
+            next_overflow_page,
+            copied_byte_count + chunk_byte_count,
+            value_byte_count,
+            visited_page_count + 1u64,
+            overflow_page_buffer,
+            destination_bytes
+        )
     }
 }
 
