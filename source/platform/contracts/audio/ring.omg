@@ -60,11 +60,11 @@ public machine encode_ring_header(
     requires pages >= MIN_RING_PAGES && pages <= MAX_RING_PAGES
     reaches none
 {
-    let cap: u64 = ring_capacity_frames(pages);
+    let capacity_frames: u64 = ring_capacity_frames(pages);
     [
         RING_MAGIC,
         |fmt|::FORMAT_S16LE_48K_STEREO,
-        cap,
+        capacity_frames,
         write_pos,
         flags,
         seq,
@@ -84,29 +84,35 @@ public machine validate_ring_header(
     requires pages >= MIN_RING_PAGES && pages <= MAX_RING_PAGES
     reaches none
 {
-    let cap: u64 = ring_capacity_frames(pages);
-    let w: u64 = hdr[3];
+    let capacity_frames: u64 = ring_capacity_frames(pages);
+    let write_frame_position: u64 = hdr[3];
     transition {
         hdr[0] != RING_MAGIC -> (RingHeaderCheck::Malformed { reason: MALFORMED_MAGIC }),
         hdr[1] != |fmt|::FORMAT_S16LE_48K_STEREO -> (RingHeaderCheck::Malformed { reason: MALFORMED_FORMAT }),
-        hdr[2] != cap -> (RingHeaderCheck::Malformed { reason: MALFORMED_CAPACITY }),
-        w < read_pos -> (RingHeaderCheck::Malformed { reason: MALFORMED_ROLLBACK }),
-        _ -> check_span(hdr, cap, read_pos, w)
+        hdr[2] != capacity_frames -> (RingHeaderCheck::Malformed { reason: MALFORMED_CAPACITY }),
+        write_frame_position < read_pos -> (RingHeaderCheck::Malformed { reason: MALFORMED_ROLLBACK }),
+        _ -> check_span(hdr, capacity_frames, read_pos, write_frame_position)
     }
 
     machine check_span(
         hdr: @[u64; 8],
-        cap: u64,
+        capacity_frames: u64,
         read_pos: u64,
-        w: u64
+        write_frame_position: u64
     ) -> RingHeaderCheck
-        requires w >= read_pos
+        requires write_frame_position >= read_pos
         reaches none
     {
-        let diff: u64 = w - read_pos;
-        transition diff > cap {
+        let available_frame_count: u64 = write_frame_position - read_pos;
+        transition available_frame_count > capacity_frames {
             true -> (RingHeaderCheck::Malformed { reason: MALFORMED_OVERRUN }),
-            _ -> (RingHeaderCheck::Valid { avail_frames: diff, write_pos: w, flags: hdr[4], gain_q16: |fmt|::clamp_gain(hdr[6]), })
+            _ ->
+                (RingHeaderCheck::Valid {
+                    avail_frames: available_frame_count,
+                    write_pos: write_frame_position,
+                    flags: hdr[4],
+                    gain_q16: |fmt|::clamp_gain(hdr[6])
+                })
         }
     }
 }
