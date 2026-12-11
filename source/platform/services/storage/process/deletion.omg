@@ -830,13 +830,14 @@ machine write_delete_outcome(
     {
         rec.seq = next_seq;
         let slot: u8 = ((next_seq - 1u64) % |db_rec|::DELETE_OUTCOME_RETENTION) as u8;
-        let rk: [u8; 3] = |db_rec|::delete_ring_key(root, slot);
-        mutable rbuf: [u8; 24];
-        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @rk[..], @mutable rbuf[..]);
-        transition g {
+        let outcome_ring_key: [u8; 3] = |db_rec|::delete_ring_key(root, slot);
+        mutable ring_record_bytes: [u8; 24];
+        let ring_lookup_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @outcome_ring_key[..], @mutable ring_record_bytes[..]);
+        transition ring_lookup_outcome {
             |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::NotFound -> blocks? write_ring_seq_rec(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, charged),
-            |eng|::GetOutcome::Found { len } -> blocks? decode_old(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, @rbuf, len, charged)
+            |eng|::GetOutcome::Found { len } ->
+                blocks? decode_old(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, @ring_record_bytes, len, charged)
         }
     }
 
@@ -850,7 +851,7 @@ machine write_delete_outcome(
         rec: @|db_rec|::DeleteOutcomeRecord,
         next_seq: u64,
         slot: u8,
-        rbuf: @[u8; 24],
+        ring_record_bytes: @[u8; 24],
         len: u64,
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
@@ -859,7 +860,20 @@ machine write_delete_outcome(
         terminates?
     {
         transition len <= 24u64 {
-            true -> blocks? on_old(engine, gate, clock, vol, root, request_id, rec, next_seq, slot, |db_rec|::decode_batch_ring(@rbuf[0..len]), charged),
+            true ->
+                blocks? on_old(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    request_id,
+                    rec,
+                    next_seq,
+                    slot,
+                    |db_rec|::decode_batch_ring(@ring_record_bytes[0..len]),
+                    charged
+                ),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
