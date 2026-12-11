@@ -1,0 +1,118 @@
+// Visual positions include the insertion caret after the last document byte.
+use {omega}/language/core/math/nat.omg;
+use state.omg as local_state;
+public const COLUMNS: u64 = 15u64;
+
+public machine position(
+    s: @|local_state|::State
+) -> u64 {
+    transition {
+        _ -> scan(s, 0u64, 0u64)
+    }
+    machine scan(
+        s: @|local_state|::State,
+        i: u64,
+        pos: u64
+    ) -> u64
+        terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+    {
+        transition i < s.cursor && i < 240u64 {
+            true -> next(s, i, pos),
+            _ -> (pos)
+        }
+    }
+    machine next(
+        s: @|local_state|::State,
+        i: u64,
+        pos: u64
+    ) -> u64
+        requires i < 240u64
+        terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+    {
+        let next_pos: u64 = advance(pos, s.draft[i]);
+        transition {
+            _ -> scan(s, i + 1u64, next_pos)
+        }
+    }
+}
+public machine advance(
+    pos: u64,
+    ch: u8
+) -> u64 {
+    transition ch == 10u8 {
+        true -> (((pos / COLUMNS) +| 1) *| COLUMNS),
+        _ -> ((pos +| 1))
+    }
+}
+
+public machine vertical(
+    s: @mutable |local_state|::State,
+    down: bool
+) {
+    let pos: u64 = position(s);
+    let row: u64 = pos / COLUMNS;
+    transition down || row > 0u64 {
+        true -> move_to(s, pos, row, down),
+        _ -> {
+        }
+    }
+    machine move_to(
+        s: @mutable |local_state|::State,
+        pos: u64,
+        row: u64,
+        down: bool
+    ) {
+        let column: u64 = match s.moving_vertically {
+            true -> s.preferred_column,
+            _ -> pos % COLUMNS
+        };
+        let target_row: u64 = match down {
+            true -> row +| 1u64,
+            _ -> row -| 1u64
+        };
+        let target: u64 = target_row *| COLUMNS +| column;
+        let next: u64 = locate(s, target, 0u64, 0u64);
+        match next != s.cursor {
+            true -> {
+                s.cursor = next;
+                s.moving_vertically = true;
+                s.preferred_column = column;
+                s.dirty = true;
+            },
+            _ -> {
+            }
+        };
+    }
+}
+
+// A hard line break skips positions between its last character and the next row.
+machine locate(
+    s: @|local_state|::State,
+    target: u64,
+    i: u64,
+    pos: u64
+) -> u64
+    terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+{
+    transition {
+        pos >= target -> i,
+        i < s.length && i < 240u64 -> step(s, target, i, pos),
+        pos / COLUMNS == target / COLUMNS -> i,
+        _ -> s.cursor
+    }
+    machine step(
+        s: @|local_state|::State,
+        target: u64,
+        i: u64,
+        pos: u64
+    ) -> u64
+        requires i < 240u64
+        terminates by i -> |nat|::Nat::IncreasingTo(240u64)
+    {
+        let next: u64 = advance(pos, s.draft[i]);
+        transition next > target {
+            true -> i,
+            _ -> locate(s, target, i + 1u64, next)
+        }
+    }
+}

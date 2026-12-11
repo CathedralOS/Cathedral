@@ -17,7 +17,10 @@ uncertainty and optional service refusal. Then follow:
   [keys.omg](app/session/keys.omg) dispatches editor commands;
   [cursors.omg](app/session/cursors.omg) scopes preferences to the keyboard group.
 - [document/document.omg](app/document/document.omg): insertion, deletion,
-  caret and draft comparison. [encoding.omg](app/document/encoding.omg) owns
+  caret and draft comparison. Up/Down use the same 15-column wrapping and
+  line breaks as the renderer. A short row stops the caret at its end, and
+  the next vertical move can return to the preferred column.
+  [encoding.omg](app/document/encoding.omg) owns
   the `NTS1` schema and validates incoming bytes before replacing a document.
 - [storage/storage.omg](app/storage/storage.omg): realm enumeration, revision-
   pinned bulk reads, publication, duplication and explicit reconciliation.
