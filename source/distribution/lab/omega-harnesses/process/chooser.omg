@@ -64,12 +64,12 @@ public machine run(
         blocks?
         terminates?
     {
-        let before: |common|::Budgets = |common|::snapshot_budgets(gate);
-        let st: u64 = blocks? exercise(gate, clock, fault);
-        let after: |common|::Budgets = |common|::snapshot_budgets(gate);
+        let initial_budget: |common|::Budgets = |common|::snapshot_budgets(gate);
+        let exercise_status: u64 = blocks? exercise(gate, clock, fault);
+        let final_budget: |common|::Budgets = |common|::snapshot_budgets(gate);
         transition {
-            st != 0u64 -> (|common|::fail_code(gate, SUITE, st, fault, st)),
-            !|common|::budgets_equal(@before, @after) -> (|common|::fail_code(gate, SUITE, 2u64, fault, 2u64)),
+            exercise_status != 0u64 -> (|common|::fail_code(gate, SUITE, exercise_status, fault, exercise_status)),
+            !|common|::budgets_equal(@initial_budget, @final_budget) -> (|common|::fail_code(gate, SUITE, 2u64, fault, 2u64)),
             _ -> blocks? round(gate, clock, fault + 1u64)
         }
     }
@@ -309,7 +309,7 @@ machine run_servers(
         terminates?
     {
         mutable b: |notif_main|::Bell = bell;
-        mutable st: State = State {
+        mutable scenario_state: State = State {
             offered: [storage_send, storage_receive],
             offered_open: [true, true],
             s1_active: true,
@@ -320,7 +320,7 @@ machine run_servers(
             launches: 0u64
         };
         transition ok {
-            true -> blocks? exec_and_teardown(gate, clock, fault, child, owner, s0, s1, @mutable st, @mutable b),
+            true -> blocks? exec_and_teardown(gate, clock, fault, child, owner, s0, s1, @mutable scenario_state, @mutable b),
             _ -> (18u64)
         }
         machine exec_and_teardown(
@@ -331,15 +331,15 @@ machine run_servers(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @mutable |notif_main|::Bell
         ) -> u64
             reaches none
             blocks?
             terminates?
         {
-            let code: u64 = blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell);
-            blocks? teardown(gate, child, owner, s0, s1, st, bell, code)
+            let code: u64 = blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell);
+            blocks? teardown(gate, child, owner, s0, s1, scenario_state, bell, code)
         }
     }
     machine teardown(
@@ -348,7 +348,7 @@ machine run_servers(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @mutable |notif_main|::Bell,
         code: u64
     ) -> u64
@@ -360,9 +360,9 @@ machine run_servers(
         let exit: |task_main|::Exit = blocks? |task_main|::wait(gate, child);
         let ignored: u64 = blocks? |conn_main|::close(gate, owner);
         blocks? |server_main|::close(gate, s0);
-        blocks? close_s1(gate, s1, st.s1_active);
-        close_ep(gate, st.offered[0u64], st.offered_open[0u64]);
-        close_ep(gate, st.offered[1u64], st.offered_open[1u64]);
+        blocks? close_s1(gate, s1, scenario_state.s1_active);
+        close_ep(gate, scenario_state.offered[0u64], scenario_state.offered_open[0u64]);
+        close_ep(gate, scenario_state.offered[1u64], scenario_state.offered_open[1u64]);
         let bst: u64 = |notif_main|::close(gate, bell);
         transition {
             code != 0u64 -> (code),
@@ -426,18 +426,18 @@ machine loop_step(
     owner: @mutable |conn_main|::Peer,
     s0: @mutable |server_main|::Server,
     s1: @mutable |server_main|::Server,
-    st: @mutable State,
+    scenario_state: @mutable State,
     bell: @|notif_main|::Bell
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let server_event: |common|::MuxEvent = blocks? |common|::wait_servers(gate, clock, s0, st.s1_active, s1, false, 0u64);
+    let server_event: |common|::MuxEvent = blocks? |common|::wait_servers(gate, clock, s0, scenario_state.s1_active, s1, false, 0u64);
     transition server_event {
-        |common|::MuxEvent::Client0 { frame } -> blocks? handle_client0(gate, clock, fault, owner, s0, s1, st, bell, frame),
-        |common|::MuxEvent::Client1 { frame } -> blocks? handle_client1(gate, clock, fault, owner, s0, s1, st, bell, frame),
-        |common|::MuxEvent::Failed1 { code } -> blocks? handle_s1_disc(gate, clock, fault, owner, s0, s1, st, bell, code),
+        |common|::MuxEvent::Client0 { frame } -> blocks? handle_client0(gate, clock, fault, owner, s0, s1, scenario_state, bell, frame),
+        |common|::MuxEvent::Client1 { frame } -> blocks? handle_client1(gate, clock, fault, owner, s0, s1, scenario_state, bell, frame),
+        |common|::MuxEvent::Failed1 { code } -> blocks? handle_s1_disc(gate, clock, fault, owner, s0, s1, scenario_state, bell, code),
         |common|::MuxEvent::Failed0 { code } -> (|common|::fail_code(gate, SUITE, 22u64, code, 22u64)),
         _ -> (23u64)
     }
@@ -448,7 +448,7 @@ machine loop_step(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         code: u64
     ) -> u64
@@ -457,7 +457,7 @@ machine loop_step(
         terminates?
     {
         transition fault != 0u64 {
-            true -> blocks? drop_s1(gate, clock, fault, owner, s0, s1, st, bell),
+            true -> blocks? drop_s1(gate, clock, fault, owner, s0, s1, scenario_state, bell),
             _ -> (|common|::fail_code(gate, SUITE, 24u64, code, 24u64))
         }
         machine drop_s1(
@@ -467,7 +467,7 @@ machine loop_step(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell
         ) -> u64
             reaches none
@@ -475,8 +475,8 @@ machine loop_step(
             terminates?
         {
             blocks? |server_main|::close(gate, s1);
-            st.s1_active = false;
-            blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell)
+            scenario_state.s1_active = false;
+            blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell)
         }
     }
 }
@@ -488,7 +488,7 @@ machine handle_client0(
     owner: @mutable |conn_main|::Peer,
     s0: @mutable |server_main|::Server,
     s1: @mutable |server_main|::Server,
-    st: @mutable State,
+    scenario_state: @mutable State,
     bell: @|notif_main|::Bell,
     frame: |conn_main|::Frame
 ) -> u64
@@ -500,16 +500,16 @@ machine handle_client0(
     let req_inter: [u64; 8] = |services|::request(|services|::INTERACTION, 1u64, 1u64, 0u64);
     transition {
         frame.bytes != 64u64 -> (25u64),
-        |common|::words_equal(@words, @req_inter) -> blocks? reply_inter(gate, clock, fault, owner, s0, s1, st, bell),
-        words[0u64] == |services|::ACQUIRE -> blocks? reply_acquire(gate, clock, fault, owner, s0, s1, st, bell, @words),
-        words[0u64] == |matrix|::POLL -> blocks? handle_poll(gate, clock, fault, owner, s0, s1, st, bell),
-        words[0u64] == 14u64 -> blocks? handle_launch(gate, clock, fault, owner, s0, s1, st, bell, @words),
+        |common|::words_equal(@words, @req_inter) -> blocks? reply_inter(gate, clock, fault, owner, s0, s1, scenario_state, bell),
+        words[0u64] == |services|::ACQUIRE -> blocks? reply_acquire(gate, clock, fault, owner, s0, s1, scenario_state, bell, @words),
+        words[0u64] == |matrix|::POLL -> blocks? handle_poll(gate, clock, fault, owner, s0, s1, scenario_state, bell),
+        words[0u64] == 14u64 -> blocks? handle_launch(gate, clock, fault, owner, s0, s1, scenario_state, bell, @words),
         words[0u64] == |matrix|::LAUNCH_STATUS ->
-            blocks? reply_plain(gate, clock, fault, owner, s0, s1, st, bell, [0u64, |matrix|::LAUNCH_RUNNING, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
-        words[0u64] == |matrix|::SURFACE_CREATE -> blocks? handle_surface(gate, clock, fault, owner, s0, s1, st, bell),
-        words[0u64] == |matrix|::SURFACE_IMAGE -> blocks? handle_image(gate, clock, fault, owner, s0, s1, st, bell, @words),
+            blocks? reply_plain(gate, clock, fault, owner, s0, s1, scenario_state, bell, [0u64, |matrix|::LAUNCH_RUNNING, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+        words[0u64] == |matrix|::SURFACE_CREATE -> blocks? handle_surface(gate, clock, fault, owner, s0, s1, scenario_state, bell),
+        words[0u64] == |matrix|::SURFACE_IMAGE -> blocks? handle_image(gate, clock, fault, owner, s0, s1, scenario_state, bell, @words),
         words[0u64] == |matrix|::PRESENT_RECTS || words[0u64] == |matrix|::PAINT ->
-            blocks? reply_plain(gate, clock, fault, owner, s0, s1, st, bell, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+            blocks? reply_plain(gate, clock, fault, owner, s0, s1, scenario_state, bell, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
         _ -> (|common|::fail_code(gate, SUITE, 26u64, words[0u64], 26u64))
     }
     machine reply_plain(
@@ -519,7 +519,7 @@ machine handle_client0(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         rep: [u64; 8]
     ) -> u64
@@ -529,7 +529,7 @@ machine handle_client0(
     {
         let reply_status: u64 = blocks? |server_main|::reply(gate, s0, @rep);
         transition reply_status == 0u64 {
-            true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell),
+            true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell),
             _ -> (27u64)
         }
     }
@@ -540,7 +540,7 @@ machine handle_client0(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell
     ) -> u64
         reaches none
@@ -551,7 +551,7 @@ machine handle_client0(
         let t: |server_main|::Ticket = |server_main|::ticket(s0);
         let reply_status: u64 = blocks? |server_main|::reply_notification_to(gate, s0, t, @rep, bell.wait);
         transition reply_status == 0u64 {
-            true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell),
+            true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell),
             _ -> (28u64)
         }
     }
@@ -562,7 +562,7 @@ machine handle_client0(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         words: @[u64; 8]
     ) -> u64
@@ -572,8 +572,8 @@ machine handle_client0(
     {
         let part: u64 = words[5u64];
         let exp: [u64; 8] = |services|::request(|services|::STORAGE, 1u64, 1u64, part);
-        transition part <= 1u64 && |common|::words_equal(words, @exp) && st.offered_open[part] {
-            true -> blocks? send_part(gate, clock, fault, owner, s0, s1, st, bell, part),
+        transition part <= 1u64 && |common|::words_equal(words, @exp) && scenario_state.offered_open[part] {
+            true -> blocks? send_part(gate, clock, fault, owner, s0, s1, scenario_state, bell, part),
             _ -> (29u64)
         }
         machine send_part(
@@ -583,7 +583,7 @@ machine handle_client0(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell,
             part: u64
         ) -> u64
@@ -592,13 +592,13 @@ machine handle_client0(
             blocks?
             terminates?
         {
-            let ep: u64 = st.offered[part];
-            st.offered_open[part] = false;
+            let ep: u64 = scenario_state.offered[part];
+            scenario_state.offered_open[part] = false;
             let rep: [u64; 8] = [0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
             let t: |server_main|::Ticket = |server_main|::ticket(s0);
             let reply_status: u64 = blocks? |server_main|::reply_endpoint_to(gate, s0, t, @rep, ep);
             transition reply_status == 0u64 {
-                true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell),
+                true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell),
                 _ -> (30u64)
             }
         }
@@ -610,17 +610,17 @@ machine handle_client0(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        st.polls = st.polls +% 1u64;
-        transition st.polls > 1u64 && st.images > 0u64 {
-            true -> check_done(fault, st.launches, st.pages),
-            _ -> blocks? send_poll(gate, clock, fault, owner, s0, s1, st, bell)
+        scenario_state.polls = scenario_state.polls +% 1u64;
+        transition scenario_state.polls > 1u64 && scenario_state.images > 0u64 {
+            true -> check_done(fault, scenario_state.launches, scenario_state.pages),
+            _ -> blocks? send_poll(gate, clock, fault, owner, s0, s1, scenario_state, bell)
         }
         machine check_done(
             fault: u64,
@@ -657,16 +657,16 @@ machine handle_client0(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell
         ) -> u64
             reaches none
             blocks?
             terminates?
         {
-            transition st.polls == 1u64 {
-                true -> blocks? reply_plain(gate, clock, fault, owner, s0, s1, st, bell, [0u64, 77u64, 640u64, 480u64, 0u64, 2u64, 5u64, 1u64]),
-                _ -> blocks? reply_plain(gate, clock, fault, owner, s0, s1, st, bell, [0u64, 77u64, 640u64, 480u64, 0u64, 0u64, 0u64, 0u64])
+            transition scenario_state.polls == 1u64 {
+                true -> blocks? reply_plain(gate, clock, fault, owner, s0, s1, scenario_state, bell, [0u64, 77u64, 640u64, 480u64, 0u64, 2u64, 5u64, 1u64]),
+                _ -> blocks? reply_plain(gate, clock, fault, owner, s0, s1, scenario_state, bell, [0u64, 77u64, 640u64, 480u64, 0u64, 0u64, 0u64, 0u64])
             }
         }
     }
@@ -677,7 +677,7 @@ machine handle_client0(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         words: @[u64; 8]
     ) -> u64
@@ -686,7 +686,7 @@ machine handle_client0(
         terminates?
     {
         transition fault == 0u64 && words[1u64] == 2u64 {
-            true -> blocks? ok_launch(gate, clock, fault, owner, s0, s1, st, bell),
+            true -> blocks? ok_launch(gate, clock, fault, owner, s0, s1, scenario_state, bell),
             _ -> (32u64)
         }
         machine ok_launch(
@@ -696,15 +696,15 @@ machine handle_client0(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell
         ) -> u64
             reaches none
             blocks?
             terminates?
         {
-            st.launches = st.launches +% 1u64;
-            blocks? reply_plain(gate, clock, fault, owner, s0, s1, st, bell, [0u64, 0u64, 99u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+            scenario_state.launches = scenario_state.launches +% 1u64;
+            blocks? reply_plain(gate, clock, fault, owner, s0, s1, scenario_state, bell, [0u64, 0u64, 99u64, 0u64, 0u64, 0u64, 0u64, 0u64])
         }
     }
     machine handle_surface(
@@ -714,16 +714,16 @@ machine handle_client0(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        st.surfaces = st.surfaces +% 1u64;
-        let sid: u64 = st.surfaces;
-        blocks? reply_plain(gate, clock, fault, owner, s0, s1, st, bell, [0u64, sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        scenario_state.surfaces = scenario_state.surfaces +% 1u64;
+        let sid: u64 = scenario_state.surfaces;
+        blocks? reply_plain(gate, clock, fault, owner, s0, s1, scenario_state, bell, [0u64, sid, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
     }
     machine handle_image(
         gate: @|kernel|::Gate,
@@ -732,7 +732,7 @@ machine handle_client0(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         words: @[u64; 8]
     ) -> u64
@@ -740,12 +740,12 @@ machine handle_client0(
         blocks?
         terminates?
     {
-        st.images = st.images +% 1u64;
+        scenario_state.images = scenario_state.images +% 1u64;
         let obj: u64 = s0.object;
         let w: u64 = words[5u64];
         let h: u64 = words[6u64];
         transition obj != 0u64 && w <= 4096u64 && h <= 4096u64 {
-            true -> blocks? check_img(gate, clock, fault, owner, s0, s1, st, bell, obj, w * h * 4u64),
+            true -> blocks? check_img(gate, clock, fault, owner, s0, s1, scenario_state, bell, obj, w * h * 4u64),
             _ -> (33u64)
         }
         machine check_img(
@@ -755,7 +755,7 @@ machine handle_client0(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell,
             obj: u64,
             extent: u64
@@ -767,7 +767,7 @@ machine handle_client0(
             let valid_bytes: bool = extent > 4080u64 && extent <= 65536u64 && (blocks? |common|::object_nonzero_then_zero(gate, obj, extent));
             let loss_ok: bool = blocks? query_zero(gate, clock, owner, |matrix|::LOSS);
             transition valid_bytes && loss_ok {
-                true -> blocks? reply_plain(gate, clock, fault, owner, s0, s1, st, bell, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
+                true -> blocks? reply_plain(gate, clock, fault, owner, s0, s1, scenario_state, bell, [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]),
                 _ -> (34u64)
             }
         }
@@ -781,7 +781,7 @@ machine handle_client1(
     owner: @mutable |conn_main|::Peer,
     s0: @mutable |server_main|::Server,
     s1: @mutable |server_main|::Server,
-    st: @mutable State,
+    scenario_state: @mutable State,
     bell: @|notif_main|::Bell,
     frame: |conn_main|::Frame
 ) -> u64
@@ -793,7 +793,7 @@ machine handle_client1(
     let now: u64 = |common|::read_now(gate, clock);
     let remaining: u64 = words[7u64] -% now;
     transition frame.bytes == 64u64 && remaining > |matrix|::STORAGE_DEADLINE_TICKS && remaining <= |stor_time|::EXCHANGE_TICKS {
-        true -> blocks? dispatch(gate, clock, fault, owner, s0, s1, st, bell, @words),
+        true -> blocks? dispatch(gate, clock, fault, owner, s0, s1, scenario_state, bell, @words),
         _ -> (35u64)
     }
     machine dispatch(
@@ -803,7 +803,7 @@ machine handle_client1(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         words: @[u64; 8]
     ) -> u64
@@ -812,8 +812,8 @@ machine handle_client1(
         terminates?
     {
         transition words[0u64] == |matrix|::STORAGE_INFO {
-            true -> blocks? reply_info(gate, clock, fault, owner, s0, s1, st, bell),
-            _ -> blocks? check_entries(gate, clock, fault, owner, s0, s1, st, bell, words)
+            true -> blocks? reply_info(gate, clock, fault, owner, s0, s1, scenario_state, bell),
+            _ -> blocks? check_entries(gate, clock, fault, owner, s0, s1, scenario_state, bell, words)
         }
     }
     machine reply_info(
@@ -823,7 +823,7 @@ machine handle_client1(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell
     ) -> u64
         reaches none
@@ -833,7 +833,7 @@ machine handle_client1(
         let rep: [u64; 8] = [0u64, 9u64, 17u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let reply_status: u64 = blocks? |server_main|::reply(gate, s1, @rep);
         transition reply_status == 0u64 {
-            true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell),
+            true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell),
             _ -> (36u64)
         }
     }
@@ -844,7 +844,7 @@ machine handle_client1(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         words: @[u64; 8]
     ) -> u64
@@ -855,7 +855,7 @@ machine handle_client1(
         let scope: u64 = words[0u64] >> 16u64;
         let low: u64 = words[0u64] & 65535u64;
         transition scope == 9u64 && low == |matrix|::STORAGE_BASE + |stor_ops|::ENTRIES {
-            true -> blocks? serve_entries(gate, clock, fault, owner, s0, s1, st, bell, words[3u64]),
+            true -> blocks? serve_entries(gate, clock, fault, owner, s0, s1, scenario_state, bell, words[3u64]),
             _ -> (37u64)
         }
     }
@@ -866,7 +866,7 @@ machine handle_client1(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         cursor: u64
     ) -> u64
@@ -874,10 +874,10 @@ machine handle_client1(
         blocks?
         terminates?
     {
-        st.pages = st.pages +% 1u64;
-        transition st.pages == 1u64 {
-            true -> blocks? first_page(gate, clock, fault, owner, s0, s1, st, bell, cursor),
-            _ -> blocks? second_page(gate, clock, fault, owner, s0, s1, st, bell, cursor)
+        scenario_state.pages = scenario_state.pages +% 1u64;
+        transition scenario_state.pages == 1u64 {
+            true -> blocks? first_page(gate, clock, fault, owner, s0, s1, scenario_state, bell, cursor),
+            _ -> blocks? second_page(gate, clock, fault, owner, s0, s1, scenario_state, bell, cursor)
         }
     }
     machine first_page(
@@ -887,7 +887,7 @@ machine handle_client1(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         cursor: u64
     ) -> u64
@@ -898,7 +898,7 @@ machine handle_client1(
         let q1: bool = blocks? query_zero(gate, clock, owner, |matrix|::LOSS);
         let q2: bool = blocks? query_zero(gate, clock, owner, |matrix|::HEALTH);
         transition cursor == 0u64 && q1 && q2 {
-            true -> blocks? send_page(gate, clock, fault, owner, s0, s1, st, bell),
+            true -> blocks? send_page(gate, clock, fault, owner, s0, s1, scenario_state, bell),
             _ -> (38u64)
         }
         machine send_page(
@@ -908,7 +908,7 @@ machine handle_client1(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell
         ) -> u64
             reaches none
@@ -917,7 +917,7 @@ machine handle_client1(
         {
             let page: u64 = blocks? build_catalogue_page(gate, fault);
             transition page < |kernel|::ERROR_BASE {
-                true -> blocks? reply_page(gate, clock, fault, owner, s0, s1, st, bell, page),
+                true -> blocks? reply_page(gate, clock, fault, owner, s0, s1, scenario_state, bell, page),
                 _ -> (39u64)
             }
         }
@@ -928,7 +928,7 @@ machine handle_client1(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell,
             page: u64
         ) -> u64
@@ -942,7 +942,7 @@ machine handle_client1(
             let reply_status: u64 = blocks? |server_main|::reply_object_to(gate, s1, t, @rep, page);
             let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, page);
             transition reply_status == 0u64 && rel == 0u64 {
-                true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell),
+                true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell),
                 _ -> (40u64)
             }
         }
@@ -962,7 +962,7 @@ machine handle_client1(
         owner: @mutable |conn_main|::Peer,
         s0: @mutable |server_main|::Server,
         s1: @mutable |server_main|::Server,
-        st: @mutable State,
+        scenario_state: @mutable State,
         bell: @|notif_main|::Bell,
         cursor: u64
     ) -> u64
@@ -970,8 +970,8 @@ machine handle_client1(
         blocks?
         terminates?
     {
-        transition fault == 0u64 && st.pages == 2u64 && cursor == 51u64 {
-            true -> blocks? send_eof(gate, clock, fault, owner, s0, s1, st, bell),
+        transition fault == 0u64 && scenario_state.pages == 2u64 && cursor == 51u64 {
+            true -> blocks? send_eof(gate, clock, fault, owner, s0, s1, scenario_state, bell),
             _ -> (41u64)
         }
         machine send_eof(
@@ -981,7 +981,7 @@ machine handle_client1(
             owner: @mutable |conn_main|::Peer,
             s0: @mutable |server_main|::Server,
             s1: @mutable |server_main|::Server,
-            st: @mutable State,
+            scenario_state: @mutable State,
             bell: @|notif_main|::Bell
         ) -> u64
             reaches none
@@ -991,7 +991,7 @@ machine handle_client1(
             let rep: [u64; 8] = [0u64, 0u64, 51u64, 0u64, 0u64, 0u64, 0u64, 0u64];
             let reply_status: u64 = blocks? |server_main|::reply(gate, s1, @rep);
             transition reply_status == 0u64 {
-                true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, st, bell),
+                true -> blocks? loop_step(gate, clock, fault, owner, s0, s1, scenario_state, bell),
                 _ -> (42u64)
             }
         }
