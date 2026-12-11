@@ -205,6 +205,7 @@ reaches none {
         || |u|::bytes_eq(mode, "desktop-audio")
         || |u|::bytes_eq(mode, "desktop-settings")
         || |u|::bytes_eq(mode, "desktop-hierarchy")
+        || |u|::bytes_eq(mode, "desktop-startup")
         || protocol_marker(mode).length > 0
         || desktop_workload_name(mode).length > 0
 }
@@ -724,12 +725,18 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                             repo, compiler, target, qr_bin, out_dir, timeout_ms,
                                             memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
                                         ),
-                                        false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") {
-                                            true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                                            false -> blocks? dispatch_desktop(
-                                                repo, compiler, target, mode, timeout_ms, memory_mib,
-                                                qemu_exe, lib_root, out_dir, oa, staged, disk_arg
-                                            )
+                                        false -> match |u|::bytes_eq(mode, "desktop-startup") {
+                                            true -> blocks? run_startup_boots(
+                                                repo, compiler, target, qr_bin, out_dir, timeout_ms,
+                                                memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
+                                            ),
+                                            false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") {
+                                                true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                                                false -> blocks? dispatch_desktop(
+                                                    repo, compiler, target, mode, timeout_ms, memory_mib,
+                                                    qemu_exe, lib_root, out_dir, oa, staged, disk_arg
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1526,6 +1533,166 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         }
     }
 
+    machine run_startup_boots<'a>(
+        repo: @[u8], compiler: @[u8], target: @[u8], qr_bin: @[u8],
+        out_dir: @'a [u8], timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8],
+        lib_root: @[u8], oa: @'a OvmfArgs, staged: @|bnd|::StageResult, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable vcli: |u|::PathBuf;
+        mutable font_hex: |u|::PathBuf;
+        mutable exp_p: |u|::PathBuf;
+        mutable base_p: |u|::PathBuf;
+        mutable snap_p: |u|::PathBuf;
+        mutable bad_p: |u|::PathBuf;
+        mutable spec1: |u|::PathBuf;
+        mutable spec2: |u|::PathBuf;
+        mutable spec3: |u|::PathBuf;
+        let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli))
+            && |u|::p_join(repo, "source/platform/libraries/bitmap-font/font.hex", @mutable font_hex)
+            && |u|::p_join(out_dir, "expected.raw", @mutable exp_p)
+            && |u|::p_join(out_dir, "before-startup.raw", @mutable base_p)
+            && |u|::p_join(out_dir, "before-boot.raw", @mutable snap_p)
+            && |u|::p_join(out_dir, "invalid.bin", @mutable bad_p)
+            && |u|::p_set(@mutable spec1, "missing-login|") && |u|::p_append(@mutable spec1, |u|::pslice(@font_hex))
+            && |u|::p_set(@mutable spec2, "missing-users|") && |u|::p_append(@mutable spec2, |u|::pslice(@font_hex))
+            && |u|::p_set(@mutable spec3, "bad-login|") && |u|::p_append(@mutable spec3, |u|::pslice(@font_hex));
+        transition ok_p {
+            true -> blocks? run_three(
+                repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                staged.has_disk, |u|::pslice(@staged.disk_path), disk_arg,
+                |u|::pslice(@exp_p), |u|::pslice(@base_p), |u|::pslice(@snap_p), |u|::pslice(@bad_p),
+                |u|::pslice(@spec1), |u|::pslice(@spec2), |u|::pslice(@spec3)
+            ),
+            false -> |u|::fail("boot: failed preparing desktop-startup paths or volume-cli")
+        }
+
+        machine run_three<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            has_disk: bool, disk_p: @'b [u8], disk_arg: @'b [u8],
+            exp_p: @'b [u8], base_p: @'b [u8], snap_p: @'b [u8], bad_p: @'b [u8],
+            spec1: @'b [u8], spec2: @'b [u8], spec3: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let ok_prep: bool = (blocks? |u|::copy_file(disk_p, base_p))
+                && (blocks? |u|::write_file(bad_p, "Not an executable."));
+            transition ok_prep {
+                true -> {
+                    let rc1: i32 = blocks? run_path_case(
+                        repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                        has_disk, disk_p, disk_arg, snap_p, "login", spec1
+                    );
+                    transition rc1 == 0 {
+                        true -> match blocks? |u|::copy_file(base_p, disk_p) {
+                            true -> {
+                                let rc2: i32 = blocks? run_path_case(
+                                    repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                                    has_disk, disk_p, disk_arg, snap_p, "users", spec2
+                                );
+                                transition rc2 == 0 {
+                                    true -> match blocks? |u|::copy_file(base_p, disk_p) {
+                                        true -> blocks? run_bad_login_case(
+                                            repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                                            has_disk, disk_p, disk_arg, exp_p, snap_p, bad_p, spec3
+                                        ),
+                                        false -> |u|::fail("boot: failed restoring before-startup.raw for bad-login")
+                                    },
+                                    false -> rc2
+                                }
+                            },
+                            false -> |u|::fail("boot: failed restoring before-startup.raw for missing-users")
+                        },
+                        false -> rc1
+                    }
+                },
+                false -> |u|::fail("boot: failed preparing base snapshot or invalid.bin for desktop-startup")
+            }
+        }
+
+        machine run_path_case<'c>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'c [u8], timeout_ms: @'c [u8],
+            memory_mib: @'c [u8], qemu_exe: @'c [u8], oa: @'c OvmfArgs,
+            has_disk: bool, disk_p: @'c [u8], disk_arg: @'c [u8], snap_p: @'c [u8],
+            target_kind: @'c [u8], spec: @'c [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let env: [@'c [u8]; 0] = [];
+            let av_fix: [@'c [u8]; 5] = ["startup-path-fixture", disk_p, "4096", "33554432", target_kind];
+            let rc_fix: i32 = blocks? |u|::spawn_inherit(vcli, @av_fix[..], repo, @env[..]);
+            transition rc_fix == 0 {
+                true -> match blocks? |u|::copy_file(disk_p, snap_p) {
+                    true -> {
+                        let pre: [@'c [u8]; 4] = ["--run-startup-test", out_dir, timeout_ms, spec];
+                        let rc_q: i32 = blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                        transition rc_q == 0 {
+                            true -> {
+                                let av_u: [@'c [u8]; 5] = ["verify-unchanged", snap_p, disk_p, "4096", "33554432"];
+                                blocks? |u|::spawn_inherit(vcli, @av_u[..], repo, @env[..])
+                            },
+                            false -> rc_q
+                        }
+                    },
+                    false -> |u|::fail("boot: failed snapshotting disk before startup recovery boot")
+                },
+                false -> rc_fix
+            }
+        }
+
+        machine run_bad_login_case<'c>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'c [u8], timeout_ms: @'c [u8],
+            memory_mib: @'c [u8], qemu_exe: @'c [u8], oa: @'c OvmfArgs,
+            has_disk: bool, disk_p: @'c [u8], disk_arg: @'c [u8],
+            exp_p: @'c [u8], snap_p: @'c [u8], bad_p: @'c [u8], spec: @'c [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let env: [@'c [u8]; 0] = [];
+            let av_fix: [@'c [u8]; 6] = ["failure-fixture", disk_p, "4096", "33554432", "login", bad_p];
+            let rc_fix: i32 = blocks? |u|::spawn_inherit(vcli, @av_fix[..], repo, @env[..]);
+            transition rc_fix == 0 {
+                true -> match blocks? |u|::copy_file(disk_p, snap_p) {
+                    true -> {
+                        let pre: [@'c [u8]; 4] = ["--run-startup-test", out_dir, timeout_ms, spec];
+                        let rc_q: i32 = blocks? spawn_with_qemu(qr_bin, @pre[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                        transition rc_q == 0 {
+                            true -> {
+                                let av_u: [@'c [u8]; 5] = ["verify-unchanged", snap_p, disk_p, "4096", "33554432"];
+                                let rc_u: i32 = blocks? |u|::spawn_inherit(vcli, @av_u[..], repo, @env[..]);
+                                transition rc_u == 0 {
+                                    true -> {
+                                        let av_g: [@'c [u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                                        blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..])
+                                    },
+                                    false -> rc_u
+                                }
+                            },
+                            false -> rc_q
+                        }
+                    },
+                    false -> |u|::fail("boot: failed snapshotting disk before bad-login boot")
+                },
+                false -> rc_fix
+            }
+        }
+    }
+
     machine run_qmp_suite<'a>(
         repo: @[u8], qr_bin: @[u8], mode: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
         memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
@@ -1769,9 +1936,11 @@ reaches none {
         && is_valid_boot_mode("desktop-audio")
         && is_valid_boot_mode("desktop-settings")
         && is_valid_boot_mode("desktop-hierarchy")
+        && is_valid_boot_mode("desktop-startup")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-audio"), "source/distribution/profile.json")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-settings"), "source/distribution/profile.json")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-hierarchy"), "source/distribution/profile.json")
+        && |u|::bytes_eq(profile_rel_for_mode("desktop-startup"), "source/distribution/profile.json")
         && is_valid_boot_mode("desktop")
         && is_valid_boot_mode("desktop-soak")
         && is_valid_boot_mode("desktop-service-imports")
