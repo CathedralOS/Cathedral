@@ -123,6 +123,14 @@ return the PIC package fails with a repaired SDT checksum. The EFI witness runs 
 DSDT. It checks INTA for each of the three EDU slots in both interrupt models.
 The check precedes BAR discovery, so it also runs when EDU is absent.
 
+For APIC mode, the canary follows the link returned by the selected row. It
+requires a unique Device declaration, reads its PNP0C0F hardware ID, checks
+the complete static `_CRS` Buffer and selects the descriptor at the row’s
+source index. The hosted check covers all eight links with the four pins
+of devices 0 and 25. ACPICA 20250404 returned one level-triggered, active-high,
+shared consumer interrupt from each link, with GSIs 16 through 23. The EFI
+check covers INTA on slots 1, 2 and 3.
+
 ### Reproduce the first row
 
 Start the emulator with local QMP and qtest sockets. `OVMF` is a combined x86-64 OVMF image.
