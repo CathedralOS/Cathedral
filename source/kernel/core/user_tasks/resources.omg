@@ -115,17 +115,25 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
     ) -> ResourceStatus
         reaches none
     {
-        let p: ResourceSnapshot = resources_snapshot(ipc, reg, owner);
-        let prev: ResourceSnapshot = resources_snapshot(ipc, reg, child);
-        transition check_family(p.private_limit, p.private_charged, prev.private_limit, prev.private_charged, req_p, |kmem|::MAX_PRIVATE_PAGES) {
+        let owner_snapshot: ResourceSnapshot = resources_snapshot(ipc, reg, owner);
+        let child_snapshot: ResourceSnapshot = resources_snapshot(ipc, reg, child);
+        transition check_family(
+                owner_snapshot.private_limit,
+                owner_snapshot.private_charged,
+                child_snapshot.private_limit,
+                child_snapshot.private_charged,
+                requested_private_pages,
+                |kmem|::MAX_PRIVATE_PAGES
+            ) {
             CheckedOne::Err { code } -> (ResourceStatus::Err { code: code }),
-            CheckedOne::Ok { remaining } -> check_s(ipc, reg, owner, child, p, prev, remaining, req_p, req_s, req_c)
+            CheckedOne::Ok { remaining } ->
+                check_s(ipc, reg, owner, child, owner_snapshot, child_snapshot, remaining, requested_private_pages, requested_shared_pages, requested_channels)
         }
     }
     machine check_s(
@@ -133,18 +141,38 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        p: ResourceSnapshot,
-        prev: ResourceSnapshot,
-        rem_p: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
+        owner_snapshot: ResourceSnapshot,
+        child_snapshot: ResourceSnapshot,
+        remaining_private_pages: u64,
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
     ) -> ResourceStatus
         reaches none
     {
-        transition check_family(p.shared_limit, p.shared_charged, prev.shared_limit, prev.shared_charged, req_s, |kmem|::MAX_READER_PAGES) {
+        transition check_family(
+                owner_snapshot.shared_limit,
+                owner_snapshot.shared_charged,
+                child_snapshot.shared_limit,
+                child_snapshot.shared_charged,
+                requested_shared_pages,
+                |kmem|::MAX_READER_PAGES
+            ) {
             CheckedOne::Err { code } -> (ResourceStatus::Err { code: code }),
-            CheckedOne::Ok { remaining } -> check_c(ipc, reg, owner, child, p, prev, rem_p, remaining, req_p, req_s, req_c)
+            CheckedOne::Ok { remaining } ->
+                check_c(
+                    ipc,
+                    reg,
+                    owner,
+                    child,
+                    owner_snapshot,
+                    child_snapshot,
+                    remaining_private_pages,
+                    remaining,
+                    requested_private_pages,
+                    requested_shared_pages,
+                    requested_channels
+                )
         }
     }
     machine check_c(
@@ -152,19 +180,38 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        p: ResourceSnapshot,
-        prev: ResourceSnapshot,
-        rem_p: u64,
-        rem_s: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
+        owner_snapshot: ResourceSnapshot,
+        child_snapshot: ResourceSnapshot,
+        remaining_private_pages: u64,
+        remaining_shared_pages: u64,
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
     ) -> ResourceStatus
         reaches none
     {
-        transition check_family(p.channel_limit, p.channel_charged, prev.channel_limit, prev.channel_charged, req_c, |user|::MAX_CREATED_CHANNELS) {
+        transition check_family(
+                owner_snapshot.channel_limit,
+                owner_snapshot.channel_charged,
+                child_snapshot.channel_limit,
+                child_snapshot.channel_charged,
+                requested_channels,
+                |user|::MAX_CREATED_CHANNELS
+            ) {
             CheckedOne::Err { code } -> (ResourceStatus::Err { code: code }),
-            CheckedOne::Ok { remaining } -> commit(ipc, reg, owner, child, rem_p, rem_s, remaining, req_p, req_s, req_c)
+            CheckedOne::Ok { remaining } ->
+                commit(
+                    ipc,
+                    reg,
+                    owner,
+                    child,
+                    remaining_private_pages,
+                    remaining_shared_pages,
+                    remaining,
+                    requested_private_pages,
+                    requested_shared_pages,
+                    requested_channels
+                )
         }
     }
     machine commit(
@@ -172,19 +219,19 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        rem_p: u64,
-        rem_s: u64,
-        rem_c: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
+        remaining_private_pages: u64,
+        remaining_shared_pages: u64,
+        remaining_channels: u64,
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
     ) -> ResourceStatus
         reaches none
     {
-        |regions|::regions_install_limits(reg, owner, rem_p, rem_s);
-        |regions|::regions_install_limits(reg, child, req_p, req_s);
-        |ibudget|::ipc_install_limit(ipc, owner, rem_c);
-        |ibudget|::ipc_install_limit(ipc, child, req_c);
+        |regions|::regions_install_limits(reg, owner, remaining_private_pages, remaining_shared_pages);
+        |regions|::regions_install_limits(reg, child, requested_private_pages, requested_shared_pages);
+        |ibudget|::ipc_install_limit(ipc, owner, remaining_channels);
+        |ibudget|::ipc_install_limit(ipc, child, requested_channels);
         ResourceStatus::Ok
     }
 }
