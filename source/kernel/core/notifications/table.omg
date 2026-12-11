@@ -354,9 +354,9 @@ public machine lookup_visible(
         reaches none
         terminates by s -> |nat|::Nat::IncreasingTo(NOTIFY_HANDLES)
     {
-        let g: Grant = n.grants[task].slots[s];
-        transition g.active && g.visible && g.name == handle {
-            true -> (LookupOutcome::Ok { slot: s, grant: g }),
+        let grant_entry: Grant = n.grants[task].slots[s];
+        transition grant_entry.active && grant_entry.visible && grant_entry.name == handle {
+            true -> (LookupOutcome::Ok { slot: s, grant: grant_entry }),
             _ -> scan(n, task, handle, s + 1u64)
         }
     }
@@ -377,33 +377,33 @@ public machine check_right(
     machine validate(
         n: @Notifications,
         slot: u64,
-        g: Grant,
+        grant_entry: Grant,
         right: Right
     ) -> LookupOutcome
         reaches none
     {
         transition {
-            !right_eq(g.right, right) -> (LookupOutcome::Err { code: |user|::DENIED }),
-            g.object < MAX_OBJECTS -> check_obj(n, slot, g, right, g.object),
+            !right_eq(grant_entry.right, right) -> (LookupOutcome::Err { code: |user|::DENIED }),
+            grant_entry.object < MAX_OBJECTS -> check_grant_object(n, slot, grant_entry, right, grant_entry.object),
             _ -> (LookupOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine check_obj(
+    machine check_grant_object(
         n: @Notifications,
         slot: u64,
-        g: Grant,
+        grant_entry: Grant,
         right: Right,
-        obj_idx: u64
+        object_index: u64
     ) -> LookupOutcome
-        requires obj_idx < MAX_OBJECTS
+        requires object_index < MAX_OBJECTS
         reaches none
     {
-        let obj: NotifyObject = n.objects[obj_idx];
+        let obj: NotifyObject = n.objects[object_index];
         transition {
             !obj.active -> (LookupOutcome::Err { code: |user|::BAD_HANDLE }),
             obj.closed -> (LookupOutcome::Err { code: |user|::PEER_CLOSED }),
             right_eq(right, Right::Wait) && obj.withdrawn -> (LookupOutcome::Err { code: |user|::REVOKED }),
-            _ -> (LookupOutcome::Ok { slot: slot, grant: g })
+            _ -> (LookupOutcome::Ok { slot: slot, grant: grant_entry })
         }
     }
 }
@@ -514,57 +514,57 @@ public machine vacant_three(
 
 public machine unref_object(
     n: @mutable Notifications,
-    obj_idx: u64
+    object_index: u64
 )
     reaches none
 {
-    transition obj_idx < MAX_OBJECTS {
-        true -> do_unref(n, obj_idx),
+    transition object_index < MAX_OBJECTS {
+        true -> do_unref(n, object_index),
         _ -> done()
     }
     machine do_unref(
         n: @mutable Notifications,
-        obj_idx: u64
+        object_index: u64
     )
-        requires obj_idx < MAX_OBJECTS
+        requires object_index < MAX_OBJECTS
         reaches none
     {
-        let obj: NotifyObject = n.objects[obj_idx];
+        let obj: NotifyObject = n.objects[object_index];
         transition obj.active && obj.references > 0u64 {
-            true -> dec_ref(n, obj_idx, obj),
+            true -> dec_ref(n, object_index, obj),
             _ -> done()
         }
     }
     machine dec_ref(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         obj: NotifyObject
     )
-        requires obj_idx < MAX_OBJECTS && obj.references > 0u64
+        requires object_index < MAX_OBJECTS && obj.references > 0u64
         reaches none
     {
         let next_refs: u64 = obj.references - 1u64;
-        n.objects[obj_idx].references = next_refs;
+        n.objects[object_index].references = next_refs;
         transition next_refs == 0u64 {
-            true -> release_obj(n, obj_idx, obj.account),
+            true -> release_obj(n, object_index, obj.account),
             _ -> done()
         }
     }
     machine release_obj(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         account: u64
     )
-        requires obj_idx < MAX_OBJECTS
+        requires object_index < MAX_OBJECTS
         reaches none
     {
         dec_charge(n, account);
-        n.objects[obj_idx].active = false;
-        n.objects[obj_idx].pending = false;
-        n.objects[obj_idx].closed = false;
-        n.objects[obj_idx].withdrawn = false;
-        n.objects[obj_idx].waiters = 0u32;
-        n.objects[obj_idx].observers = 0u32;
+        n.objects[object_index].active = false;
+        n.objects[object_index].pending = false;
+        n.objects[object_index].closed = false;
+        n.objects[object_index].withdrawn = false;
+        n.objects[object_index].waiters = 0u32;
+        n.objects[object_index].observers = 0u32;
     }
     machine dec_charge(
         n: @mutable Notifications,
@@ -608,32 +608,32 @@ public machine unref_object(
 
 public machine finish_set(
     n: @mutable Notifications,
-    obj_idx: u64,
+    object_index: u64,
     tasks: u32,
     outcome: u64
 )
     reaches none
 {
-    transition obj_idx < MAX_OBJECTS {
-        true -> do_finish(n, obj_idx, tasks, outcome),
+    transition object_index < MAX_OBJECTS {
+        true -> do_finish(n, object_index, tasks, outcome),
         _ -> done()
     }
     machine do_finish(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         tasks: u32,
         outcome: u64
     )
-        requires obj_idx < MAX_OBJECTS
+        requires object_index < MAX_OBJECTS
         reaches none
     {
-        n.objects[obj_idx].waiters = n.objects[obj_idx].waiters & bit_not_u32(tasks);
+        n.objects[object_index].waiters = n.objects[object_index].waiters & bit_not_u32(tasks);
         n.changed = n.changed | tasks;
-        walk(n, obj_idx, tasks, outcome, 0u64);
+        walk(n, object_index, tasks, outcome, 0u64);
     }
     machine walk(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         tasks: u32,
         outcome: u64,
         t: u64
@@ -643,13 +643,13 @@ public machine finish_set(
         terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
         transition t < MAX_TASKS {
-            true -> step(n, obj_idx, tasks, outcome, t),
+            true -> step(n, object_index, tasks, outcome, t),
             _ -> done()
         }
     }
     machine step(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         tasks: u32,
         outcome: u64,
         t: u64
@@ -659,14 +659,14 @@ public machine finish_set(
         terminates by t -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
         let bit: u32 = task_bit(t);
-        transition (tasks & bit) != 0u32 && n.waits[t].active && n.waits[t].object == obj_idx && !n.waits[t].has_result {
-            true -> record_res(n, obj_idx, tasks, outcome, t),
-            _ -> walk(n, obj_idx, tasks, outcome, t + 1u64)
+        transition (tasks & bit) != 0u32 && n.waits[t].active && n.waits[t].object == object_index && !n.waits[t].has_result {
+            true -> record_res(n, object_index, tasks, outcome, t),
+            _ -> walk(n, object_index, tasks, outcome, t + 1u64)
         }
     }
     machine record_res(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         tasks: u32,
         outcome: u64,
         t: u64
@@ -677,7 +677,7 @@ public machine finish_set(
     {
         n.waits[t].has_result = true;
         n.waits[t].result = outcome;
-        walk(n, obj_idx, tasks, outcome, t + 1u64)
+        walk(n, object_index, tasks, outcome, t + 1u64)
     }
     machine done()
         reaches none
@@ -722,51 +722,51 @@ public machine lowest_task_mask(
 
 public machine signal_object(
     n: @mutable Notifications,
-    obj_idx: u64,
+    object_index: u64,
     all: bool
 )
     reaches none
 {
-    transition obj_idx < MAX_OBJECTS {
-        true -> do_signal(n, obj_idx, all),
+    transition object_index < MAX_OBJECTS {
+        true -> do_signal(n, object_index, all),
         _ -> done()
     }
     machine do_signal(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         all: bool
     )
-        requires obj_idx < MAX_OBJECTS
+        requires object_index < MAX_OBJECTS
         reaches none
     {
-        let obs: u32 = n.objects[obj_idx].observers;
-        let waiters: u32 = n.objects[obj_idx].waiters;
+        let obs: u32 = n.objects[object_index].observers;
+        let waiters: u32 = n.objects[object_index].waiters;
         n.changed = n.changed | obs;
         transition waiters == 0u32 {
-            true -> mark_pending(n, obj_idx),
-            _ -> wake_waiters(n, obj_idx, waiters, all)
+            true -> mark_pending(n, object_index),
+            _ -> wake_waiters(n, object_index, waiters, all)
         }
     }
     machine mark_pending(
         n: @mutable Notifications,
-        obj_idx: u64
+        object_index: u64
     )
-        requires obj_idx < MAX_OBJECTS
+        requires object_index < MAX_OBJECTS
         reaches none
     {
-        n.objects[obj_idx].pending = true;
+        n.objects[object_index].pending = true;
     }
     machine wake_waiters(
         n: @mutable Notifications,
-        obj_idx: u64,
+        object_index: u64,
         waiters: u32,
         all: bool
     )
-        requires obj_idx < MAX_OBJECTS
+        requires object_index < MAX_OBJECTS
         reaches none
     {
         let target: u32 = pick_mask(waiters, all);
-        finish_set(n, obj_idx, target, |user|::NOTIFY_SIGNALED);
+        finish_set(n, object_index, target, |user|::NOTIFY_SIGNALED);
     }
     machine pick_mask(
         waiters: u32,
@@ -860,9 +860,9 @@ public machine drop_grant_slot(
         requires task < MAX_TASKS && slot < NOTIFY_HANDLES
         reaches none
     {
-        let g: Grant = n.grants[task].slots[slot];
-        transition g.active {
-            true -> release_grant(n, task, slot, g.object),
+        let grant_entry: Grant = n.grants[task].slots[slot];
+        transition grant_entry.active {
+            true -> release_grant(n, task, slot, grant_entry.object),
             _ -> done()
         }
     }
@@ -870,28 +870,28 @@ public machine drop_grant_slot(
         n: @mutable Notifications,
         task: u64,
         slot: u64,
-        obj_idx: u64
+        object_index: u64
     )
         requires task < MAX_TASKS && slot < NOTIFY_HANDLES
         reaches none
     {
         n.grants[task].slots[slot].active = false;
         n.grants[task].slots[slot].visible = false;
-        maybe_revoke_wait(n, task, slot, obj_idx);
-        unref_object(n, obj_idx);
+        maybe_revoke_wait(n, task, slot, object_index);
+        unref_object(n, object_index);
     }
     machine maybe_revoke_wait(
         n: @mutable Notifications,
         task: u64,
         slot: u64,
-        obj_idx: u64
+        object_index: u64
     )
         requires task < MAX_TASKS
         reaches none
     {
-        let w: Wait = n.waits[task];
-        transition w.active && w.grant_slot == slot && !w.has_result {
-            true -> finish_set(n, obj_idx, task_bit(task), |user|::NOTIFY_REVOKED),
+        let wait_state: Wait = n.waits[task];
+        transition wait_state.active && wait_state.grant_slot == slot && !wait_state.has_result {
+            true -> finish_set(n, object_index, task_bit(task), |user|::NOTIFY_REVOKED),
             _ -> done()
         }
     }
