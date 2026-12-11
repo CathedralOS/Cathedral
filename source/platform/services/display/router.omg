@@ -705,24 +705,24 @@ machine build_event(
     reaches none
     requires client < MAX_CLIENTS && id < MAX_POINTERS
 {
-    let p: Pointer = router.pointers[id];
+    let pointer_state: Pointer = router.pointers[id];
     let scope: |geometry|::Rect = clients[client].scope;
     transition kind == |pointer|::CANCEL || scope.w == 0u64 || scope.h == 0u64 || scope.w > MAX_I64_U64 || scope.h > MAX_I64_U64 {
-        true -> (|pointer|::Event { pointer: id, kind: kind, x: 0i64, y: 0i64, buttons: event_buttons(kind, p.buttons) }),
-        false -> build_clamped(id, kind, p, scope)
+        true -> (|pointer|::Event { pointer: id, kind: kind, x: 0i64, y: 0i64, buttons: event_buttons(kind, pointer_state.buttons) }),
+        false -> build_clamped(id, kind, pointer_state, scope)
     }
     machine build_clamped(
         id: u64,
         kind: u64,
-        p: Pointer,
+        pointer_state: Pointer,
         scope: |geometry|::Rect
     ) -> |pointer|::Event
         reaches none
         requires scope.w >= 1u64 && scope.h >= 1u64 && scope.w <= MAX_I64_U64 && scope.h <= MAX_I64_U64
     {
-        let rx: u64 = min_u64(sat_sub(p.x, scope.x), scope.w - 1u64);
-        let ry: u64 = min_u64(sat_sub(p.y, scope.y), scope.h - 1u64);
-        (|pointer|::Event { pointer: id, kind: kind, x: rx as i64, y: ry as i64, buttons: p.buttons })
+        let rx: u64 = min_u64(sat_sub(pointer_state.x, scope.x), scope.w - 1u64);
+        let ry: u64 = min_u64(sat_sub(pointer_state.y, scope.y), scope.h - 1u64);
+        (|pointer|::Event { pointer: id, kind: kind, x: rx as i64, y: ry as i64, buttons: pointer_state.buttons })
     }
     machine event_buttons(
         kind: u64,
@@ -792,9 +792,9 @@ machine router_deliver(
             requires client < MAX_CLIENTS && pid < MAX_POINTERS
             terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
-            mutable p: Pointer = router.pointers[pid];
-            transition p.has_press && p.press == client {
-                true -> clear_press(router, client, clients, pid, p),
+            mutable pointer_state: Pointer = router.pointers[pid];
+            transition pointer_state.has_press && pointer_state.press == client {
+                true -> clear_press(router, client, clients, pid, pointer_state),
                 false -> enqueue_cancel(router, client, clients, pid)
             }
         }
@@ -803,20 +803,20 @@ machine router_deliver(
             client: u64,
             clients: @[|scene|::Client; 3],
             pid: u64,
-            p: Pointer
+            pointer_state: Pointer
         )
             reaches none
             requires client < MAX_CLIENTS && pid < MAX_POINTERS
             terminates by pid -> |nat|::Nat::IncreasingTo(MAX_POINTERS)
         {
-            mutable next_p: Pointer = p;
-            next_p.has_press = false;
-            next_p.press = 0u64;
-            next_p.has_capture = false;
-            next_p.capture = 0u64;
-            next_p.buttons = 0u8;
-            next_p.blocked = true;
-            router.pointers[pid] = next_p;
+            mutable next_pointer_state: Pointer = pointer_state;
+            next_pointer_state.has_press = false;
+            next_pointer_state.press = 0u64;
+            next_pointer_state.has_capture = false;
+            next_pointer_state.capture = 0u64;
+            next_pointer_state.buttons = 0u8;
+            next_pointer_state.blocked = true;
+            router.pointers[pid] = next_pointer_state;
             enqueue_cancel(router, client, clients, pid)
         }
         machine enqueue_cancel(
@@ -846,17 +846,17 @@ machine router_cancel(
     reaches none
     requires id < MAX_POINTERS
 {
-    let old_p: Pointer = router.pointers[id];
-    let had_owner: bool = old_p.has_press;
-    let owner: u64 = old_p.press;
-    mutable next_p: Pointer = old_p;
-    next_p.buttons = 0u8;
-    next_p.has_press = false;
-    next_p.press = 0u64;
-    next_p.has_capture = false;
-    next_p.capture = 0u64;
-    next_p.blocked = true;
-    router.pointers[id] = next_p;
+    let previous_pointer_state: Pointer = router.pointers[id];
+    let had_owner: bool = previous_pointer_state.has_press;
+    let owner: u64 = previous_pointer_state.press;
+    mutable next_pointer_state: Pointer = previous_pointer_state;
+    next_pointer_state.buttons = 0u8;
+    next_pointer_state.has_press = false;
+    next_pointer_state.press = 0u64;
+    next_pointer_state.has_capture = false;
+    next_pointer_state.capture = 0u64;
+    next_pointer_state.blocked = true;
+    router.pointers[id] = next_pointer_state;
     walk_clients(router, id, had_owner, owner, clients, 0u64)
     machine walk_clients(
         router: @mutable Router,
@@ -997,46 +997,46 @@ machine router_update(
     requires id < MAX_POINTERS
 {
     let old: Pointer = router.pointers[id];
-    mutable p: Pointer = old;
-    p.x = x;
-    p.y = y;
-    router.pointers[id] = p;
+    mutable pointer_state: Pointer = old;
+    pointer_state.x = x;
+    pointer_state.y = y;
+    router.pointers[id] = pointer_state;
     transition old.blocked {
-        true -> unblock_if_released(router, id, p, buttons),
-        false -> active_update(router, id, old, p, x, y, buttons, clients)
+        true -> unblock_if_released(router, id, pointer_state, buttons),
+        false -> active_update(router, id, old, pointer_state, x, y, buttons, clients)
     }
     machine unblock_if_released(
         router: @mutable Router,
         id: u64,
-        p: Pointer,
+        pointer_state: Pointer,
         buttons: u8
     )
         reaches none
         requires id < MAX_POINTERS
     {
         transition buttons == 0u8 {
-            true -> clear_blocked(router, id, p),
+            true -> clear_blocked(router, id, pointer_state),
             false -> {
             }
         }
         machine clear_blocked(
             router: @mutable Router,
             id: u64,
-            p: Pointer
+            pointer_state: Pointer
         )
             reaches none
             requires id < MAX_POINTERS
         {
-            mutable np: Pointer = p;
-            np.blocked = false;
-            router.pointers[id] = np;
+            mutable next_pointer_state: Pointer = pointer_state;
+            next_pointer_state.blocked = false;
+            router.pointers[id] = next_pointer_state;
         }
     }
     machine active_update(
         router: @mutable Router,
         id: u64,
         old: Pointer,
-        p: Pointer,
+        pointer_state: Pointer,
         x: u64,
         y: u64,
         buttons: u8,
@@ -1046,113 +1046,113 @@ machine router_update(
         requires id < MAX_POINTERS
     {
         let hit: HitOutcome = router_hit(router, id, x, y, clients);
-        mutable np: Pointer = p;
-        np = maybe_set_press(old, np, buttons, hit);
-        np.buttons = buttons;
-        router.pointers[id] = np;
-        let target: HitOutcome = choose_target(old, np, buttons, hit);
+        mutable next_pointer_state: Pointer = pointer_state;
+        next_pointer_state = maybe_set_press(old, next_pointer_state, buttons, hit);
+        next_pointer_state.buttons = buttons;
+        router.pointers[id] = next_pointer_state;
+        let target: HitOutcome = choose_target(old, next_pointer_state, buttons, hit);
         let kind: u64 = choose_kind(buttons, old.buttons);
         deliver_if_hit(router, id, target, kind, clients);
         maybe_release_press(router, id, buttons)
     }
     machine maybe_set_press(
         old: Pointer,
-        p: Pointer,
+        pointer_state: Pointer,
         buttons: u8,
         hit: HitOutcome
     ) -> Pointer
         reaches none
     {
         transition old.buttons == 0u8 && buttons != 0u8 {
-            true -> assign_press(p, hit),
-            false -> (p)
+            true -> assign_press(pointer_state, hit),
+            false -> (pointer_state)
         }
         machine assign_press(
-            p: Pointer,
+            pointer_state: Pointer,
             hit: HitOutcome
         ) -> Pointer
             reaches none
         {
-            mutable np: Pointer = p;
+            mutable next_pointer_state: Pointer = pointer_state;
             transition hit {
-                HitOutcome::Hit { client } -> set_p(np, client),
-                HitOutcome::Miss -> clear_p(np)
+                HitOutcome::Hit { client } -> set_press_target(next_pointer_state, client),
+                HitOutcome::Miss -> clear_press_target(next_pointer_state)
             }
         }
-        machine set_p(
-            p: Pointer,
+        machine set_press_target(
+            pointer_state: Pointer,
             client: u64
         ) -> Pointer
             reaches none
         {
-            mutable np: Pointer = p;
-            np.has_press = true;
-            np.press = client;
-            (np)
+            mutable next_pointer_state: Pointer = pointer_state;
+            next_pointer_state.has_press = true;
+            next_pointer_state.press = client;
+            (next_pointer_state)
         }
-        machine clear_p(
-            p: Pointer
+        machine clear_press_target(
+            pointer_state: Pointer
         ) -> Pointer
             reaches none
         {
-            mutable np: Pointer = p;
-            np.has_press = false;
-            np.press = 0u64;
-            (np)
+            mutable next_pointer_state: Pointer = pointer_state;
+            next_pointer_state.has_press = false;
+            next_pointer_state.press = 0u64;
+            (next_pointer_state)
         }
     }
     machine choose_target(
         old: Pointer,
-        np: Pointer,
+        next_pointer_state: Pointer,
         buttons: u8,
         hit: HitOutcome
     ) -> HitOutcome
         reaches none
     {
         transition old.buttons != 0u8 || buttons != 0u8 {
-            true -> pressed_target(old, np, buttons, hit),
+            true -> pressed_target(old, next_pointer_state, buttons, hit),
             false -> (hit)
         }
         machine pressed_target(
             old: Pointer,
-            np: Pointer,
+            next_pointer_state: Pointer,
             buttons: u8,
             hit: HitOutcome
         ) -> HitOutcome
             reaches none
         {
-            transition np.has_capture || buttons != old.buttons {
-                true -> press_as_hit(np),
-                false -> press_matching_hit(np, hit)
+            transition next_pointer_state.has_capture || buttons != old.buttons {
+                true -> press_as_hit(next_pointer_state),
+                false -> press_matching_hit(next_pointer_state, hit)
             }
         }
         machine press_as_hit(
-            np: Pointer
+            next_pointer_state: Pointer
         ) -> HitOutcome
             reaches none
         {
-            transition np.has_press {
-                true -> (HitOutcome::Hit { client: np.press }),
+            transition next_pointer_state.has_press {
+                true -> (HitOutcome::Hit { client: next_pointer_state.press }),
                 false -> (HitOutcome::Miss)
             }
         }
         machine press_matching_hit(
-            np: Pointer,
+            next_pointer_state: Pointer,
             hit: HitOutcome
         ) -> HitOutcome
             reaches none
         {
             transition hit {
-                HitOutcome::Hit { client } -> match_c(np, client),
+                HitOutcome::Hit { client } -> match_c(next_pointer_state, client),
                 HitOutcome::Miss -> (HitOutcome::Miss)
             }
             machine match_c(
-                np: Pointer,
+                next_pointer_state: Pointer,
                 client: u64
             ) -> HitOutcome
                 reaches none
             {
-                transition np.has_press && np.press == client {
+                transition next_pointer_state.has_press && next_pointer_state.press == client {
                     true -> (HitOutcome::Hit { client: client }),
                     false -> (HitOutcome::Miss)
                 }
@@ -1222,12 +1222,12 @@ machine router_update(
             reaches none
             requires id < MAX_POINTERS
         {
-            mutable np: Pointer = router.pointers[id];
-            np.has_press = false;
-            np.press = 0u64;
-            np.has_capture = false;
-            np.capture = 0u64;
-            router.pointers[id] = np;
+            mutable next_pointer_state: Pointer = router.pointers[id];
+            next_pointer_state.has_press = false;
+            next_pointer_state.press = 0u64;
+            next_pointer_state.has_capture = false;
+            next_pointer_state.capture = 0u64;
+            router.pointers[id] = next_pointer_state;
         }
     }
 }
@@ -1497,11 +1497,11 @@ public machine router_device(
     )
         reaches none
     {
-        let p: Pointer = router.pointers[0u64];
+        let pointer_state: Pointer = router.pointers[0u64];
         let w: u64 = router.width;
         let h: u64 = router.height;
-        transition w >= 1u64 && h >= 1u64 && w <= MAX_I64_U64 && h <= MAX_I64_U64 && p.x < w && p.y < h {
-            true -> apply(router, p.x, p.y, w, h, dx, dy, buttons, clients),
+        transition w >= 1u64 && h >= 1u64 && w <= MAX_I64_U64 && h <= MAX_I64_U64 && pointer_state.x < w && pointer_state.y < h {
+            true -> apply(router, pointer_state.x, pointer_state.y, w, h, dx, dy, buttons, clients),
             false -> {
             }
         }
@@ -1556,10 +1556,10 @@ public machine router_capture(
         reaches none
         requires id < MAX_POINTERS
     {
-        let p: Pointer = router.pointers[id];
-        let can_release: bool = take || (p.has_capture && p.capture == client);
-        transition router.enabled && p.has_press && p.press == client && p.buttons != 0u8 && can_release {
-            true -> set_cap(router, client, id, take, p),
+        let pointer_state: Pointer = router.pointers[id];
+        let can_release: bool = take || (pointer_state.has_capture && pointer_state.capture == client);
+        transition router.enabled && pointer_state.has_press && pointer_state.press == client && pointer_state.buttons != 0u8 && can_release {
+            true -> set_cap(router, client, id, take, pointer_state),
             false -> (|scene|::StatusOutcome::Err { code: |user|::DENIED })
         }
     }
@@ -1568,15 +1568,15 @@ public machine router_capture(
         client: u64,
         id: u64,
         take: bool,
-        p: Pointer
+        pointer_state: Pointer
     ) -> |scene|::StatusOutcome
         reaches none
         requires id < MAX_POINTERS
     {
-        mutable np: Pointer = p;
-        np.has_capture = take;
-        np.capture = cap_client(take, client);
-        router.pointers[id] = np;
+        mutable next_pointer_state: Pointer = pointer_state;
+        next_pointer_state.has_capture = take;
+        next_pointer_state.capture = cap_client(take, client);
+        router.pointers[id] = next_pointer_state;
         (|scene|::StatusOutcome::Ok)
     }
     machine cap_client(
@@ -1612,17 +1612,17 @@ public machine router_state(
     reaches none
     requires id < MAX_POINTERS
 {
-    let p: Pointer = router.pointers[id];
-    let cap_word: u64 = cap_val(p);
+    let pointer_state: Pointer = router.pointers[id];
+    let cap_word: u64 = cap_val(pointer_state);
     let lease_word: u64 = lease_val(id, router.lease);
-    ([0u64, p.x, p.y, p.buttons as u64, cap_word, lease_word])
+    ([0u64, pointer_state.x, pointer_state.y, pointer_state.buttons as u64, cap_word, lease_word])
     machine cap_val(
-        p: Pointer
+        pointer_state: Pointer
     ) -> u64
         reaches none
     {
-        transition p.has_capture && p.capture < MAX_CLIENTS {
-            true -> (p.capture + 1u64),
+        transition pointer_state.has_capture && pointer_state.capture < MAX_CLIENTS {
+            true -> (pointer_state.capture + 1u64),
             false -> (0u64)
         }
     }
@@ -1663,9 +1663,9 @@ public machine router_scope_lost(
         reaches none
         requires id < MAX_POINTERS
     {
-        let p: Pointer = router.pointers[id];
+        let pointer_state: Pointer = router.pointers[id];
         let l: Lease = router.lease;
-        transition (p.has_press && p.press == client) || (id == 1u64 && l.active && l.client == client) {
+        transition (pointer_state.has_press && pointer_state.press == client) || (id == 1u64 && l.active && l.client == client) {
             true -> router_cancel(router, id, clients),
             false -> {
             }
@@ -1711,8 +1711,8 @@ public machine router_moved(
         reaches none
         requires id < MAX_POINTERS
     {
-        let p: Pointer = router.pointers[id];
-        transition p.has_press && p.press == client {
+        let pointer_state: Pointer = router.pointers[id];
+        transition pointer_state.has_press && pointer_state.press == client {
             true -> router_cancel(router, id, clients),
             false -> {
             }
