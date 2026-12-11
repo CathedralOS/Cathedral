@@ -6,19 +6,19 @@ use {runtime}/connection/call.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/kernel.omg;
 use {runtime}/server/main.omg as server;
-use {runtime}/server/opening.omg as opening;
+use {runtime}/server/opening.omg;
 use {runtime}/time.omg;
 use {runtime}/waiting.omg;
 
 // Little-endian wire payloads matching the smoke-lab coordination protocol.
-public const MSG_FINISH: u64 = 0x00006873696e6966u64;      // "finish" (6)
+public const MSG_FINISH: u64 = 0x00006873696e6966u64; // "finish" (6)
 public const MASK_6: u64 = 0x0000ffffffffffffu64;
-public const MSG_STOP: u64 = 0x00000000706f7473u64;        // "stop" (4)
-public const MSG_DONE: u64 = 0x00000000656e6f64u64;        // "done" (4)
+public const MSG_STOP: u64 = 0x00000000706f7473u64; // "stop" (4)
+public const MSG_DONE: u64 = 0x00000000656e6f64u64; // "done" (4)
 public const MASK_4: u64 = 0x00000000ffffffffu64;
-public const MSG_STOPPED: u64 = 0x00646570706f7473u64;     // "stopped" (7)
+public const MSG_STOPPED: u64 = 0x00646570706f7473u64; // "stopped" (7)
 public const MASK_7: u64 = 0x00ffffffffffffffu64;
-public const MSG_STALE: u64 = 0x000000656c617473u64;       // "stale" (5)
+public const MSG_STALE: u64 = 0x000000656c617473u64; // "stale" (5)
 public const MSG_MALFORMED_0: u64 = 0x656d726f666c616du64; // "malforme"
 public const MSG_MALFORMED_1: u64 = 0x0000000000000064u64; // "d" (9 total)
 
@@ -27,44 +27,73 @@ public data DisplayReply [copy] {
     case Failed(code: u64);
 }
 
-public machine is_ok(value: u64) -> bool reaches none {
+public machine is_ok(
+    value: u64
+) -> bool
+    reaches none
+{
     value < |kernel|::ERROR_BASE
 }
 
-public machine write_marker(gate: @|kernel|::Gate, text: @[u8]) -> bool reaches none {
-    let n: u64 = text.length;
-    transition n <= 256u64 {
-        true -> emit(gate, text, n),
+public machine write_marker(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+) -> bool
+    reaches none
+{
+    let text_byte_count: u64 = text.length;
+    transition text_byte_count <= 256u64 {
+        true -> emit(gate, text, text_byte_count),
         _ -> (false)
     }
 
-    machine emit(gate: @|kernel|::Gate, text: @[u8], n: u64) -> bool
-    requires n <= 256u64 && n == text.length
-    reaches none {
-        mutable buf: [u8; 256];
-        copy_bytes(@mutable buf, text, n, 0u64);
-        is_ok(|kernel|::Kernel::write_bytes(gate, @buf, n))
+    machine emit(
+        gate: @|kernel|::Gate,
+        text: @[u8],
+        text_byte_count: u64
+    ) -> bool
+        requires text_byte_count <= 256u64 && text_byte_count == text.length
+        reaches none
+    {
+        mutable marker_buffer: [u8; 256];
+        copy_bytes(@mutable marker_buffer, text, text_byte_count, 0u64);
+        is_ok(|kernel|::Kernel::write_bytes(gate, @marker_buffer, text_byte_count))
     }
 
-    machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
-    requires n <= 256u64 && n == src.length && i <= n
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        transition i < n {
-            true -> step(dst, src, n, i),
+    machine copy_bytes(
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        text_byte_count: u64,
+        byte_index: u64
+    )
+        requires text_byte_count <= 256u64 && text_byte_count == source.length && byte_index <= text_byte_count
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(text_byte_count)
+    {
+        transition byte_index < text_byte_count {
+            true -> step(destination, source, text_byte_count, byte_index),
             _ -> done()
         }
     }
 
-    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
-    requires n <= 256u64 && n == src.length && i < n
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        dst[i] = src[i];
-        copy_bytes(dst, src, n, i + 1u64)
+    machine step(
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        text_byte_count: u64,
+        byte_index: u64
+    )
+        requires text_byte_count <= 256u64 && text_byte_count == source.length && byte_index < text_byte_count
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(text_byte_count)
+    {
+        destination[byte_index] = source[byte_index];
+        copy_bytes(destination, source, text_byte_count, byte_index + 1u64)
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine connect_pair(
@@ -75,8 +104,11 @@ public machine connect_pair(
     receiver: u64,
     ticks: u64
 ) -> bool
-requires ticks <= 9223372036854775807u64
-reaches none blocks? terminates? {
+    requires ticks <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? do_connect(gate, peer, sender, receiver, |time|::after(value, ticks)),
@@ -89,7 +121,11 @@ reaches none blocks? terminates? {
         sender: u64,
         receiver: u64,
         deadline: u64
-    ) -> bool reaches none blocks? terminates? {
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? |conn|::connect(gate, peer, sender, receiver, deadline);
         status == 0u64
     }
@@ -99,7 +135,9 @@ public machine open_control_server(
     gate: @|kernel|::Gate,
     clock: u64,
     srv: @mutable |server|::Server
-) -> bool reaches none {
+) -> bool
+    reaches none
+{
     let receiver: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let sender: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     transition is_ok(receiver) && is_ok(sender) {
@@ -113,7 +151,9 @@ public machine open_control_server(
         srv: @mutable |server|::Server,
         sender: u64,
         receiver: u64
-    ) -> bool reaches none {
+    ) -> bool
+        reaches none
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> begin_srv(srv, sender, receiver, |time|::after(value, 300u64)),
@@ -126,7 +166,9 @@ public machine open_control_server(
         sender: u64,
         receiver: u64,
         deadline: u64
-    ) -> bool reaches none {
+    ) -> bool
+        reaches none
+    {
         |server|::begin(srv, sender, receiver, deadline, false) == 0u64
     }
 }
@@ -138,7 +180,11 @@ public machine next_request(
     gate: @|kernel|::Gate,
     clock: u64,
     srv: @mutable |server|::Server
-) -> |server|::Event reaches none blocks? terminates? {
+) -> |server|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? poll_once(gate, clock, srv, value),
@@ -150,7 +196,11 @@ public machine next_request(
         clock: u64,
         srv: @mutable |server|::Server,
         now: u64
-    ) -> |server|::Event reaches none blocks? terminates? {
+    ) -> |server|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         refresh_open(srv, now);
         let ev: |server|::Event = blocks? |server|::poll(gate, srv, now);
         transition ev {
@@ -160,21 +210,36 @@ public machine next_request(
         }
     }
 
-    machine refresh_open(srv: @mutable |server|::Server, now: u64) reaches none {
+    machine refresh_open(
+        srv: @mutable |server|::Server,
+        now: u64
+    )
+        reaches none
+    {
         transition !srv.ready {
             true -> check_phase(srv, now),
             _ -> done()
         }
     }
 
-    machine check_phase(srv: @mutable |server|::Server, now: u64) reaches none {
+    machine check_phase(
+        srv: @mutable |server|::Server,
+        now: u64
+    )
+        reaches none
+    {
         transition srv.opening.phase {
             |opening|::Phase::Open -> set_dl(srv, now),
             _ -> done()
         }
     }
 
-    machine set_dl(srv: @mutable |server|::Server, now: u64) reaches none {
+    machine set_dl(
+        srv: @mutable |server|::Server,
+        now: u64
+    )
+        reaches none
+    {
         srv.opening.deadline = |time|::after(now, 300u64);
     }
 
@@ -183,7 +248,11 @@ public machine next_request(
         clock: u64,
         srv: @mutable |server|::Server,
         now: u64
-    ) -> |server|::Event reaches none blocks? terminates? {
+    ) -> |server|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable set: |waiting|::Set;
         |waiting|::reset(@mutable set, |time|::after(now, 100u64));
         |server|::watch(srv, @mutable set);
@@ -198,12 +267,19 @@ public machine next_request(
         gate: @|kernel|::Gate,
         srv: @mutable |server|::Server,
         code: u64
-    ) -> |server|::Event reaches none blocks? terminates? {
+    ) -> |server|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |server|::close(gate, srv);
         |server|::Event::Failed { code: code }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine display_call(
@@ -211,7 +287,11 @@ public machine display_call(
     peer: @mutable |conn|::Peer,
     clock: u64,
     words: @[u64; 6]
-) -> DisplayReply reaches none blocks? terminates? {
+) -> DisplayReply
+    reaches none
+    blocks?
+    terminates?
+{
     mutable payload: [u64; 8];
     payload[0u64] = words[0u64];
     payload[1u64] = words[1u64];
@@ -231,24 +311,35 @@ public machine display_call(
         peer: @mutable |conn|::Peer,
         frame: |conn|::Frame,
         notification: u64
-    ) -> DisplayReply reaches none blocks? terminates? {
+    ) -> DisplayReply
+        reaches none
+        blocks?
+        terminates?
+    {
         transition notification == 0u64 && frame.bytes == |wire|::REQUEST_BYTES {
-            true -> (DisplayReply::Ok {
-                words: [
-                    frame.payload[0u64],
-                    frame.payload[1u64],
-                    frame.payload[2u64],
-                    frame.payload[3u64],
-                    frame.payload[4u64],
-                    frame.payload[5u64]
-                ]
-            }),
+            true ->
+                (DisplayReply::Ok {
+                    words: [
+                        frame.payload[0u64],
+                        frame.payload[1u64],
+                        frame.payload[2u64],
+                        frame.payload[3u64],
+                        frame.payload[4u64],
+                        frame.payload[5u64]
+                    ]
+                }),
             _ -> blocks? unexpected(gate, peer)
         }
     }
 
-    machine unexpected(gate: @|kernel|::Gate, peer: @mutable |conn|::Peer) -> DisplayReply
-    reaches none blocks? terminates? {
+    machine unexpected(
+        gate: @|kernel|::Gate,
+        peer: @mutable |conn|::Peer
+    ) -> DisplayReply
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |conn|::close(gate, peer);
         DisplayReply::Failed { code: |kernel|::IO_ERROR }
     }
