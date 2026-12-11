@@ -125,31 +125,31 @@ machine lookup_sub(
     blocks?
     terminates?
 {
-    let sk: [u8; 10] = |db_rec|::watch_sub_key(root, sub_id);
-    mutable buf: [u8; 88];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @sk[..], @mutable buf[..]);
-    transition g {
+    let subscription_key: [u8; 10] = |db_rec|::watch_sub_key(root, sub_id);
+    mutable subscription_bytes: [u8; 88];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @subscription_key[..], @mutable subscription_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (SubLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (SubLookup::Err { error: |db_ops|::map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> dec_sub(@buf, len)
+        |eng|::GetOutcome::Found { len } -> decode_subscription(@subscription_bytes, len)
     }
-    machine dec_sub(
-        buf: @[u8; 88],
-        len: u64
+    machine decode_subscription(
+        subscription_bytes: @[u8; 88],
+        record_byte_count: u64
     ) -> SubLookup
         reaches none
     {
-        transition len <= 88u64 {
-            true -> wrap(|db_rec|::decode_watch_sub(@buf[0..len])),
+        transition record_byte_count <= 88u64 {
+            true -> wrap_subscription_decode(|db_rec|::decode_watch_sub(@subscription_bytes[0..record_byte_count])),
             _ -> (SubLookup::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
-    machine wrap(
-        d: |db_rec|::WatchSubDecode
+    machine wrap_subscription_decode(
+        decode_outcome: |db_rec|::WatchSubDecode
     ) -> SubLookup
         reaches none
     {
-        transition d {
+        transition decode_outcome {
             |db_rec|::WatchSubDecode::Valid { record } -> (SubLookup::Found { record: record }),
             |db_rec|::WatchSubDecode::Err { error } -> (SubLookup::Err { error: error })
         }

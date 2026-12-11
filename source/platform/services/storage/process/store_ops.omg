@@ -332,22 +332,22 @@ public machine read_quota(
     blocks?
     terminates?
 {
-    let qk: [u8; 2] = |records|::quota_key(root);
-    mutable buf: [u8; 8];
-    let r: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @qk[..], @mutable buf[..]);
-    transition r {
+    let quota_key: [u8; 2] = |records|::quota_key(root);
+    mutable quota_bytes: [u8; 8];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @quota_key[..], @mutable quota_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (U64Outcome::Ok { value: 0u64 }),
-        |eng|::GetOutcome::Found { len } -> parse_quota(@buf, len),
+        |eng|::GetOutcome::Found { len } -> parse_quota(@quota_bytes, len),
         |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) })
     }
     machine parse_quota(
-        buf: @[u8; 8],
-        len: u64
+        quota_bytes: @[u8; 8],
+        record_byte_count: u64
     ) -> U64Outcome
         reaches none
     {
-        transition len == 8u64 {
-            true -> (U64Outcome::Ok { value: get_u64_le_slice(@buf[..], 0u64) }),
+        transition record_byte_count == 8u64 {
+            true -> (U64Outcome::Ok { value: get_u64_le_slice(@quota_bytes[..], 0u64) }),
             _ -> (U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -675,30 +675,30 @@ public machine allocate_id(
     blocks?
     terminates?
 {
-    let nk: [u8; 2] = |records|::next_id_key(root);
-    mutable buf: [u8; 8];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @nk[..], @mutable buf[..]);
-    transition g {
+    let next_id_key: [u8; 2] = |records|::next_id_key(root);
+    mutable next_id_bytes: [u8; 8];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @next_id_key[..], @mutable next_id_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::Err { error } -> (U64Outcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::NotFound -> blocks? bump(engine, gate, clock, vol, @nk[..], 1u64, charged),
-        |eng|::GetOutcome::Found { len } -> blocks? parse_id(engine, gate, clock, vol, @nk[..], @buf, len, charged)
+        |eng|::GetOutcome::NotFound -> blocks? bump(engine, gate, clock, vol, @next_id_key[..], 1u64, charged),
+        |eng|::GetOutcome::Found { len } -> blocks? parse_id(engine, gate, clock, vol, @next_id_key[..], @next_id_bytes, len, charged)
     }
     machine parse_id(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        nk: @[u8],
-        buf: @[u8; 8],
-        len: u64,
+        next_id_key: @[u8],
+        next_id_bytes: @[u8; 8],
+        record_byte_count: u64,
         charged: @mutable Charged
     ) -> U64Outcome
         reaches none
         blocks?
         terminates?
     {
-        transition len == 8u64 {
-            true -> blocks? bump(engine, gate, clock, vol, nk, get_u64_le_slice(@buf[..], 0u64), charged),
+        transition record_byte_count == 8u64 {
+            true -> blocks? bump(engine, gate, clock, vol, next_id_key, get_u64_le_slice(@next_id_bytes[..], 0u64), charged),
             _ -> (U64Outcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
@@ -707,7 +707,7 @@ public machine allocate_id(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        nk: @[u8],
+        next_id_key: @[u8],
         id: u64,
         charged: @mutable Charged
     ) -> U64Outcome
@@ -717,7 +717,7 @@ public machine allocate_id(
     {
         transition id == 0xffffffffffffffffu64 {
             true -> (U64Outcome::Err { error: |error|::StoreError::Capacity }),
-            _ -> blocks? write_next(engine, gate, clock, vol, nk, id, id + 1u64, charged)
+            _ -> blocks? write_next(engine, gate, clock, vol, next_id_key, id, id + 1u64, charged)
         }
     }
     machine write_next(
@@ -725,7 +725,7 @@ public machine allocate_id(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        nk: @[u8],
+        next_id_key: @[u8],
         id: u64,
         next: u64,
         charged: @mutable Charged
@@ -736,8 +736,8 @@ public machine allocate_id(
     {
         mutable next_buf: [u8; 8];
         put_u64_le_slice(@mutable next_buf[..], 0u64, next);
-        let r: UnitOutcome = blocks? ensure_record(engine, gate, clock, vol, nk, @next_buf[..], charged);
-        transition r {
+        let record_read_outcome: UnitOutcome = blocks? ensure_record(engine, gate, clock, vol, next_id_key, @next_buf[..], charged);
+        transition record_read_outcome {
             UnitOutcome::Ok -> (U64Outcome::Ok { value: id }),
             UnitOutcome::Err { error } -> (U64Outcome::Err { error: error })
         }
@@ -1191,22 +1191,22 @@ public machine read_entry_meta(
     blocks?
     terminates?
 {
-    let tk: [u8; 18] = |records|::edge_key(root, parent, id);
-    mutable buf: [u8; 64];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @tk[..], @mutable buf[..]);
-    transition g {
+    let edge_key: [u8; 18] = |records|::edge_key(root, parent, id);
+    mutable edge_metadata_bytes: [u8; 64];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @edge_key[..], @mutable edge_metadata_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (MetaReadOutcome::Err { error: |error|::StoreError::Corrupt }),
         |eng|::GetOutcome::Err { error } -> (MetaReadOutcome::Err { error: map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> decode_edge(@buf, len)
+        |eng|::GetOutcome::Found { len } -> decode_edge(@edge_metadata_bytes, len)
     }
     machine decode_edge(
-        buf: @[u8; 64],
-        len: u64
+        edge_metadata_bytes: @[u8; 64],
+        record_byte_count: u64
     ) -> MetaReadOutcome
         reaches none
     {
-        transition len <= 64u64 {
-            true -> parse_meta(@buf[0..len]),
+        transition record_byte_count <= 64u64 {
+            true -> parse_meta(@edge_metadata_bytes[0..record_byte_count]),
             _ -> (MetaReadOutcome::Err { error: |error|::StoreError::Corrupt })
         }
     }
