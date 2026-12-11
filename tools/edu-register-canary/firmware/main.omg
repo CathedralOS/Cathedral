@@ -1,0 +1,42 @@
+use {system}/targets/uefi_x86_64/session.omg;
+use {system}/targets/uefi_x86_64/entry.omg as firmware;
+use {omega}/language/core/hardware/assembly.omg;
+use {hardware}/edu_pci.omg;
+use {hardware}/hw_io.omg;
+use {hardware}/pci_config.omg as config;
+use {arch}/board/pci/pci.omg;
+use {arch}/board/pci/edu.omg;
+
+public machine efi_main(
+    session: |firmware|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @|firmware|::EfiSystemTable in |session|::FirmwareArrival
+) -> |firmware|::EfiReturn in |session|::EfiReturn::PreExitReturn
+reaches |assembly|::PortIo {
+    scan(0u8);
+    |firmware|::return_to_firmware(session, 0u64)
+}
+
+machine scan(device: u8)
+requires device <= 32u8
+terminates by 32u8 - device
+reaches |assembly|::PortIo {
+    transition device < 32u8 {
+        true -> {
+            let original: u32 = |config|::read32(0u8, device, 0u8, |pci|::REG_BAR0);
+            let command: u16 = |config|::read16(0u8, device, 0u8, |pci|::REG_COMMAND_STATUS);
+            let bar: |edu|::Bar = |edu_pci|::inspect(0u8, device, 0u8);
+            transition bar {
+                |edu|::Bar::Assigned { base } -> {
+                    let restored: u32 = |config|::read32(0u8, device, 0u8, |pci|::REG_BAR0);
+                    let retained: u16 = |config|::read16(0u8, device, 0u8, |pci|::REG_COMMAND_STATUS);
+                    transition base == original && restored == original && retained == (command & (0xffffu16 ^ |pci|::CMD_BUS_MASTER)) {
+                        true -> |hw_io|::qemu_debug_exit(0x20u32 + (device as u32)),
+                        false -> |hw_io|::qemu_debug_exit(0x11u32)
+                    }
+                },
+                |edu|::Bar::Unavailable -> scan(device + 1u8)
+            }
+        },
+        false -> |hw_io|::qemu_debug_exit(0x10u32)
+    }
+}
