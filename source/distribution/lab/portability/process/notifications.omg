@@ -147,25 +147,25 @@ machine mailbox_try_receive_fill(
     reaches none
     blocks?
 {
-    mutable seq_buf: [u64; 8];
-    let st: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 0u64, @mutable seq_buf, 1u64);
-    transition st == 0u64 && box.received < 1000000u64 {
-        true -> blocks? check_seq(gate, box, expected_byte, seq_buf[0]),
+    mutable sequence_words: [u64; 8];
+    let sequence_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 0u64, @mutable sequence_words, 1u64);
+    transition sequence_read_status == 0u64 && box.received < 1000000u64 {
+        true -> blocks? check_seq(gate, box, expected_byte, sequence_words[0]),
         _ -> 2u64
     }
     machine check_seq(
         gate: @|kernel|::Gate,
         box: @mutable Mailbox,
         expected_byte: u64,
-        seq: u64
+        sequence_number: u64
     ) -> u64
         requires expected_byte <= 255u64 && box.received < 1000000u64
         reaches none
         blocks?
     {
         transition {
-            seq == box.received -> 0u64,
-            seq == box.received + 1u64 -> blocks? read_payload(gate, box, expected_byte, seq),
+            sequence_number == box.received -> 0u64,
+            sequence_number == box.received + 1u64 -> blocks? read_payload(gate, box, expected_byte, sequence_number),
             _ -> 2u64
         }
     }
@@ -173,14 +173,14 @@ machine mailbox_try_receive_fill(
         gate: @|kernel|::Gate,
         box: @mutable Mailbox,
         expected_byte: u64,
-        seq: u64
+        sequence_number: u64
     ) -> u64
         requires expected_byte <= 255u64
         reaches none
         blocks?
     {
-        mutable len_buf: [u64; 8];
-        let sl: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 2u64, @mutable len_buf, 1u64);
+        mutable length_words: [u64; 8];
+        let sl: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 2u64, @mutable length_words, 1u64);
         mutable c0: [u64; 8];
         mutable c1: [u64; 8];
         mutable c2: [u64; 8];
@@ -192,10 +192,10 @@ machine mailbox_try_receive_fill(
         mutable seq2: [u64; 8];
         let s2: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 0u64, @mutable seq2, 1u64);
         let w: u64 = word_fill(expected_byte);
-        let ok: bool = sl == 0u64 && len_buf[0] == 256u64 && r0 == 0u64 && r1 == 0u64 && r2 == 0u64 && r3 == 0u64 && s2 == 0u64 && seq2[0] == seq
+        let ok: bool = sl == 0u64 && length_words[0] == 256u64 && r0 == 0u64 && r1 == 0u64 && r2 == 0u64 && r3 == 0u64 && s2 == 0u64 && seq2[0] == sequence_number
             && chunk_eq(@c0, w) && chunk_eq(@c1, w) && chunk_eq(@c2, w) && chunk_eq(@c3, w);
         transition ok {
-            true -> blocks? ack(gate, box, seq),
+            true -> blocks? ack(gate, box, sequence_number),
             _ -> 2u64
         }
     }
@@ -208,13 +208,13 @@ machine mailbox_try_receive_fill(
     machine ack(
         gate: @|kernel|::Gate,
         box: @mutable Mailbox,
-        seq: u64
+        sequence_number: u64
     ) -> u64
         reaches none
         blocks?
     {
-        box.received = seq;
-        let ack_word: [u64; 8] = [seq, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        box.received = sequence_number;
+        let ack_word: [u64; 8] = [sequence_number, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let sa: u64 = blocks? |kernel|::Kernel::shared_write(gate, box.writer, 1u64, @ack_word, 1u64);
         transition sa == 0u64 {
             true -> 1u64,
@@ -362,8 +362,8 @@ public machine server(
             blocks?
             terminates?
         {
-            let st: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait_h, 0u64, 0u64);
-            transition st == |kernel|::NOTIFY_SIGNALED {
+            let wait_status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait_h, 0u64, 0u64);
+            transition wait_status == |kernel|::NOTIFY_SIGNALED {
                 true -> blocks? poll_receive(gate, box, wait_h, round),
                 _ -> false
             }
@@ -491,9 +491,9 @@ public machine client(
             terminates by 48u64 - slot -> |nat|::Nat::Descending
             reaches none
         {
-            let idx: u64 = slot * 2u64;
-            records[idx] = 0u64;
-            records[idx + 1u64] = input;
+            let interest_word_index: u64 = slot * 2u64;
+            records[interest_word_index] = 0u64;
+            records[interest_word_index + 1u64] = input;
             fill_ipc_interests(records, input, slot + 1u64);
         }
     }

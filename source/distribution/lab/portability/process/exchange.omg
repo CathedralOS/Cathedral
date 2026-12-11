@@ -104,14 +104,14 @@ public machine server(
         reaches none
         blocks?
     {
-        mutable buf: [u64; 8];
-        let got: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
-        let foreign: u64 = buf[0];
+        mutable receive_words: [u64; 8];
+        let receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable receive_words);
+        let foreign: u64 = receive_words[0];
         mutable stolen: [u64; 8];
         stolen[0] = STOLEN_0;
         let denied: u64 = |kernel|::Kernel::send(gate, foreign, @stolen, 6u64);
-        let echoed: u64 = |kernel|::Kernel::send(gate, output, @buf, 64u64);
-        transition got == 64u64 && denied == |kernel|::DENIED && echoed == 64u64 {
+        let echo_send_result: u64 = |kernel|::Kernel::send(gate, output, @receive_words, 64u64);
+        transition receive_result == 64u64 && denied == |kernel|::DENIED && echo_send_result == 64u64 {
             true -> blocks? echo_rounds(gate, input, output, round + 1u64),
             _ -> 3u64
         }
@@ -124,8 +124,8 @@ public machine server(
         reaches none
         blocks?
     {
-        mutable buf: [u64; 8];
-        let eof: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
+        mutable receive_words: [u64; 8];
+        let eof: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable receive_words);
         transition eof == |kernel|::PEER_CLOSED {
             true -> 0u64,
             _ -> 4u64
@@ -309,14 +309,24 @@ public machine client(
         reaches none
         blocks?
     {
-        let f: u64 = word_fill(round);
-        let sent: [u64; 8] = [output, f, f, f, f, f, f, f];
-        let s: u64 = |kernel|::Kernel::send(gate, output, @sent, 64u64);
-        mutable got_buf: [u64; 8];
-        let g: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable got_buf);
-        let eq: bool = got_buf[0] == sent[0] && got_buf[1] == sent[1] && got_buf[2] == sent[2] && got_buf[3] == sent[3] && got_buf[4] == sent[4]
-            && got_buf[5] == sent[5] && got_buf[6] == sent[6] && got_buf[7] == sent[7];
-        transition s == 64u64 && g == 64u64 && eq {
+        let fill_word: u64 = word_fill(round);
+        let request_words: [u64; 8] = [
+            output,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word,
+            fill_word
+        ];
+        let send_result: u64 = |kernel|::Kernel::send(gate, output, @request_words, 64u64);
+        mutable reply_words: [u64; 8];
+        let receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable reply_words);
+        let reply_matches: bool = reply_words[0] == request_words[0] && reply_words[1] == request_words[1] && reply_words[2] == request_words[2]
+            && reply_words[3] == request_words[3] && reply_words[4] == request_words[4] && reply_words[5] == request_words[5] && reply_words[6] == request_words[6]
+            && reply_words[7] == request_words[7];
+        transition send_result == 64u64 && receive_result == 64u64 && reply_matches {
             true -> blocks? client_echo(gate, input, output, round + 1u64),
             _ -> 14u64
         }
