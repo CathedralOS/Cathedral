@@ -21,6 +21,20 @@ The source is translated and adapted from [rust-osdev/acpi](https://github.com/r
 
 The [normal Field namespace installer](field-namespace.PORT.md) adds complete bounded declaration metadata and stable region-object bindings through the existing transactional loader. Its verification stage is recorded separately; the original parser receipts above predate the FieldUnit addition. Dynamic TermArgs, executable NameString invocation, Index/Bank Field installation and CreateField, If/While/control flow, methods/locals/arguments, conversions/operators, synchronization, region access, table loading/unloading, and resource/PCI routing evaluation remain pending in this static loader. Separate helper milestones below provide namespace removal and textual names. Unsupported executable terms return `UnsupportedSyntax`; method bodies are deliberately retained without interpreting their contents. The parent inventory must not infer completion from this package's static subset.
 
+## Native NameString and namespace verification
+
+The Linux x86-64 canary decodes a rooted dual name and a parent-relative name,
+resolves their segments, and checks truncation and malformed-name offsets. It
+exercises the 16-parent limit and rejects a seventeenth prefix. Namespace
+checks insert an integer, create an alias, reject a collision and rebind the
+original name. Both object identities and values are checked after rebinding.
+An insertion under a missing level must leave both arena counts unchanged.
+
+```sh
+omega --target linux_x86_64 --build-dir build/acpi-native tools/acpi-operator-canary/build.omg
+build/acpi-native/omega-program
+```
+
 ## Resource and ownership policy
 
 The initial profile is **1024 initialized input bytes, 16 path segments or parent prefixes, 32 namespace path entries including root, 64 object slots, eight package frames, eight scope frames, and 32 External records**. These are Cathedral resource limits, not ACPI maxima. Independent caller budgets bound loader turns, per-value parser turns (at most 1024 each), and reference hops (at most 64). A driver may consume remaining turns as terminal no-ops; these counters are not compiler logical-work or instruction meters.

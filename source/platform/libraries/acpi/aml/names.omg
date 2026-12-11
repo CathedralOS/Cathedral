@@ -42,7 +42,9 @@ public machine segment_set(
         value: |model|::Path,
         index: u64,
         segment: u32
-    ) -> |model|::Path {
+    ) -> |model|::Path
+        requires index < 16
+    {
         mutable updated_path: |model|::Path = value;
         updated_path.segments[index] = segment;
         updated_path
@@ -185,7 +187,9 @@ public machine parent(
     }
     machine trim(
         value: |model|::Path
-    ) -> |model|::PathResult {
+    ) -> |model|::PathResult
+        requires value.count > 0
+    {
         mutable updated_path: |model|::Path = value;
         updated_path.count = value.count - 1;
         |model|::PathResult {
@@ -334,7 +338,9 @@ machine append_one(
     machine put(
         value: |model|::Path,
         segment: u32
-    ) -> |model|::Path {
+    ) -> |model|::Path
+        requires value.count < 16
+    {
         mutable updated_path: |model|::Path = segment_set(value, value.count, segment);
         updated_path.count = value.count + 1;
         updated_path
@@ -420,9 +426,8 @@ machine namestring_parents(
         offset: 0
     };
     let parsed: |model|::PathResult = prefix_loop(input, end, initial, 0, 17);
-    let body: |model|::PathResult = namestring_body(input, end, parsed.next, parsed.value);
     transition parsed.outcome == |model|::Outcome::Success {
-        true -> (body),
+        true -> namestring_body(input, end, parsed.next, parsed.value),
         _ -> (parsed)
     }
 }
@@ -436,9 +441,9 @@ machine prefix_loop(
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
     let next: |model|::PathResult = prefix_step(input, end, value);
-    transition index < count {
+    transition index < count && next.outcome == |model|::Outcome::Success && next.next > value.next {
         true -> prefix_loop(input, end, next, index + 1, count),
-        _ -> (value)
+        _ -> (next)
     }
 }
 machine prefix_step(
@@ -474,7 +479,9 @@ machine prefix_step(
     machine add(
         value: |model|::PathResult,
         byte: |model|::Read
-    ) -> |model|::PathResult {
+    ) -> |model|::PathResult
+        requires value.value.parents < 16
+    {
         mutable updated_path: |model|::Path = value.value;
         updated_path.parents = value.value.parents + 1;
         |model|::PathResult {
@@ -671,20 +678,8 @@ machine segments_loop(
 ) -> |model|::PathResult
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let next: |model|::PathResult = segments_step(input, end, value);
-    transition index < count {
-        true -> segments_loop(input, end, next, count, index + 1),
-        _ -> (value)
-    }
-}
-machine segments_step(
-    input: @[u8; 1024],
-    end: u64,
-    value: |model|::PathResult
-) -> |model|::PathResult {
-    let result: |model|::PathResult = read_segment(input, end, value.next, value.value);
-    transition value.outcome == |model|::Outcome::Success {
-        true -> (result),
+    transition index < count && value.outcome == |model|::Outcome::Success {
+        true -> segments_loop(input, end, read_segment(input, end, value.next, value.value), count, index + 1),
         _ -> (value)
     }
 }
