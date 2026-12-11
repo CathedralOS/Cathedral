@@ -2,12 +2,17 @@
 // Mirrors source-rs/distribution/lab/rendering/guest/bounds.rs.
 use {omega}/language/core/math/nat.omg;
 use {rendering}/error.omg as err;
-use {rendering}/pixels.omg as pixels;
-use {rendering}/rows.omg as rows;
+use {rendering}/pixels.omg;
+use {rendering}/rows.omg;
 use {runtime}/kernel.omg;
 
-machine read_page_4096(gate: @|kernel|::Gate, handle: u64, out: @mutable [u8; 4096]) -> bool
-reaches none {
+machine read_page_4096(
+    gate: @|kernel|::Gate,
+    handle: u64,
+    out: @mutable [u8; 4096]
+) -> bool
+    reaches none
+{
     mutable half: [u8; 2048];
     let r0: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, handle, 0u64, @mutable half, 2048u64);
     transition r0 == 0u64 {
@@ -15,8 +20,14 @@ reaches none {
         _ -> false
     }
 
-    machine copy_first(gate: @|kernel|::Gate, handle: u64, half: @[u8; 2048], out: @mutable [u8; 4096]) -> bool
-    reaches none {
+    machine copy_first(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        half: @[u8; 2048],
+        out: @mutable [u8; 4096]
+    ) -> bool
+        reaches none
+    {
         copy_2048(half, out, 0u64, 0u64);
         mutable half2: [u8; 2048];
         let r1: u64 = |kernel|::Kernel::legacy_shared_read_bytes(gate, handle, 2048u64, @mutable half2, 2048u64);
@@ -26,39 +37,66 @@ reaches none {
         }
     }
 
-    machine copy_second(half2: @[u8; 2048], out: @mutable [u8; 4096]) -> bool reaches none {
+    machine copy_second(
+        half2: @[u8; 2048],
+        out: @mutable [u8; 4096]
+    ) -> bool
+        reaches none
+    {
         copy_2048(half2, out, 2048u64, 0u64);
         true
     }
 
-    machine copy_2048(src: @[u8; 2048], dst: @mutable [u8; 4096], base: u64, i: u64)
-    requires base <= 2048u64 && i <= 2048u64
-    terminates by 2048u64 - i -> |nat|::Nat::Descending
-    reaches none {
+    machine copy_2048(
+        src: @[u8; 2048],
+        dst: @mutable [u8; 4096],
+        base: u64,
+        i: u64
+    )
+        requires base <= 2048u64 && i <= 2048u64
+        terminates by 2048u64 - i -> |nat|::Nat::Descending
+        reaches none
+    {
         transition i < 2048u64 {
             true -> step(src, dst, base, i),
-            _ -> {}
+            _ -> {
+            }
         }
-        machine step(src: @[u8; 2048], dst: @mutable [u8; 4096], base: u64, i: u64)
-        requires base <= 2048u64 && i < 2048u64
-        terminates by 2048u64 - i -> |nat|::Nat::Descending
-        reaches none {
+        machine step(
+            src: @[u8; 2048],
+            dst: @mutable [u8; 4096],
+            base: u64,
+            i: u64
+        )
+            requires base <= 2048u64 && i < 2048u64
+            terminates by 2048u64 - i -> |nat|::Nat::Descending
+            reaches none
+        {
             dst[base + i] = src[i];
             copy_2048(src, dst, base, i + 1u64);
         }
     }
 }
 
-public machine rows(gate: @|kernel|::Gate) -> bool
-reaches none blocks? {
+public machine rows(
+    gate: @|kernel|::Gate
+) -> bool
+    reaches none
+    blocks?
+{
     let page: u64 = blocks? |kernel|::Kernel::memory_allocate_raw(gate, 1u64);
     transition page < |kernel|::ERROR_BASE {
         true -> blocks? exercise(gate, page),
         _ -> false
     }
 
-    machine exercise(gate: @|kernel|::Gate, page: u64) -> bool
-    reaches none blocks? {
+    machine exercise(
+        gate: @|kernel|::Gate,
+        page: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
         mutable sentinel: [u8; 4096];
         sentinel[0u64] = 0xaau8;
         let w0: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, page, 128u64, @sentinel, 1u64);
@@ -98,19 +136,32 @@ reaches none blocks? {
         w0 == 0u64 && span_rejected && still_aa && escaped_bb && aborted && completed && w2 == 0u64 && verified && rel < |kernel|::ERROR_BASE
     }
 
-    machine check_row_bounds(buf: @mutable [u8; 128]) -> bool reaches none {
+    machine check_row_bounds(
+        buf: @mutable [u8; 128]
+    ) -> bool
+        reaches none
+    {
         transition |rows|::new(@buf[..]) {
             |rows|::RowResult::Ok { row as lease } -> test_put(move lease, buf),
             |rows|::RowResult::Err { error } -> err_false(error)
         }
     }
 
-    machine err_false(error: |err|::Error) -> bool reaches none {
+    machine err_false(
+        error: |err|::Error
+    ) -> bool
+        reaches none
+    {
         let _e: |err|::Error = error;
         false
     }
 
-    machine test_put(lease: |rows|::Row, buf: @mutable [u8; 128]) -> bool reaches none {
+    machine test_put(
+        lease: |rows|::Row,
+        buf: @mutable [u8; 128]
+    ) -> bool
+        reaches none
+    {
         let rejected: bool = match |rows|::put(@lease, @mutable buf[..], 32u64, 0u32) {
             |err|::UnitResult::Err { error } -> |err|::error_eq(error, |err|::Error::Bounds),
             _ -> false
@@ -120,15 +171,24 @@ reaches none blocks? {
     }
 }
 
-public machine guard_fault(gate: @|kernel|::Gate) -> u64
-reaches none blocks? {
+public machine guard_fault(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
     let handle: u64 = blocks? |kernel|::Kernel::memory_allocate_raw(gate, 1u64);
     transition handle < |kernel|::ERROR_BASE {
         true -> fault_adjacent(gate, handle),
         _ -> (1u64)
     }
 
-    machine fault_adjacent(gate: @|kernel|::Gate, handle: u64) -> u64 reaches none {
+    machine fault_adjacent(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> u64
+        reaches none
+    {
         let addr: u64 = |kernel|::Kernel::memory_address(gate, handle);
         transition addr < |kernel|::ERROR_BASE {
             true -> do_fault(gate, addr),
@@ -136,9 +196,13 @@ reaches none blocks? {
         }
     }
 
-    machine do_fault(gate: @|kernel|::Gate, addr: u64) -> u64
-    requires addr < |kernel|::ERROR_BASE
-    reaches none {
+    machine do_fault(
+        gate: @|kernel|::Gate,
+        addr: u64
+    ) -> u64
+        requires addr < |kernel|::ERROR_BASE
+        reaches none
+    {
         // Deliberate ring-3 byte store to the unmapped adjacent guard page.
         _ = |kernel|::Kernel::memory_fault_probe(gate, addr + 4096u64, 1u64);
         3u64
