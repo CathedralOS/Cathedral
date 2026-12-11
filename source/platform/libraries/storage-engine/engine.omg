@@ -2846,54 +2846,55 @@ public machine engine_remove(
         let d: DescendOutcome = descend_to_leaf(backing, pages, root, key, @mutable old_leaf);
         transition d {
             DescendOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
-            DescendOutcome::Leaf { path, entry_count, used_bytes } -> check_leaf_rm(engine, backing, pages, path, @old_leaf, entry_count, used_bytes, key)
+            DescendOutcome::Leaf { path, entry_count, used_bytes } ->
+                validate_leaf_for_removal(engine, backing, pages, path, @old_leaf, entry_count, used_bytes, key)
         }
     }
 
-    machine check_leaf_rm(
+    machine validate_leaf_for_removal(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        pages: u64,
+        volume_page_count: u64,
         path: TreePath,
-        old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
+        source_leaf_page: @[u8; 4096],
+        entry_count: u64,
+        used_byte_count: u64,
         key: @[u8]
     ) -> RemoveOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        transition ec >= 1u64 && ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> do_leaf_rm(engine, backing, pages, path, old_leaf, ec, ub, key),
+        transition entry_count >= 1u64 && entry_count <= |leaf|::MAX_LEAF_ENTRIES && used_byte_count >= |leaf|::LEAF_HEADER_BYTES && used_byte_count <= |page|::PAGE_USABLE {
+            true -> remove_leaf_entry(engine, backing, volume_page_count, path, source_leaf_page, entry_count, used_byte_count, key),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
 
-    machine do_leaf_rm(
+    machine remove_leaf_entry(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        pages: u64,
+        volume_page_count: u64,
         path: TreePath,
-        old_leaf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
+        source_leaf_page: @[u8; 4096],
+        entry_count: u64,
+        used_byte_count: u64,
         key: @[u8]
     ) -> RemoveOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && ec >= 1u64
-            && ec <= |leaf|::MAX_LEAF_ENTRIES
-            && ub >= |leaf|::LEAF_HEADER_BYTES
-            && ub <= |page|::PAGE_USABLE
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && entry_count >= 1u64
+            && entry_count <= |leaf|::MAX_LEAF_ENTRIES
+            && used_byte_count >= |leaf|::LEAF_HEADER_BYTES
+            && used_byte_count <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        mutable new_leaf: [u8; 4096];
-        let r: |leaf|::LeafRemoveOutcome = |leaf|::leaf_remove(old_leaf, ec, ub, key, @mutable new_leaf);
-        transition r {
+        mutable updated_leaf_page: [u8; 4096];
+        let removal_result: |leaf|::LeafRemoveOutcome = |leaf|::leaf_remove(source_leaf_page, entry_count, used_byte_count, key, @mutable updated_leaf_page);
+        transition removal_result {
             |leaf|::LeafRemoveOutcome::NotFound -> (RemoveOutcome::NotFound),
             |leaf|::LeafRemoveOutcome::Removed { empty, old_overflow_page } ->
-                handle_removed(engine, backing, pages, path, @mutable new_leaf, empty, old_overflow_page)
+                handle_removed(engine, backing, volume_page_count, path, @mutable updated_leaf_page, empty, old_overflow_page)
         }
     }
 
