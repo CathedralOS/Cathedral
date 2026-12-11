@@ -391,22 +391,22 @@ machine read_batch_seq(
     blocks?
     terminates?
 {
-    let sk: [u8; 2] = |db_rec|::batch_seq_key(root);
-    mutable buf: [u8; 8];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @sk[..], @mutable buf[..]);
-    transition g {
+    let sequence_key: [u8; 2] = |db_rec|::batch_seq_key(root);
+    mutable sequence_bytes: [u8; 8];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @sequence_key[..], @mutable sequence_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 0u64 }),
         |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> parse_seq(@buf, len)
+        |eng|::GetOutcome::Found { len } -> decode_sequence(@sequence_bytes, len)
     }
-    machine parse_seq(
-        buf: @[u8; 8],
-        len: u64
+    machine decode_sequence(
+        sequence_bytes: @[u8; 8],
+        record_byte_count: u64
     ) -> |db_ops|::U64Outcome
         reaches none
     {
-        transition len == 8u64 {
-            true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@buf[..], 0u64) }),
+        transition record_byte_count == 8u64 {
+            true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@sequence_bytes[..], 0u64) }),
             _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
@@ -426,31 +426,31 @@ machine lookup_batch_outcome(
     blocks?
     terminates?
 {
-    let ok: [u8; 26] = |db_rec|::batch_outcome_key(root, scope0, scope1, request_id);
-    mutable buf: [u8; 192];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ok[..], @mutable buf[..]);
-    transition g {
+    let outcome_key: [u8; 26] = |db_rec|::batch_outcome_key(root, scope0, scope1, request_id);
+    mutable outcome_bytes: [u8; 192];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @outcome_key[..], @mutable outcome_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (OutcomeLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (OutcomeLookup::Err { error: |db_ops|::map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> decode_found(@buf, len)
+        |eng|::GetOutcome::Found { len } -> decode_outcome_record(@outcome_bytes, len)
     }
-    machine decode_found(
-        buf: @[u8; 192],
-        len: u64
+    machine decode_outcome_record(
+        outcome_bytes: @[u8; 192],
+        record_byte_count: u64
     ) -> OutcomeLookup
         reaches none
     {
-        transition len <= 192u64 {
-            true -> wrap_dec(|db_rec|::decode_batch_outcome(@buf[0..len])),
+        transition record_byte_count <= 192u64 {
+            true -> wrap_outcome_decode(|db_rec|::decode_batch_outcome(@outcome_bytes[0..record_byte_count])),
             _ -> (OutcomeLookup::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
-    machine wrap_dec(
-        d: |db_rec|::BatchOutcomeDecode
+    machine wrap_outcome_decode(
+        decode_outcome: |db_rec|::BatchOutcomeDecode
     ) -> OutcomeLookup
         reaches none
     {
-        transition d {
+        transition decode_outcome {
             |db_rec|::BatchOutcomeDecode::Valid { record } -> (OutcomeLookup::Found { record: record }),
             |db_rec|::BatchOutcomeDecode::Err { error } -> (OutcomeLookup::Err { error: error })
         }
