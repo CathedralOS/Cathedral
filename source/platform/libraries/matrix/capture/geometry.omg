@@ -14,7 +14,8 @@ public data Rect [copy] {
 }
 
 public data Plan [copy]
-requires self.count <= 8u64 && self.crop.width <= 4096u64 && self.crop.height <= 4096u64 {
+    requires self.count <= 8u64 && self.crop.width <= 4096u64 && self.crop.height <= 4096u64
+{
     source_width: u64;
     source_height: u64;
     crop: Rect;
@@ -27,120 +28,222 @@ public data PlanResult [copy] {
     case Invalid;
 }
 
-public machine valid_rect(rect: Rect) -> bool reaches none {
-    rect.width != 0u64
-        && rect.height != 0u64
-        && rect.width <= MAX_SIDE
-        && rect.height <= MAX_SIDE
-        && rect.x <= MAX_SIDE - rect.width
-        && rect.y <= MAX_SIDE - rect.height
+public machine valid_rect(
+    rect: Rect
+) -> bool
+    reaches none
+{
+    rect.width != 0u64 && rect.height != 0u64 && rect.width <= MAX_SIDE && rect.height <= MAX_SIDE && rect.x <= MAX_SIDE - rect.width && rect.y <= MAX_SIDE - rect.height
 }
 
-public machine rect_contains(rect: Rect, x: u64, y: u64) -> bool reaches none {
+public machine rect_contains(
+    rect: Rect,
+    x: u64,
+    y: u64
+) -> bool
+    reaches none
+{
     x >= rect.x && y >= rect.y && x - rect.x < rect.width && y - rect.y < rect.height
 }
 
-public machine plan_new(width: u64, height: u64, crop: Rect, masks: @[Rect; 8], count: u64) -> PlanResult reaches none {
-    transition width != 0u64 && height != 0u64 && width <= MAX_SIDE && height <= MAX_SIDE
-        && crop.width != 0u64 && crop.height != 0u64
-        && crop.width <= MAX_SIDE && crop.height <= MAX_SIDE
-        && crop.x <= MAX_SIDE - crop.width && crop.y <= MAX_SIDE - crop.height
-        && count <= MAX_MASKS {
+public machine plan_new(
+    width: u64,
+    height: u64,
+    crop: Rect,
+    masks: @[Rect; 8],
+    count: u64
+) -> PlanResult
+    reaches none
+{
+    transition width != 0u64 && height != 0u64 && width <= MAX_SIDE && height <= MAX_SIDE && crop.width != 0u64 && crop.height != 0u64 && crop.width <= MAX_SIDE
+            && crop.height <= MAX_SIDE && crop.x <= MAX_SIDE - crop.width && crop.y <= MAX_SIDE - crop.height && count <= MAX_MASKS {
         true -> check_crop(width, height, crop, masks, count),
         _ -> (PlanResult::Invalid)
     }
-    machine check_crop(width: u64, height: u64, crop: Rect, masks: @[Rect; 8], count: u64) -> PlanResult
-    requires width <= 4096u64 && height <= 4096u64 && crop.width <= 4096u64 && crop.height <= 4096u64
-        && crop.x <= 4096u64 - crop.width && crop.y <= 4096u64 - crop.height && count <= 8u64
-    reaches none {
-        transition crop.x + crop.width <= width && crop.y + crop.height <= height
-            && crop.width * crop.height <= MAX_PIXELS {
+    machine check_crop(
+        width: u64,
+        height: u64,
+        crop: Rect,
+        masks: @[Rect; 8],
+        count: u64
+    ) -> PlanResult
+        requires width <= 4096u64
+            && height <= 4096u64
+            && crop.width <= 4096u64
+            && crop.height <= 4096u64
+            && crop.x <= 4096u64 - crop.width
+            && crop.y <= 4096u64 - crop.height
+            && count <= 8u64
+        reaches none
+    {
+        transition crop.x + crop.width <= width && crop.y + crop.height <= height && crop.width * crop.height <= MAX_PIXELS {
             true -> check_masks(width, height, crop, masks, count, 0u64),
             _ -> (PlanResult::Invalid)
         }
     }
-    machine check_masks(width: u64, height: u64, crop: Rect, masks: @[Rect; 8], count: u64, i: u64) -> PlanResult
-    requires width <= 4096u64 && height <= 4096u64 && crop.width <= 4096u64 && crop.height <= 4096u64
-        && count <= 8u64 && i <= 8u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        transition i < count {
-            true -> check_one(width, height, crop, masks, count, i),
+    machine check_masks(
+        width: u64,
+        height: u64,
+        crop: Rect,
+        masks: @[Rect; 8],
+        count: u64,
+        mask_index: u64
+    ) -> PlanResult
+        requires width <= 4096u64 && height <= 4096u64 && crop.width <= 4096u64 && crop.height <= 4096u64 && count <= 8u64 && mask_index <= 8u64
+        reaches none
+        terminates by mask_index -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition mask_index < count {
+            true -> check_mask_rectangle(width, height, crop, masks, count, mask_index),
             _ -> build_plan(width, height, crop, masks, count)
         }
     }
-    machine check_one(width: u64, height: u64, crop: Rect, masks: @[Rect; 8], count: u64, i: u64) -> PlanResult
-    requires width <= 4096u64 && height <= 4096u64 && crop.width <= 4096u64 && crop.height <= 4096u64
-        && count <= 8u64 && i < count
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        let m: Rect = masks[i];
-        transition m.width != 0u64 && m.height != 0u64
-            && m.width <= MAX_SIDE && m.height <= MAX_SIDE
-            && m.x <= MAX_SIDE - m.width && m.y <= MAX_SIDE - m.height {
-            true -> check_bounds(width, height, crop, masks, count, i, m),
+    machine check_mask_rectangle(
+        width: u64,
+        height: u64,
+        crop: Rect,
+        masks: @[Rect; 8],
+        count: u64,
+        mask_index: u64
+    ) -> PlanResult
+        requires width <= 4096u64 && height <= 4096u64 && crop.width <= 4096u64 && crop.height <= 4096u64 && count <= 8u64 && mask_index < count
+        reaches none
+        terminates by mask_index -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        let mask_rectangle: Rect = masks[mask_index];
+        transition mask_rectangle.width != 0u64 && mask_rectangle.height != 0u64 && mask_rectangle.width <= MAX_SIDE && mask_rectangle.height <= MAX_SIDE
+                && mask_rectangle.x <= MAX_SIDE - mask_rectangle.width && mask_rectangle.y <= MAX_SIDE - mask_rectangle.height {
+            true -> check_mask_source_bounds(width, height, crop, masks, count, mask_index, mask_rectangle),
             _ -> (PlanResult::Invalid)
         }
     }
-    machine check_bounds(width: u64, height: u64, crop: Rect, masks: @[Rect; 8], count: u64, i: u64, m: Rect) -> PlanResult
-    requires width <= 4096u64 && height <= 4096u64 && crop.width <= 4096u64 && crop.height <= 4096u64
-        && count <= 8u64 && i < count && m.width <= 4096u64 && m.height <= 4096u64
-        && m.x <= 4096u64 - m.width && m.y <= 4096u64 - m.height
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        transition m.x + m.width <= width && m.y + m.height <= height {
-            true -> check_masks(width, height, crop, masks, count, i + 1u64),
+    machine check_mask_source_bounds(
+        width: u64,
+        height: u64,
+        crop: Rect,
+        masks: @[Rect; 8],
+        count: u64,
+        mask_index: u64,
+        mask_rectangle: Rect
+    ) -> PlanResult
+        requires width <= 4096u64
+            && height <= 4096u64
+            && crop.width <= 4096u64
+            && crop.height <= 4096u64
+            && count <= 8u64
+            && mask_index < count
+            && mask_rectangle.width <= 4096u64
+            && mask_rectangle.height <= 4096u64
+            && mask_rectangle.x <= 4096u64 - mask_rectangle.width
+            && mask_rectangle.y <= 4096u64 - mask_rectangle.height
+        reaches none
+        terminates by mask_index -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition mask_rectangle.x + mask_rectangle.width <= width && mask_rectangle.y + mask_rectangle.height <= height {
+            true -> check_masks(width, height, crop, masks, count, mask_index + 1u64),
             _ -> (PlanResult::Invalid)
         }
     }
-    machine build_plan(width: u64, height: u64, crop: Rect, masks: @[Rect; 8], count: u64) -> PlanResult
-    requires crop.width <= 4096u64 && crop.height <= 4096u64 && count <= 8u64
-    reaches none {
-        mutable stored: [Rect; 8];
-        copy_masks(masks, @mutable stored, count, 0u64);
-        PlanResult::Valid { plan: Plan { source_width: width, source_height: height, crop: crop, masks: stored, count: count } }
+    machine build_plan(
+        width: u64,
+        height: u64,
+        crop: Rect,
+        masks: @[Rect; 8],
+        count: u64
+    ) -> PlanResult
+        requires crop.width <= 4096u64 && crop.height <= 4096u64 && count <= 8u64
+        reaches none
+    {
+        mutable stored_masks: [Rect; 8];
+        copy_masks(masks, @mutable stored_masks, count, 0u64);
+        PlanResult::Valid {
+            plan: Plan {
+                source_width: width,
+                source_height: height,
+                crop: crop,
+                masks: stored_masks,
+                count: count
+            }
+        }
     }
-    machine copy_masks(src: @[Rect; 8], dst: @mutable [Rect; 8], count: u64, i: u64)
-    requires count <= 8u64 && i <= 8u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        transition i < count {
-            true -> copy_one(src, dst, count, i),
+    machine copy_masks(
+        source_masks: @[Rect; 8],
+        destination_masks: @mutable [Rect; 8],
+        count: u64,
+        mask_index: u64
+    )
+        requires count <= 8u64 && mask_index <= 8u64
+        reaches none
+        terminates by mask_index -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition mask_index < count {
+            true -> copy_one(source_masks, destination_masks, count, mask_index),
             _ -> done()
         }
     }
-    machine copy_one(src: @[Rect; 8], dst: @mutable [Rect; 8], count: u64, i: u64)
-    requires count <= 8u64 && i < count
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        dst[i] = src[i];
-        copy_masks(src, dst, count, i + 1u64)
+    machine copy_one(
+        source_masks: @[Rect; 8],
+        destination_masks: @mutable [Rect; 8],
+        count: u64,
+        mask_index: u64
+    )
+        requires count <= 8u64 && mask_index < count
+        reaches none
+        terminates by mask_index -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        destination_masks[mask_index] = source_masks[mask_index];
+        copy_masks(source_masks, destination_masks, count, mask_index + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine plan_bytes(plan: @Plan) -> u64 reaches none {
+public machine plan_bytes(
+    plan: @Plan
+) -> u64
+    reaches none
+{
     plan.crop.width * plan.crop.height * 4u64
 }
 
-public machine plan_masked(plan: @Plan, x: u64, y: u64) -> bool reaches none {
-    scan(plan, x, y, 0u64)
-    machine scan(plan: @Plan, x: u64, y: u64, i: u64) -> bool
-    requires i <= 8u64
+public machine plan_masked(
+    plan: @Plan,
+    x: u64,
+    y: u64
+) -> bool
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        transition i < plan.count {
-            true -> test_one(plan, x, y, i),
+{
+    scan(plan, x, y, 0u64)
+    machine scan(
+        plan: @Plan,
+        x: u64,
+        y: u64,
+        mask_index: u64
+    ) -> bool
+        requires mask_index <= 8u64
+        reaches none
+        terminates by mask_index -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition mask_index < plan.count {
+            true -> test_mask_rectangle(plan, x, y, mask_index),
             _ -> (false)
         }
     }
-    machine test_one(plan: @Plan, x: u64, y: u64, i: u64) -> bool
-    requires i < plan.count
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64) {
-        transition rect_contains(plan.masks[i], x, y) {
+    machine test_mask_rectangle(
+        plan: @Plan,
+        x: u64,
+        y: u64,
+        mask_index: u64
+    ) -> bool
+        requires mask_index < plan.count
+        reaches none
+        terminates by mask_index -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition rect_contains(plan.masks[mask_index], x, y) {
             true -> (true),
-            _ -> scan(plan, x, y, i + 1u64)
+            _ -> scan(plan, x, y, mask_index + 1u64)
         }
     }
 }
