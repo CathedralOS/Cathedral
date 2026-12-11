@@ -667,12 +667,12 @@ public machine redraw_list(
         reaches none
         blocks?
     {
-        let pos0: u64 = s0 - x;
+        let row_start_pixel_index: u64 = s0 - x;
         let span: u64 = s1 - s0;
         let dy: u64 = y - tile.rect.y;
         let dx0: u64 = s0 - tile.rect.x;
-        transition dy < MAX_DIM && dx0 < MAX_DIM && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 {
-            true -> blocks? do_read_img(gate, tile.stride, handle, dy, dx0, pos0, span, row_buf, img_buf),
+        transition dy < MAX_DIM && dx0 < MAX_DIM && row_start_pixel_index <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - row_start_pixel_index {
+            true -> blocks? do_read_img(gate, tile.stride, handle, dy, dx0, row_start_pixel_index, span, row_buf, img_buf),
             _ -> done()
         }
     }
@@ -683,19 +683,24 @@ public machine redraw_list(
         handle: u64,
         dy: u64,
         dx0: u64,
-        pos0: u64,
+        row_start_pixel_index: u64,
         span: u64,
         row_buf: @mutable [u32; 512],
         img_buf: @mutable [u32; 512]
     )
-        requires stride <= MAX_DIM && dy < MAX_DIM && dx0 < MAX_DIM && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0
+        requires stride <= MAX_DIM
+            && dy < MAX_DIM
+            && dx0 < MAX_DIM
+            && row_start_pixel_index <= ROW_CHUNK
+            && span <= ROW_CHUNK
+            && span <= ROW_CHUNK - row_start_pixel_index
         reaches none
         blocks?
     {
         let pixel_byte_offset: u64 = (dy * stride + dx0) * 4u64;
         let pixel_read_status: u64 = blocks? |kernel|::Kernel::object_read_pixels(gate, handle, pixel_byte_offset, img_buf, span);
         transition pixel_read_status == 0u64 {
-            true -> copy_img_pixels(row_buf, img_buf, pos0, 0u64, span),
+            true -> copy_img_pixels(row_buf, img_buf, row_start_pixel_index, 0u64, span),
             _ -> done()
         }
     }
@@ -703,16 +708,19 @@ public machine redraw_list(
     machine copy_img_pixels(
         row_buf: @mutable [u32; 512],
         img_buf: @[u32; 512],
-        pos0: u64,
-        i: u64,
-        span: u64
+        row_start_pixel_index: u64,
+        source_pixel_index: u64,
+        pixel_count: u64
     )
-        requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i <= span
+        requires row_start_pixel_index <= ROW_CHUNK
+            && pixel_count <= ROW_CHUNK
+            && pixel_count <= ROW_CHUNK - row_start_pixel_index
+            && source_pixel_index <= pixel_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
+        terminates by source_pixel_index -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
     {
-        transition i < span {
-            true -> copy_step(row_buf, img_buf, pos0, i, span),
+        transition source_pixel_index < pixel_count {
+            true -> copy_step(row_buf, img_buf, row_start_pixel_index, source_pixel_index, pixel_count),
             _ -> done()
         }
     }
@@ -720,16 +728,19 @@ public machine redraw_list(
     machine copy_step(
         row_buf: @mutable [u32; 512],
         img_buf: @[u32; 512],
-        pos0: u64,
-        i: u64,
-        span: u64
+        row_start_pixel_index: u64,
+        source_pixel_index: u64,
+        pixel_count: u64
     )
-        requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i < span
+        requires row_start_pixel_index <= ROW_CHUNK
+            && pixel_count <= ROW_CHUNK
+            && pixel_count <= ROW_CHUNK - row_start_pixel_index
+            && source_pixel_index < pixel_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
+        terminates by source_pixel_index -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
     {
-        row_buf[pos0 + i] = img_buf[i] & 0x00ffffffu32;
-        copy_img_pixels(row_buf, img_buf, pos0, i + 1u64, span)
+        row_buf[row_start_pixel_index + source_pixel_index] = img_buf[source_pixel_index] & 0x00ffffffu32;
+        copy_img_pixels(row_buf, img_buf, row_start_pixel_index, source_pixel_index + 1u64, pixel_count)
     }
 
     machine paint_cursor_asset(
@@ -838,14 +849,15 @@ public machine redraw_list(
             reaches none
             blocks?
         {
-            let pos0: u64 = s0 - x;
+            let row_start_pixel_index: u64 = s0 - x;
             let span: u64 = s1 - s0;
             let dy: u64 = y - cursor.y;
             let dx0: u64 = s0 - cursor.x;
             let clip_l: u64 = sat_sub_local(a.hotspot_x, p0.x);
             let clip_t: u64 = sat_sub_local(a.hotspot_y, p0.y);
-            transition dy < 32u64 && dx0 < 32u64 && clip_l < 32u64 && clip_t < 32u64 && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 {
-                true -> blocks? read_asset_bounded(gate, a, handle, dy, dx0, clip_l, clip_t, pos0, span, row_buf, img_buf),
+            transition dy < 32u64 && dx0 < 32u64 && clip_l < 32u64 && clip_t < 32u64 && row_start_pixel_index <= ROW_CHUNK && span <= ROW_CHUNK
+                    && span <= ROW_CHUNK - row_start_pixel_index {
+                true -> blocks? read_asset_bounded(gate, a, handle, dy, dx0, clip_l, clip_t, row_start_pixel_index, span, row_buf, img_buf),
                 _ -> done()
             }
         }
@@ -858,7 +870,7 @@ public machine redraw_list(
             dx0: u64,
             clip_l: u64,
             clip_t: u64,
-            pos0: u64,
+            row_start_pixel_index: u64,
             span: u64,
             row_buf: @mutable [u32; 512],
             img_buf: @mutable [u32; 512]
@@ -871,16 +883,16 @@ public machine redraw_list(
                 && dx0 < 32u64
                 && clip_l < 32u64
                 && clip_t < 32u64
-                && pos0 <= ROW_CHUNK
+                && row_start_pixel_index <= ROW_CHUNK
                 && span <= ROW_CHUNK
-                && span <= ROW_CHUNK - pos0
+                && span <= ROW_CHUNK - row_start_pixel_index
             reaches none
             blocks?
         {
             let row_i: u64 = dy + clip_t;
             let col0: u64 = dx0 + clip_l;
             transition row_i < a.height && row_i < 32u64 && col0 < a.width && col0 < 32u64 && span <= a.width - col0 {
-                true -> blocks? do_read_asset(gate, a.width, handle, row_i, col0, pos0, span, row_buf, img_buf),
+                true -> blocks? do_read_asset(gate, a.width, handle, row_i, col0, row_start_pixel_index, span, row_buf, img_buf),
                 _ -> done()
             }
         }
@@ -891,19 +903,24 @@ public machine redraw_list(
             handle: u64,
             row_i: u64,
             col0: u64,
-            pos0: u64,
+            row_start_pixel_index: u64,
             span: u64,
             row_buf: @mutable [u32; 512],
             img_buf: @mutable [u32; 512]
         )
-            requires width <= 32u64 && row_i < 32u64 && col0 < 32u64 && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0
+            requires width <= 32u64
+                && row_i < 32u64
+                && col0 < 32u64
+                && row_start_pixel_index <= ROW_CHUNK
+                && span <= ROW_CHUNK
+                && span <= ROW_CHUNK - row_start_pixel_index
             reaches none
             blocks?
         {
             let pixel_byte_offset: u64 = (row_i * width + col0) * 4u64;
             let pixel_read_status: u64 = blocks? |kernel|::Kernel::object_read_pixels(gate, handle, pixel_byte_offset, img_buf, span);
             transition pixel_read_status == 0u64 {
-                true -> blend_asset_pixels(row_buf, img_buf, pos0, 0u64, span),
+                true -> blend_asset_pixels(row_buf, img_buf, row_start_pixel_index, 0u64, span),
                 _ -> done()
             }
         }
@@ -911,16 +928,19 @@ public machine redraw_list(
         machine blend_asset_pixels(
             row_buf: @mutable [u32; 512],
             img_buf: @[u32; 512],
-            pos0: u64,
-            i: u64,
-            span: u64
+            row_start_pixel_index: u64,
+            source_pixel_index: u64,
+            pixel_count: u64
         )
-            requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i <= span
+            requires row_start_pixel_index <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK - row_start_pixel_index
+                && source_pixel_index <= pixel_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
+            terminates by source_pixel_index -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
         {
-            transition i < span {
-                true -> blend_step(row_buf, img_buf, pos0, i, span),
+            transition source_pixel_index < pixel_count {
+                true -> blend_step(row_buf, img_buf, row_start_pixel_index, source_pixel_index, pixel_count),
                 _ -> done()
             }
         }
@@ -928,17 +948,20 @@ public machine redraw_list(
         machine blend_step(
             row_buf: @mutable [u32; 512],
             img_buf: @[u32; 512],
-            pos0: u64,
-            i: u64,
-            span: u64
+            row_start_pixel_index: u64,
+            source_pixel_index: u64,
+            pixel_count: u64
         )
-            requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i < span
+            requires row_start_pixel_index <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK - row_start_pixel_index
+                && source_pixel_index < pixel_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
+            terminates by source_pixel_index -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
         {
-            let px: u32 = img_buf[i];
-            apply_opaque(row_buf, pos0 + i, px);
-            blend_asset_pixels(row_buf, img_buf, pos0, i + 1u64, span)
+            let px: u32 = img_buf[source_pixel_index];
+            apply_opaque(row_buf, row_start_pixel_index + source_pixel_index, px);
+            blend_asset_pixels(row_buf, img_buf, row_start_pixel_index, source_pixel_index + 1u64, pixel_count)
         }
 
         machine apply_opaque(
