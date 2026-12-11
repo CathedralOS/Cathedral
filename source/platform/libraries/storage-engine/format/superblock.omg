@@ -338,91 +338,91 @@ public machine superblock_decode_into(
     ) -> u64
         reaches none
     {
-        transition magic_ok(bytes, 0u64) {
-            true -> check_fields(bytes, out),
+        transition check_remaining_magic_bytes(bytes, 0u64) {
+            true -> validate_header_fields(bytes, out),
             _ -> (2u64)
         }
     }
-    machine magic_ok(
+    machine check_remaining_magic_bytes(
         bytes: @[u8; 4096],
-        idx: u64
+        magic_byte_index: u64
     ) -> bool
-        requires idx <= 16u64
+        requires magic_byte_index <= 16u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        terminates by magic_byte_index -> |nat|::Nat::IncreasingTo(16u64)
     {
-        transition idx < 16u64 {
-            true -> cmp_m(bytes, idx),
+        transition magic_byte_index < 16u64 {
+            true -> compare_magic_byte(bytes, magic_byte_index),
             _ -> (true)
         }
     }
-    machine cmp_m(
+    machine compare_magic_byte(
         bytes: @[u8; 4096],
-        idx: u64
+        magic_byte_index: u64
     ) -> bool
-        requires idx < 16u64
+        requires magic_byte_index < 16u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        terminates by magic_byte_index -> |nat|::Nat::IncreasingTo(16u64)
     {
-        transition bytes[idx] == SUPER_MAGIC[idx] {
-            true -> magic_ok(bytes, idx + 1u64),
+        transition bytes[magic_byte_index] == SUPER_MAGIC[magic_byte_index] {
+            true -> check_remaining_magic_bytes(bytes, magic_byte_index + 1u64),
             _ -> (false)
         }
     }
-    machine check_fields(
+    machine validate_header_fields(
         bytes: @[u8; 4096],
         out: @mutable Superblock
     ) -> u64
         reaches none
     {
-        let ver: u64 = |page|::get_u64_le(bytes, 16u64);
-        let gen: u64 = |page|::get_u64_le(bytes, 40u64);
-        let pages: u64 = |page|::get_u64_le(bytes, 48u64);
-        let root: u64 = |page|::get_u64_le(bytes, 56u64);
-        let recs: u64 = |page|::get_u64_le(bytes, 64u64);
-        transition ver != ENGINE_VERSION || gen == 0u64 || pages < MIN_PAGES || pages > MAX_PAGES {
+        let format_version: u64 = |page|::get_u64_le(bytes, 16u64);
+        let generation: u64 = |page|::get_u64_le(bytes, 40u64);
+        let page_count: u64 = |page|::get_u64_le(bytes, 48u64);
+        let root_page_index: u64 = |page|::get_u64_le(bytes, 56u64);
+        let record_count: u64 = |page|::get_u64_le(bytes, 64u64);
+        transition format_version != ENGINE_VERSION || generation == 0u64 || page_count < MIN_PAGES || page_count > MAX_PAGES {
             true -> (2u64),
-            _ -> check_root(bytes, out, gen, pages, root, recs)
+            _ -> validate_root_metadata(bytes, out, generation, page_count, root_page_index, record_count)
         }
     }
-    machine check_root(
+    machine validate_root_metadata(
         bytes: @[u8; 4096],
         out: @mutable Superblock,
-        gen: u64,
-        pages: u64,
-        root: u64,
-        recs: u64
+        generation: u64,
+        page_count: u64,
+        root_page_index: u64,
+        record_count: u64
     ) -> u64
-        requires pages >= MIN_PAGES && pages <= MAX_PAGES
+        requires page_count >= MIN_PAGES && page_count <= MAX_PAGES
         reaches none
     {
-        let bad_root: bool = root != 0u64 && (root < 2u64 || root >= pages);
-        let empty_mismatch: bool = (root == 0u64 && recs != 0u64) || (root != 0u64 && recs == 0u64);
-        transition bad_root || empty_mismatch {
+        let invalid_root_page: bool = root_page_index != 0u64 && (root_page_index < 2u64 || root_page_index >= page_count);
+        let inconsistent_empty_tree: bool = (root_page_index == 0u64 && record_count != 0u64) || (root_page_index != 0u64 && record_count == 0u64);
+        transition invalid_root_page || inconsistent_empty_tree {
             true -> (2u64),
-            _ -> extract(bytes, out, gen, pages, root, recs)
+            _ -> decode_validated_fields(bytes, out, generation, page_count, root_page_index, record_count)
         }
     }
-    machine extract(
+    machine decode_validated_fields(
         bytes: @[u8; 4096],
         out: @mutable Superblock,
-        gen: u64,
-        pages: u64,
-        root: u64,
-        recs: u64
+        generation: u64,
+        page_count: u64,
+        root_page_index: u64,
+        record_count: u64
     ) -> u64
-        requires pages >= MIN_PAGES && pages <= MAX_PAGES
+        requires page_count >= MIN_PAGES && page_count <= MAX_PAGES
         reaches none
     {
         |page|::copy_page_to_slice(@mutable out.volume_id[..], 0u64, bytes, 24u64, 16u64);
         |page|::copy_page_to_slice(@mutable out.bitmap[..], 0u64, bytes, BITMAP_OFFSET, BITMAP_BYTES);
-        out.generation = gen;
-        out.page_count = pages;
-        out.root_page = root;
-        out.record_count = recs;
-        let reserved_ok: bool = bitmap_is_allocated(@out.bitmap, 0u64) && bitmap_is_allocated(@out.bitmap, 1u64);
-        let root_ok: bool = root == 0u64 || (root < MAX_PAGES && bitmap_is_allocated(@out.bitmap, root));
-        transition bytes16_is_zero(@out.volume_id) || !reserved_ok || !root_ok {
+        out.generation = generation;
+        out.page_count = page_count;
+        out.root_page = root_page_index;
+        out.record_count = record_count;
+        let reserved_pages_allocated: bool = bitmap_is_allocated(@out.bitmap, 0u64) && bitmap_is_allocated(@out.bitmap, 1u64);
+        let root_page_allocated: bool = root_page_index == 0u64 || (root_page_index < MAX_PAGES && bitmap_is_allocated(@out.bitmap, root_page_index));
+        transition bytes16_is_zero(@out.volume_id) || !reserved_pages_allocated || !root_page_allocated {
             true -> (2u64),
             _ -> (0u64)
         }
