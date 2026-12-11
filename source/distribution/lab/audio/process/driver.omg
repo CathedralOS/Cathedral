@@ -106,11 +106,11 @@ machine log_kv_u64(
 )
     reaches none
 {
-    mutable buf: [u8; 256];
-    let p0: u64 = copy_p(@mutable buf, prefix, 0u64);
-    let p1: u64 = append_u64(@mutable buf, p0, v);
-    let p2: u64 = append_nl(@mutable buf, p1);
-    _ = |kernel|::Kernel::write_bytes(gate, @buf, p2);
+    mutable log_buffer: [u8; 256];
+    let prefix_end_offset: u64 = copy_p(@mutable log_buffer, prefix, 0u64);
+    let value_end_offset: u64 = append_u64(@mutable log_buffer, prefix_end_offset, v);
+    let log_byte_count: u64 = append_nl(@mutable log_buffer, value_end_offset);
+    _ = |kernel|::Kernel::write_bytes(gate, @log_buffer, log_byte_count);
 
     machine copy_p(
         dst: @mutable [u8; 256],
@@ -142,44 +142,44 @@ machine log_kv_u64(
     }
     machine append_u64(
         dst: @mutable [u8; 256],
-        pos: u64,
-        val: u64
+        output_byte_offset: u64,
+        value: u64
     ) -> u64
-        requires pos <= 200u64
+        requires output_byte_offset <= 200u64
         ensures result <= 220u64
         reaches none
     {
-        transition val == 0u64 {
-            true -> put_zero(dst, pos),
-            _ -> put_digits(dst, pos, val)
+        transition value == 0u64 {
+            true -> put_zero(dst, output_byte_offset),
+            _ -> put_digits(dst, output_byte_offset, value)
         }
     }
     machine put_zero(
         dst: @mutable [u8; 256],
-        pos: u64
+        output_byte_offset: u64
     ) -> u64
-        requires pos <= 200u64
+        requires output_byte_offset <= 200u64
         ensures result <= 220u64
         reaches none
     {
-        dst[pos] = 48u8;
-        pos + 1u64
+        dst[output_byte_offset] = 48u8;
+        output_byte_offset + 1u64
     }
     machine put_digits(
         dst: @mutable [u8; 256],
-        pos: u64,
-        val: u64
+        output_byte_offset: u64,
+        value: u64
     ) -> u64
-        requires pos <= 200u64 && val > 0u64
+        requires output_byte_offset <= 200u64 && value > 0u64
         ensures result <= 220u64
         reaches none
     {
-        mutable tmp: [u8; 20];
-        let cnt: u64 = extract(@mutable tmp, val, 0u64);
-        rev_copy(dst, pos, @tmp, cnt, 0u64)
+        mutable reversed_digits: [u8; 20];
+        let digit_count: u64 = extract(@mutable reversed_digits, value, 0u64);
+        rev_copy(dst, output_byte_offset, @reversed_digits, digit_count, 0u64)
     }
     machine extract(
-        tmp: @mutable [u8; 20],
+        reversed_digits: @mutable [u8; 20],
         v: u64,
         i: u64
     ) -> u64
@@ -189,12 +189,12 @@ machine log_kv_u64(
         terminates by i -> |nat|::Nat::IncreasingTo(20u64)
     {
         transition v > 0u64 && i < 20u64 {
-            true -> ex_one(tmp, v, i),
+            true -> ex_one(reversed_digits, v, i),
             _ -> (i)
         }
     }
     machine ex_one(
-        tmp: @mutable [u8; 20],
+        reversed_digits: @mutable [u8; 20],
         v: u64,
         i: u64
     ) -> u64
@@ -203,51 +203,51 @@ machine log_kv_u64(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(20u64)
     {
-        tmp[i] = (48u64 + (v % 10u64)) as u8;
-        extract(tmp, v / 10u64, i + 1u64)
+        reversed_digits[i] = (48u64 + (v % 10u64)) as u8;
+        extract(reversed_digits, v / 10u64, i + 1u64)
     }
     machine rev_copy(
         dst: @mutable [u8; 256],
-        pos: u64,
-        tmp: @[u8; 20],
-        cnt: u64,
+        output_byte_offset: u64,
+        reversed_digits: @[u8; 20],
+        digit_count: u64,
         i: u64
     ) -> u64
-        requires pos <= 200u64 && cnt <= 20u64 && i <= cnt
+        requires output_byte_offset <= 200u64 && digit_count <= 20u64 && i <= digit_count
         ensures result <= 220u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+        terminates by i -> |nat|::Nat::IncreasingTo(digit_count)
     {
-        transition i < cnt {
-            true -> rev_one(dst, pos, tmp, cnt, i),
-            _ -> (pos + cnt)
+        transition i < digit_count {
+            true -> rev_one(dst, output_byte_offset, reversed_digits, digit_count, i),
+            _ -> (output_byte_offset + digit_count)
         }
     }
     machine rev_one(
         dst: @mutable [u8; 256],
-        pos: u64,
-        tmp: @[u8; 20],
-        cnt: u64,
+        output_byte_offset: u64,
+        reversed_digits: @[u8; 20],
+        digit_count: u64,
         i: u64
     ) -> u64
-        requires pos <= 200u64 && cnt <= 20u64 && i < cnt
+        requires output_byte_offset <= 200u64 && digit_count <= 20u64 && i < digit_count
         ensures result <= 220u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(cnt)
+        terminates by i -> |nat|::Nat::IncreasingTo(digit_count)
     {
-        dst[pos + i] = tmp[cnt - 1u64 - i];
-        rev_copy(dst, pos, tmp, cnt, i + 1u64)
+        dst[output_byte_offset + i] = reversed_digits[digit_count - 1u64 - i];
+        rev_copy(dst, output_byte_offset, reversed_digits, digit_count, i + 1u64)
     }
     machine append_nl(
         dst: @mutable [u8; 256],
-        pos: u64
+        output_byte_offset: u64
     ) -> u64
-        requires pos <= 220u64
+        requires output_byte_offset <= 220u64
         ensures result <= 256u64
         reaches none
     {
-        dst[pos] = 10u8;
-        pos + 1u64
+        dst[output_byte_offset] = 10u8;
+        output_byte_offset + 1u64
     }
 }
 
