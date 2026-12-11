@@ -6,31 +6,58 @@ use {wire}/storage.omg as wire;
 use {runtime}/kernel.omg;
 use client.omg;
 
-machine ret_byte(root: u64, revision: u64, index: u64) -> u8
-requires root <= 1u64 && revision <= 30u64 && index < 8192u64
-reaches none {
+machine ret_byte(
+    root: u64,
+    revision: u64,
+    index: u64
+) -> u8
+    requires root <= 1u64 && revision <= 30u64 && index < 8192u64
+    reaches none
+{
     let extra: u64 = rev_extra(revision);
     let base: u8 = ((index * 17u64 + (index / 4096u64) * 71u64 + root * 43u64 + extra) % 251u64) as u8;
     transition revision > 1u64 && revision < 10u64 && index == 41u64 {
         true -> (base ^ (revision as u8)),
         _ -> (base)
     }
-    machine rev_extra(rev: u64) -> u64 requires rev <= 30u64 ensures result <= 390u64 reaches none {
-        transition rev >= 10u64 { true -> (rev * 13u64), _ -> (0u64) }
+    machine rev_extra(
+        rev: u64
+    ) -> u64
+        requires rev <= 30u64
+        ensures result <= 390u64
+        reaches none
+    {
+        transition rev >= 10u64 {
+            true -> (rev * 13u64),
+            _ -> (0u64)
+        }
     }
 }
 
-machine create_ret_object(gate: @|kernel|::Gate, root: u64, revision: u64) -> u64
-requires root <= 1u64 && revision <= 30u64
-reaches none blocks? {
+machine create_ret_object(
+    gate: @|kernel|::Gate,
+    root: u64,
+    revision: u64
+) -> u64
+    requires root <= 1u64 && revision <= 30u64
+    reaches none
+    blocks?
+{
     let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 2u64);
     transition h > 0u64 && h < |kernel|::ERROR_BASE {
         true -> blocks? write_p0(gate, h, root, revision),
         _ -> (0u64)
     }
-    machine write_p0(gate: @|kernel|::Gate, h: u64, root: u64, revision: u64) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? {
+    machine write_p0(
+        gate: @|kernel|::Gate,
+        h: u64,
+        root: u64,
+        revision: u64
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+    {
         mutable page: [u8; 4096];
         fill_page(@mutable page, root, revision, 0u64, 0u64);
         let s0: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, @page, 4096u64);
@@ -39,9 +66,17 @@ reaches none blocks? {
             _ -> (0u64)
         }
     }
-    machine write_p1(gate: @|kernel|::Gate, h: u64, root: u64, revision: u64, page: @mutable [u8; 4096]) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? {
+    machine write_p1(
+        gate: @|kernel|::Gate,
+        h: u64,
+        root: u64,
+        revision: u64,
+        page: @mutable [u8; 4096]
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+    {
         fill_page(page, root, revision, 4096u64, 0u64);
         let s1: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 4096u64, page, 4096u64);
         transition s1 == 0u64 {
@@ -49,50 +84,110 @@ reaches none blocks? {
             _ -> (0u64)
         }
     }
-    machine freeze_it(gate: @|kernel|::Gate, h: u64) -> u64 reaches none blocks? {
-        let sf: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
-        transition sf == 0u64 { true -> (h), _ -> (0u64) }
-    }
-    machine fill_page(page: @mutable [u8; 4096], root: u64, revision: u64, base: u64, i: u64)
-    requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && i <= 4096u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
-        transition i < 4096u64 { true -> step(page, root, revision, base, i), _ -> done() }
-        machine step(page: @mutable [u8; 4096], root: u64, revision: u64, base: u64, i: u64)
-        requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && i < 4096u64
+    machine freeze_it(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
+        blocks?
+    {
+        let sf: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition sf == 0u64 {
+            true -> (h),
+            _ -> (0u64)
+        }
+    }
+    machine fill_page(
+        page: @mutable [u8; 4096],
+        root: u64,
+        revision: u64,
+        base: u64,
+        i: u64
+    )
+        requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && i <= 4096u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition i < 4096u64 {
+            true -> step(page, root, revision, base, i),
+            _ -> done()
+        }
+        machine step(
+            page: @mutable [u8; 4096],
+            root: u64,
+            revision: u64,
+            base: u64,
+            i: u64
+        )
+            requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && i < 4096u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        {
             page[i] = ret_byte(root, revision, base + i);
             fill_page(page, root, revision, base, i + 1u64)
         }
-        machine done() reaches none {}
+        machine done()
+            reaches none
+        {
+        }
     }
 }
 
-machine publish_rev(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64) -> u64
-requires root <= 1u64 && revision >= 1u64 && revision <= 30u64
-reaches none blocks? terminates? {
+machine publish_rev(
+    gate: @|kernel|::Gate,
+    client: @mutable |client|::Client,
+    root: u64,
+    revision: u64
+) -> u64
+    requires root <= 1u64 && revision >= 1u64 && revision <= 30u64
+    reaches none
+    blocks?
+    terminates?
+{
     let obj: u64 = blocks? create_ret_object(gate, root, revision);
     transition obj != 0u64 {
         true -> blocks? send_pub(gate, client, revision, obj),
         _ -> (50u64)
     }
-    machine send_pub(gate: @|kernel|::Gate, client: @mutable |client|::Client, revision: u64, obj: u64) -> u64
-    requires revision >= 1u64 && revision <= 30u64
-    reaches none blocks? terminates? {
+    machine send_pub(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        revision: u64,
+        obj: u64
+    ) -> u64
+        requires revision >= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let target: u64 = obj_id(revision);
         let r: |client|::ExchangeResult = blocks? |client|::call_inline(
-            gate, client, @|client|::packet(|wire|::PUBLISH, target, revision - 1u64, 0u64, 8192u64), obj
+            gate,
+            client,
+            @|client|::packet(|wire|::PUBLISH, target, revision - 1u64, 0u64, 8192u64),
+            obj
         );
         let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
         transition rel == 0u64 && check_pub(r, revision) {
             true -> (0u64),
             _ -> (51u64)
         }
-        machine obj_id(rev: u64) -> u64 reaches none {
-            transition rev > 1u64 { true -> (1u64), _ -> (0u64) }
+        machine obj_id(
+            rev: u64
+        ) -> u64
+            reaches none
+        {
+            transition rev > 1u64 {
+                true -> (1u64),
+                _ -> (0u64)
+            }
         }
-        machine check_pub(r: |client|::ExchangeResult, rev: u64) -> bool reaches none {
+        machine check_pub(
+            r: |client|::ExchangeResult,
+            rev: u64
+        ) -> bool
+            reaches none
+        {
             transition r {
                 |client|::ExchangeResult::Ok { words, object, has_object } -> (words[0u64] == 0u64 && words[1u64] == 1u64 && words[2u64] == rev),
                 _ -> (false)
@@ -101,39 +196,73 @@ reaches none blocks? terminates? {
     }
 }
 
-machine collect_all(gate: @|kernel|::Gate, client: @mutable |client|::Client) -> u64
-reaches none blocks? terminates? {
+machine collect_all(
+    gate: @|kernel|::Gate,
+    client: @mutable |client|::Client
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? loop_col(gate, client, 0u64)
-    machine loop_col(gate: @|kernel|::Gate, client: @mutable |client|::Client, i: u64) -> u64
-    requires i <= 32u64
-    reaches none blocks? terminates? {
+    machine loop_col(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        i: u64
+    ) -> u64
+        requires i <= 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition i < 32u64 {
             true -> blocks? step_col(gate, client, i),
             _ -> (52u64)
         }
     }
-    machine step_col(gate: @|kernel|::Gate, client: @mutable |client|::Client, i: u64) -> u64
-    requires i < 32u64
-    reaches none blocks? terminates? {
-        let r: |client|::ExchangeResult = blocks? |client|::call_inline(
-            gate, client, @|client|::packet(|wire|::COLLECT, 0u64, 0u64, 0u64, 0u64), 0u64
-        );
+    machine step_col(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        i: u64
+    ) -> u64
+        requires i < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let r: |client|::ExchangeResult = blocks? |client|::call_inline(gate, client, @|client|::packet(|wire|::COLLECT, 0u64, 0u64, 0u64, 0u64), 0u64);
         transition r {
             |client|::ExchangeResult::Ok { words, object, has_object } -> blocks? check_col(gate, client, i, @words),
             _ -> (53u64)
         }
     }
-    machine check_col(gate: @|kernel|::Gate, client: @mutable |client|::Client, i: u64, words: @[u64; 8]) -> u64
-    requires i < 32u64
-    reaches none blocks? terminates? {
+    machine check_col(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        i: u64,
+        words: @[u64; 8]
+    ) -> u64
+        requires i < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition words[0u64] == 0u64 && words[1u64] <= 8u64 && words[2u64] <= 24576u64 {
             true -> blocks? next_col(gate, client, i, words[3u64]),
             _ -> (54u64)
         }
     }
-    machine next_col(gate: @|kernel|::Gate, client: @mutable |client|::Client, i: u64, remaining: u64) -> u64
-    requires i < 32u64
-    reaches none blocks? terminates? {
+    machine next_col(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        i: u64,
+        remaining: u64
+    ) -> u64
+        requires i < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition remaining == 0u64 {
             true -> (0u64),
             _ -> blocks? loop_col(gate, client, i + 1u64)
@@ -141,123 +270,248 @@ reaches none blocks? terminates? {
     }
 }
 
-machine verify_page(buf: @[u8; 4096], root: u64, revision: u64, base: u64, i: u64) -> bool
-requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && i <= 4096u64
-reaches none
-terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
-    transition i < 4096u64 { true -> cmp(buf, root, revision, base, i), _ -> (true) }
-    machine cmp(buf: @[u8; 4096], root: u64, revision: u64, base: u64, i: u64) -> bool
-    requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && i < 4096u64
+machine verify_page(
+    page_buffer: @[u8; 4096],
+    root: u64,
+    revision: u64,
+    base: u64,
+    page_byte_index: u64
+) -> bool
+    requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && page_byte_index <= 4096u64
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
-        transition buf[i] == ret_byte(root, revision, base + i) {
-            true -> verify_page(buf, root, revision, base, i + 1u64),
+    terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
+{
+    transition page_byte_index < 4096u64 {
+        true -> cmp(page_buffer, root, revision, base, page_byte_index),
+        _ -> (true)
+    }
+    machine cmp(
+        page_buffer: @[u8; 4096],
+        root: u64,
+        revision: u64,
+        base: u64,
+        page_byte_index: u64
+    ) -> bool
+        requires root <= 1u64 && revision <= 30u64 && base <= 4096u64 && page_byte_index < 4096u64
+        reaches none
+        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition page_buffer[page_byte_index] == ret_byte(root, revision, base + page_byte_index) {
+            true -> verify_page(page_buffer, root, revision, base, page_byte_index + 1u64),
             _ -> (false)
         }
     }
 }
 
-machine verify_bulk(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64, pinned: bool) -> u64
-requires root <= 1u64 && revision <= 30u64
-reaches none blocks? terminates? {
+machine verify_bulk(
+    gate: @|kernel|::Gate,
+    client: @mutable |client|::Client,
+    root: u64,
+    revision: u64,
+    pinned: bool
+) -> u64
+    requires root <= 1u64 && revision <= 30u64
+    reaches none
+    blocks?
+    terminates?
+{
     let op: u64 = bulk_op(pinned);
-    let r: |client|::ExchangeResult = blocks? |client|::exchange(
-        gate, client, @|client|::packet(op, 1u64, revision, 0u64, 8192u64), 0u64
-    );
+    let r: |client|::ExchangeResult = blocks? |client|::exchange(gate, client, @|client|::packet(op, 1u64, revision, 0u64, 8192u64), 0u64);
     transition r {
         |client|::ExchangeResult::Ok { words, object, has_object } -> blocks? check_bulk(gate, root, revision, @words, object, has_object),
         _ -> (55u64)
     }
-    machine bulk_op(p: bool) -> u64 reaches none {
-        transition p { true -> (|wire|::BULK_PIN), _ -> (|wire|::BULK) }
+    machine bulk_op(
+        p: bool
+    ) -> u64
+        reaches none
+    {
+        transition p {
+            true -> (|wire|::BULK_PIN),
+            _ -> (|wire|::BULK)
+        }
     }
-    machine check_bulk(gate: @|kernel|::Gate, root: u64, revision: u64, words: @[u64; 8], obj: u64, has_obj: bool) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? {
+    machine check_bulk(
+        gate: @|kernel|::Gate,
+        root: u64,
+        revision: u64,
+        words: @[u64; 8],
+        obj: u64,
+        has_obj: bool
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+    {
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj);
-        mutable buf: [u8; 4096];
-        let s0: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, @mutable buf, 4096u64);
-        let ok0: bool = verify_page(@buf, root, revision, 0u64, 0u64);
-        let s1: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 4096u64, @mutable buf, 4096u64);
-        let ok1: bool = verify_page(@buf, root, revision, 4096u64, 0u64);
+        mutable page_buffer: [u8; 4096];
+        let s0: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, @mutable page_buffer, 4096u64);
+        let ok0: bool = verify_page(@page_buffer, root, revision, 0u64, 0u64);
+        let s1: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 4096u64, @mutable page_buffer, 4096u64);
+        let ok1: bool = verify_page(@page_buffer, root, revision, 4096u64, 0u64);
         let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
-        transition has_obj && words[0u64] == 0u64 && words[2u64] == revision && words[4u64] == 8192u64
-            && pages == 2u64 && s0 == 0u64 && ok0 && s1 == 0u64 && ok1 && rel == 0u64 {
+        transition has_obj && words[0u64] == 0u64 && words[2u64] == revision && words[4u64] == 8192u64 && pages == 2u64 && s0 == 0u64 && ok0 && s1 == 0u64
+                && ok1 && rel == 0u64 {
             true -> (0u64),
             _ -> (56u64)
         }
     }
 }
 
-machine verify_tail_slice(buf: @[u8; 4096], root: u64, revision: u64) -> bool
-requires root <= 1u64 && revision <= 30u64
-reaches none {
-    cmp_head(buf, root, revision, 0u64) && cmp_zeros(buf, 17u64)
-    machine cmp_head(buf: @[u8; 4096], root: u64, revision: u64, i: u64) -> bool
-    requires root <= 1u64 && revision <= 30u64 && i <= 17u64
+machine verify_tail_slice(
+    page_buffer: @[u8; 4096],
+    root: u64,
+    revision: u64
+) -> bool
+    requires root <= 1u64 && revision <= 30u64
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(17u64) {
-        transition i < 17u64 { true -> step_h(buf, root, revision, i), _ -> (true) }
-        machine step_h(buf: @[u8; 4096], root: u64, revision: u64, i: u64) -> bool
-        requires root <= 1u64 && revision <= 30u64 && i < 17u64
+{
+    cmp_head(page_buffer, root, revision, 0u64) && cmp_zeros(page_buffer, 17u64)
+    machine cmp_head(
+        page_buffer: @[u8; 4096],
+        root: u64,
+        revision: u64,
+        page_byte_index: u64
+    ) -> bool
+        requires root <= 1u64 && revision <= 30u64 && page_byte_index <= 17u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(17u64) {
-            transition buf[i] == ret_byte(root, revision, 4091u64 + i) {
-                true -> cmp_head(buf, root, revision, i + 1u64),
+        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(17u64)
+    {
+        transition page_byte_index < 17u64 {
+            true -> step_h(page_buffer, root, revision, page_byte_index),
+            _ -> (true)
+        }
+        machine step_h(
+            page_buffer: @[u8; 4096],
+            root: u64,
+            revision: u64,
+            page_byte_index: u64
+        ) -> bool
+            requires root <= 1u64 && revision <= 30u64 && page_byte_index < 17u64
+            reaches none
+            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(17u64)
+        {
+            transition page_buffer[page_byte_index] == ret_byte(root, revision, 4091u64 + page_byte_index) {
+                true -> cmp_head(page_buffer, root, revision, page_byte_index + 1u64),
                 _ -> (false)
             }
         }
     }
-    machine cmp_zeros(buf: @[u8; 4096], i: u64) -> bool
-    requires i >= 17u64 && i <= 4096u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
-        transition i < 4096u64 { true -> step_z(buf, i), _ -> (true) }
-        machine step_z(buf: @[u8; 4096], i: u64) -> bool
-        requires i >= 17u64 && i < 4096u64
+    machine cmp_zeros(
+        page_buffer: @[u8; 4096],
+        page_byte_index: u64
+    ) -> bool
+        requires page_byte_index >= 17u64 && page_byte_index <= 4096u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(4096u64) {
-            transition buf[i] == 0u8 { true -> cmp_zeros(buf, i + 1u64), _ -> (false) }
+        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition page_byte_index < 4096u64 {
+            true -> step_z(page_buffer, page_byte_index),
+            _ -> (true)
+        }
+        machine step_z(
+            page_buffer: @[u8; 4096],
+            page_byte_index: u64
+        ) -> bool
+            requires page_byte_index >= 17u64 && page_byte_index < 4096u64
+            reaches none
+            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
+        {
+            transition page_buffer[page_byte_index] == 0u8 {
+                true -> cmp_zeros(page_buffer, page_byte_index + 1u64),
+                _ -> (false)
+            }
         }
     }
 }
 
-machine run_pressure(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64) -> u64
-requires root <= 1u64 && revision <= 30u64
-reaches none blocks? terminates? {
+machine run_pressure(
+    gate: @|kernel|::Gate,
+    client: @mutable |client|::Client,
+    root: u64,
+    revision: u64
+) -> u64
+    requires root <= 1u64 && revision <= 30u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ra: |client|::ExchangeResult = blocks? |client|::exchange(gate, client, @|client|::packet(|wire|::BULK, 1u64, revision, 0u64, 8192u64), 0u64);
     transition ra {
         |client|::ExchangeResult::Ok { words, object, has_object } -> blocks? got_first(gate, client, root, revision, words[0u64], object, has_object),
         _ -> (57u64)
     }
-    machine got_first(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64, st_a: u64, first: u64, has_a: bool) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? terminates? {
+    machine got_first(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        revision: u64,
+        st_a: u64,
+        first: u64,
+        has_a: bool
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition st_a == 0u64 && has_a {
             true -> blocks? get_second(gate, client, root, revision, first),
             _ -> (58u64)
         }
     }
-    machine get_second(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64, first: u64) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? terminates? {
+    machine get_second(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        revision: u64,
+        first: u64
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let rb: |client|::ExchangeResult = blocks? |client|::exchange(gate, client, @|client|::packet(|wire|::BULK, 1u64, revision, 0u64, 8192u64), 0u64);
         transition rb {
-            |client|::ExchangeResult::Ok { words, object, has_object } -> blocks? got_second(gate, client, root, revision, first, words[0u64], object, has_object),
+            |client|::ExchangeResult::Ok { words, object, has_object } ->
+                blocks? got_second(gate, client, root, revision, first, words[0u64], object, has_object),
             _ -> (59u64)
         }
     }
-    machine got_second(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64, first: u64, st_b: u64, second: u64, has_b: bool) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? terminates? {
+    machine got_second(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        revision: u64,
+        first: u64,
+        st_b: u64,
+        second: u64,
+        has_b: bool
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition st_b == 0u64 && has_b {
             true -> blocks? try_third(gate, client, root, revision, first, second),
             _ -> (60u64)
         }
     }
-    machine try_third(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64, first: u64, second: u64) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? terminates? {
+    machine try_third(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        revision: u64,
+        first: u64,
+        second: u64
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let rc: |client|::ExchangeResult = blocks? |client|::exchange(gate, client, @|client|::packet(|wire|::BULK, 1u64, revision, 0u64, 8192u64), 0u64);
         mutable b_hi: [u64; 8];
         let s_hi: u64 = |kernel|::Kernel::resource_budget(gate, @mutable b_hi);
@@ -265,51 +519,87 @@ reaches none blocks? terminates? {
         let r2: u64 = blocks? |kernel|::Kernel::memory_release(gate, second);
         mutable b_lo: [u64; 8];
         let s_lo: u64 = |kernel|::Kernel::resource_budget(gate, @mutable b_lo);
-        transition is_nomem(rc) && s_hi == 0u64 && b_hi[4u64] == 5u64
-            && r1 == 0u64 && r2 == 0u64 && s_lo == 0u64 && b_lo[4u64] == 1u64 {
+        transition is_nomem(rc) && s_hi == 0u64 && b_hi[4u64] == 5u64 && r1 == 0u64 && r2 == 0u64 && s_lo == 0u64 && b_lo[4u64] == 1u64 {
             true -> blocks? after_release(gate, client, root, revision),
             _ -> (61u64)
         }
-        machine is_nomem(r: |client|::ExchangeResult) -> bool reaches none {
+        machine is_nomem(
+            r: |client|::ExchangeResult
+        ) -> bool
+            reaches none
+        {
             transition r {
                 |client|::ExchangeResult::Ok { words, object, has_object } -> (!has_object && words[0u64] == |abi_user|::NO_MEMORY),
                 _ -> (false)
             }
         }
     }
-    machine after_release(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? terminates? {
+    machine after_release(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        revision: u64
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let v: u64 = blocks? verify_bulk(gate, client, root, revision, false);
         transition v == 0u64 {
             true -> blocks? check_partial_bulk(gate, client, root, revision),
             _ -> (v)
         }
     }
-    machine check_partial_bulk(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, revision: u64) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? terminates? {
+    machine check_partial_bulk(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        revision: u64
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let r: |client|::ExchangeResult = blocks? |client|::exchange(gate, client, @|client|::packet(|wire|::BULK, 1u64, revision, 4091u64, 17u64), 0u64);
         transition r {
             |client|::ExchangeResult::Ok { words, object, has_object } -> blocks? read_partial(gate, root, revision, words[0u64], object, has_object),
             _ -> (62u64)
         }
     }
-    machine read_partial(gate: @|kernel|::Gate, root: u64, revision: u64, st_w: u64, obj: u64, has_obj: bool) -> u64
-    requires root <= 1u64 && revision <= 30u64
-    reaches none blocks? {
-        mutable buf: [u8; 4096];
-        let sr: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, @mutable buf, 4096u64);
+    machine read_partial(
+        gate: @|kernel|::Gate,
+        root: u64,
+        revision: u64,
+        st_w: u64,
+        obj: u64,
+        has_obj: bool
+    ) -> u64
+        requires root <= 1u64 && revision <= 30u64
+        reaches none
+        blocks?
+    {
+        mutable page_buffer: [u8; 4096];
+        let sr: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, @mutable page_buffer, 4096u64);
         let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, obj);
-        transition st_w == 0u64 && has_obj && sr == 0u64 && rel == 0u64 && verify_tail_slice(@buf, root, revision) {
+        transition st_w == 0u64 && has_obj && sr == 0u64 && rel == 0u64 && verify_tail_slice(@page_buffer, root, revision) {
             true -> (0u64),
             _ -> (63u64)
         }
     }
 }
 
-machine check_status(gate: @|kernel|::Gate, client: @mutable |client|::Client, req: @[u64; 8], expected: u64) -> bool
-reaches none blocks? terminates? {
+machine check_status(
+    gate: @|kernel|::Gate,
+    client: @mutable |client|::Client,
+    req: @[u64; 8],
+    expected: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     let r: |client|::ExchangeResult = blocks? |client|::call_inline(gate, client, req, 0u64);
     transition r {
         |client|::ExchangeResult::Ok { words, object, has_object } -> (words[0u64] == expected),
@@ -317,16 +607,28 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine run(gate: @|kernel|::Gate, root: u64) -> u64
-reaches none blocks? terminates? {
+public machine run(
+    gate: @|kernel|::Gate,
+    root: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition root <= 1u64 {
         true -> blocks? start(gate, root),
         _ -> (70u64)
     }
 
-    machine start(gate: @|kernel|::Gate, root: u64) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine start(
+        gate: @|kernel|::Gate,
+        root: u64
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable client: |client|::Client;
         let st: u64 = blocks? |client|::open_client(gate, @mutable client);
         transition st == 0u64 {
@@ -335,9 +637,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine read_head(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine read_head(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let r: |client|::ExchangeResult = blocks? |client|::call_inline(gate, client, @|client|::packet(|wire|::HEAD, 1u64, 0u64, 0u64, 0u64), 0u64);
         transition r {
             |client|::ExchangeResult::Ok { words, object, has_object } -> blocks? dispatch_head(gate, client, root, @words),
@@ -345,9 +654,17 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine dispatch_head(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, words: @[u64; 8]) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine dispatch_head(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        words: @[u64; 8]
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
             words[0u64] == |wire|::MISSING -> blocks? stage0(gate, client, root),
             words[0u64] == 0u64 && words[2u64] == 9u64 -> blocks? stage9(gate, client, root),
@@ -356,9 +673,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine stage0(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine stage0(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let p1: u64 = blocks? publish_rev(gate, client, root, 1u64);
         let pinned: bool = blocks? check_status(gate, client, @|client|::packet(|wire|::PIN, 1u64, 1u64, 0u64, 0u64), 0u64);
         transition p1 == 0u64 && pinned {
@@ -367,18 +691,34 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine loop_2_to_9(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, rev: u64) -> u64
-    requires root <= 1u64 && rev >= 2u64 && rev <= 10u64
-    reaches none blocks? terminates? {
+    machine loop_2_to_9(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        rev: u64
+    ) -> u64
+        requires root <= 1u64 && rev >= 2u64 && rev <= 10u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition rev <= 9u64 {
             true -> blocks? step_2_to_9(gate, client, root, rev),
             _ -> blocks? finish_stage0(gate, client, root)
         }
     }
 
-    machine step_2_to_9(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, rev: u64) -> u64
-    requires root <= 1u64 && rev >= 2u64 && rev <= 9u64
-    reaches none blocks? terminates? {
+    machine step_2_to_9(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        rev: u64
+    ) -> u64
+        requires root <= 1u64 && rev >= 2u64 && rev <= 9u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let p: u64 = blocks? publish_rev(gate, client, root, rev);
         let c: u64 = blocks? collect_all(gate, client);
         let v: u64 = blocks? verify_bulk(gate, client, root, 1u64, true);
@@ -388,9 +728,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine finish_stage0(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine finish_stage0(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let v: u64 = blocks? verify_bulk(gate, client, root, 9u64, false);
         let pr: u64 = blocks? run_pressure(gate, client, root, 9u64);
         transition v == 0u64 && pr == 0u64 {
@@ -399,9 +746,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine stage9(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine stage9(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let v9: u64 = blocks? verify_bulk(gate, client, root, 9u64, false);
         let v1: u64 = blocks? verify_bulk(gate, client, root, 1u64, true);
         let stale: bool = blocks? check_status(gate, client, @|client|::packet(|wire|::RELEASE, 1u64, 2u64, 0u64, 0u64), |abi_user|::WOULD_BLOCK);
@@ -413,18 +767,34 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine loop_10_to_25(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, rev: u64) -> u64
-    requires root <= 1u64 && rev >= 10u64 && rev <= 26u64
-    reaches none blocks? terminates? {
+    machine loop_10_to_25(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        rev: u64
+    ) -> u64
+        requires root <= 1u64 && rev >= 10u64 && rev <= 26u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition rev <= 25u64 {
             true -> blocks? step_10_to_25(gate, client, root, rev),
             _ -> blocks? finish_stage9(gate, client, root)
         }
     }
 
-    machine step_10_to_25(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64, rev: u64) -> u64
-    requires root <= 1u64 && rev >= 10u64 && rev <= 25u64
-    reaches none blocks? terminates? {
+    machine step_10_to_25(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64,
+        rev: u64
+    ) -> u64
+        requires root <= 1u64 && rev >= 10u64 && rev <= 25u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let p: u64 = blocks? publish_rev(gate, client, root, rev);
         let c: u64 = blocks? collect_all(gate, client);
         transition p == 0u64 && c == 0u64 {
@@ -433,9 +803,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine finish_stage9(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine finish_stage9(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let v: u64 = blocks? verify_bulk(gate, client, root, 25u64, false);
         transition v == 0u64 {
             true -> blocks? emit_done(gate, client, 25u64),
@@ -443,9 +820,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine stage25(gate: @|kernel|::Gate, client: @mutable |client|::Client, root: u64) -> u64
-    requires root <= 1u64
-    reaches none blocks? terminates? {
+    machine stage25(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        root: u64
+    ) -> u64
+        requires root <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let v: u64 = blocks? verify_bulk(gate, client, root, 25u64, false);
         let pin_ref: bool = blocks? check_status(gate, client, @|client|::packet(|wire|::PIN, 1u64, 1u64, 0u64, 0u64), |abi_user|::WOULD_BLOCK);
         let bp: |client|::ExchangeResult = blocks? |client|::exchange(gate, client, @|client|::packet(|wire|::BULK_PIN, 1u64, 1u64, 0u64, 8192u64), 0u64);
@@ -454,7 +838,11 @@ reaches none blocks? terminates? {
             true -> blocks? emit_done(gate, client, 26u64),
             _ -> (79u64)
         }
-        machine is_wb_no_obj(r: |client|::ExchangeResult) -> bool reaches none {
+        machine is_wb_no_obj(
+            r: |client|::ExchangeResult
+        ) -> bool
+            reaches none
+        {
             transition r {
                 |client|::ExchangeResult::Ok { words, object, has_object } -> (!has_object && words[0u64] == |abi_user|::WOULD_BLOCK),
                 _ -> (false)
@@ -462,8 +850,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine emit_done(gate: @|kernel|::Gate, client: @mutable |client|::Client, outcome: u64) -> u64
-    reaches none blocks? terminates? {
+    machine emit_done(
+        gate: @|kernel|::Gate,
+        client: @mutable |client|::Client,
+        outcome: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |client|::close_client(gate, client);
         let msg: [u8; 52] = "Cathedral objects: retention and bulk checks passed\n";
         |client|::write_msg(gate, @msg[..]);

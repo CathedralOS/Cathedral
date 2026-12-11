@@ -4,61 +4,117 @@ use {wire}/storage.omg as wire;
 use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task_main;
 use {runtime}/connection/main.omg as conn;
-use {runtime}/connection/call.omg as call;
+use {runtime}/connection/call.omg;
 use {runtime}/time.omg;
 
 // Little-endian "health" (6 bytes) and "ready" (5 bytes).
 const HEALTH_WORD: u64 = 0x000068746c616568u64;
 const READY_WORD: u64 = 0x0000007964616572u64;
 
-machine write_msg(gate: @|kernel|::Gate, bytes: @[u8]) reaches none {
-    mutable buf: [u8; 256];
-    let n: u64 = min_u64(bytes.length, 256u64);
-    copy_bytes(@mutable buf, bytes, n, 0u64);
-    let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @buf, n);
-    machine min_u64(a: u64, b: u64) -> u64 ensures result <= a && result <= b reaches none {
-        transition a <= b { true -> (a), _ -> (b) }
-    }
-    machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
-    requires n <= 256u64 && n <= src.length && i <= n
+machine write_msg(
+    gate: @|kernel|::Gate,
+    bytes: @[u8]
+)
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        transition i < n { true -> step(dst, src, n, i), _ -> done() }
+{
+    mutable message_buffer: [u8; 256];
+    let byte_count: u64 = min_u64(bytes.length, 256u64);
+    copy_bytes(@mutable message_buffer, bytes, byte_count, 0u64);
+    let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @message_buffer, byte_count);
+    machine min_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= a && result <= b
+        reaches none
+    {
+        transition a <= b {
+            true -> (a),
+            _ -> (b)
+        }
     }
-    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
-    requires n <= 256u64 && n <= src.length && i < n
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        dst[i] = src[i];
-        copy_bytes(dst, src, n, i + 1u64)
+    machine copy_bytes(
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        byte_count: u64,
+        byte_index: u64
+    )
+        requires byte_count <= 256u64 && byte_count <= source.length && byte_index <= byte_count
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
+    {
+        transition byte_index < byte_count {
+            true -> step(destination, source, byte_count, byte_index),
+            _ -> done()
+        }
     }
-    machine done() reaches none {}
+    machine step(
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        byte_count: u64,
+        byte_index: u64
+    )
+        requires byte_count <= 256u64 && byte_count <= source.length && byte_index < byte_count
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
+    {
+        destination[byte_index] = source[byte_index];
+        copy_bytes(destination, source, byte_count, byte_index + 1u64)
+    }
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine idle_forever(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+machine idle_forever(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
     blocks? idle_forever(gate)
 }
 
-machine words_all_zero(w: @[u64; 8]) -> bool reaches none {
-    w[0u64] == 0u64 && w[1u64] == 0u64 && w[2u64] == 0u64 && w[3u64] == 0u64
-        && w[4u64] == 0u64 && w[5u64] == 0u64 && w[6u64] == 0u64 && w[7u64] == 0u64
+machine words_all_zero(
+    w: @[u64; 8]
+) -> bool
+    reaches none
+{
+    w[0u64] == 0u64 && w[1u64] == 0u64 && w[2u64] == 0u64 && w[3u64] == 0u64 && w[4u64] == 0u64 && w[5u64] == 0u64 && w[6u64] == 0u64 && w[7u64] == 0u64
 }
 
-public machine run(gate: @|kernel|::Gate, is_retention: bool) -> u64
-reaches none blocks? terminates? {
+public machine run(
+    gate: @|kernel|::Gate,
+    is_retention: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let l0: u64 = |task_main|::launch(gate, 0u64);
     let l1: u64 = |task_main|::launch(gate, 1u64);
     let l2: u64 = |task_main|::launch(gate, 2u64);
-    transition clock < |kernel|::ERROR_BASE
-        && l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE && l2 < |kernel|::ERROR_BASE {
+    transition clock < |kernel|::ERROR_BASE && l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE && l2 < |kernel|::ERROR_BASE {
         true -> blocks? spawn_provider(gate, clock, l0, l1, l2, is_retention),
         _ -> (1u64)
     }
 
-    machine spawn_provider(gate: @|kernel|::Gate, clock: u64, l0: u64, l1: u64, l2: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine spawn_provider(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        l0: u64,
+        l1: u64,
+        l2: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let eps: [u64; 5];
         let loans: [u64; 14];
         let provider: u64 = blocks? |task_main|::spawn(gate, l0, 0u64, @eps, 0u64, @loans, 0u64);
@@ -68,8 +124,19 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine open_control(gate: @|kernel|::Gate, clock: u64, l0: u64, l1: u64, l2: u64, provider: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine open_control(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        l0: u64,
+        l1: u64,
+        l2: u64,
+        provider: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Failed { code } -> (3u64),
@@ -77,17 +144,43 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine connect_control(gate: @|kernel|::Gate, clock: u64, l0: u64, l1: u64, l2: u64, provider: u64, deadline: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine connect_control(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        l0: u64,
+        l1: u64,
+        l2: u64,
+        provider: u64,
+        deadline: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let opened: |task_main|::Control = |task_main|::control(gate, l0);
         transition opened {
             |task_main|::Control::Failed { code } -> (4u64),
-            |task_main|::Control::Ready { channel } -> blocks? handshake(gate, clock, l1, l2, provider, channel.sender, channel.receiver, deadline, is_retention)
+            |task_main|::Control::Ready { channel } ->
+                blocks? handshake(gate, clock, l1, l2, provider, channel.sender, channel.receiver, deadline, is_retention)
         }
     }
 
-    machine handshake(gate: @|kernel|::Gate, clock: u64, l1: u64, l2: u64, provider: u64, sender: u64, receiver: u64, deadline: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine handshake(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        l1: u64,
+        l2: u64,
+        provider: u64,
+        sender: u64,
+        receiver: u64,
+        deadline: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable ctrl: |conn|::Peer;
         let st: u64 = blocks? |conn|::connect(gate, @mutable ctrl, sender, receiver, deadline);
         transition st == 0u64 {
@@ -96,8 +189,19 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_health(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, l1: u64, l2: u64, provider: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine check_health(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        l1: u64,
+        l2: u64,
+        provider: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let req: [u64; 8] = [HEALTH_WORD, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let rep: |call|::CallReply = blocks? |call|::exchange_bytes(gate, ctrl, clock, @req, 6u64);
         transition rep {
@@ -106,16 +210,39 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine verify_health(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, l1: u64, l2: u64, provider: u64, frame: |conn|::Frame, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine verify_health(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        l1: u64,
+        l2: u64,
+        provider: u64,
+        frame: |conn|::Frame,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition frame.bytes == 5u64 && (frame.payload[0u64] & 0xffffffffffu64) == READY_WORD {
             true -> blocks? run_clients(gate, clock, ctrl, l1, l2, provider, is_retention),
             _ -> (7u64)
         }
     }
 
-    machine run_clients(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, l1: u64, l2: u64, provider: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine run_clients(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        l1: u64,
+        l2: u64,
+        provider: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ready_msg: [u8; 46] = "Cathedral objects: shared owner control ready\n";
         write_msg(gate, @ready_msg[..]);
         let eps: [u64; 5];
@@ -127,8 +254,19 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine wait_first(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, l2: u64, provider: u64, c1: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine wait_first(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        l2: u64,
+        provider: u64,
+        c1: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let e1: |task_main|::Exit = blocks? |task_main|::wait(gate, c1);
         transition e1 {
             |task_main|::Exit::Returned { status } -> blocks? spawn_second(gate, clock, ctrl, l2, provider, status, is_retention),
@@ -136,8 +274,19 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine spawn_second(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, l2: u64, provider: u64, first_status: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine spawn_second(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        l2: u64,
+        provider: u64,
+        first_status: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let eps: [u64; 5];
         let loans: [u64; 14];
         let c2: u64 = blocks? |task_main|::spawn(gate, l2, 1u64, @eps, 0u64, @loans, 0u64);
@@ -147,8 +296,19 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine wait_second(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, provider: u64, first_status: u64, c2: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine wait_second(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        provider: u64,
+        first_status: u64,
+        c2: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let e2: |task_main|::Exit = blocks? |task_main|::wait(gate, c2);
         transition e2 {
             |task_main|::Exit::Returned { status } -> blocks? check_stage(gate, clock, ctrl, provider, first_status, status, is_retention),
@@ -156,16 +316,37 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_stage(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, provider: u64, first_status: u64, second_status: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine check_stage(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        provider: u64,
+        first_status: u64,
+        second_status: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition first_status == second_status {
             true -> blocks? dispatch_stage(gate, clock, ctrl, provider, first_status, is_retention),
             _ -> (12u64)
         }
     }
 
-    machine dispatch_stage(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, provider: u64, status: u64, is_retention: bool) -> u64
-    reaches none blocks? terminates? {
+    machine dispatch_stage(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        provider: u64,
+        status: u64,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let first_marker: u64 = pick_u64(is_retention, 9u64, 1u64);
         let final_marker: u64 = pick_u64(is_retention, 26u64, 2u64);
         transition {
@@ -174,36 +355,78 @@ reaches none blocks? terminates? {
             status == final_marker -> blocks? close_provider(gate, clock, ctrl, provider),
             _ -> (13u64)
         }
-        machine pick_u64(cond: bool, a: u64, b: u64) -> u64 reaches none {
-            transition cond { true -> (a), _ -> (b) }
+        machine pick_u64(
+            cond: bool,
+            a: u64,
+            b: u64
+        ) -> u64
+            reaches none
+        {
+            transition cond {
+                true -> (a),
+                _ -> (b)
+            }
         }
     }
 
-    machine emit_collected(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    machine emit_collected(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let msg: [u8; 41] = "Cathedral objects: collected revision 25\n";
         write_msg(gate, @msg[..]);
         blocks? idle_forever(gate)
     }
 
-    machine emit_first(gate: @|kernel|::Gate, is_retention: bool) -> u64 reaches none blocks? terminates? {
+    machine emit_first(
+        gate: @|kernel|::Gate,
+        is_retention: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition is_retention {
             true -> blocks? emit_pinned(gate),
             _ -> blocks? emit_ack1(gate)
         }
-        machine emit_pinned(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+        machine emit_pinned(
+            gate: @|kernel|::Gate
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
             let msg: [u8; 37] = "Cathedral objects: pinned revision 9\n";
             write_msg(gate, @msg[..]);
             blocks? idle_forever(gate)
         }
-        machine emit_ack1(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+        machine emit_ack1(
+            gate: @|kernel|::Gate
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
             let msg: [u8; 43] = "Cathedral objects: acknowledged revision 1\n";
             write_msg(gate, @msg[..]);
             blocks? idle_forever(gate)
         }
     }
 
-    machine close_provider(gate: @|kernel|::Gate, clock: u64, ctrl: @mutable |conn|::Peer, provider: u64) -> u64
-    reaches none blocks? terminates? {
+    machine close_provider(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        ctrl: @mutable |conn|::Peer,
+        provider: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let req: [u64; 8] = [|wire|::CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let rep: |call|::CallReply = blocks? |call|::exchange(gate, ctrl, clock, @req);
         transition rep {
@@ -212,16 +435,31 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_close_reply(gate: @|kernel|::Gate, ctrl: @mutable |conn|::Peer, provider: u64, frame: |conn|::Frame) -> u64
-    reaches none blocks? terminates? {
+    machine check_close_reply(
+        gate: @|kernel|::Gate,
+        ctrl: @mutable |conn|::Peer,
+        provider: u64,
+        frame: |conn|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition frame.bytes == 64u64 && words_all_zero(@frame.payload) {
             true -> blocks? wait_provider(gate, ctrl, provider),
             _ -> (15u64)
         }
     }
 
-    machine wait_provider(gate: @|kernel|::Gate, ctrl: @mutable |conn|::Peer, provider: u64) -> u64
-    reaches none blocks? terminates? {
+    machine wait_provider(
+        gate: @|kernel|::Gate,
+        ctrl: @mutable |conn|::Peer,
+        provider: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let pe: |task_main|::Exit = blocks? |task_main|::wait(gate, provider);
         transition pe {
             |task_main|::Exit::Returned { status } -> blocks? check_provider_exit(gate, ctrl, status),
@@ -229,30 +467,47 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_provider_exit(gate: @|kernel|::Gate, ctrl: @mutable |conn|::Peer, status: u64) -> u64
-    reaches none blocks? terminates? {
+    machine check_provider_exit(
+        gate: @|kernel|::Gate,
+        ctrl: @mutable |conn|::Peer,
+        status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition status == 0u64 {
             true -> blocks? retire_and_check(gate, ctrl),
             _ -> (17u64)
         }
     }
 
-    machine retire_and_check(gate: @|kernel|::Gate, ctrl: @mutable |conn|::Peer) -> u64
-    reaches none blocks? terminates? {
+    machine retire_and_check(
+        gate: @|kernel|::Gate,
+        ctrl: @mutable |conn|::Peer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |conn|::close(gate, ctrl);
         mutable rb: [u64; 8];
         mutable nb: [u64; 8];
         let s0: u64 = |kernel|::Kernel::resource_budget(gate, @mutable rb);
         let s1: u64 = |kernel|::Kernel::notification_budget(gate, @mutable nb);
-        transition s0 == 0u64 && s1 == 0u64
-            && rb[3u64] == 0u64 && rb[4u64] == 0u64 && rb[5u64] == 0u64
-            && nb[1u64] == 0u64 && nb[3u64] == 0u64 {
+        transition s0 == 0u64 && s1 == 0u64 && rb[3u64] == 0u64 && rb[4u64] == 0u64 && rb[5u64] == 0u64 && nb[1u64] == 0u64 && nb[3u64] == 0u64 {
             true -> blocks? emit_final(gate),
             _ -> (18u64)
         }
     }
 
-    machine emit_final(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    machine emit_final(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let m1: [u8; 52] = "Cathedral objects: shared owner resources reclaimed\n";
         let m2: [u8; 62] = "Cathedral objects: recovered content and private roots passed\n";
         write_msg(gate, @m1[..]);
