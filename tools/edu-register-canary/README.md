@@ -119,8 +119,9 @@ ACPICA 20250404 evaluated all 128 `QROW` queries separately after
 `_PIC(0)` and `_PIC(1)`. They selected LNKA–LNKH and GSIA–GSIH respectively.
 The native canary checks all 256 selections on the original and relocated
 DSDTs. Changing the Store source from Arg0 to Zero or making the APIC branch
-return the PIC package fails with a repaired SDT checksum. The EFI witness
-reads the DSDT in the guest. Executing this route lookup there remains open.
+return the PIC package fails with a repaired SDT checksum. The EFI witness runs the same method evaluator on a fresh copy of the active
+DSDT. It checks INTA for each of the three EDU slots in both interrupt models.
+The check precedes BAR discovery, so it also runs when EDU is absent.
 
 ### Reproduce the first row
 
@@ -196,7 +197,12 @@ The platform parser verifies each complete checksum. Corrupting the final byte
 of the copied DSDT must produce a checksum error.
 
 Build the guest from the repository root and copy it into an empty ESP directory.
-The four boots with the complete table-chain checks passed with stock Omega `ab36a529ac6`.
+The table-chain-only version passed all four boots with stock Omega `ab36a529ac6`.
+For the larger method interpreter, that revision and `f57df1e5d5c` stop during
+register allocation. The full probe passed all four boots with Omega
+`c7cc604068e` and the installed-symbol padding verification change recorded
+in the [kernel handoff](../../TASKS_RUST.md). Its physical entry switches
+to the image-backed stack before the first call.
 On the same OVMF image, Omega `3b822fb2e60` generated an EFI binary that
 stopped on an invalid-opcode exception at image offset `0x1033` in a
 `vpxor` instruction with CR4.OSXSAVE clear.

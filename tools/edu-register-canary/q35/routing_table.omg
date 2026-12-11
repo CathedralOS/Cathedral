@@ -203,11 +203,12 @@ machine fixture_namespace(
 public machine q35_literal(
     input: @[u8]
 ) -> bool {
-    q35_package(input, true)
+    q35_package(input, true, true)
 }
 public machine q35_package(
     input: @[u8],
-    apic: bool
+    apic: bool,
+    all_rows: bool
 ) -> bool {
     let prefix: u32 = match apic {
         true -> 0x00495347,
@@ -215,7 +216,12 @@ public machine q35_package(
     };
     mutable space: |aml|::Namespace;
     let scope: |aml|::Path = fixture_namespace(@mutable space, prefix);
-    check_wire_rows(input, @space, scope, prefix, 0)
+    transition all_rows {
+        true -> check_wire_rows(input, @space, scope, prefix, 0),
+        false -> {
+            check_row(input, @space, scope, prefix, 4) && check_row(input, @space, scope, prefix, 8) && check_row(input, @space, scope, prefix, 12)
+        }
+    }
 }
 
 machine check_wire_rows(
@@ -230,13 +236,25 @@ machine check_wire_rows(
 {
     transition index < 128 {
         true -> {
-            let selected: |model|::Selection = |literal|::select(input, space, scope, (index / 4) as u16, (index % 4) as u8);
-            let expected: u32 = prefix | ((LINKS[index] as u32) << 24);
-            transition matches(selected, index, expected) {
+            transition check_row(input, space, scope, prefix, index) {
                 true -> check_wire_rows(input, space, scope, prefix, index + 1),
                 false -> false
             }
         },
         false -> true
     }
+}
+
+machine check_row(
+    input: @[u8],
+    space: @|aml|::Namespace,
+    scope: |aml|::Path,
+    prefix: u32,
+    index: u64
+) -> bool
+    requires index < 128
+{
+    let selected: |model|::Selection = |literal|::select(input, space, scope, (index / 4) as u16, (index % 4) as u8);
+    let expected: u32 = prefix | ((LINKS[index] as u32) << 24);
+    matches(selected, index, expected)
 }

@@ -434,7 +434,10 @@ and observes the corresponding namespace writes on the original and relocated DS
 The same Program executes the PCI root `_PRT` control flow and suspends at
 the named return. Both selected packages are read from the original table.
 All 256 device/pin/model selections agree with independent ACPICA method
-evaluations. Executing this route lookup in the guest remains open.
+evaluations. The EFI witness now executes both methods on OVMF’s live table
+and checks each model’s INTA link for EDU slots 1, 2 and 3. Resolving the
+selected link’s current resources and delivering interrupts to an admitted
+userspace driver remain open.
 
 ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md) cover GAS,
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and
