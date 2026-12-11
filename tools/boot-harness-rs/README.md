@@ -115,3 +115,11 @@ Timing and trace analyzers run directly in pure Omega:
 
 Runs default to QEMU TCG (`-machine q35 -cpu Haswell -accel tcg -smp 1`); compare timing numbers only within the same accelerator.
 
+
+The `notes-test` and `notes-recovery-test` profiles install Matrix at the
+first root object and Notes beneath it. The running desktop receives its
+initial services from the bundle and reads both program images from storage.
+The root sibling starts with storage withheld and then receives its own
+provider. The nested editor receives its program subtree. Both profiles keep
+`notes-seed.raw` from immediately after installation for the exact cold-volume
+verification.
