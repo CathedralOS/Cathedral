@@ -10801,6 +10801,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   admitted the image, and the guest verified its scoped reads, writes and
   sibling isolation through provider replacement. This boot passed on q35
   with QEMU 8.2.2 and stock Omega `f57df1e5d5c`.
+  The owner can now read an executable from its store and launch a sibling
+  with storage withheld. In the recursive storage guest, a malformed request
+  was refused, the child received DENIED before its grant, and a grant from
+  source one made its private text readable. Object one on source zero still
+  held the ELF. The same slot then passed the bound launch and funding probes.
 - [x] **Choose the next kernel/device milestone.** Extend the existing
   [UART driver lifecycle witness](source/distribution/lab/devices/process/supervisor.omg)
   with a second userspace driver for the QEMU EDU PCI function. Its liveness

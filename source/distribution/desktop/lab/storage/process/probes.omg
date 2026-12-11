@@ -350,6 +350,42 @@ public machine attenuation(
     }
 }
 
+// The image is object 1 on source zero. The same ID on source one is
+// the sibling's private text. The sibling must see neither until granted.
+machine sibling_from_store(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let invalid: bool = blocks? |helpers|::expect_query_err(
+        gate,
+        f,
+        0u64,
+        [
+            |matrix|::RUN_OBJECT_UNBOUND,
+            1u64,
+            1u64,
+            1u64,
+            0u64,
+            3u64,
+            0u64,
+            0u64
+        ],
+        |kernel|::DENIED
+    );
+    let pages: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RUN_PAGES, 1u64, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64]);
+    let launched: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RUN_OBJECT_UNBOUND, 1u64, 1u64, 0u64, 0u64, 3u64, 0u64, 0u64]);
+    let withheld: bool = blocks? |helpers|::expect_text_err(gate, f, 3u64, 1u64, |kernel|::DENIED);
+    let granted: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STORAGE_GRANT, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let outside: [u8; 12] = "outside root";
+    let isolated: bool = blocks? |helpers|::expect_text(gate, f, 3u64, 1u64, @outside[..]);
+    let stopped: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    invalid && pages && launched && withheld && granted && isolated && stopped
+}
+
 public machine launching(
     gate: @|kernel|::Gate,
     f: @mutable |fix|::Fixture
@@ -362,7 +398,12 @@ public machine launching(
     let p_state: [u8; 13] = "program state";
     let p_code: [u8; 4] = "code";
     let o1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::STOP, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    let o2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::RUN_PAGES, 1u64, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64]);
+    let o2: bool = (blocks? sibling_from_store(gate, f)) && (blocks? |fix|::owner(
+        gate,
+        f,
+        0u64,
+        [|matrix|::RUN_PAGES, 1u64, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64]
+    ));
     let e1: bool = blocks? |helpers|::expect_query_err(gate, f, 0u64, [|matrix|::RUN_OBJECT, 1u64, 99u64, 99u64, 0u64, 3u64, 0u64, 0u64], |store|::MISSING);
     // Repeat the same underfunded stored launch on one slot. The next launch
     // must be able to use that slot with an ordinary physical allocation.
