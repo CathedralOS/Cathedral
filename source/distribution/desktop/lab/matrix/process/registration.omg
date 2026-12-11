@@ -4,50 +4,92 @@ use {matrix}/matrix.omg;
 use {runtime}/kernel.omg;
 use helpers.omg;
 
-public machine exercise(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
-reaches none blocks? terminates? {
+public machine exercise(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     let vres: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
     transition vres {
         |fix|::PacketResult::Ok { words } -> blocks? drain_and_run(gate, f, words[1]),
         |fix|::PacketResult::Failed { code } -> (false)
     }
 
-    machine drain_and_run(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64) -> bool
-    reaches none blocks? terminates? {
-        let res: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
-        transition res {
+    machine drain_and_run(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply_result: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
+        transition reply_result {
             |fix|::PacketResult::Ok { words } -> blocks? check_drain(gate, f, epoch, words[2]),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
 
-    machine check_drain(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, kind: u64) -> bool
-    reaches none blocks? terminates? {
+    machine check_drain(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        kind: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition kind == |matrix|::NONE {
             true -> blocks? part1(gate, f, epoch),
             _ -> blocks? drain_and_run(gate, f, epoch)
         }
     }
 
-    machine create_id(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, index: u64, op: u64, arg: u64) -> u64
-    requires index <= 3u64
-    reaches none blocks? terminates? {
-        let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, [op, arg, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        transition res {
+    machine create_id(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        index: u64,
+        op: u64,
+        arg: u64
+    ) -> u64
+        requires index <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let reply_result: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, [op, arg, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition reply_result {
             |fix|::PacketResult::Ok { words } -> check_created(words[0], words[1]),
             |fix|::PacketResult::Failed { code } -> (0u64)
         }
     }
 
-    machine check_created(st: u64, id: u64) -> u64 reaches none {
+    machine check_created(
+        st: u64,
+        id: u64
+    ) -> u64
+        reaches none
+    {
         transition st == 0u64 && id != 0u64 {
             true -> (id),
             _ -> (0u64)
         }
     }
 
-    machine part1(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64) -> bool
-    reaches none blocks? terminates? {
+    machine part1(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let outer: u64 = blocks? create_id(gate, f, 0u64, |matrix|::INPUT_GROUP_CREATE, 0u64);
         let inner: u64 = blocks? create_id(gate, f, 1u64, |matrix|::INPUT_GROUP_CREATE, 0u64);
         let local: u64 = blocks? create_id(gate, f, 1u64, |matrix|::INPUT_CHANNEL_CREATE, inner);
@@ -59,75 +101,218 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine after_local(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, outer: u64, inner: u64, local: u64, ev: |fix|::PacketResult) -> bool
-    reaches none blocks? terminates? {
+    machine after_local(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        outer: u64,
+        inner: u64,
+        local: u64,
+        ev: |fix|::PacketResult
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition ev {
             |fix|::PacketResult::Ok { words } -> blocks? run_channels(gate, f, epoch, outer, inner, local, words),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
 
-    machine run_channels(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, outer: u64, inner: u64, local: u64, local_ev: [u64; 8]) -> bool
-    reaches none blocks? terminates? {
+    machine run_channels(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        outer: u64,
+        inner: u64,
+        local: u64,
+        local_ev: [u64; 8]
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition local_ev[2] == |matrix|::POINTER {
             true -> blocks? loop_channels(gate, f, epoch, outer, inner, local, local_ev[6], local_ev[7], local_ev[6], 0u64),
             _ -> (false)
         }
     }
 
-    machine loop_channels(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, outer: u64, inner: u64, local: u64, local_ch: u64, local_grp: u64, prev: u64, i: u64) -> bool
-    reaches none blocks? terminates? {
-        transition i < 8u64 {
-            true -> blocks? one_channel(gate, f, epoch, outer, inner, local, local_ch, local_grp, prev, i),
-            _ -> blocks? after_channels(gate, f, epoch, outer, inner, local, local_ch)
+    machine loop_channels(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        outer: u64,
+        inner: u64,
+        local: u64,
+        local_channel_id: u64,
+        local_group_id: u64,
+        previous_channel_id: u64,
+        channel_index: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition channel_index < 8u64 {
+            true -> blocks? one_channel(gate, f, epoch, outer, inner, local, local_channel_id, local_group_id, previous_channel_id, channel_index),
+            _ -> blocks? after_channels(gate, f, epoch, outer, inner, local, local_channel_id)
         }
     }
 
-    machine one_channel(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, outer: u64, inner: u64, local: u64, local_ch: u64, local_grp: u64, prev: u64, i: u64) -> bool
-    requires i < 8u64
-    reaches none blocks? terminates? {
-        let ch: u64 = blocks? create_id(gate, f, 0u64, |matrix|::INPUT_CHANNEL_CREATE, outer);
-        let p1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::INPUT_POINTER, ch, 115u64, 127u64, 1u64, 0u64, 0u64, 0u64]);
+    machine one_channel(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        outer: u64,
+        inner: u64,
+        local: u64,
+        local_channel_id: u64,
+        local_group_id: u64,
+        previous_channel_id: u64,
+        channel_index: u64
+    ) -> bool
+        requires channel_index < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let channel_id: u64 = blocks? create_id(gate, f, 0u64, |matrix|::INPUT_CHANNEL_CREATE, outer);
+        let pointer_sent: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::INPUT_POINTER, channel_id, 115u64, 127u64, 1u64, 0u64, 0u64, 0u64]);
         let ev: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
-        transition ch != 0u64 && p1 {
-            true -> blocks? check_ch_ev(gate, f, epoch, outer, inner, local, local_ch, local_grp, prev, i, ch, ev),
+        transition channel_id != 0u64 && pointer_sent {
+            true ->
+                blocks? check_channel_event(
+                    gate,
+                    f,
+                    epoch,
+                    outer,
+                    inner,
+                    local,
+                    local_channel_id,
+                    local_group_id,
+                    previous_channel_id,
+                    channel_index,
+                    channel_id,
+                    ev
+                ),
             _ -> (false)
         }
     }
 
-    machine check_ch_ev(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, outer: u64, inner: u64, local: u64, local_ch: u64, local_grp: u64, prev: u64, i: u64, ch: u64, ev: |fix|::PacketResult) -> bool
-    requires i < 8u64
-    reaches none blocks? terminates? {
+    machine check_channel_event(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        outer: u64,
+        inner: u64,
+        local: u64,
+        local_channel_id: u64,
+        local_group_id: u64,
+        previous_channel_id: u64,
+        channel_index: u64,
+        channel_id: u64,
+        ev: |fix|::PacketResult
+    ) -> bool
+        requires channel_index < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition ev {
-            |fix|::PacketResult::Ok { words } -> blocks? retire_ch(gate, f, epoch, outer, inner, local, local_ch, local_grp, prev, i, ch, words),
+            |fix|::PacketResult::Ok { words } ->
+                blocks? retire_channel(
+                    gate,
+                    f,
+                    epoch,
+                    outer,
+                    inner,
+                    local,
+                    local_channel_id,
+                    local_group_id,
+                    previous_channel_id,
+                    channel_index,
+                    channel_id,
+                    words
+                ),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
 
-    machine retire_ch(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, outer: u64, inner: u64, local: u64, local_ch: u64, local_grp: u64, prev: u64, i: u64, ch: u64, ev: [u64; 8]) -> bool
-    requires i < 8u64
-    reaches none blocks? terminates? {
-        let ok1: bool = ev[2] == |matrix|::POINTER && ev[3] == 5u64 && ev[4] == 7u64 && ev[5] == 1u64
-            && ev[6] > prev && ev[7] != local_grp;
-        let r1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::INPUT_CHANNEL_RETIRE, ch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        let ret: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
-        let ret_ok: bool = check_retired(ret, ev[6], ev[7]);
-        let d1: bool = blocks? |helpers|::expect_status(gate, f, 0u64, [|matrix|::INPUT_POINTER, ch, 115u64, 127u64, 0u64, 0u64, 0u64, 0u64], |kernel|::DENIED);
-        transition ok1 && r1 && ret_ok && d1 {
-            true -> blocks? loop_channels(gate, f, epoch, outer, inner, local, local_ch, local_grp, ev[6], i + 1u64),
+    machine retire_channel(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        outer: u64,
+        inner: u64,
+        local: u64,
+        local_channel_id: u64,
+        local_group_id: u64,
+        previous_channel_id: u64,
+        channel_index: u64,
+        channel_id: u64,
+        ev: [u64; 8]
+    ) -> bool
+        requires channel_index < 8u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pointer_event_matches: bool = ev[2] == |matrix|::POINTER && ev[3] == 5u64 && ev[4] == 7u64 && ev[5] == 1u64 && ev[6] > previous_channel_id
+            && ev[7] != local_group_id;
+        let channel_retired: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::INPUT_CHANNEL_RETIRE, channel_id, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        let retirement_reply: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
+        let retirement_event_matches: bool = check_retired(retirement_reply, ev[6], ev[7]);
+        let retired_channel_denied: bool = blocks? |helpers|::expect_status(
+            gate,
+            f,
+            0u64,
+            [
+                |matrix|::INPUT_POINTER,
+                channel_id,
+                115u64,
+                127u64,
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ],
+            |kernel|::DENIED
+        );
+        transition pointer_event_matches && channel_retired && retirement_event_matches && retired_channel_denied {
+            true -> blocks? loop_channels(gate, f, epoch, outer, inner, local, local_channel_id, local_group_id, ev[6], channel_index + 1u64),
             _ -> (false)
         }
     }
 
-    machine check_retired(res: |fix|::PacketResult, ch_id: u64, grp_id: u64) -> bool reaches none {
-        transition res {
-            |fix|::PacketResult::Ok { words } -> (words[2] == |matrix|::RETIRED && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64 && words[6] == ch_id && words[7] == grp_id),
+    machine check_retired(
+        reply_result: |fix|::PacketResult,
+        ch_id: u64,
+        grp_id: u64
+    ) -> bool
+        reaches none
+    {
+        transition reply_result {
+            |fix|::PacketResult::Ok { words } ->
+                (words[2] == |matrix|::RETIRED && words[3] == 0u64 && words[4] == 0u64 && words[5] == 0u64 && words[6] == ch_id && words[7] == grp_id),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
 
-    machine after_channels(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, outer: u64, inner: u64, local: u64, local_ch: u64) -> bool
-    reaches none blocks? terminates? {
+    machine after_channels(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        outer: u64,
+        inner: u64,
+        local: u64,
+        local_ch: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let p1: bool = blocks? |fix|::owner(gate, f, 1u64, [|matrix|::INPUT_POINTER, local, 199u64, 159u64, 1u64, 0u64, 0u64, 0u64]);
         let ev: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
         let ev_ok: bool = check_local_ev(ev, local_ch);
@@ -143,23 +328,45 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_local_ev(res: |fix|::PacketResult, local_ch: u64) -> bool reaches none {
-        transition res {
-            |fix|::PacketResult::Ok { words } -> (words[2] == |matrix|::POINTER && words[3] == 59u64 && words[4] == 39u64 && words[5] == 1u64 && words[6] == local_ch),
+    machine check_local_ev(
+        reply_result: |fix|::PacketResult,
+        local_ch: u64
+    ) -> bool
+        reaches none
+    {
+        transition reply_result {
+            |fix|::PacketResult::Ok { words } ->
+                (words[2] == |matrix|::POINTER && words[3] == 59u64 && words[4] == 39u64 && words[5] == 1u64 && words[6] == local_ch),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
 
-    machine loop_groups(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, i: u64) -> bool
-    reaches none blocks? terminates? {
+    machine loop_groups(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        i: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition i < 8u64 {
             true -> blocks? one_group(gate, f, epoch, i),
             _ -> blocks? check_epoch_done(gate, f, epoch)
         }
     }
 
-    machine one_group(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, i: u64) -> bool
-    reaches none blocks? terminates? {
+    machine one_group(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        i: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let grp: u64 = blocks? create_id(gate, f, 0u64, |matrix|::INPUT_GROUP_CREATE, 0u64);
         let ch: u64 = blocks? create_id(gate, f, 0u64, |matrix|::INPUT_CHANNEL_CREATE, grp);
         let p1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::INPUT_POINTER, ch, 115u64, 127u64, 1u64, 0u64, 0u64, 0u64]);
@@ -170,16 +377,39 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine finish_group(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, i: u64, grp: u64, ch: u64, ev: |fix|::PacketResult) -> bool
-    reaches none blocks? terminates? {
+    machine finish_group(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        i: u64,
+        grp: u64,
+        ch: u64,
+        ev: |fix|::PacketResult
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition ev {
             |fix|::PacketResult::Ok { words } -> blocks? check_group_end(gate, f, epoch, i, grp, ch, words[2], words[7]),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
 
-    machine check_group_end(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64, i: u64, grp: u64, ch: u64, kind: u64, ev_grp: u64) -> bool
-    reaches none blocks? terminates? {
+    machine check_group_end(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64,
+        i: u64,
+        grp: u64,
+        ch: u64,
+        kind: u64,
+        ev_grp: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let r1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::INPUT_CHANNEL_RETIRE, ch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let n1: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, epoch, |matrix|::RETIRED);
         let r2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::INPUT_GROUP_RELEASE, grp, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
@@ -191,15 +421,27 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_ended(res: |fix|::PacketResult, ev_grp: u64) -> bool reaches none {
-        transition res {
+    machine check_ended(
+        reply_result: |fix|::PacketResult,
+        ev_grp: u64
+    ) -> bool
+        reaches none
+    {
+        transition reply_result {
             |fix|::PacketResult::Ok { words } -> (words[2] == |matrix|::GROUP_RETIRED && words[6] == 0u64 && words[7] == ev_grp),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
 
-    machine check_epoch_done(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, epoch: u64) -> bool
-    reaches none blocks? terminates? {
+    machine check_epoch_done(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        epoch: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let v: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
         transition v {
             |fix|::PacketResult::Ok { words } -> announce_if_eq(gate, words[1] == epoch),
@@ -207,14 +449,23 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine announce_if_eq(gate: @|kernel|::Gate, ok: bool) -> bool reaches none {
+    machine announce_if_eq(
+        gate: @|kernel|::Gate,
+        ok: bool
+    ) -> bool
+        reaches none
+    {
         transition ok {
             true -> announce(gate),
             _ -> (false)
         }
     }
 
-    machine announce(gate: @|kernel|::Gate) -> bool reaches none {
+    machine announce(
+        gate: @|kernel|::Gate
+    ) -> bool
+        reaches none
+    {
         let msg: [u8; 71] = "Cathedral matrix: input registration, retirement and namespaces passed\n";
         |fix|::write_line(gate, @msg[..]);
         true

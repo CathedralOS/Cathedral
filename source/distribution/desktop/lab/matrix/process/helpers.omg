@@ -6,8 +6,14 @@ use {runtime}/kernel.omg;
 use {runtime}/main.omg as rt;
 use {runtime}/time.omg;
 
-public machine layout(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture) -> bool
-reaches none blocks? terminates? {
+public machine layout(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     let ok1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::BIND, 800u64, 600u64, |matrix|::KEY_MASK, 0u64, 0u64, 0u64, 0u64]);
     let ok2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::PLACE, 0u64, 100u64, 100u64, 200u64, 160u64, |matrix|::KEY_MASK, 0u64]);
     let ok3: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::PLACE, 1u64, 500u64, 100u64, 100u64, 80u64, |matrix|::KEY_MASK, 0u64]);
@@ -16,151 +22,337 @@ reaches none blocks? terminates? {
     ok1 && ok2 && ok3 && ok4
 }
 
-public machine view(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64) -> |fix|::PacketResult
-requires leaf <= 3u64
-reaches none blocks? terminates? {
+public machine view(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture,
+    leaf: u64
+) -> |fix|::PacketResult
+    requires leaf <= 3u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? |fix|::query(gate, f, leaf, [|matrix|::VIEW, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
 }
 
-public machine pointer(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, x: u64, y: u64, buttons: u64) -> bool
-reaches none blocks? terminates? {
+public machine pointer(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture,
+    x: u64,
+    y: u64,
+    buttons: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? |fix|::owner(gate, f, 0u64, [|matrix|::POINTER_SOURCE, x, y, buttons, 0u64, 0u64, 0u64, 0u64])
 }
 
-public machine key(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, code: u64, state: u64) -> bool
-reaches none blocks? terminates? {
+public machine key(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture,
+    code: u64,
+    state: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? |fix|::owner(gate, f, 0u64, [|matrix|::KEY_SOURCE, code, state, 0u64, 0u64, 0u64, 0u64, 0u64])
 }
 
-public machine next_event(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64) -> |fix|::PacketResult
-requires leaf <= 3u64
-reaches none blocks? terminates? {
+public machine next_event(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture,
+    leaf: u64,
+    epoch: u64
+) -> |fix|::PacketResult
+    requires leaf <= 3u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, f.clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? poll(gate, f, leaf, epoch, |time|::after(value, 100u64), 0u64),
         |time|::Tick::Failed { code } -> (|fix|::PacketResult::Failed { code: code })
     }
 
-    machine poll(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
-        let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::NEXT, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        transition res {
-            |fix|::PacketResult::Ok { words } -> blocks? inspect(gate, f, leaf, epoch, until, descs, words),
+    machine poll(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let event_reply: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::NEXT, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition event_reply {
+            |fix|::PacketResult::Ok { words } -> blocks? inspect(gate, f, leaf, epoch, event_deadline, described_event_count, words),
             |fix|::PacketResult::Failed { code } -> (|fix|::PacketResult::Failed { code: code })
         }
     }
 
-    machine inspect(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8]) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
+    machine inspect(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8]
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
-            ev[0] == 0u64 && ev[2] == |matrix|::NONE -> blocks? maybe_retry(gate, f, leaf, epoch, until, descs, ev),
-            ev[0] != 0u64 || ev[2] != |matrix|::DESCRIBED -> (|fix|::PacketResult::Ok { words: ev }),
-            _ -> blocks? check_described(gate, f, leaf, epoch, until, descs, ev)
+            event_words[0] == 0u64 && event_words[2] == |matrix|::NONE ->
+                blocks? maybe_retry(gate, f, leaf, epoch, event_deadline, described_event_count, event_words),
+            event_words[0] != 0u64 || event_words[2] != |matrix|::DESCRIBED -> (|fix|::PacketResult::Ok { words: event_words }),
+            _ -> blocks? check_described(gate, f, leaf, epoch, event_deadline, described_event_count, event_words)
         }
     }
 
-    machine maybe_retry(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8]) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
+    machine maybe_retry(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8]
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, f.clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? check_until(gate, f, leaf, epoch, until, descs, ev, value),
+            |time|::Tick::Read { value } -> blocks? check_until(gate, f, leaf, epoch, event_deadline, described_event_count, event_words, value),
             |time|::Tick::Failed { code } -> (|fix|::PacketResult::Failed { code: code })
         }
     }
 
-    machine check_until(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8], now: u64) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
-        transition |time|::reached(now, until) {
-            true -> (|fix|::PacketResult::Ok { words: ev }),
-            _ -> blocks? yield_retry(gate, f, leaf, epoch, until, descs)
+    machine check_until(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8],
+        now: u64
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::reached(now, event_deadline) {
+            true -> (|fix|::PacketResult::Ok { words: event_words }),
+            _ -> blocks? yield_retry(gate, f, leaf, epoch, event_deadline, described_event_count)
         }
     }
 
-    machine yield_retry(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
+    machine yield_retry(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: u64 = blocks? |rt|::yield_now(gate);
-        blocks? poll(gate, f, leaf, epoch, until, descs)
+        blocks? poll(gate, f, leaf, epoch, event_deadline, described_event_count)
     }
 
-    machine check_described(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8]) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
-        transition descs < |matrix|::INPUT_STREAMS {
-            true -> blocks? read_dir(gate, f, leaf, epoch, until, descs + 1u64, ev),
+    machine check_described(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8]
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition described_event_count < |matrix|::INPUT_STREAMS {
+            true -> blocks? read_dir(gate, f, leaf, epoch, event_deadline, described_event_count + 1u64, event_words),
             _ -> (|fix|::PacketResult::Failed { code: |kernel|::IO_ERROR })
         }
     }
 
-    machine read_dir(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8]) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
+    machine read_dir(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8]
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let row: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::INPUT_DIRECTORY, epoch, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         transition row {
-            |fix|::PacketResult::Ok { words } -> blocks? read_desc(gate, f, leaf, epoch, until, descs, ev, words),
+            |fix|::PacketResult::Ok { words } -> blocks? read_desc(gate, f, leaf, epoch, event_deadline, described_event_count, event_words, words),
             |fix|::PacketResult::Failed { code } -> (|fix|::PacketResult::Failed { code: code })
         }
     }
 
-    machine read_desc(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8], row: [u64; 8]) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
+    machine read_desc(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8],
+        row: [u64; 8]
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition row[0] == 0u64 {
-            true -> blocks? query_desc(gate, f, leaf, epoch, until, descs, ev, row[2]),
+            true -> blocks? query_desc(gate, f, leaf, epoch, event_deadline, described_event_count, event_words, row[2]),
             _ -> (|fix|::PacketResult::Failed { code: |kernel|::IO_ERROR })
         }
     }
 
-    machine query_desc(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8], gen: u64) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
-        let d: |fix|::PacketResult = blocks? |fix|::query(gate, f, leaf, [|matrix|::INPUT_DESCRIPTION, epoch, gen, ev[6], 0u64, 0u64, 0u64, 0u64]);
-        transition d {
-            |fix|::PacketResult::Ok { words } -> blocks? match_desc(gate, f, leaf, epoch, until, descs, ev, words),
+    machine query_desc(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8],
+        directory_generation: u64
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let description: |fix|::PacketResult = blocks? |fix|::query(
+            gate,
+            f,
+            leaf,
+            [
+                |matrix|::INPUT_DESCRIPTION,
+                epoch,
+                directory_generation,
+                event_words[6],
+                0u64,
+                0u64,
+                0u64,
+                0u64
+            ]
+        );
+        transition description {
+            |fix|::PacketResult::Ok { words } -> blocks? match_desc(gate, f, leaf, epoch, event_deadline, described_event_count, event_words, words),
             |fix|::PacketResult::Failed { code } -> (|fix|::PacketResult::Failed { code: code })
         }
     }
 
-    machine match_desc(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, until: u64, descs: u64, ev: [u64; 8], d: [u64; 8]) -> |fix|::PacketResult
-    requires leaf <= 3u64
-    reaches none blocks? terminates? {
-        transition d[0] == 0u64 && d[4] == ev[3] && d[5] == ev[4] && d[6] == ev[5] {
-            true -> blocks? poll(gate, f, leaf, epoch, until, descs),
+    machine match_desc(
+        gate: @|kernel|::Gate,
+        f: @mutable |fix|::Fixture,
+        leaf: u64,
+        epoch: u64,
+        event_deadline: u64,
+        described_event_count: u64,
+        event_words: [u64; 8],
+        description: [u64; 8]
+    ) -> |fix|::PacketResult
+        requires leaf <= 3u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition description[0] == 0u64 && description[4] == event_words[3] && description[5] == event_words[4] && description[6] == event_words[5] {
+            true -> blocks? poll(gate, f, leaf, epoch, event_deadline, described_event_count),
             _ -> (|fix|::PacketResult::Failed { code: |kernel|::IO_ERROR })
         }
     }
 }
 
-public machine expect_error(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, index: u64, req: [u64; 8], expected_code: u64) -> bool
-requires index <= 3u64
-reaches none blocks? terminates? {
+public machine expect_error(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture,
+    fixture_leaf_index: u64,
+    request_words: [u64; 8],
+    expected_code: u64
+) -> bool
+    requires fixture_leaf_index <= 3u64
+    reaches none
+    blocks?
+    terminates?
+{
     let expected: [u64; 8] = |matrix|::error(expected_code);
-    let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, req);
-    transition res {
+    let reply_result: |fix|::PacketResult = blocks? |fix|::query(gate, f, fixture_leaf_index, request_words);
+    transition reply_result {
         |fix|::PacketResult::Ok { words } -> (|fix|::words_equal(@words, @expected)),
         |fix|::PacketResult::Failed { code } -> (false)
     }
 }
 
-public machine expect_status(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, index: u64, req: [u64; 8], status: u64) -> bool
-requires index <= 3u64
-reaches none blocks? terminates? {
-    let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, req);
-    transition res {
+public machine expect_status(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture,
+    fixture_leaf_index: u64,
+    request_words: [u64; 8],
+    status: u64
+) -> bool
+    requires fixture_leaf_index <= 3u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let reply_result: |fix|::PacketResult = blocks? |fix|::query(gate, f, fixture_leaf_index, request_words);
+    transition reply_result {
         |fix|::PacketResult::Ok { words } -> (words[0] == status),
         |fix|::PacketResult::Failed { code } -> (false)
     }
 }
 
-public machine expect_next_kind(gate: @|kernel|::Gate, f: @mutable |fix|::Fixture, leaf: u64, epoch: u64, kind: u64) -> bool
-requires leaf <= 3u64
-reaches none blocks? terminates? {
-    let res: |fix|::PacketResult = blocks? next_event(gate, f, leaf, epoch);
-    transition res {
+public machine expect_next_kind(
+    gate: @|kernel|::Gate,
+    f: @mutable |fix|::Fixture,
+    leaf: u64,
+    epoch: u64,
+    kind: u64
+) -> bool
+    requires leaf <= 3u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let reply_result: |fix|::PacketResult = blocks? next_event(gate, f, leaf, epoch);
+    transition reply_result {
         |fix|::PacketResult::Ok { words } -> (words[0] == 0u64 && words[2] == kind),
         |fix|::PacketResult::Failed { code } -> (false)
     }
