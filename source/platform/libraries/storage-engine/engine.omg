@@ -1885,29 +1885,29 @@ machine step_one_level(
         requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let a1: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a1 {
+        let left_branch_allocation: |superblock|::AllocOutcome = alloc_page(engine);
+        transition left_branch_allocation {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> alloc_second(engine, backing, bp, slot, old_b, step, page_index)
+            |superblock|::AllocOutcome::Page { page_index } -> allocate_right_branch(engine, backing, bp, slot, old_b, step, page_index)
         }
     }
 
-    machine alloc_second(
+    machine allocate_right_branch(
         engine: @mutable Engine,
         backing: @mutable [u8],
         bp: u64,
         slot: u64,
         old_b: @[u8; 4096],
         step: UpStep,
-        left_p: u64
+        left_branch_page_index: u64
     ) -> LevelOutcome
         requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let a2: |superblock|::AllocOutcome = alloc_page(engine);
-        transition a2 {
+        let right_branch_allocation: |superblock|::AllocOutcome = alloc_page(engine);
+        transition right_branch_allocation {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> store_split_branches(engine, backing, bp, slot, old_b, step, left_p, page_index)
+            |superblock|::AllocOutcome::Page { page_index } -> store_split_branches(engine, backing, bp, slot, old_b, step, left_branch_page_index, page_index)
         }
     }
 
@@ -1918,14 +1918,14 @@ machine step_one_level(
         slot: u64,
         old_b: @[u8; 4096],
         step: UpStep,
-        left_p: u64,
-        right_p: u64
+        left_branch_page_index: u64,
+        right_branch_page_index: u64
     ) -> LevelOutcome
         requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        transition left_p < |superblock|::MAX_PAGES && right_p < |superblock|::MAX_PAGES {
-            true -> write_split_branches(engine, backing, bp, slot, old_b, step, left_p, right_p),
+        transition left_branch_page_index < |superblock|::MAX_PAGES && right_branch_page_index < |superblock|::MAX_PAGES {
+            true -> write_split_branches(engine, backing, bp, slot, old_b, step, left_branch_page_index, right_branch_page_index),
             _ -> (LevelOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -1937,34 +1937,41 @@ machine step_one_level(
         slot: u64,
         old_b: @[u8; 4096],
         step: UpStep,
-        left_p: u64,
-        right_p: u64
+        left_branch_page_index: u64,
+        right_branch_page_index: u64
     ) -> LevelOutcome
         requires slot <= |branch|::MAX_BRANCH_KEYS
             && step.sep_key.len <= |page|::MAX_KEY_BYTES
-            && left_p < |superblock|::MAX_PAGES
-            && right_p < |superblock|::MAX_PAGES
+            && left_branch_page_index < |superblock|::MAX_PAGES
+            && right_branch_page_index < |superblock|::MAX_PAGES
         reaches none
     {
-        mutable lb: [u8; 4096];
-        mutable rb: [u8; 4096];
-        let sp: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
+        mutable left_branch_bytes: [u8; 4096];
+        mutable right_branch_bytes: [u8; 4096];
+        let branch_split_result: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
             old_b,
             slot,
             step.left_page,
             @step.sep_key,
             step.right_page,
-            @mutable lb,
-            @mutable rb
+            @mutable left_branch_bytes,
+            @mutable right_branch_bytes
         );
-        |page|::seal_data_page(@mutable lb);
-        |page|::seal_data_page(@mutable rb);
-        |page|::store_page_to_backing(backing, left_p, @lb);
-        |page|::store_page_to_backing(backing, right_p, @rb);
+        |page|::seal_data_page(@mutable left_branch_bytes);
+        |page|::seal_data_page(@mutable right_branch_bytes);
+        |page|::store_page_to_backing(backing, left_branch_page_index, @left_branch_bytes);
+        |page|::store_page_to_backing(backing, right_branch_page_index, @right_branch_bytes);
         free_page_staged(engine, bp);
-        transition sp {
+        transition branch_split_result {
             |branch|::BranchSplitOutcome::Split { promoted_key } ->
-                (LevelOutcome::Next { step: UpStep { is_split: true, left_page: left_p, sep_key: promoted_key, right_page: right_p } })
+                (LevelOutcome::Next {
+                    step: UpStep {
+                        is_split: true,
+                        left_page: left_branch_page_index,
+                        sep_key: promoted_key,
+                        right_page: right_branch_page_index
+                    }
+                })
         }
     }
 }

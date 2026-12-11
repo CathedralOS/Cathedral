@@ -519,20 +519,20 @@ public machine branch_split_insert(
     |page|::zero_page(left_out);
     |page|::put_u64_le(left_out, 0u64, |page|::KIND_BRANCH);
     |page|::put_u64_le(left_out, 8u64, 24u64);
-    let left_first: u64 = pick_first(old_page, after_slot, left_child);
-    |page|::put_u64_le(left_out, 16u64, left_first);
+    let leftmost_child_page: u64 = pick_first(old_page, after_slot, left_child);
+    |page|::put_u64_le(left_out, 16u64, leftmost_child_page);
     fill_left(left_out, old_page, after_slot, left_child, sep_key, right_child, 0u64);
 
-    let promoted: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, 24u64);
-    let right_first: u64 = logical_child(old_page, after_slot, left_child, right_child, 24u64);
+    let promoted_separator_key: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, 24u64);
+    let right_branch_first_child_page: u64 = logical_child(old_page, after_slot, left_child, right_child, 24u64);
 
     |page|::zero_page(right_out);
     |page|::put_u64_le(right_out, 0u64, |page|::KIND_BRANCH);
     |page|::put_u64_le(right_out, 8u64, 24u64);
-    |page|::put_u64_le(right_out, 16u64, right_first);
+    |page|::put_u64_le(right_out, 16u64, right_branch_first_child_page);
     fill_right(right_out, old_page, after_slot, left_child, sep_key, right_child, 0u64);
 
-    BranchSplitOutcome::Split { promoted_key: promoted }
+    BranchSplitOutcome::Split { promoted_key: promoted_separator_key }
 
     machine pick_first(
         old_page: @[u8; 4096],
@@ -550,15 +550,15 @@ public machine branch_split_insert(
         old_page: @[u8; 4096],
         after_slot: u64,
         sep_key: @|page|::KeyBuf,
-        logical_idx: u64
+        logical_separator_index: u64
     ) -> |page|::KeyBuf
-        requires after_slot <= MAX_BRANCH_KEYS && logical_idx <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        requires after_slot <= MAX_BRANCH_KEYS && logical_separator_index <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
         transition {
-            logical_idx < after_slot -> branch_key_at(old_page, logical_idx),
-            logical_idx == after_slot -> |page|::key_from_slice(@sep_key.bytes[0..sep_key.len]),
-            _ -> branch_key_at(old_page, logical_idx - 1u64)
+            logical_separator_index < after_slot -> branch_key_at(old_page, logical_separator_index),
+            logical_separator_index == after_slot -> |page|::key_from_slice(@sep_key.bytes[0..sep_key.len]),
+            _ -> branch_key_at(old_page, logical_separator_index - 1u64)
         }
     }
     machine logical_child(
@@ -566,130 +566,158 @@ public machine branch_split_insert(
         after_slot: u64,
         left_child: u64,
         right_child: u64,
-        logical_idx: u64
+        logical_separator_index: u64
     ) -> u64
-        requires after_slot <= MAX_BRANCH_KEYS && logical_idx <= MAX_BRANCH_KEYS
+        requires after_slot <= MAX_BRANCH_KEYS && logical_separator_index <= MAX_BRANCH_KEYS
         reaches none
     {
         transition {
-            logical_idx == after_slot -> (right_child),
-            logical_idx + 1u64 == after_slot -> (left_child),
-            logical_idx < after_slot -> (|page|::get_u64_le(old_page, slot_offset(logical_idx))),
-            _ -> (|page|::get_u64_le(old_page, slot_offset(logical_idx - 1u64)))
+            logical_separator_index == after_slot -> (right_child),
+            logical_separator_index + 1u64 == after_slot -> (left_child),
+            logical_separator_index < after_slot -> (|page|::get_u64_le(old_page, slot_offset(logical_separator_index))),
+            _ -> (|page|::get_u64_le(old_page, slot_offset(logical_separator_index - 1u64)))
         }
     }
     machine fill_left(
-        out: @mutable [u8; 4096],
+        destination_branch: @mutable [u8; 4096],
         old_page: @[u8; 4096],
         after_slot: u64,
         left_child: u64,
         sep_key: @|page|::KeyBuf,
         right_child: u64,
-        idx: u64
+        output_slot_index: u64
     )
-        requires idx <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        requires output_slot_index <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by output_slot_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        transition idx < 24u64 {
-            true -> step_left(out, old_page, after_slot, left_child, sep_key, right_child, idx),
+        transition output_slot_index < 24u64 {
+            true -> read_left_separator(destination_branch, old_page, after_slot, left_child, sep_key, right_child, output_slot_index),
             _ -> done()
         }
     }
-    machine step_left(
-        out: @mutable [u8; 4096],
+    machine read_left_separator(
+        destination_branch: @mutable [u8; 4096],
         old_page: @[u8; 4096],
         after_slot: u64,
         left_child: u64,
         sep_key: @|page|::KeyBuf,
         right_child: u64,
-        idx: u64
+        output_slot_index: u64
     )
-        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        requires output_slot_index < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by output_slot_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        let k: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, idx);
-        let c: u64 = logical_child(old_page, after_slot, left_child, right_child, idx);
-        transition k.len <= |page|::MAX_KEY_BYTES {
-            true -> write_l(out, old_page, after_slot, left_child, sep_key, right_child, idx, c, @k),
+        let separator_key: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, output_slot_index);
+        let right_child_page: u64 = logical_child(old_page, after_slot, left_child, right_child, output_slot_index);
+        transition separator_key.len <= |page|::MAX_KEY_BYTES {
+            true ->
+                write_left_separator(
+                    destination_branch,
+                    old_page,
+                    after_slot,
+                    left_child,
+                    sep_key,
+                    right_child,
+                    output_slot_index,
+                    right_child_page,
+                    @separator_key
+                ),
             _ -> done()
         }
     }
-    machine write_l(
-        out: @mutable [u8; 4096],
+    machine write_left_separator(
+        destination_branch: @mutable [u8; 4096],
         old_page: @[u8; 4096],
         after_slot: u64,
         left_child: u64,
         sep_key: @|page|::KeyBuf,
         right_child: u64,
-        idx: u64,
-        c: u64,
-        k: @|page|::KeyBuf
+        output_slot_index: u64,
+        right_child_page: u64,
+        separator_key: @|page|::KeyBuf
     )
-        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES && k.len <= |page|::MAX_KEY_BYTES
+        requires output_slot_index < 24u64
+            && after_slot <= MAX_BRANCH_KEYS
+            && sep_key.len <= |page|::MAX_KEY_BYTES
+            && separator_key.len <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by output_slot_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        write_slot(out, idx, c, k);
-        fill_left(out, old_page, after_slot, left_child, sep_key, right_child, idx + 1u64)
+        write_slot(destination_branch, output_slot_index, right_child_page, separator_key);
+        fill_left(destination_branch, old_page, after_slot, left_child, sep_key, right_child, output_slot_index + 1u64)
     }
     machine fill_right(
-        out: @mutable [u8; 4096],
+        destination_branch: @mutable [u8; 4096],
         old_page: @[u8; 4096],
         after_slot: u64,
         left_child: u64,
         sep_key: @|page|::KeyBuf,
         right_child: u64,
-        idx: u64
+        output_slot_index: u64
     )
-        requires idx <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        requires output_slot_index <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by output_slot_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        transition idx < 24u64 {
-            true -> step_right(out, old_page, after_slot, left_child, sep_key, right_child, idx),
+        transition output_slot_index < 24u64 {
+            true -> read_right_separator(destination_branch, old_page, after_slot, left_child, sep_key, right_child, output_slot_index),
             _ -> done()
         }
     }
-    machine step_right(
-        out: @mutable [u8; 4096],
+    machine read_right_separator(
+        destination_branch: @mutable [u8; 4096],
         old_page: @[u8; 4096],
         after_slot: u64,
         left_child: u64,
         sep_key: @|page|::KeyBuf,
         right_child: u64,
-        idx: u64
+        output_slot_index: u64
     )
-        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        requires output_slot_index < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by output_slot_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        let logical_idx: u64 = 25u64 + idx;
-        let k: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, logical_idx);
-        let c: u64 = logical_child(old_page, after_slot, left_child, right_child, logical_idx);
-        transition k.len <= |page|::MAX_KEY_BYTES {
-            true -> write_r(out, old_page, after_slot, left_child, sep_key, right_child, idx, c, @k),
+        let logical_separator_index: u64 = 25u64 + output_slot_index;
+        let separator_key: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, logical_separator_index);
+        let right_child_page: u64 = logical_child(old_page, after_slot, left_child, right_child, logical_separator_index);
+        transition separator_key.len <= |page|::MAX_KEY_BYTES {
+            true ->
+                write_right_separator(
+                    destination_branch,
+                    old_page,
+                    after_slot,
+                    left_child,
+                    sep_key,
+                    right_child,
+                    output_slot_index,
+                    right_child_page,
+                    @separator_key
+                ),
             _ -> done()
         }
     }
-    machine write_r(
-        out: @mutable [u8; 4096],
+    machine write_right_separator(
+        destination_branch: @mutable [u8; 4096],
         old_page: @[u8; 4096],
         after_slot: u64,
         left_child: u64,
         sep_key: @|page|::KeyBuf,
         right_child: u64,
-        idx: u64,
-        c: u64,
-        k: @|page|::KeyBuf
+        output_slot_index: u64,
+        right_child_page: u64,
+        separator_key: @|page|::KeyBuf
     )
-        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES && k.len <= |page|::MAX_KEY_BYTES
+        requires output_slot_index < 24u64
+            && after_slot <= MAX_BRANCH_KEYS
+            && sep_key.len <= |page|::MAX_KEY_BYTES
+            && separator_key.len <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+        terminates by output_slot_index -> |nat|::Nat::IncreasingTo(24u64)
     {
-        write_slot(out, idx, c, k);
-        fill_right(out, old_page, after_slot, left_child, sep_key, right_child, idx + 1u64)
+        write_slot(destination_branch, output_slot_index, right_child_page, separator_key);
+        fill_right(destination_branch, old_page, after_slot, left_child, sep_key, right_child, output_slot_index + 1u64)
     }
     machine done()
         reaches none
