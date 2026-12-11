@@ -9,64 +9,103 @@ use {execution}/engine.omg;
 use {execution}/execution_model.omg;
 use {integers}/integers.omg;
 
-public machine check(input:@[u8], method:|model|::Path) -> bool {
+public machine check(
+    input: @[u8],
+    method: |model|::Path
+) -> bool {
     mutable flag: |model|::Path = |names|::root();
     flag.count = 1;
     flag.segments[0] = 0x46434950;
-    let variable: |model|::Envelope = |declarations|::declaration(input,36,input.length,flag,|declarations|::DeclarationKind::Name,512);
-    let entry: |model|::Envelope = |declarations|::declaration(input,36,input.length,method,|declarations|::DeclarationKind::Method,512);
-    transition valid(input,variable) && valid(input,entry) {
+    let variable: |model|::Envelope = |declarations|::declaration(input, 36, input.length, flag, |declarations|::DeclarationKind::Name, 512);
+    let entry: |model|::Envelope = |declarations|::declaration(input, 36, input.length, method, |declarations|::DeclarationKind::Method, 512);
+    transition valid(input, variable) && valid(input, entry) {
         true -> {
-            mutable snapshot: [u8;1024];
-            let n: u64 = append(@mutable snapshot,0,input,variable);
-            let end: u64 = append(@mutable snapshot,n,input,entry);
+            mutable snapshot: [u8; 1024];
+            let n: u64 = append(@mutable snapshot, 0, input, variable);
+            let end: u64 = append(@mutable snapshot, n, input, entry);
             transition n <= 1024 && end <= 1024 {
-                true -> exercise(snapshot,end,method,flag),
+                true -> exercise(snapshot, end, method, flag),
                 false -> false
             }
         },
         false -> false
     }
 }
-machine valid(input:@[u8],span:|model|::Envelope) -> bool {
+machine valid(
+    input: @[u8],
+    span: |model|::Envelope
+) -> bool {
     span.outcome == |model|::Outcome::Success && span.body < span.end && span.end <= input.length
 }
-machine append(dst:@mutable [u8;1024],at:u64,input:@[u8],span:|model|::Envelope) -> u64 {
+machine append(
+    dst: @mutable [u8; 1024],
+    at: u64,
+    input: @[u8],
+    span: |model|::Envelope
+) -> u64 {
     transition {
         span.body >= span.end || span.end > input.length || at > 1024 -> 1025u64,
         span.end - span.body > 1024 - at -> 1025u64,
-        _ -> copy(dst,at,input,span.body,span.end)
+        _ -> copy(dst, at, input, span.body, span.end)
     }
 }
-machine copy(dst:@mutable [u8;1024],at:u64,input:@[u8],i:u64,end:u64) -> u64
-requires i<=end && end<=input.length && at<=1024
-terminates by end-i {
+machine copy(
+    dst: @mutable [u8; 1024],
+    at: u64,
+    input: @[u8],
+    i: u64,
+    end: u64
+) -> u64
+    requires i <= end && end <= input.length && at <= 1024
+    terminates by end - i
+{
     transition {
         i == end -> at,
         at >= 1024 -> 1025u64,
-        _ -> { dst[at]=input[i]; copy(dst,at+1,input,i+1,end) }
+        _ -> {
+            dst[at] = input[i];
+            copy(dst, at + 1, input, i + 1, end)
+        }
     }
 }
-machine exercise(bytes:[u8;1024],length:u64,method:|model|::Path,flag:|model|::Path) -> bool {
-    mutable state: |program|::Prepared = |program|::prepare_program(bytes,length,1,32,32);
-    transition state.outcome == |model|::Outcome::Success && equals(@state.program,flag,0) {
-        true -> { let first: bool = set_and_check(@mutable state.program,method,flag,1); first && set_and_check(@mutable state.program,method,flag,0) },
+machine exercise(
+    bytes: [u8; 1024],
+    length: u64,
+    method: |model|::Path,
+    flag: |model|::Path
+) -> bool {
+    mutable state: |program|::Prepared = |program|::prepare_program(bytes, length, 1, 32, 32);
+    transition state.outcome == |model|::Outcome::Success && equals(@state.program, flag, 0) {
+        true -> {
+            let first: bool = set_and_check(@mutable state.program, method, flag, 1);
+            first && set_and_check(@mutable state.program, method, flag, 0)
+        },
         false -> false
     }
 }
-machine set_and_check(state:@mutable |program|::Program,method:|model|::Path,flag:|model|::Path,number:u64) -> bool {
-    mutable args: [|model|::Value;7];
-    args[0]=|model|::Value::Integer {number:number};
-    let result: |engine|::ExecutionResult=|program|::run_program(state,method,@args,1,|integers|::IntegerSize::EightBytes,64);
-    result.outcome == |execution_model|::ExecutionOutcome::Success && equals(state,flag,number)
+machine set_and_check(
+    state: @mutable |program|::Program,
+    method: |model|::Path,
+    flag: |model|::Path,
+    number: u64
+) -> bool {
+    mutable args: [|model|::Value; 7];
+    args[0] = |model|::Value::Integer { number: number };
+    let result: |engine|::ExecutionResult = |program|::run_program(state, method, @args, 1, |integers|::IntegerSize::EightBytes, 64);
+    result.outcome == |execution_model|::ExecutionOutcome::Success && equals(state, flag, number)
 }
-machine equals(state:@|program|::Program,flag:|model|::Path,expected:u64) -> bool {
-    let entry: |model|::Lookup = |namespace|::locate(state.store.space,flag);
+machine equals(
+    state: @|program|::Program,
+    flag: |model|::Path,
+    expected: u64
+) -> bool {
+    let entry: |model|::Lookup = |namespace|::locate(state.store.space, flag);
     transition entry.outcome == |model|::Outcome::Success && entry.object < state.store.space.object_count && entry.object < 64 {
-        true -> match state.store.space.objects[entry.object].value {
-            |model|::Value::Integer {number} -> number==expected,
-            _ -> false
-        },
+        true ->
+            match state.store.space.objects[entry.object].value {
+                |model|::Value::Integer { number } -> number == expected,
+                _ -> false
+            },
         false -> false
     }
 }
