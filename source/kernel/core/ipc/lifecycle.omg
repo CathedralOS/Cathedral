@@ -4,76 +4,133 @@ use {omega}/language/core/math/nat.omg;
 use {cathedral_core_notifications}/lifetime.omg as nlife;
 use table.omg;
 
-machine close_grant_entry(ipc: @mutable |table|::Ipc, g: |table|::Grant) reaches none {
+machine close_grant_entry(
+    ipc: @mutable |table|::Ipc,
+    g: |table|::Grant
+)
+    reaches none
+{
     transition g.active && g.endpoint < |table|::TOTAL_ENDPOINTS {
         true -> apply(ipc, g.endpoint, g.right),
         _ -> done()
     }
-    machine apply(ipc: @mutable |table|::Ipc, ep: u64, right: |table|::Right)
-    requires ep < |table|::TOTAL_ENDPOINTS
-    reaches none {
+    machine apply(
+        ipc: @mutable |table|::Ipc,
+        ep: u64,
+        right: |table|::Right
+    )
+        requires ep < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         let recv: u64 = ipc.endpoints[ep].spec.receiver;
         |table|::mark_changed_receiver(ipc, recv);
         update_side(ipc, ep, right);
         |table|::ipc_reclaim(ipc, ep);
     }
-    machine update_side(ipc: @mutable |table|::Ipc, ep: u64, right: |table|::Right)
-    requires ep < |table|::TOTAL_ENDPOINTS
-    reaches none {
+    machine update_side(
+        ipc: @mutable |table|::Ipc,
+        ep: u64,
+        right: |table|::Right
+    )
+        requires ep < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         transition right {
             |table|::Right::Send -> mark_send_dead(ipc, ep),
             |table|::Right::Receive -> mark_recv_dead(ipc, ep),
             |table|::Right::Revoke -> done()
         }
     }
-    machine mark_send_dead(ipc: @mutable |table|::Ipc, ep: u64)
-    requires ep < |table|::TOTAL_ENDPOINTS
-    reaches none {
+    machine mark_send_dead(
+        ipc: @mutable |table|::Ipc,
+        ep: u64
+    )
+        requires ep < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         ipc.endpoints[ep].sender_alive = false;
     }
-    machine mark_recv_dead(ipc: @mutable |table|::Ipc, ep: u64)
-    requires ep < |table|::TOTAL_ENDPOINTS
-    reaches none {
+    machine mark_recv_dead(
+        ipc: @mutable |table|::Ipc,
+        ep: u64
+    )
+        requires ep < |table|::TOTAL_ENDPOINTS
+        reaches none
+    {
         ipc.endpoints[ep].receiver_alive = false;
         |table|::ipc_discard(ipc, ep);
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine ipc_close(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64) -> |table|::StatusOutcome reaches none {
+public machine ipc_close(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    ticket: u64
+) -> |table|::StatusOutcome
+    reaches none
+{
     transition |table|::grant_lookup(ipc, caller, ticket) {
         |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
         |table|::LookupOutcome::Ok { loc, grant } -> take_and_close(ipc, loc)
     }
-    machine take_and_close(ipc: @mutable |table|::Ipc, loc: |table|::GrantSlot) -> |table|::StatusOutcome reaches none {
+    machine take_and_close(
+        ipc: @mutable |table|::Ipc,
+        loc: |table|::GrantSlot
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
         transition loc.is_boot {
             true -> close_boot(ipc, loc.slot),
             _ -> close_dyn(ipc, loc.task, loc.slot)
         }
     }
-    machine close_boot(ipc: @mutable |table|::Ipc, slot: u64) -> |table|::StatusOutcome reaches none {
+    machine close_boot(
+        ipc: @mutable |table|::Ipc,
+        slot: u64
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
         transition slot < |table|::BOOT_GRANTS {
             true -> do_boot(ipc, slot),
             _ -> (|table|::StatusOutcome::Ok)
         }
     }
-    machine do_boot(ipc: @mutable |table|::Ipc, slot: u64) -> |table|::StatusOutcome
-    requires slot < |table|::BOOT_GRANTS
-    reaches none {
+    machine do_boot(
+        ipc: @mutable |table|::Ipc,
+        slot: u64
+    ) -> |table|::StatusOutcome
+        requires slot < |table|::BOOT_GRANTS
+        reaches none
+    {
         let g: |table|::Grant = ipc.boot_grants[slot];
         ipc.boot_grants[slot] = |table|::empty_grant();
         close_grant_entry(ipc, g);
         |table|::StatusOutcome::Ok
     }
-    machine close_dyn(ipc: @mutable |table|::Ipc, task: u64, slot: u64) -> |table|::StatusOutcome reaches none {
+    machine close_dyn(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        slot: u64
+    ) -> |table|::StatusOutcome
+        reaches none
+    {
         transition {
             task < |table|::MAX_TASKS && slot < |table|::MAX_DYNAMIC_HANDLES -> do_dyn(ipc, task, slot),
             _ -> (|table|::StatusOutcome::Ok)
         }
     }
-    machine do_dyn(ipc: @mutable |table|::Ipc, task: u64, slot: u64) -> |table|::StatusOutcome
-    requires task < |table|::MAX_TASKS && slot < |table|::MAX_DYNAMIC_HANDLES
-    reaches none {
+    machine do_dyn(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        slot: u64
+    ) -> |table|::StatusOutcome
+        requires task < |table|::MAX_TASKS && slot < |table|::MAX_DYNAMIC_HANDLES
+        reaches none
+    {
         let g: |table|::Grant = ipc.dyn_grants[task].slots[slot];
         ipc.dyn_grants[task].slots[slot] = |table|::empty_grant();
         close_grant_entry(ipc, g);
@@ -81,14 +138,23 @@ public machine ipc_close(ipc: @mutable |table|::Ipc, caller: u64, ticket: u64) -
     }
 }
 
-public machine ipc_close_task(ipc: @mutable |table|::Ipc, task: u64) reaches none {
+public machine ipc_close_task(
+    ipc: @mutable |table|::Ipc,
+    task: u64
+)
+    reaches none
+{
     transition task < ipc.tasks && ipc.tasks <= |table|::MAX_TASKS {
         true -> do_close_task(ipc, task),
         _ -> done()
     }
-    machine do_close_task(ipc: @mutable |table|::Ipc, task: u64)
-    requires task < |table|::MAX_TASKS
-    reaches none {
+    machine do_close_task(
+        ipc: @mutable |table|::Ipc,
+        task: u64
+    )
+        requires task < |table|::MAX_TASKS
+        reaches none
+    {
         let keep: u32 = |table|::bit_not_u32(|table|::task_bit(task));
         ipc.alive = ipc.alive & keep;
         ipc.changed_receivers = ipc.changed_receivers & keep;
@@ -97,59 +163,94 @@ public machine ipc_close_task(ipc: @mutable |table|::Ipc, task: u64) reaches non
         close_dyn_grants(ipc, task, 0u64);
         |nlife|::notifications_close_task(@mutable ipc.notifications, task);
     }
-    machine close_boot_grants(ipc: @mutable |table|::Ipc, task: u64, i: u64)
-    requires task < |table|::MAX_TASKS && i <= |table|::BOOT_GRANTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+    machine close_boot_grants(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        i: u64
+    )
+        requires task < |table|::MAX_TASKS && i <= |table|::BOOT_GRANTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS)
+    {
         transition i < |table|::BOOT_GRANTS {
             true -> step_boot(ipc, task, i),
             _ -> done()
         }
     }
-    machine step_boot(ipc: @mutable |table|::Ipc, task: u64, i: u64)
-    requires task < |table|::MAX_TASKS && i < |table|::BOOT_GRANTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+    machine step_boot(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        i: u64
+    )
+        requires task < |table|::MAX_TASKS && i < |table|::BOOT_GRANTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS)
+    {
         let g: |table|::Grant = ipc.boot_grants[i];
         transition g.active && g.owner == task {
             true -> drop_boot(ipc, task, i, g),
             _ -> close_boot_grants(ipc, task, i + 1u64)
         }
     }
-    machine drop_boot(ipc: @mutable |table|::Ipc, task: u64, i: u64, g: |table|::Grant)
-    requires task < |table|::MAX_TASKS && i < |table|::BOOT_GRANTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS) {
+    machine drop_boot(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        i: u64,
+        g: |table|::Grant
+    )
+        requires task < |table|::MAX_TASKS && i < |table|::BOOT_GRANTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|table|::BOOT_GRANTS)
+    {
         ipc.boot_grants[i] = |table|::empty_grant();
         close_grant_entry(ipc, g);
         close_boot_grants(ipc, task, i + 1u64)
     }
-    machine close_dyn_grants(ipc: @mutable |table|::Ipc, task: u64, s: u64)
-    requires task < |table|::MAX_TASKS && s <= |table|::MAX_DYNAMIC_HANDLES
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES) {
+    machine close_dyn_grants(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        s: u64
+    )
+        requires task < |table|::MAX_TASKS && s <= |table|::MAX_DYNAMIC_HANDLES
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES)
+    {
         transition s < |table|::MAX_DYNAMIC_HANDLES {
             true -> step_dyn(ipc, task, s),
             _ -> done()
         }
     }
-    machine step_dyn(ipc: @mutable |table|::Ipc, task: u64, s: u64)
-    requires task < |table|::MAX_TASKS && s < |table|::MAX_DYNAMIC_HANDLES
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES) {
+    machine step_dyn(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        s: u64
+    )
+        requires task < |table|::MAX_TASKS && s < |table|::MAX_DYNAMIC_HANDLES
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES)
+    {
         let g: |table|::Grant = ipc.dyn_grants[task].slots[s];
         transition g.active && g.owner == task {
             true -> drop_dyn(ipc, task, s, g),
             _ -> close_dyn_grants(ipc, task, s + 1u64)
         }
     }
-    machine drop_dyn(ipc: @mutable |table|::Ipc, task: u64, s: u64, g: |table|::Grant)
-    requires task < |table|::MAX_TASKS && s < |table|::MAX_DYNAMIC_HANDLES
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES) {
+    machine drop_dyn(
+        ipc: @mutable |table|::Ipc,
+        task: u64,
+        s: u64,
+        g: |table|::Grant
+    )
+        requires task < |table|::MAX_TASKS && s < |table|::MAX_DYNAMIC_HANDLES
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(|table|::MAX_DYNAMIC_HANDLES)
+    {
         ipc.dyn_grants[task].slots[s] = |table|::empty_grant();
         close_grant_entry(ipc, g);
         close_dyn_grants(ipc, task, s + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }

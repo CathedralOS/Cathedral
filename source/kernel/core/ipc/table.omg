@@ -185,34 +185,70 @@ public data TransferOutcome [copy] {
     case Err(code: u64);
 }
 
-public machine right_eq(a: Right, b: Right) -> bool reaches none {
+public machine right_eq(
+    a: Right,
+    b: Right
+) -> bool
+    reaches none
+{
     transition a {
         Right::Send -> is_send(b),
         Right::Receive -> is_recv(b),
         Right::Revoke -> is_rev(b)
     }
-    machine is_send(r: Right) -> bool reaches none {
-        transition r { Right::Send -> (true), _ -> (false) }
+    machine is_send(
+        r: Right
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            Right::Send -> (true),
+            _ -> (false)
+        }
     }
-    machine is_recv(r: Right) -> bool reaches none {
-        transition r { Right::Receive -> (true), _ -> (false) }
+    machine is_recv(
+        r: Right
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            Right::Receive -> (true),
+            _ -> (false)
+        }
     }
-    machine is_rev(r: Right) -> bool reaches none {
-        transition r { Right::Revoke -> (true), _ -> (false) }
+    machine is_rev(
+        r: Right
+    ) -> bool
+        reaches none
+    {
+        transition r {
+            Right::Revoke -> (true),
+            _ -> (false)
+        }
     }
 }
 
-public machine task_bit(task: u64) -> u32
-requires task < MAX_TASKS
-reaches none {
+public machine task_bit(
+    task: u64
+) -> u32
+    requires task < MAX_TASKS
+    reaches none
+{
     (1u32 << (task as u32))
 }
 
-public machine bit_not_u32(x: u32) -> u32 reaches none {
+public machine bit_not_u32(
+    x: u32
+) -> u32
+    reaches none
+{
     x ^ 0xffffffffu32
 }
 
-public machine empty_queued() -> Queued reaches none {
+public machine empty_queued(
+) -> Queued
+    reaches none
+{
     let bytes: [u8; 64];
     Queued {
         active: false,
@@ -226,113 +262,187 @@ public machine empty_queued() -> Queued reaches none {
         mutable_memory: false,
         has_notification: false,
         notif_task: 0u64,
-        notif_slot: 0u64,
+        notif_slot: 0u64
     }
 }
 
-public machine empty_grant() -> Grant reaches none {
+public machine empty_grant(
+) -> Grant
+    reaches none
+{
     Grant {
         active: false,
         owner: 0u64,
         ticket: 0u64,
         endpoint: 0u64,
         right: Right::Send,
-        visible: false,
+        visible: false
     }
 }
 
-public machine empty_endpoint() -> Endpoint reaches none {
+public machine empty_endpoint(
+) -> Endpoint
+    reaches none
+{
     Endpoint {
         active: false,
         epoch: 0u64,
-        spec: EndpointSpec { sender: 0u64, receiver: 0u64, has_revoker: false, revoker: 0u64 },
+        spec: EndpointSpec {
+            sender: 0u64,
+            receiver: 0u64,
+            has_revoker: false,
+            revoker: 0u64
+        },
         message: empty_queued(),
         sender_alive: false,
         receiver_alive: false,
         revoked: false,
         has_account: false,
-        account: 0u64,
+        account: 0u64
     }
 }
 
-public machine ipc_live(ipc: @Ipc, task: u64) -> bool reaches none {
+public machine ipc_live(
+    ipc: @Ipc,
+    task: u64
+) -> bool
+    reaches none
+{
     transition task < ipc.tasks && ipc.tasks <= MAX_TASKS {
         true -> check_bit(ipc, task),
         _ -> (false)
     }
-    machine check_bit(ipc: @Ipc, task: u64) -> bool
-    requires task < MAX_TASKS
-    reaches none {
+    machine check_bit(
+        ipc: @Ipc,
+        task: u64
+    ) -> bool
+        requires task < MAX_TASKS
+        reaches none
+    {
         (ipc.alive & task_bit(task)) != 0u32
     }
 }
 
-public machine mark_changed_receiver(ipc: @mutable Ipc, receiver: u64) reaches none {
+public machine mark_changed_receiver(
+    ipc: @mutable Ipc,
+    receiver: u64
+)
+    reaches none
+{
     transition receiver < MAX_TASKS {
         true -> set_bit(ipc, receiver),
         _ -> done()
     }
-    machine set_bit(ipc: @mutable Ipc, receiver: u64)
-    requires receiver < MAX_TASKS
-    reaches none {
+    machine set_bit(
+        ipc: @mutable Ipc,
+        receiver: u64
+    )
+        requires receiver < MAX_TASKS
+        reaches none
+    {
         ipc.changed_receivers = ipc.changed_receivers | task_bit(receiver);
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine mark_retired_memory(ipc: @mutable Ipc, slot: u64) reaches none {
+public machine mark_retired_memory(
+    ipc: @mutable Ipc,
+    slot: u64
+)
+    reaches none
+{
     transition slot < |kmem|::MAX_READ_HANDLES {
         true -> set_word(ipc, slot),
         _ -> done()
     }
-    machine set_word(ipc: @mutable Ipc, slot: u64)
-    requires slot < |kmem|::MAX_READ_HANDLES
-    reaches none {
+    machine set_word(
+        ipc: @mutable Ipc,
+        slot: u64
+    )
+        requires slot < |kmem|::MAX_READ_HANDLES
+        reaches none
+    {
         let word: u64 = slot / 64u64;
         let bit: u64 = 1u64 << (slot % 64u64);
         ipc.retired_memory[word] = ipc.retired_memory[word] | bit;
         ipc.retired_memory_pending = true;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine grant_lookup(ipc: @Ipc, task: u64, ticket: u64) -> LookupOutcome reaches none {
+public machine grant_lookup(
+    ipc: @Ipc,
+    task: u64,
+    ticket: u64
+) -> LookupOutcome
+    reaches none
+{
     transition ipc_live(ipc, task) && task < MAX_TASKS {
         true -> scan_boot(ipc, task, ticket, 0u64),
         _ -> (LookupOutcome::Err { code: |user|::BAD_HANDLE })
     }
-    machine scan_boot(ipc: @Ipc, task: u64, ticket: u64, i: u64) -> LookupOutcome
-    requires task < MAX_TASKS && i <= BOOT_GRANTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(BOOT_GRANTS) {
+    machine scan_boot(
+        ipc: @Ipc,
+        task: u64,
+        ticket: u64,
+        i: u64
+    ) -> LookupOutcome
+        requires task < MAX_TASKS && i <= BOOT_GRANTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(BOOT_GRANTS)
+    {
         transition i < BOOT_GRANTS {
             true -> check_boot(ipc, task, ticket, i),
             _ -> scan_dyn(ipc, task, ticket, 0u64)
         }
     }
-    machine check_boot(ipc: @Ipc, task: u64, ticket: u64, i: u64) -> LookupOutcome
-    requires task < MAX_TASKS && i < BOOT_GRANTS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(BOOT_GRANTS) {
+    machine check_boot(
+        ipc: @Ipc,
+        task: u64,
+        ticket: u64,
+        i: u64
+    ) -> LookupOutcome
+        requires task < MAX_TASKS && i < BOOT_GRANTS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(BOOT_GRANTS)
+    {
         let g: Grant = ipc.boot_grants[i];
         transition g.active && g.owner == task && g.visible && g.ticket == ticket {
             true -> (LookupOutcome::Ok { loc: GrantSlot { is_boot: true, task: task, slot: i }, grant: g }),
             _ -> scan_boot(ipc, task, ticket, i + 1u64)
         }
     }
-    machine scan_dyn(ipc: @Ipc, task: u64, ticket: u64, s: u64) -> LookupOutcome
-    requires task < MAX_TASKS && s <= MAX_DYNAMIC_HANDLES
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES) {
+    machine scan_dyn(
+        ipc: @Ipc,
+        task: u64,
+        ticket: u64,
+        s: u64
+    ) -> LookupOutcome
+        requires task < MAX_TASKS && s <= MAX_DYNAMIC_HANDLES
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES)
+    {
         transition s < MAX_DYNAMIC_HANDLES {
             true -> check_dyn(ipc, task, ticket, s),
             _ -> (LookupOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine check_dyn(ipc: @Ipc, task: u64, ticket: u64, s: u64) -> LookupOutcome
-    requires task < MAX_TASKS && s < MAX_DYNAMIC_HANDLES
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES) {
+    machine check_dyn(
+        ipc: @Ipc,
+        task: u64,
+        ticket: u64,
+        s: u64
+    ) -> LookupOutcome
+        requires task < MAX_TASKS && s < MAX_DYNAMIC_HANDLES
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES)
+    {
         let g: Grant = ipc.dyn_grants[task].slots[s];
         transition g.active && g.owner == task && g.visible && g.ticket == ticket {
             true -> (LookupOutcome::Ok { loc: GrantSlot { is_boot: false, task: task, slot: s }, grant: g }),
@@ -341,7 +451,13 @@ public machine grant_lookup(ipc: @Ipc, task: u64, ticket: u64) -> LookupOutcome 
     }
 }
 
-public machine grant_vacant(ipc: @Ipc, task: u64, count: u64) -> VacantSlotsOutcome reaches none {
+public machine grant_vacant(
+    ipc: @Ipc,
+    task: u64,
+    count: u64
+) -> VacantSlotsOutcome
+    reaches none
+{
     mutable slots: [u64; 5];
     transition {
         count > MAX_INITIAL_ENDPOINTS -> (VacantSlotsOutcome::Err { code: |user|::INVALID_ARGUMENT }),
@@ -357,10 +473,10 @@ public machine grant_vacant(ipc: @Ipc, task: u64, count: u64) -> VacantSlotsOutc
         found: u64,
         slots: @mutable [u64; 5]
     ) -> VacantSlotsOutcome
-    requires task < MAX_TASKS && count >= 1u64 && count <= MAX_INITIAL_ENDPOINTS
-        && s <= MAX_DYNAMIC_HANDLES && found < count
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES) {
+        requires task < MAX_TASKS && count >= 1u64 && count <= MAX_INITIAL_ENDPOINTS && s <= MAX_DYNAMIC_HANDLES && found < count
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES)
+    {
         transition s < MAX_DYNAMIC_HANDLES {
             true -> step(ipc, task, count, s, found, slots),
             _ -> (VacantSlotsOutcome::Err { code: |user|::NO_MEMORY })
@@ -374,10 +490,10 @@ public machine grant_vacant(ipc: @Ipc, task: u64, count: u64) -> VacantSlotsOutc
         found: u64,
         slots: @mutable [u64; 5]
     ) -> VacantSlotsOutcome
-    requires task < MAX_TASKS && count >= 1u64 && count <= MAX_INITIAL_ENDPOINTS
-        && s < MAX_DYNAMIC_HANDLES && found < count
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES) {
+        requires task < MAX_TASKS && count >= 1u64 && count <= MAX_INITIAL_ENDPOINTS && s < MAX_DYNAMIC_HANDLES && found < count
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES)
+    {
         transition !ipc.dyn_grants[task].slots[s].active {
             true -> record(ipc, task, count, s, found, slots),
             _ -> scan(ipc, task, count, s + 1u64, found, slots)
@@ -391,10 +507,10 @@ public machine grant_vacant(ipc: @Ipc, task: u64, count: u64) -> VacantSlotsOutc
         found: u64,
         slots: @mutable [u64; 5]
     ) -> VacantSlotsOutcome
-    requires task < MAX_TASKS && count >= 1u64 && count <= MAX_INITIAL_ENDPOINTS
-        && s < MAX_DYNAMIC_HANDLES && found < count
-    reaches none
-    terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES) {
+        requires task < MAX_TASKS && count >= 1u64 && count <= MAX_INITIAL_ENDPOINTS && s < MAX_DYNAMIC_HANDLES && found < count
+        reaches none
+        terminates by s -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_HANDLES)
+    {
         slots[found] = s;
         let next_f: u64 = found + 1u64;
         transition next_f == count {
@@ -402,19 +518,34 @@ public machine grant_vacant(ipc: @Ipc, task: u64, count: u64) -> VacantSlotsOutc
             _ -> scan(ipc, task, count, s + 1u64, next_f, slots)
         }
     }
-    machine copy_five(slots: @[u64; 5]) -> [u64; 5] reaches none {
+    machine copy_five(
+        slots: @[u64; 5]
+    ) -> [u64; 5]
+        reaches none
+    {
         [slots[0], slots[1], slots[2], slots[3], slots[4]]
     }
 }
 
-public machine grant_can_mint(ipc: @Ipc, task: u64, count: u64) -> StatusOutcome reaches none {
+public machine grant_can_mint(
+    ipc: @Ipc,
+    task: u64,
+    count: u64
+) -> StatusOutcome
+    reaches none
+{
     transition {
         task < MAX_TASKS && count <= MAX_INITIAL_ENDPOINTS -> check_next(ipc, task, count),
         _ -> (StatusOutcome::Err { code: |user|::NO_MEMORY })
     }
-    machine check_next(ipc: @Ipc, task: u64, count: u64) -> StatusOutcome
-    requires task < MAX_TASKS && count <= MAX_INITIAL_ENDPOINTS
-    reaches none {
+    machine check_next(
+        ipc: @Ipc,
+        task: u64,
+        count: u64
+    ) -> StatusOutcome
+        requires task < MAX_TASKS && count <= MAX_INITIAL_ENDPOINTS
+        reaches none
+    {
         transition ipc.dynamic_next[task] > MAX_NAME - (2u64 * count) {
             true -> (StatusOutcome::Err { code: |user|::NO_MEMORY }),
             _ -> (StatusOutcome::Ok)
@@ -422,9 +553,13 @@ public machine grant_can_mint(ipc: @Ipc, task: u64, count: u64) -> StatusOutcome
     }
 }
 
-public machine grant_clear_boot(ipc: @mutable Ipc, endpoint: u64)
-requires endpoint < MAX_ENDPOINTS
-reaches none {
+public machine grant_clear_boot(
+    ipc: @mutable Ipc,
+    endpoint: u64
+)
+    requires endpoint < MAX_ENDPOINTS
+    reaches none
+{
     let base: u64 = endpoint * 3u64;
     ipc.boot_grants[base] = empty_grant();
     ipc.boot_grants[base + 1u64] = empty_grant();
@@ -438,8 +573,9 @@ public machine grant_install_boot(
     right: Right,
     visible: bool
 )
-requires task < MAX_TASKS && endpoint < MAX_ENDPOINTS
-reaches none {
+    requires task < MAX_TASKS && endpoint < MAX_ENDPOINTS
+    reaches none
+{
     let off: u64 = right_offset(right);
     let ticket: u64 = ipc.boot_next[task];
     ipc.boot_next[task] = ticket +% 2u64;
@@ -449,11 +585,14 @@ reaches none {
         ticket: ticket,
         endpoint: endpoint,
         right: right,
-        visible: visible,
+        visible: visible
     };
-    machine right_offset(r: Right) -> u64
-    ensures result <= 2u64
-    reaches none {
+    machine right_offset(
+        r: Right
+    ) -> u64
+        ensures result <= 2u64
+        reaches none
+    {
         transition r {
             Right::Send -> (0u64),
             Right::Receive -> (1u64),
@@ -470,8 +609,9 @@ public machine grant_install_dyn(
     right: Right,
     visible: bool
 ) -> u64
-requires task < MAX_TASKS && slot < MAX_DYNAMIC_HANDLES
-reaches none {
+    requires task < MAX_TASKS && slot < MAX_DYNAMIC_HANDLES
+    reaches none
+{
     let ticket: u64 = ipc.dynamic_next[task];
     ipc.dynamic_next[task] = ticket +% 2u64;
     ipc.dyn_grants[task].slots[slot] = Grant {
@@ -480,33 +620,55 @@ reaches none {
         ticket: ticket,
         endpoint: endpoint,
         right: right,
-        visible: visible,
+        visible: visible
     };
     ticket
 }
 
-public machine grant_publish_dyn(ipc: @mutable Ipc, task: u64, slot: u64) -> u64
-requires task < MAX_TASKS && slot < MAX_DYNAMIC_HANDLES
-reaches none {
+public machine grant_publish_dyn(
+    ipc: @mutable Ipc,
+    task: u64,
+    slot: u64
+) -> u64
+    requires task < MAX_TASKS && slot < MAX_DYNAMIC_HANDLES
+    reaches none
+{
     ipc.dyn_grants[task].slots[slot].visible = true;
     ipc.dyn_grants[task].slots[slot].ticket
 }
 
-public machine ipc_check(ipc: @Ipc, caller: u64, ticket: u64, needed: Right) -> IndexOutcome reaches none {
+public machine ipc_check(
+    ipc: @Ipc,
+    caller: u64,
+    ticket: u64,
+    needed: Right
+) -> IndexOutcome
+    reaches none
+{
     transition grant_lookup(ipc, caller, ticket) {
         LookupOutcome::Err { code } -> (IndexOutcome::Err { code: code }),
         LookupOutcome::Ok { loc, grant } -> validate(ipc, grant, needed)
     }
-    machine validate(ipc: @Ipc, grant: Grant, needed: Right) -> IndexOutcome reaches none {
+    machine validate(
+        ipc: @Ipc,
+        grant: Grant,
+        needed: Right
+    ) -> IndexOutcome
+        reaches none
+    {
         transition {
             !right_eq(grant.right, needed) -> (IndexOutcome::Err { code: |user|::DENIED }),
             grant.endpoint < TOTAL_ENDPOINTS -> check_ep(ipc, grant.endpoint),
             _ -> (IndexOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine check_ep(ipc: @Ipc, ep: u64) -> IndexOutcome
-    requires ep < TOTAL_ENDPOINTS
-    reaches none {
+    machine check_ep(
+        ipc: @Ipc,
+        ep: u64
+    ) -> IndexOutcome
+        requires ep < TOTAL_ENDPOINTS
+        reaches none
+    {
         transition {
             !ipc.endpoints[ep].active -> (IndexOutcome::Err { code: |user|::BAD_HANDLE }),
             ipc.endpoints[ep].revoked -> (IndexOutcome::Err { code: |user|::REVOKED }),
@@ -515,21 +677,39 @@ public machine ipc_check(ipc: @Ipc, caller: u64, ticket: u64, needed: Right) -> 
     }
 }
 
-public machine ipc_movable(ipc: @Ipc, caller: u64, ticket: u64) -> LookupOutcome reaches none {
+public machine ipc_movable(
+    ipc: @Ipc,
+    caller: u64,
+    ticket: u64
+) -> LookupOutcome
+    reaches none
+{
     transition grant_lookup(ipc, caller, ticket) {
         LookupOutcome::Err { code } -> (LookupOutcome::Err { code: code }),
         LookupOutcome::Ok { loc, grant } -> validate(ipc, loc, grant)
     }
-    machine validate(ipc: @Ipc, loc: GrantSlot, grant: Grant) -> LookupOutcome reaches none {
+    machine validate(
+        ipc: @Ipc,
+        loc: GrantSlot,
+        grant: Grant
+    ) -> LookupOutcome
+        reaches none
+    {
         transition {
             loc.is_boot || grant.endpoint < MAX_ENDPOINTS -> (LookupOutcome::Err { code: |user|::DENIED }),
             grant.endpoint < TOTAL_ENDPOINTS -> check_msg(ipc, loc, grant, grant.endpoint),
             _ -> (LookupOutcome::Err { code: |user|::BAD_HANDLE })
         }
     }
-    machine check_msg(ipc: @Ipc, loc: GrantSlot, grant: Grant, ep: u64) -> LookupOutcome
-    requires ep < TOTAL_ENDPOINTS
-    reaches none {
+    machine check_msg(
+        ipc: @Ipc,
+        loc: GrantSlot,
+        grant: Grant,
+        ep: u64
+    ) -> LookupOutcome
+        requires ep < TOTAL_ENDPOINTS
+        reaches none
+    {
         transition right_eq(grant.right, Right::Receive) && ipc.endpoints[ep].message.active {
             true -> (LookupOutcome::Err { code: |user|::BUSY }),
             _ -> (LookupOutcome::Ok { loc: loc, grant: grant })
@@ -543,69 +723,116 @@ public machine ipc_commit_transfer(
     receiver: u64,
     tr: Transfer
 ) -> u64
-requires caller < MAX_TASKS && receiver < MAX_TASKS
-    && tr.source_slot < MAX_DYNAMIC_HANDLES && tr.target_slot < MAX_DYNAMIC_HANDLES
-    && tr.endpoint < TOTAL_ENDPOINTS
-reaches none {
+    requires caller < MAX_TASKS
+        && receiver < MAX_TASKS
+        && tr.source_slot < MAX_DYNAMIC_HANDLES
+        && tr.target_slot < MAX_DYNAMIC_HANDLES
+        && tr.endpoint < TOTAL_ENDPOINTS
+    reaches none
+{
     ipc.dyn_grants[caller].slots[tr.source_slot] = empty_grant();
     _ = grant_install_dyn(ipc, receiver, tr.target_slot, tr.endpoint, tr.right, false);
     update_ep(ipc, receiver, tr.endpoint, tr.right);
     tr.target_slot
-    machine update_ep(ipc: @mutable Ipc, receiver: u64, ep: u64, right: Right)
-    requires receiver < MAX_TASKS && ep < TOTAL_ENDPOINTS
-    reaches none {
+    machine update_ep(
+        ipc: @mutable Ipc,
+        receiver: u64,
+        ep: u64,
+        right: Right
+    )
+        requires receiver < MAX_TASKS && ep < TOTAL_ENDPOINTS
+        reaches none
+    {
         transition right {
             Right::Send -> set_sender(ipc, ep, receiver),
             Right::Receive -> set_receiver(ipc, ep, receiver),
             Right::Revoke -> done()
         }
     }
-    machine set_sender(ipc: @mutable Ipc, ep: u64, receiver: u64)
-    requires ep < TOTAL_ENDPOINTS
-    reaches none {
+    machine set_sender(
+        ipc: @mutable Ipc,
+        ep: u64,
+        receiver: u64
+    )
+        requires ep < TOTAL_ENDPOINTS
+        reaches none
+    {
         ipc.endpoints[ep].spec.sender = receiver;
     }
-    machine set_receiver(ipc: @mutable Ipc, ep: u64, receiver: u64)
-    requires receiver < MAX_TASKS && ep < TOTAL_ENDPOINTS
-    reaches none {
+    machine set_receiver(
+        ipc: @mutable Ipc,
+        ep: u64,
+        receiver: u64
+    )
+        requires receiver < MAX_TASKS && ep < TOTAL_ENDPOINTS
+        reaches none
+    {
         let old_recv: u64 = ipc.endpoints[ep].spec.receiver;
         mark_changed_receiver(ipc, old_recv);
         mark_changed_receiver(ipc, receiver);
         ipc.endpoints[ep].spec.receiver = receiver;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine ipc_reclaim(ipc: @mutable Ipc, index: u64) reaches none {
+public machine ipc_reclaim(
+    ipc: @mutable Ipc,
+    index: u64
+)
+    reaches none
+{
     transition index >= MAX_ENDPOINTS && index < TOTAL_ENDPOINTS {
         true -> maybe_free(ipc, index),
         _ -> done()
     }
-    machine maybe_free(ipc: @mutable Ipc, index: u64)
-    requires index < TOTAL_ENDPOINTS
-    reaches none {
+    machine maybe_free(
+        ipc: @mutable Ipc,
+        index: u64
+    )
+        requires index < TOTAL_ENDPOINTS
+        reaches none
+    {
         let ep: Endpoint = ipc.endpoints[index];
         transition ep.active && !ep.sender_alive && !ep.receiver_alive {
             true -> clear_ep(ipc, index),
             _ -> done()
         }
     }
-    machine clear_ep(ipc: @mutable Ipc, index: u64)
-    requires index < TOTAL_ENDPOINTS
-    reaches none {
+    machine clear_ep(
+        ipc: @mutable Ipc,
+        index: u64
+    )
+        requires index < TOTAL_ENDPOINTS
+        reaches none
+    {
         ipc.endpoints[index] = empty_endpoint();
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine ipc_discard(ipc: @mutable Ipc, index: u64) reaches none {
+public machine ipc_discard(
+    ipc: @mutable Ipc,
+    index: u64
+)
+    reaches none
+{
     transition index < TOTAL_ENDPOINTS {
         true -> take_msg(ipc, index),
         _ -> done()
     }
-    machine take_msg(ipc: @mutable Ipc, index: u64)
-    requires index < TOTAL_ENDPOINTS
-    reaches none {
+    machine take_msg(
+        ipc: @mutable Ipc,
+        index: u64
+    )
+        requires index < TOTAL_ENDPOINTS
+        reaches none
+    {
         let q: Queued = ipc.endpoints[index].message;
         ipc.endpoints[index].message = empty_queued();
         transition q.active {
@@ -613,7 +840,12 @@ public machine ipc_discard(ipc: @mutable Ipc, index: u64) reaches none {
             _ -> done()
         }
     }
-    machine retire_queued(ipc: @mutable Ipc, q: Queued) reaches none {
+    machine retire_queued(
+        ipc: @mutable Ipc,
+        q: Queued
+    )
+        reaches none
+    {
         maybe_retire_mem(ipc, q.has_memory, q.memory);
         maybe_drop_notif(ipc, q.has_notification, q.notif_task, q.notif_slot);
         transition q.has_attachment {
@@ -621,32 +853,58 @@ public machine ipc_discard(ipc: @mutable Ipc, index: u64) reaches none {
             _ -> done()
         }
     }
-    machine maybe_retire_mem(ipc: @mutable Ipc, has_mem: bool, slot: u64) reaches none {
+    machine maybe_retire_mem(
+        ipc: @mutable Ipc,
+        has_mem: bool,
+        slot: u64
+    )
+        reaches none
+    {
         transition has_mem {
             true -> mark_retired_memory(ipc, slot),
             _ -> done()
         }
     }
-    machine maybe_drop_notif(ipc: @mutable Ipc, has_n: bool, task: u64, slot: u64) reaches none {
+    machine maybe_drop_notif(
+        ipc: @mutable Ipc,
+        has_n: bool,
+        task: u64,
+        slot: u64
+    )
+        reaches none
+    {
         transition has_n {
             true -> |nlife|::notifications_drop_grant(@mutable ipc.notifications, task, slot),
             _ -> done()
         }
     }
     // Iterative teardown of a one-attachment escrow chain; bounded by MAX_DYNAMIC_CHANNELS.
-    machine walk_chain(ipc: @mutable Ipc, has_next: bool, task: u64, slot: u64, steps: u64)
-    requires steps <= MAX_DYNAMIC_CHANNELS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS) {
+    machine walk_chain(
+        ipc: @mutable Ipc,
+        has_next: bool,
+        task: u64,
+        slot: u64,
+        steps: u64
+    )
+        requires steps <= MAX_DYNAMIC_CHANNELS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
+    {
         transition {
             steps < MAX_DYNAMIC_CHANNELS && has_next && task < MAX_TASKS && slot < MAX_DYNAMIC_HANDLES -> step_chain(ipc, task, slot, steps),
             _ -> done()
         }
     }
-    machine step_chain(ipc: @mutable Ipc, task: u64, slot: u64, steps: u64)
-    requires steps < MAX_DYNAMIC_CHANNELS && task < MAX_TASKS && slot < MAX_DYNAMIC_HANDLES
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS) {
+    machine step_chain(
+        ipc: @mutable Ipc,
+        task: u64,
+        slot: u64,
+        steps: u64
+    )
+        requires steps < MAX_DYNAMIC_CHANNELS && task < MAX_TASKS && slot < MAX_DYNAMIC_HANDLES
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
+    {
         let g: Grant = ipc.dyn_grants[task].slots[slot];
         ipc.dyn_grants[task].slots[slot] = empty_grant();
         transition {
@@ -654,10 +912,16 @@ public machine ipc_discard(ipc: @mutable Ipc, index: u64) reaches none {
             _ -> done()
         }
     }
-    machine process_grant(ipc: @mutable Ipc, ep: u64, right: Right, steps: u64)
-    requires steps < MAX_DYNAMIC_CHANNELS && ep < TOTAL_ENDPOINTS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS) {
+    machine process_grant(
+        ipc: @mutable Ipc,
+        ep: u64,
+        right: Right,
+        steps: u64
+    )
+        requires steps < MAX_DYNAMIC_CHANNELS && ep < TOTAL_ENDPOINTS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
+    {
         let recv: u64 = ipc.endpoints[ep].spec.receiver;
         mark_changed_receiver(ipc, recv);
         transition right {
@@ -666,16 +930,25 @@ public machine ipc_discard(ipc: @mutable Ipc, index: u64) reaches none {
             Right::Revoke -> done()
         }
     }
-    machine close_send(ipc: @mutable Ipc, ep: u64)
-    requires ep < TOTAL_ENDPOINTS
-    reaches none {
+    machine close_send(
+        ipc: @mutable Ipc,
+        ep: u64
+    )
+        requires ep < TOTAL_ENDPOINTS
+        reaches none
+    {
         ipc.endpoints[ep].sender_alive = false;
         ipc_reclaim(ipc, ep);
     }
-    machine close_recv(ipc: @mutable Ipc, ep: u64, steps: u64)
-    requires steps < MAX_DYNAMIC_CHANNELS && ep < TOTAL_ENDPOINTS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS) {
+    machine close_recv(
+        ipc: @mutable Ipc,
+        ep: u64,
+        steps: u64
+    )
+        requires steps < MAX_DYNAMIC_CHANNELS && ep < TOTAL_ENDPOINTS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
+    {
         ipc.endpoints[ep].receiver_alive = false;
         let q: Queued = ipc.endpoints[ep].message;
         ipc.endpoints[ep].message = empty_queued();
@@ -685,38 +958,62 @@ public machine ipc_discard(ipc: @mutable Ipc, index: u64) reaches none {
             _ -> done()
         }
     }
-    machine continue_chain(ipc: @mutable Ipc, q: Queued, steps: u64)
-    requires steps < MAX_DYNAMIC_CHANNELS
-    reaches none
-    terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS) {
+    machine continue_chain(
+        ipc: @mutable Ipc,
+        q: Queued,
+        steps: u64
+    )
+        requires steps < MAX_DYNAMIC_CHANNELS
+        reaches none
+        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_DYNAMIC_CHANNELS)
+    {
         maybe_retire_mem(ipc, q.has_memory, q.memory);
         maybe_drop_notif(ipc, q.has_notification, q.notif_task, q.notif_slot);
         walk_chain(ipc, q.has_attachment, q.attach_task, q.attach_slot, steps + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine copy_payload(bytes: @[u8]) -> [u8; 64]
-requires bytes.length <= MAX_MESSAGE
-reaches none {
+public machine copy_payload(
+    bytes: @[u8]
+) -> [u8; 64]
+    requires bytes.length <= MAX_MESSAGE
+    reaches none
+{
     mutable out: [u8; 64];
     fill(bytes, @mutable out, 0u64);
     out
-    machine fill(src: @[u8], dst: @mutable [u8; 64], i: u64)
-    requires i <= src.length && src.length <= MAX_MESSAGE
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(src.length) {
+    machine fill(
+        src: @[u8],
+        dst: @mutable [u8; 64],
+        i: u64
+    )
+        requires i <= src.length && src.length <= MAX_MESSAGE
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(src.length)
+    {
         transition i < src.length {
             true -> step(src, dst, i),
             _ -> done()
         }
     }
-    machine step(src: @[u8], dst: @mutable [u8; 64], i: u64)
-    requires i < src.length && src.length <= MAX_MESSAGE
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(src.length) {
+    machine step(
+        src: @[u8],
+        dst: @mutable [u8; 64],
+        i: u64
+    )
+        requires i < src.length && src.length <= MAX_MESSAGE
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(src.length)
+    {
         dst[i] = src[i];
         fill(src, dst, i + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
