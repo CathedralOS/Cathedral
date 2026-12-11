@@ -2940,29 +2940,33 @@ public machine engine_remove(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let root: u64 = engine.staged.root_page;
-        transition root >= 2u64 && root < pages {
-            true -> descend_and_rm(engine, backing, pages, root, key),
+        let root_page_index: u64 = engine.staged.root_page;
+        transition root_page_index >= 2u64 && root_page_index < pages {
+            true -> descend_for_removal(engine, backing, pages, root_page_index, key),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
 
-    machine descend_and_rm(
+    machine descend_for_removal(
         engine: @mutable Engine,
         backing: @mutable [u8],
         pages: u64,
-        root: u64,
+        root_page_index: u64,
         key: @[u8]
     ) -> RemoveOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
+        requires pages >= |superblock|::MIN_PAGES
+            && pages <= |superblock|::MAX_PAGES
+            && root_page_index >= 2u64
+            && root_page_index < pages
+            && key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        mutable old_leaf: [u8; 4096];
-        let d: DescendOutcome = descend_to_leaf(backing, pages, root, key, @mutable old_leaf);
-        transition d {
+        mutable source_leaf_bytes: [u8; 4096];
+        let leaf_descent_outcome: DescendOutcome = descend_to_leaf(backing, pages, root_page_index, key, @mutable source_leaf_bytes);
+        transition leaf_descent_outcome {
             DescendOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
             DescendOutcome::Leaf { path, entry_count, used_bytes } ->
-                validate_leaf_for_removal(engine, backing, pages, path, @old_leaf, entry_count, used_bytes, key)
+                validate_leaf_for_removal(engine, backing, pages, path, @source_leaf_bytes, entry_count, used_bytes, key)
         }
     }
 
@@ -3018,16 +3022,16 @@ public machine engine_remove(
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        new_leaf: @mutable [u8; 4096],
+        updated_leaf_bytes: @mutable [u8; 4096],
         empty: bool,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
         transition empty {
-            true -> prune_empty_leaf(engine, backing, pages, path, old_ov),
-            _ -> seal_and_replace_leaf(engine, backing, pages, path, new_leaf, old_ov)
+            true -> prune_empty_leaf(engine, backing, pages, path, old_overflow_page),
+            _ -> seal_and_replace_leaf(engine, backing, pages, path, updated_leaf_bytes, old_overflow_page)
         }
     }
 
@@ -3036,25 +3040,25 @@ public machine engine_remove(
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        new_leaf: @mutable [u8; 4096],
-        old_ov: u64
+        updated_leaf_bytes: @mutable [u8; 4096],
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        |page|::seal_data_page(new_leaf);
-        replace_nonempty_leaf(engine, backing, pages, path, new_leaf, old_ov)
+        |page|::seal_data_page(updated_leaf_bytes);
+        replace_nonempty_leaf(engine, backing, pages, path, updated_leaf_bytes, old_overflow_page)
     }
 
-    machine maybe_free_ov(
+    machine release_removed_overflow(
         engine: @mutable Engine,
         backing: @[u8],
-        old_ov: u64
+        old_overflow_page: u64
     )
         reaches none
     {
-        transition old_ov != 0u64 {
-            true -> free_overflow_chain(engine, backing, old_ov),
+        transition old_overflow_page != 0u64 {
+            true -> free_overflow_chain(engine, backing, old_overflow_page),
             _ -> done()
         }
         machine done()
@@ -3068,60 +3072,61 @@ public machine engine_remove(
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        new_leaf: @[u8; 4096],
-        old_ov: u64
+        updated_leaf_bytes: @[u8; 4096],
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
-        transition a {
+        let leaf_page_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
+        transition leaf_page_allocation {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> store_rm_leaf(engine, backing, pages, path, new_leaf, page_index, old_ov)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                validate_replacement_leaf_index(engine, backing, pages, path, updated_leaf_bytes, page_index, old_overflow_page)
         }
     }
 
-    machine store_rm_leaf(
+    machine validate_replacement_leaf_index(
         engine: @mutable Engine,
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        new_leaf: @[u8; 4096],
-        new_p: u64,
-        old_ov: u64
+        updated_leaf_bytes: @[u8; 4096],
+        replacement_leaf_page_index: u64,
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        transition new_p < |superblock|::MAX_PAGES {
-            true -> finish_rm_leaf(engine, backing, pages, path, new_leaf, new_p, old_ov),
+        transition replacement_leaf_page_index < |superblock|::MAX_PAGES {
+            true -> write_replacement_leaf(engine, backing, pages, path, updated_leaf_bytes, replacement_leaf_page_index, old_overflow_page),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
 
-    machine finish_rm_leaf(
+    machine write_replacement_leaf(
         engine: @mutable Engine,
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        new_leaf: @[u8; 4096],
-        new_p: u64,
-        old_ov: u64
+        updated_leaf_bytes: @[u8; 4096],
+        replacement_leaf_page_index: u64,
+        old_overflow_page: u64
     ) -> RemoveOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && new_p < |superblock|::MAX_PAGES
+        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && replacement_leaf_page_index < |superblock|::MAX_PAGES
         reaches none
     {
-        |page|::store_page_to_backing(backing, new_p, new_leaf);
+        |page|::store_page_to_backing(backing, replacement_leaf_page_index, updated_leaf_bytes);
         free_page_staged(engine, path.leaf_page);
-        maybe_free_ov(engine, backing, old_ov);
+        release_removed_overflow(engine, backing, old_overflow_page);
         let step: UpStep = UpStep {
             is_split: false,
-            left_page: new_p,
+            left_page: replacement_leaf_page_index,
             sep_key: |page|::key_empty(),
             right_page: 0u64
         };
-        let prop: PropagateOutcome = propagate_up(engine, backing, pages, path, step);
-        finish_rm_prop(engine, prop)
+        let propagation_outcome: PropagateOutcome = propagate_up(engine, backing, pages, path, step);
+        finish_removal_propagation(engine, propagation_outcome)
     }
 
     machine prune_empty_leaf(
@@ -3129,13 +3134,13 @@ public machine engine_remove(
         backing: @mutable [u8],
         pages: u64,
         path: TreePath,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
         free_page_staged(engine, path.leaf_page);
-        maybe_free_ov(engine, backing, old_ov);
+        release_removed_overflow(engine, backing, old_overflow_page);
         transition path.depth == 0u64 {
             true -> clear_tree(engine),
             _ -> check_prune_parent(engine, backing, pages, path)
@@ -3325,7 +3330,7 @@ public machine engine_remove(
             right_page: 0u64
         };
         let propagation_outcome: PropagateOutcome = propagate_up(engine, backing, pages, parent_path, step);
-        finish_rm_prop(engine, propagation_outcome)
+        finish_removal_propagation(engine, propagation_outcome)
     }
 
     machine commit_pruned_branch(
@@ -3386,22 +3391,22 @@ public machine engine_remove(
             right_page: 0u64
         };
         let propagation_outcome: PropagateOutcome = propagate_up(engine, backing, pages, parent_path, step);
-        finish_rm_prop(engine, propagation_outcome)
+        finish_removal_propagation(engine, propagation_outcome)
     }
 
-    machine finish_rm_prop(
+    machine finish_removal_propagation(
         engine: @mutable Engine,
-        prop: PropagateOutcome
+        propagation_outcome: PropagateOutcome
     ) -> RemoveOutcome
         reaches none
     {
-        transition prop {
+        transition propagation_outcome {
             PropagateOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
-            PropagateOutcome::Done { new_root } -> dec_count(engine, new_root)
+            PropagateOutcome::Done { new_root } -> decrement_count_with_new_root(engine, new_root)
         }
     }
 
-    machine dec_count(
+    machine decrement_count_with_new_root(
         engine: @mutable Engine,
         new_root: u64
     ) -> RemoveOutcome
@@ -3409,12 +3414,12 @@ public machine engine_remove(
     {
         engine.staged.root_page = new_root;
         transition engine.staged.record_count >= 1u64 {
-            true -> do_dec(engine),
+            true -> decrement_record_count(engine),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
 
-    machine do_dec(
+    machine decrement_record_count(
         engine: @mutable Engine
     ) -> RemoveOutcome
         requires engine.staged.record_count >= 1u64
