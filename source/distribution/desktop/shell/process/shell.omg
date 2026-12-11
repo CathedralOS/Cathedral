@@ -14,6 +14,7 @@ public const LOGIN_STOPPED: u64 = 0u64;
 public const LOGIN_STARTING: u64 = 1u64;
 public const LOGIN_PICKER: u64 = 2u64;
 public const LOGIN_RECOVERY: u64 = 3u64;
+public const LOGIN_LOCKED: u64 = 4u64;
 
 public data LoginState [copy] {
     mode: u64;
@@ -32,6 +33,13 @@ public data RealmResult [copy] {
 public data PollResult [copy] {
     case Retry;
     case Idle;
+    case Fatal(code: u64);
+}
+
+public data LockPollResult [copy] {
+    case Idle;
+    case Unlock(keys: u64);
+    case Closed;
     case Fatal(code: u64);
 }
 
@@ -877,7 +885,7 @@ public machine enter_user(
         let limit: [u64; 8] = [
             |matrix|::SURFACE_LIMIT,
             1u64,
-            |matrix|::MAX_SURFACES,
+            |matrix|::MAX_SURFACES - 1u64,
             0u64,
             0u64,
             0u64,
@@ -1275,5 +1283,385 @@ public machine regrant(
     {
         let request_words: [u64; 8] = |protocol|::route([|matrix|::RESTORE_STORAGE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 1u64);
         blocks? owner_zero(gate, root_peer, clock, @request_words)
+    }
+}
+
+public machine lock_request_poll(
+    gate: @|kernel|::Gate,
+    root_peer: @mutable |conn|::Peer,
+    clock: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [
+        |protocol|::LOCK_REQUEST_POLL,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @req);
+    transition reply {
+        |control|::PacketResult::Ok { words } ->
+            match words[0] == 0u64 {
+                true -> words[1],
+                false -> 0u64
+            },
+        |control|::PacketResult::Failed { code } -> (0u64)
+    }
+}
+
+public machine show_lock_screen(
+    gate: @|kernel|::Gate,
+    root_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let stopped: u64 = blocks? stop_slot(gate, root_peer, clock, 0u64);
+    transition stopped == 0u64 {
+        true -> blocks? set_pages(gate, root_peer, clock, login, width, height),
+        _ -> (stopped)
+    }
+
+    machine set_pages(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let pages: [u64; 8] = [
+            |matrix|::RUN_PAGES,
+            0u64,
+            |protocol|::RECOVERY_PAGES,
+            3u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s: u64 = blocks? request_status(gate, root_peer, clock, @pages);
+        transition s == 0u64 {
+            true -> blocks? run_locked_ui(gate, root_peer, clock, login, width, height),
+            _ -> (s)
+        }
+    }
+
+    machine run_locked_ui(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let run: [u64; 8] = [
+            |matrix|::RUN,
+            0u64,
+            0u64,
+            |protocol|::RECOVERY_LOCKED,
+            2u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s: u64 = blocks? request_status(gate, root_peer, clock, @run);
+        transition s == 0u64 {
+            true -> blocks? limit_surface(gate, root_peer, clock, login, width, height),
+            _ -> (s)
+        }
+    }
+
+    machine limit_surface(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let limit: [u64; 8] = [
+            |matrix|::SURFACE_LIMIT,
+            0u64,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s: u64 = blocks? request_status(gate, root_peer, clock, @limit);
+        transition s == 0u64 {
+            true -> blocks? place_lock_ui(gate, root_peer, clock, login, width, height),
+            _ -> (s)
+        }
+    }
+
+    machine place_lock_ui(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let place: [u64; 8] = [
+            |matrix|::PLACE,
+            0u64,
+            0u64,
+            0u64,
+            width,
+            height,
+            |matrix|::VALID_KEY_MASK,
+            0u64
+        ];
+        let s: u64 = blocks? request_status(gate, root_peer, clock, @place);
+        transition s == 0u64 {
+            true -> blocks? focus_lock_ui(gate, root_peer, clock, login),
+            _ -> (s)
+        }
+    }
+
+    machine focus_lock_ui(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sel: [u64; 8] = [
+            |matrix|::INPUT_SELECT,
+            1u64,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s: u64 = blocks? request_status(gate, root_peer, clock, @sel);
+        transition s == 0u64 {
+            true -> {
+                login.mode = LOGIN_LOCKED;
+                0u64
+            },
+            _ -> (s)
+        }
+    }
+}
+
+public machine lock_session(
+    gate: @|kernel|::Gate,
+    root_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    width: u64,
+    height: u64,
+    suspend_subtree: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let seat: [u64; 8] = [|matrix|::SEAT_LOCK, 1u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let s1: u64 = blocks? request_status(gate, root_peer, clock, @seat);
+    transition s1 == 0u64 {
+        true -> blocks? maybe_suspend(gate, root_peer, clock, login, width, height, suspend_subtree),
+        _ -> (s1)
+    }
+
+    machine maybe_suspend(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        suspend_subtree: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s2: u64 = match suspend_subtree {
+            true -> {
+                let req: [u64; 8] = [
+                    |matrix|::SLOT_SUSPEND,
+                    1u64,
+                    1u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64
+                ];
+                blocks? request_status(gate, root_peer, clock, @req)
+            },
+            false -> 0u64
+        };
+        transition s2 == 0u64 {
+            true -> blocks? launch_ui(gate, root_peer, clock, login, width, height, suspend_subtree),
+            _ -> (s2)
+        }
+    }
+
+    machine launch_ui(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        width: u64,
+        height: u64,
+        suspend_subtree: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let s3: u64 = blocks? show_lock_screen(gate, root_peer, clock, login, width, height);
+        transition s3 == 0u64 {
+            true -> {
+                match suspend_subtree {
+                    true -> |diagnostic|::write_line(gate, "Cathedral desktop: session locked (suspended)\n"),
+                    false -> |diagnostic|::write_line(gate, "Cathedral desktop: session locked (running)\n")
+                };
+                0u64
+            },
+            _ -> (s3)
+        }
+    }
+}
+
+public machine unlock_session(
+    gate: @|kernel|::Gate,
+    root_peer: @mutable |conn|::Peer,
+    clock: u64,
+    login: @mutable LoginState,
+    suspended: bool,
+    keys_seen: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let label: [u8; 16] = "lock-screen-keys";
+    |diagnostic|::sample_1(gate, @label[..], keys_seen);
+    let stopped: u64 = blocks? stop_slot(gate, root_peer, clock, 0u64);
+    transition stopped == 0u64 {
+        true -> blocks? maybe_resume(gate, root_peer, clock, login, suspended),
+        _ -> (stopped)
+    }
+
+    machine maybe_resume(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64,
+        login: @mutable LoginState,
+        suspended: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        login.mode = LOGIN_STOPPED;
+        let s1: u64 = match suspended {
+            true -> {
+                let req: [u64; 8] = [
+                    |matrix|::SLOT_SUSPEND,
+                    1u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64
+                ];
+                blocks? request_status(gate, root_peer, clock, @req)
+            },
+            false -> 0u64
+        };
+        transition s1 == 0u64 {
+            true -> blocks? restore_seat(gate, root_peer, clock),
+            _ -> (s1)
+        }
+    }
+
+    machine restore_seat(
+        gate: @|kernel|::Gate,
+        root_peer: @mutable |conn|::Peer,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let seat: [u64; 8] = [|matrix|::SEAT_LOCK, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s2: u64 = blocks? request_status(gate, root_peer, clock, @seat);
+        transition s2 == 0u64 {
+            true -> {
+                |diagnostic|::write_line(gate, "Cathedral desktop: session unlocked\n");
+                0u64
+            },
+            _ -> (s2)
+        }
+    }
+}
+
+public machine lock_screen_poll(
+    gate: @|kernel|::Gate,
+    root_peer: @mutable |conn|::Peer,
+    clock: u64
+) -> LockPollResult
+    reaches none
+    blocks?
+    terminates?
+{
+    let reply: |control|::PacketResult = blocks? login_health(gate, root_peer, clock);
+    transition reply {
+        |control|::PacketResult::Ok { words } -> decode(@words),
+        |control|::PacketResult::Failed { code } -> (LockPollResult::Fatal { code: code })
+    }
+
+    machine decode(
+        words: @[u64; 8]
+    ) -> LockPollResult
+        reaches none
+    {
+        transition {
+            words[0] == |kernel|::PEER_CLOSED -> (LockPollResult::Closed),
+            words[0] == 0u64 && words[1] == 1u64 -> (LockPollResult::Unlock { keys: words[2] }),
+            _ -> (LockPollResult::Idle)
+        }
     }
 }

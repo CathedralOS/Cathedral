@@ -1,0 +1,196 @@
+// Exercise ordinary desktop session locking and unlocking across both execution
+// policies (running via F9 and subtree-suspended via F10), verifying seat input
+// gating, lock-screen credential receipt without leakage, unsaved draft
+// retention, post-unlock save through existing storage grants, and cold reboot
+// persistence.
+use qmp.omg as qmp;
+use qmp_suites.omg as qs;
+use qmp_omega_desktop.omg as desktop;
+use qmp_pointer_session.omg as input;
+use query.omg as qry;
+use {omega}/language/core/authority/filesystem_authority.omg as fa;
+use {omega}/language/core/authority/network_authority.omg as na;
+use {omega}/language/core/authority/process_authority.omg as pa;
+use {system}/console.omg as console;
+use {system}/network.omg as net;
+use {system}/stderr.omg as stderr;
+use {system}/time_host.omg as clock;
+
+public machine run(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    dir: @[u8],
+    extra: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    let sep: u64 = |qmp|::find_bytes(extra, 0, "|");
+    transition sep != |qmp|::NOT_FOUND && sep + 1 < extra.length {
+        true -> {
+            let boot_s: @[u8] = @extra[0..sep];
+            let font: @[u8] = @extra[sep + 1..extra.length];
+            mutable path: |qmp|::SmallBuf;
+            let valid: bool = |qs|::join_suite_path(dir, "desktop-lock.ppm", @mutable path);
+            let ppm: @[u8] = @path.bytes[0..|qmp|::clamp_u64(path.len, 1024)];
+            match valid {
+                true -> match |qmp|::bytes_eq(boot_s, "0") {
+                    true -> blocks? boot0(flow, qb, serial, ppm, font, sbuf),
+                    false -> blocks? boot1(flow, qb, serial, ppm, font, sbuf)
+                },
+                false -> false
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("desktop-lock: expected extra <0|1>|<font.hex>");
+            false
+        }
+    }
+}
+
+machine pause_ms(ms: u32) -> bool
+blocks? terminates?
+reaches |clock|::TimeHost {
+    blocks? |clock|::TimeHost::sleep(ms);
+    true
+}
+
+machine check2(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    op1: @[u8],
+    op2: @[u8],
+    desc: @[u8]
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    let ok: bool = |qry|::query_push_op(@mutable q, op1)
+        && match op2.length > 0 { true -> |qry|::query_push_op(@mutable q, op2), false -> true };
+    ok && blocks? |desktop|::expect_query(flow, qb, serial, ppm, font, "-", @q, desc, 40000)
+}
+
+machine check3(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    op1: @[u8],
+    op2: @[u8],
+    op3: @[u8],
+    desc: @[u8]
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    let ok: bool = |qry|::query_push_op(@mutable q, op1)
+        && |qry|::query_push_op(@mutable q, op2)
+        && |qry|::query_push_op(@mutable q, op3);
+    ok && blocks? |desktop|::expect_query(flow, qb, serial, ppm, font, "-", @q, desc, 40000)
+}
+
+machine boot0(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    // 1. Sign in via ordinary picker, open Notes, and type an UNSAVED draft "keep".
+    let step1: bool = blocks? |desktop|::phase_picker_and_launcher(flow, qb, serial, ppm, font, sbuf)
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes open clean")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "k", 80)
+        && blocks? |input|::tap_key(flow, qb, "e", 80)
+        && blocks? |input|::tap_key(flow, qb, "e", 80)
+        && blocks? |input|::tap_key(flow, qb, "p", 80)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,keep", "Notes unsaved draft keep");
+
+    // 2. Policy A: Interactive lock WITHOUT execution suspension (F9).
+    let step2: bool = step1
+        && blocks? |input|::tap_key(flow, qb, "f9", 100)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: session locked (running)", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: session lock screen visible", 30000, sbuf)
+        && blocks? check3(flow, qb, serial, ppm, font, "text:428,344,ffffff,SESSION LOCKED", "text:476,405,ffffff,UNLOCK", "px:13,18,101827", "Policy A lock screen visible and Notes hidden")
+        // Attempt focus steal by clicking where Notes was and typing credential/save probes while locked.
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "b", 80)
+        && blocks? |input|::tap_key(flow, qb, "a", 80)
+        && blocks? |input|::tap_key(flow, qb, "d", 80)
+        && blocks? |input|::tap_key(flow, qb, "f1", 80)
+        && blocks? pause_ms(400)
+        // Unlock via authorized slot-0 Enter key.
+        && blocks? |input|::tap_key(flow, qb, "ret", 100)
+        && blocks? |desktop|::wait_marker_checked(serial, "lock-screen-keys", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: session unlocked", 30000, sbuf)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,keep", "Notes restored intact after Policy A unlock");
+
+    // 3. Policy B: Interactive lock WITH owner-imposed subtree suspension (F10 -> TASK_SUSPEND).
+    let step3: bool = step2
+        && blocks? |input|::tap_key(flow, qb, "f10", 100)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: session locked (suspended)", 30000, sbuf)
+        && blocks? check3(flow, qb, serial, ppm, font, "text:428,344,ffffff,SESSION LOCKED", "text:476,405,ffffff,UNLOCK", "px:13,18,101827", "Policy B suspended lock screen visible and Notes hidden")
+        // Attempt clicks and credential/save input while locked and kernel-suspended.
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "x", 80)
+        && blocks? |input|::tap_key(flow, qb, "y", 80)
+        && blocks? |input|::tap_key(flow, qb, "z", 80)
+        && blocks? |input|::tap_key(flow, qb, "f1", 80)
+        && blocks? pause_ms(400)
+        // Unlock via authorized slot-0 pointer click on UNLOCK button (512, 408).
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 512, 408)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,keep", "Notes restored intact after Policy B suspended unlock");
+
+    // 4. Continue editing live and save through existing storage grants (no redistribution).
+    let step4: bool = step3
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "spc", 80)
+        && blocks? |input|::tap_key(flow, qb, "o", 80)
+        && blocks? |input|::tap_key(flow, qb, "k", 80)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,keep ok", "Notes edited post-unlock")
+        && blocks? |input|::tap_key(flow, qb, "f1", 100)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "note:18,28,1,keep ok", "Notes saved post-unlock through existing storage grants");
+
+    match step4 {
+        true -> { |console|::Console::write_line("PASS: desktop-lock boot 0 (running + suspended lock/unlock, zero leakage, unsaved draft retained, post-unlock save)"); true },
+        false -> false
+    }
+}
+
+machine boot1(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    let ok: bool = blocks? check2(flow, qb, serial, ppm, font, "text:400,412,ffffff,USER 1", "", "Picker shows USER 1 on cold boot")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 436, 384)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: user matrix furnished", 60000, sbuf)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:74,698,202d43", "px:4,4,101827", "Launcher visible on cold boot")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "note:18,28,1,keep ok", "Saved post-unlock note persisted across cold reboot");
+    match ok {
+        true -> { |console|::Console::write_line("PASS: desktop-lock boot 1 (saved post-unlock note persisted across cold reboot)"); true },
+        false -> false
+    }
+}
