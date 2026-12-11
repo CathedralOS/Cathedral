@@ -17,105 +17,163 @@ public data ChildConsole [copy] {
     stdin_eof: bool;
 }
 
-public machine child_console_new() -> ChildConsole
-reaches none {
-    mutable c: ChildConsole;
-    c
+public machine child_console_new(
+) -> ChildConsole
+    reaches none
+{
+    mutable child_console: ChildConsole;
+    child_console
 }
 
-public machine child_acquire_stdin(c: @mutable ChildConsole, b: @mutable |brk|::ConsoleBroker) -> bool
-reaches none {
-    let req: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDIN);
-    transition |brk|::broker_acquire(b, req) {
-        |svc|::SelectOutcome::Right { index } -> match index == |wire|::RIGHT_STDIN {
-            true -> { c.has_stdin = true; true },
-            false -> false
-        },
+public machine child_acquire_stdin(
+    child_console: @mutable ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker
+) -> bool
+    reaches none
+{
+    let request_words: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDIN);
+    transition |brk|::broker_acquire(broker, request_words) {
+        |svc|::SelectOutcome::Right { index } ->
+            match index == |wire|::RIGHT_STDIN {
+                true -> {
+                    child_console.has_stdin = true;
+                    true
+                },
+                false -> false
+            },
         |svc|::SelectOutcome::Denied { .. } -> false
     }
 }
 
-public machine child_acquire_stdout(c: @mutable ChildConsole, b: @mutable |brk|::ConsoleBroker) -> bool
-reaches none {
-    let req: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDOUT);
-    transition |brk|::broker_acquire(b, req) {
-        |svc|::SelectOutcome::Right { index } -> match index == |wire|::RIGHT_STDOUT {
-            true -> { c.has_stdout = true; true },
-            false -> false
-        },
+public machine child_acquire_stdout(
+    child_console: @mutable ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker
+) -> bool
+    reaches none
+{
+    let request_words: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDOUT);
+    transition |brk|::broker_acquire(broker, request_words) {
+        |svc|::SelectOutcome::Right { index } ->
+            match index == |wire|::RIGHT_STDOUT {
+                true -> {
+                    child_console.has_stdout = true;
+                    true
+                },
+                false -> false
+            },
         |svc|::SelectOutcome::Denied { .. } -> false
     }
 }
 
-public machine child_acquire_stderr(c: @mutable ChildConsole, b: @mutable |brk|::ConsoleBroker) -> bool
-reaches none {
-    let req: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDERR);
-    transition |brk|::broker_acquire(b, req) {
-        |svc|::SelectOutcome::Right { index } -> match index == |wire|::RIGHT_STDERR {
-            true -> { c.has_stderr = true; true },
-            false -> false
-        },
+public machine child_acquire_stderr(
+    child_console: @mutable ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker
+) -> bool
+    reaches none
+{
+    let request_words: [u64; 8] = |svc|::request(|imp|::CONSOLE_STREAMS, 1u64, 1u64, |wire|::PART_STDERR);
+    transition |brk|::broker_acquire(broker, request_words) {
+        |svc|::SelectOutcome::Right { index } ->
+            match index == |wire|::RIGHT_STDERR {
+                true -> {
+                    child_console.has_stderr = true;
+                    true
+                },
+                false -> false
+            },
         |svc|::SelectOutcome::Denied { .. } -> false
     }
 }
 
 // Acquire whichever console stream parts the parent attached; ungranted parts
 // remain absent (EOF on read, discarded on write).
-public machine child_acquire_all(c: @mutable ChildConsole, b: @mutable |brk|::ConsoleBroker)
-reaches none {
-    _ = child_acquire_stdin(c, b);
-    _ = child_acquire_stdout(c, b);
-    _ = child_acquire_stderr(c, b);
+public machine child_acquire_all(
+    child_console: @mutable ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker
+)
+    reaches none
+{
+    _ = child_acquire_stdin(child_console, broker);
+    _ = child_acquire_stdout(child_console, broker);
+    _ = child_acquire_stderr(child_console, broker);
 }
 
-public machine child_read_stdin(c: @mutable ChildConsole, b: @mutable |brk|::ConsoleBroker, dst: @mutable [u8]) -> |brk|::StreamRead
-reaches none {
-    transition !c.has_stdin || c.stdin_eof {
+public machine child_read_stdin(
+    child_console: @mutable ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker,
+    destination_bytes: @mutable [u8]
+) -> |brk|::StreamRead
+    reaches none
+{
+    transition !child_console.has_stdin || child_console.stdin_eof {
         true -> |brk|::StreamRead::Eof,
         false -> {
-            let rd: |brk|::StreamRead = |brk|::read_bytes_from_channel(@mutable b.stdin_ch, dst);
-            match rd {
-                |brk|::StreamRead::Eof -> { c.stdin_eof = true; rd },
-                _ -> rd
+            let read_outcome: |brk|::StreamRead = |brk|::read_bytes_from_channel(@mutable broker.stdin_ch, destination_bytes);
+            match read_outcome {
+                |brk|::StreamRead::Eof -> {
+                    child_console.stdin_eof = true;
+                    read_outcome
+                },
+                _ -> read_outcome
             }
         }
     }
 }
 
-public machine child_write_stdout(c: @ChildConsole, b: @mutable |brk|::ConsoleBroker, data: @[u8]) -> |brk|::StreamWrite
-reaches none {
-    transition !c.has_stdout {
+public machine child_write_stdout(
+    child_console: @ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker,
+    data: @[u8]
+) -> |brk|::StreamWrite
+    reaches none
+{
+    transition !child_console.has_stdout {
         true -> |brk|::StreamWrite::Discarded,
-        false -> |brk|::write_bytes_to_channel(@mutable b.stdout_ch, data)
+        false -> |brk|::write_bytes_to_channel(@mutable broker.stdout_ch, data)
     }
 }
 
-public machine child_write_stderr(c: @ChildConsole, b: @mutable |brk|::ConsoleBroker, data: @[u8]) -> |brk|::StreamWrite
-reaches none {
-    transition !c.has_stderr {
+public machine child_write_stderr(
+    child_console: @ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker,
+    data: @[u8]
+) -> |brk|::StreamWrite
+    reaches none
+{
+    transition !child_console.has_stderr {
         true -> |brk|::StreamWrite::Discarded,
-        false -> |brk|::write_bytes_to_channel(@mutable b.stderr_ch, data)
+        false -> |brk|::write_bytes_to_channel(@mutable broker.stderr_ch, data)
     }
 }
 
-public machine child_close_stdout(c: @mutable ChildConsole, b: @mutable |brk|::ConsoleBroker)
-reaches none {
-    match c.has_stdout {
+public machine child_close_stdout(
+    child_console: @mutable ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker
+)
+    reaches none
+{
+    match child_console.has_stdout {
         true -> {
-            |ch|::channel_close_writer(@mutable b.stdout_ch);
-            c.has_stdout = false;
+            |ch|::channel_close_writer(@mutable broker.stdout_ch);
+            child_console.has_stdout = false;
         },
-        false -> {}
+        false -> {
+        }
     };
 }
 
-public machine child_close_stderr(c: @mutable ChildConsole, b: @mutable |brk|::ConsoleBroker)
-reaches none {
-    match c.has_stderr {
+public machine child_close_stderr(
+    child_console: @mutable ChildConsole,
+    broker: @mutable |brk|::ConsoleBroker
+)
+    reaches none
+{
+    match child_console.has_stderr {
         true -> {
-            |ch|::channel_close_writer(@mutable b.stderr_ch);
-            c.has_stderr = false;
+            |ch|::channel_close_writer(@mutable broker.stderr_ch);
+            child_console.has_stderr = false;
         },
-        false -> {}
+        false -> {
+        }
     };
 }

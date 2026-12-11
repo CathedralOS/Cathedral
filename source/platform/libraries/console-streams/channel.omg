@@ -25,64 +25,86 @@ public data ChannelRecv [copy] {
     case Closed;
 }
 
-public machine channel_new() -> StreamChannel
-reaches none {
+public machine channel_new(
+) -> StreamChannel
+    reaches none
+{
     mutable ch: StreamChannel;
     ch.allocated = true;
     ch
 }
 
-public machine channel_send(ch: @mutable StreamChannel, words: [u64; 8]) -> ChannelSend
-reaches none {
+public machine channel_send(
+    ch: @mutable StreamChannel,
+    words: [u64; 8]
+) -> ChannelSend
+    reaches none
+{
     transition !ch.allocated || ch.writer_closed || ch.reader_closed {
         true -> ChannelSend::Closed,
-        false -> match ch.count < RING_CAP {
-            true -> {
-                let tail: u64 = ((ch.head % RING_CAP) + ch.count) % RING_CAP;
-                ch.slots[tail] = words;
-                ch.count = ch.count + 1u64;
-                ChannelSend::Ok
-            },
-            false -> ChannelSend::Full
-        }
+        false ->
+            match ch.count < RING_CAP {
+                true -> {
+                    let tail: u64 = ((ch.head % RING_CAP) + ch.count) % RING_CAP;
+                    ch.slots[tail] = words;
+                    ch.count = ch.count + 1u64;
+                    ChannelSend::Ok
+                },
+                false -> ChannelSend::Full
+            }
     }
 }
 
-public machine channel_recv(ch: @mutable StreamChannel) -> ChannelRecv
-reaches none {
+public machine channel_recv(
+    ch: @mutable StreamChannel
+) -> ChannelRecv
+    reaches none
+{
     transition !ch.allocated {
         true -> ChannelRecv::Closed,
-        false -> match ch.count > 0u64 {
-            true -> {
-                let idx: u64 = ch.head % RING_CAP;
-                let msg: [u64; 8] = ch.slots[idx];
-                ch.head = (idx + 1u64) % RING_CAP;
-                ch.count = ch.count - 1u64;
-                ChannelRecv::Message { words: msg }
-            },
-            false -> match ch.writer_closed {
-                true -> ChannelRecv::Closed,
-                false -> ChannelRecv::Empty
+        false ->
+            match ch.count > 0u64 {
+                true -> {
+                    let receive_slot_index: u64 = ch.head % RING_CAP;
+                    let message_words: [u64; 8] = ch.slots[receive_slot_index];
+                    ch.head = (receive_slot_index + 1u64) % RING_CAP;
+                    ch.count = ch.count - 1u64;
+                    ChannelRecv::Message { words: message_words }
+                },
+                false ->
+                    match ch.writer_closed {
+                        true -> ChannelRecv::Closed,
+                        false -> ChannelRecv::Empty
+                    }
             }
-        }
     }
 }
 
-public machine channel_close_writer(ch: @mutable StreamChannel)
-reaches none {
+public machine channel_close_writer(
+    ch: @mutable StreamChannel
+)
+    reaches none
+{
     match ch.allocated && !ch.writer_closed {
         true -> {
             _ = channel_send(ch, |wire|::encode_eof());
             ch.writer_closed = true;
         },
-        false -> {}
+        false -> {
+        }
     };
 }
 
-public machine channel_close_reader(ch: @mutable StreamChannel)
-reaches none {
+public machine channel_close_reader(
+    ch: @mutable StreamChannel
+)
+    reaches none
+{
     match ch.allocated {
-        true -> { ch.reader_closed = true; },
-        false -> {}
+        true -> {
+            ch.reader_closed = true;
+        },
+        false -> {
+        }
     };
 }
