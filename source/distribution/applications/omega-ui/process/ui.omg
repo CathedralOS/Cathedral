@@ -45,40 +45,55 @@ public data BoundsReply [copy] {
     case Err(code: u64);
 }
 
-public machine stats_equal(a: @Stats, b: @Stats) -> bool reaches none {
-    a.animating == b.animating
-        && a.changed == b.changed
-        && a.focus == b.focus
-        && a.revision == b.revision
-        && a.background == b.background
-        && a.width == b.width
+public machine stats_equal(
+    a: @Stats,
+    b: @Stats
+) -> bool
+    reaches none
+{
+    a.animating == b.animating && a.changed == b.changed && a.focus == b.focus && a.revision == b.revision && a.background == b.background && a.width == b.width
         && a.height == b.height
 }
 
-public machine text_clear(input: @mutable TextInput) reaches none {
+public machine text_clear(
+    input: @mutable TextInput
+)
+    reaches none
+{
     input.length = 0u64;
     input.caret = 0u64;
     input.anchor = 0u64;
     input.scroll = 0;
     zero_bytes(@mutable input.bytes, 0u64);
 
-    machine zero_bytes(buf: @mutable [u8; 128], i: u64)
-    requires i <= 128u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(128u64) {
-        transition i < 128u64 {
-            true -> step(buf, i),
+    machine zero_bytes(
+        text_byte_buffer: @mutable [u8; 128],
+        byte_index: u64
+    )
+        requires byte_index <= 128u64
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(128u64)
+    {
+        transition byte_index < 128u64 {
+            true -> step(text_byte_buffer, byte_index),
             _ -> done()
         }
-        machine step(buf: @mutable [u8; 128], i: u64)
-        requires i < 128u64
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(128u64) {
-            buf[i] = 0u8;
-            zero_bytes(buf, i + 1u64)
+        machine step(
+            text_byte_buffer: @mutable [u8; 128],
+            byte_index: u64
+        )
+            requires byte_index < 128u64
+            reaches none
+            terminates by byte_index -> |nat|::Nat::IncreasingTo(128u64)
+        {
+            text_byte_buffer[byte_index] = 0u8;
+            zero_bytes(text_byte_buffer, byte_index + 1u64)
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine invoke(
@@ -90,7 +105,10 @@ public machine invoke(
     a1: i32,
     a2: i32,
     a3: i32
-) -> u64 reaches none terminates? {
+) -> u64
+    reaches none
+    terminates?
+{
     packet[4080] = op;
     packet[4081] = a0;
     packet[4082] = a1;
@@ -104,244 +122,490 @@ public machine invoke(
         true -> read_stats(packet, stats),
         _ -> fail_status(status)
     }
-    machine fail_status(status: u64) -> u64 reaches none {
-        transition status != 0u64 { true -> (status), _ -> (100u64) }
+    machine fail_status(
+        status: u64
+    ) -> u64
+        reaches none
+    {
+        transition status != 0u64 {
+            true -> (status),
+            _ -> (100u64)
+        }
     }
-    machine read_stats(packet: @[i32; 4096], stats: @mutable Stats) -> u64 reaches none {
-        let w: i32 = packet[4076];
-        let h: i32 = packet[4077];
-        transition w >= 0 && w <= 3840 && h >= 0 && h <= 2160 {
-            true -> store_stats(packet, stats, w as u64, h as u64),
+    machine read_stats(
+        packet: @[i32; 4096],
+        stats: @mutable Stats
+    ) -> u64
+        reaches none
+    {
+        let viewport_width: i32 = packet[4076];
+        let viewport_height: i32 = packet[4077];
+        transition viewport_width >= 0 && viewport_width <= 3840 && viewport_height >= 0 && viewport_height <= 2160 {
+            true -> store_stats(packet, stats, viewport_width as u64, viewport_height as u64),
             _ -> (101u64)
         }
     }
-    machine store_stats(packet: @[i32; 4096], stats: @mutable Stats, w: u64, h: u64) -> u64 reaches none {
-        let bg_raw: i32 = packet[4075];
-        let bg: u64 = rgb_bits(bg_raw);
+    machine store_stats(
+        packet: @[i32; 4096],
+        stats: @mutable Stats,
+        viewport_width: u64,
+        viewport_height: u64
+    ) -> u64
+        reaches none
+    {
+        let background_word: i32 = packet[4075];
+        let background_rgb: u64 = rgb_bits(background_word);
         stats.animating = packet[4069] != 0;
         stats.changed = packet[4070] != 0;
         stats.focus = packet[4072];
         stats.revision = packet[4073];
-        stats.background = bg;
-        stats.width = w;
-        stats.height = h;
+        stats.background = background_rgb;
+        stats.width = viewport_width;
+        stats.height = viewport_height;
         0u64
     }
 }
 
-public machine rgb_bits(raw: i32) -> u64
-ensures result <= 0x00ffffffu64
-reaches none {
+public machine rgb_bits(
+    raw: i32
+) -> u64
+    ensures result <= 0x00ffffffu64
+    reaches none
+{
     transition raw >= 0 {
         true -> ((raw as u64) & 0x00ffffffu64),
         _ -> (0u64)
     }
 }
 
-public machine resize(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, width: i32, height: i32) -> u64 reaches none terminates? {
+public machine resize(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    width: i32,
+    height: i32
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 0, width, height, 0, 0)
 }
 
-public machine pointer(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, x: i32, y: i32, down: bool, pressed: bool, released: bool) -> u64 reaches none terminates? {
-    let f0: i32 = bool_bit(down, 1);
-    let f1: i32 = bool_bit(pressed, 2);
-    let f2: i32 = bool_bit(released, 4);
-    invoke(surface, packet, stats, 1, x, y, f0 | f1 | f2, 0)
+public machine pointer(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    x: i32,
+    y: i32,
+    down: bool,
+    pressed: bool,
+    released: bool
+) -> u64
+    reaches none
+    terminates?
+{
+    let held_flag: i32 = bool_bit(down, 1);
+    let pressed_flag: i32 = bool_bit(pressed, 2);
+    let released_flag: i32 = bool_bit(released, 4);
+    invoke(surface, packet, stats, 1, x, y, held_flag | pressed_flag | released_flag, 0)
 }
 
-public machine key(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, code: i32, character: i32) -> u64 reaches none terminates? {
+public machine key(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    code: i32,
+    character: i32
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 2, code, character, 0, 0)
 }
 
-public machine tick(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, elapsed_ms: i32) -> u64 reaches none terminates? {
+public machine tick(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    elapsed_ms: i32
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 6, elapsed_ms, 0, 0, 0)
 }
 
-public machine render_row(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, y: i32) -> u64 reaches none terminates? {
+public machine render_row(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    y: i32
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 3, y, 0, 0, 0)
 }
 
-public machine bounds(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, node: i32) -> BoundsReply reaches none terminates? {
+public machine bounds(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    node: i32
+) -> BoundsReply
+    reaches none
+    terminates?
+{
     let status: u64 = invoke(surface, packet, stats, 5, node, 0, 0, 0);
     transition status == 0u64 {
         true -> decode_rect(packet, stats.width, stats.height),
         _ -> (BoundsReply::Err { code: status })
     }
-    machine decode_rect(packet: @[i32; 4096], max_w: u64, max_h: u64) -> BoundsReply reaches none {
-        let rx: i32 = packet[4000];
-        let ry: i32 = packet[4001];
-        let rw: i32 = packet[4002];
-        let rh: i32 = packet[4003];
-        transition rx >= 0 && ry >= 0 && rw >= 0 && rh >= 0
-            && (rx as u64) <= max_w && (ry as u64) <= max_h
-            && (rw as u64) <= max_w - (rx as u64)
-            && (rh as u64) <= max_h - (ry as u64)
-        {
-            true -> (BoundsReply::Ok { rect: Rect { x: rx as u64, y: ry as u64, width: rw as u64, height: rh as u64 } }),
+    machine decode_rect(
+        packet: @[i32; 4096],
+        max_width: u64,
+        max_height: u64
+    ) -> BoundsReply
+        reaches none
+    {
+        let rect_x: i32 = packet[4000];
+        let rect_y: i32 = packet[4001];
+        let rect_width: i32 = packet[4002];
+        let rect_height: i32 = packet[4003];
+        transition rect_x >= 0 && rect_y >= 0 && rect_width >= 0 && rect_height >= 0 && (rect_x as u64) <= max_width && (rect_y as u64) <= max_height
+                && (rect_width as u64) <= max_width - (rect_x as u64) && (rect_height as u64) <= max_height - (rect_y as u64) {
+            true -> (BoundsReply::Ok { rect: Rect { x: rect_x as u64, y: rect_y as u64, width: rect_width as u64, height: rect_height as u64 } }),
             _ -> (BoundsReply::Err { code: 102u64 })
         }
     }
 }
 
-public machine begin_frame(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats) -> u64 reaches none terminates? {
+public machine begin_frame(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 10, 0, 0, 0, 0)
 }
 
-public machine finish_pass(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats) -> u64 reaches none terminates? {
+public machine finish_pass(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 11, 0, 0, 0, 0)
 }
 
-public machine abort_frame(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats) -> u64 reaches none terminates? {
+public machine abort_frame(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 12, 0, 0, 0, 0)
 }
 
-public machine theme(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, dark: bool) -> u64 reaches none terminates? {
+public machine theme(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    dark: bool
+) -> u64
+    reaches none
+    terminates?
+{
     invoke(surface, packet, stats, 7, bool_bit(dark, 1), 0, 0, 0)
 }
 
-public machine widget(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, op: i32, a0: i32, a1: i32, a2: i32, a3: i32) -> WidgetReply reaches none terminates? {
+public machine widget(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    op: i32,
+    a0: i32,
+    a1: i32,
+    a2: i32,
+    a3: i32
+) -> WidgetReply
+    reaches none
+    terminates?
+{
     let status: u64 = invoke(surface, packet, stats, op, a0, a1, a2, a3);
     WidgetReply {
         status: status,
         node: packet[4060],
         clicked: (packet[4061] & 1) != 0,
         changed: (packet[4061] & 2) != 0,
-        value: packet[4062],
+        value: packet[4062]
     }
 }
 
-public machine load_text(packet: @mutable [i32; 4096], text: @[u8])
-requires text.length <= 256u64
-reaches none {
-    let len: u64 = text.length;
-    packet[4040] = len as i32;
-    fill(packet, text, 0u64, len);
-
-    machine fill(packet: @mutable [i32; 4096], text: @[u8], i: u64, total: u64)
-    requires total == text.length && total <= 256u64 && i <= total
+public machine load_text(
+    packet: @mutable [i32; 4096],
+    text: @[u8]
+)
+    requires text.length <= 256u64
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(total) {
-        transition i < total {
-            true -> put(packet, text, i, total),
+{
+    let text_byte_count: u64 = text.length;
+    packet[4040] = text_byte_count as i32;
+    fill(packet, text, 0u64, text_byte_count);
+
+    machine fill(
+        packet: @mutable [i32; 4096],
+        text: @[u8],
+        byte_index: u64,
+        total: u64
+    )
+        requires total == text.length && total <= 256u64 && byte_index <= total
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(total)
+    {
+        transition byte_index < total {
+            true -> put(packet, text, byte_index, total),
             _ -> done()
         }
-        machine put(packet: @mutable [i32; 4096], text: @[u8], i: u64, total: u64)
-        requires total == text.length && total <= 256u64 && i < total
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(total) {
-            packet[i] = text[i] as i32;
-            fill(packet, text, i + 1u64, total)
+        machine put(
+            packet: @mutable [i32; 4096],
+            text: @[u8],
+            byte_index: u64,
+            total: u64
+        )
+            requires total == text.length && total <= 256u64 && byte_index < total
+            reaches none
+            terminates by byte_index -> |nat|::Nat::IncreasingTo(total)
+        {
+            packet[byte_index] = text[byte_index] as i32;
+            fill(packet, text, byte_index + 1u64, total)
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine text_widget(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, text: @[u8], line_height: i32, weight: i32) -> WidgetReply
-requires text.length <= 256u64
-reaches none terminates? {
+public machine text_widget(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    text: @[u8],
+    line_height: i32,
+    weight: i32
+) -> WidgetReply
+    requires text.length <= 256u64
+    reaches none
+    terminates?
+{
     load_text(packet, text);
     widget(surface, packet, stats, 23, line_height, weight, -1, 0)
 }
 
-public machine button(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, id: i32, label: @[u8], variant: i32, width: i32, height: i32) -> WidgetReply
-requires label.length <= 256u64
-reaches none terminates? {
+public machine button(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    id: i32,
+    label: @[u8],
+    variant: i32,
+    width: i32,
+    height: i32
+) -> WidgetReply
+    requires label.length <= 256u64
+    reaches none
+    terminates?
+{
     load_text(packet, label);
     widget(surface, packet, stats, 24, id, variant, width, height)
 }
 
-public machine text_field(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, id: i32, input: @mutable TextInput, width: i32) -> WidgetReply reaches none terminates? {
-    let len: u64 = input.length;
-    transition len <= 128u64 && input.caret <= len && input.anchor <= len {
-        true -> run_field(surface, packet, stats, id, input, width, len),
+public machine text_field(
+    surface: @mutable |native_state|::NativeUiState,
+    packet: @mutable [i32; 4096],
+    stats: @mutable Stats,
+    id: i32,
+    input: @mutable TextInput,
+    width: i32
+) -> WidgetReply
+    reaches none
+    terminates?
+{
+    let text_byte_count: u64 = input.length;
+    transition text_byte_count <= 128u64 && input.caret <= text_byte_count && input.anchor <= text_byte_count {
+        true -> run_field(surface, packet, stats, id, input, width, text_byte_count),
         _ -> (WidgetReply { status: 103u64, node: 0, clicked: false, changed: false, value: 0 })
     }
-    machine run_field(surface: @mutable |native_state|::NativeUiState, packet: @mutable [i32; 4096], stats: @mutable Stats, id: i32, input: @mutable TextInput, width: i32, len: u64) -> WidgetReply
-    requires len <= 128u64 && input.caret <= len && input.anchor <= len
-    reaches none terminates? {
-        packet[4040] = len as i32;
+    machine run_field(
+        surface: @mutable |native_state|::NativeUiState,
+        packet: @mutable [i32; 4096],
+        stats: @mutable Stats,
+        id: i32,
+        input: @mutable TextInput,
+        width: i32,
+        text_byte_count: u64
+    ) -> WidgetReply
+        requires text_byte_count <= 128u64 && input.caret <= text_byte_count && input.anchor <= text_byte_count
+        reaches none
+        terminates?
+    {
+        packet[4040] = text_byte_count as i32;
         packet[4041] = input.caret as i32;
         packet[4042] = input.anchor as i32;
         packet[4043] = input.scroll;
-        write_chars(packet, @input.bytes, 0u64, len);
+        write_chars(packet, @input.bytes, 0u64, text_byte_count);
         let reply: WidgetReply = widget(surface, packet, stats, 27, id, 0, width, 0);
         transition reply.status == 0u64 {
             true -> read_back(packet, input, reply),
             _ -> (reply)
         }
     }
-    machine write_chars(packet: @mutable [i32; 4096], src: @[u8; 128], i: u64, total: u64)
-    requires total <= 128u64 && i <= total
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(total) {
-        transition i < total {
-            true -> step_w(packet, src, i, total),
+    machine write_chars(
+        packet: @mutable [i32; 4096],
+        source_text_bytes: @[u8; 128],
+        byte_index: u64,
+        total: u64
+    )
+        requires total <= 128u64 && byte_index <= total
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(total)
+    {
+        transition byte_index < total {
+            true -> step_w(packet, source_text_bytes, byte_index, total),
             _ -> done()
         }
-        machine step_w(packet: @mutable [i32; 4096], src: @[u8; 128], i: u64, total: u64)
-        requires total <= 128u64 && i < total
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(total) {
-            packet[i] = src[i] as i32;
-            write_chars(packet, src, i + 1u64, total)
+        machine step_w(
+            packet: @mutable [i32; 4096],
+            source_text_bytes: @[u8; 128],
+            byte_index: u64,
+            total: u64
+        )
+            requires total <= 128u64 && byte_index < total
+            reaches none
+            terminates by byte_index -> |nat|::Nat::IncreasingTo(total)
+        {
+            packet[byte_index] = source_text_bytes[byte_index] as i32;
+            write_chars(packet, source_text_bytes, byte_index + 1u64, total)
         }
     }
-    machine read_back(packet: @[i32; 4096], input: @mutable TextInput, reply: WidgetReply) -> WidgetReply reaches none {
-        let nlen: i32 = packet[4040];
-        let ncaret: i32 = packet[4041];
-        let nanchor: i32 = packet[4042];
-        let nscroll: i32 = packet[4043];
-        transition nlen >= 0 && nlen <= 128 && ncaret >= 0 && ncaret <= nlen && nanchor >= 0 && nanchor <= nlen && nscroll >= 0 {
-            true -> copy_back(packet, input, reply, nlen as u64, ncaret as u64, nanchor as u64, nscroll),
+    machine read_back(
+        packet: @[i32; 4096],
+        input: @mutable TextInput,
+        reply: WidgetReply
+    ) -> WidgetReply
+        reaches none
+    {
+        let updated_byte_count: i32 = packet[4040];
+        let updated_caret: i32 = packet[4041];
+        let updated_anchor: i32 = packet[4042];
+        let updated_scroll: i32 = packet[4043];
+        transition updated_byte_count >= 0 && updated_byte_count <= 128 && updated_caret >= 0 && updated_caret <= updated_byte_count && updated_anchor >= 0
+                && updated_anchor <= updated_byte_count && updated_scroll >= 0 {
+            true -> copy_back(packet, input, reply, updated_byte_count as u64, updated_caret as u64, updated_anchor as u64, updated_scroll),
             _ -> (WidgetReply { status: 104u64, node: 0, clicked: false, changed: false, value: 0 })
         }
     }
-    machine copy_back(packet: @[i32; 4096], input: @mutable TextInput, reply: WidgetReply, nlen: u64, ncaret: u64, nanchor: u64, nscroll: i32) -> WidgetReply
-    requires nlen <= 128u64 && ncaret <= nlen && nanchor <= nlen
-    reaches none {
+    machine copy_back(
+        packet: @[i32; 4096],
+        input: @mutable TextInput,
+        reply: WidgetReply,
+        updated_byte_count: u64,
+        updated_caret: u64,
+        updated_anchor: u64,
+        updated_scroll: i32
+    ) -> WidgetReply
+        requires updated_byte_count <= 128u64 && updated_caret <= updated_byte_count && updated_anchor <= updated_byte_count
+        reaches none
+    {
         text_clear(input);
-        let ok: bool = read_chars(packet, @mutable input.bytes, 0u64, nlen);
+        let ok: bool = read_chars(packet, @mutable input.bytes, 0u64, updated_byte_count);
         transition ok {
-            true -> accept_back(input, reply, nlen, ncaret, nanchor, nscroll),
+            true -> accept_back(input, reply, updated_byte_count, updated_caret, updated_anchor, updated_scroll),
             _ -> (WidgetReply { status: 105u64, node: 0, clicked: false, changed: false, value: 0 })
         }
     }
-    machine accept_back(input: @mutable TextInput, reply: WidgetReply, nlen: u64, ncaret: u64, nanchor: u64, nscroll: i32) -> WidgetReply reaches none {
-        input.length = nlen;
-        input.caret = ncaret;
-        input.anchor = nanchor;
-        input.scroll = nscroll;
+    machine accept_back(
+        input: @mutable TextInput,
+        reply: WidgetReply,
+        updated_byte_count: u64,
+        updated_caret: u64,
+        updated_anchor: u64,
+        updated_scroll: i32
+    ) -> WidgetReply
+        reaches none
+    {
+        input.length = updated_byte_count;
+        input.caret = updated_caret;
+        input.anchor = updated_anchor;
+        input.scroll = updated_scroll;
         reply
     }
-    machine read_chars(packet: @[i32; 4096], dst: @mutable [u8; 128], i: u64, total: u64) -> bool
-    requires total <= 128u64 && i <= total
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(total) {
-        transition i < total {
-            true -> step_r(packet, dst, i, total),
+    machine read_chars(
+        packet: @[i32; 4096],
+        destination_text_bytes: @mutable [u8; 128],
+        byte_index: u64,
+        total: u64
+    ) -> bool
+        requires total <= 128u64 && byte_index <= total
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(total)
+    {
+        transition byte_index < total {
+            true -> step_r(packet, destination_text_bytes, byte_index, total),
             _ -> (true)
         }
-        machine step_r(packet: @[i32; 4096], dst: @mutable [u8; 128], i: u64, total: u64) -> bool
-        requires total <= 128u64 && i < total
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(total) {
-            let ch: i32 = packet[i];
-            transition ch >= 32 && ch <= 126 {
-                true -> store_ch(packet, dst, i, total, ch as u8),
+        machine step_r(
+            packet: @[i32; 4096],
+            destination_text_bytes: @mutable [u8; 128],
+            byte_index: u64,
+            total: u64
+        ) -> bool
+            requires total <= 128u64 && byte_index < total
+            reaches none
+            terminates by byte_index -> |nat|::Nat::IncreasingTo(total)
+        {
+            let character_word: i32 = packet[byte_index];
+            transition character_word >= 32 && character_word <= 126 {
+                true -> store_character_byte(packet, destination_text_bytes, byte_index, total, character_word as u8),
                 _ -> (false)
             }
         }
-        machine store_ch(packet: @[i32; 4096], dst: @mutable [u8; 128], i: u64, total: u64, byte: u8) -> bool
-        requires total <= 128u64 && i < total
-        reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(total) {
-            dst[i] = byte;
-            read_chars(packet, dst, i + 1u64, total)
+        machine store_character_byte(
+            packet: @[i32; 4096],
+            destination_text_bytes: @mutable [u8; 128],
+            byte_index: u64,
+            total: u64,
+            byte: u8
+        ) -> bool
+            requires total <= 128u64 && byte_index < total
+            reaches none
+            terminates by byte_index -> |nat|::Nat::IncreasingTo(total)
+        {
+            destination_text_bytes[byte_index] = byte;
+            read_chars(packet, destination_text_bytes, byte_index + 1u64, total)
         }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine bool_bit(flag: bool, bit: i32) -> i32 reaches none {
-    transition flag { true -> (bit), _ -> (0) }
+public machine bool_bit(
+    flag: bool,
+    bit: i32
+) -> i32
+    reaches none
+{
+    transition flag {
+        true -> (bit),
+        _ -> (0)
+    }
 }
