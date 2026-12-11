@@ -425,8 +425,11 @@ including its checksum, before the EDU routing queries. ACPI-004 now locates
 the static routing package by its absolute AML path, including when another
 declaration moves it within the table. The [firmware routing canary](tools/edu-register-canary/README.md#check-the-raw-routing-package) checks all 128 entries.
 The [EFI witness](tools/edu-register-canary/README.md#firmware-bar-discovery) also
-reads OVMF's ACPI 2.0 RSDP and validates both checksums with this parser. XSDT
-and child-table acquisition and live method evaluation remain open.
+reads OVMF's ACPI 2.0 RSDP, follows its XSDT to the unique FADT and reads
+the complete DSDT through the FADT address. Each physical read is bounded by
+the live EFI descriptor map. The three table checksums passed in four boots,
+and changing the final byte of the DSDT copy failed its checksum each time.
+Evaluating the live AML routing methods remains open.
 
 ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md) cover GAS,
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and

@@ -1,3 +1,4 @@
+use {firmware_tables}/tables.omg as firmware_tables;
 use memory/access/word_access.omg;
 use memory/access/page_access.omg;
 use memory/access/region_access.omg;
@@ -16,19 +17,19 @@ use {omega}/language/core/hardware/data_segment.omg;
 use {omega}/language/core/hardware/task_register.omg;
 use {omega}/language/core/memory/layout.omg;
 use {omega}/language/core/process/program_image.omg;
-use {omega}/language/core/types/reflect.omg as reflect;
+use {omega}/language/core/types/reflect.omg;
 use {omega}/language/core/hardware/static_interrupt.omg;
 use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
-use {system}/targets/uefi_x86_64/tables.omg as tables;
-use {system}/targets/uefi_x86_64/table_views.omg as table_views;
+use {system}/targets/uefi_x86_64/tables.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
 use {system}/targets/uefi_x86_64/handoff.omg as boot;
 use memory/profile.omg;
 use lab/memory/mapping/firmware/root.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/activation.omg;
-use firmware/services.omg as services;
-use firmware/esp_bundle.omg as esp_bundle;
-use firmware/gop.omg as gop;
+use firmware/services.omg;
+use firmware/esp_bundle.omg;
+use firmware/gop.omg;
 use main.omg;
 use lab/memory/main.omg as kernel_memory;
 
@@ -44,7 +45,9 @@ use {core_memory}/extent.omg;
 // completing `ExitBootServices` on the linear `EfiBootSession`, Cathedral enters
 // `|kernel_memory|::start(image, initial_storage)` directly.
 
-machine build<'selection>(builder: @mutable BuildPlan) {
+machine build<'selection>(
+    builder: @mutable BuildPlan
+) {
     builder.product = BuildProduct::Application { name: "cathedral" };
 
     let system_dependency: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
@@ -54,6 +57,10 @@ machine build<'selection>(builder: @mutable BuildPlan) {
     ];
     _ = |dependency|::add(builder, system_dependency, @system_reach[..]);
 
+    mutable table_access: DependencyDescription = |dependency|::from_source(Source::Path { location: "firmware/table_access" });
+    |dependency|::with_alias(@mutable table_access, "firmware_tables");
+    let extent_access: [BoundaryServiceReference; 1] = [Build::service::<|core_extent|::ExtentRootProvider>(builder)];
+    _ = |dependency|::add(builder, table_access, @extent_access[..]);
     mutable boot_storage_dependency: DependencyDescription = |dependency|::from_source(Source::Path { location: "../policy/storage" });
     |dependency|::with_alias(@mutable boot_storage_dependency, "boot_storage");
     _ = Build::dependency(builder, boot_storage_dependency);
@@ -109,8 +116,11 @@ machine build<'selection>(builder: @mutable BuildPlan) {
     _ = Build::dependency(builder, alloc_dependency);
 
     // UEFI freestanding table views, post-exit RAM grants, and Runtime Services
-    Build::select_provider::<|table_views|::EfiSystemTableExtents, |services|::CathedralSystemTableExtents>(builder, uefi_x86_64);
-    Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(builder, uefi_x86_64);
+    Build::select_provider::<|table_views|::EfiSystemTableExtents, |firmware_tables|::CathedralSystemTableExtents>(builder, uefi_x86_64);
+    Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(
+        builder,
+        uefi_x86_64
+    );
     Build::select_provider::<|services|::EfiLoadedImageExtents, |services|::CathedralLoadedImageExtents>(builder, uefi_x86_64);
     Build::select_provider::<|esp_bundle|::EfiFileSystemExtents, |esp_bundle|::CathedralFileSystemExtents>(builder, uefi_x86_64);
     Build::select_provider::<|gop|::EfiBootServicesLocateExtents, |gop|::CathedralBootServicesLocateExtents>(builder, uefi_x86_64);
@@ -120,79 +130,79 @@ machine build<'selection>(builder: @mutable BuildPlan) {
 
     let output_string: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|services|::UefiSimpleTextOutput::output_string::console),
-        field: |reflect|::field(|tables|::EfiTextOutputProtocolFields::output_string),
+        field: |reflect|::field(|tables|::EfiTextOutputProtocolFields::output_string)
     };
     Build::bind_native::<|services|::UefiSimpleTextOutput::output_string>(builder, uefi_x86_64, output_string);
 
     let handle_protocol: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|services|::UefiHandleProtocol::handle_protocol::this),
-        field: |reflect|::field(|tables|::EfiBootServicesFields::handle_protocol),
+        field: |reflect|::field(|tables|::EfiBootServicesFields::handle_protocol)
     };
     Build::bind_native::<|services|::UefiHandleProtocol::handle_protocol>(builder, uefi_x86_64, handle_protocol);
 
     let handle_sfs_protocol: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiHandleFileSystemProtocol::handle_protocol::this),
-        field: |reflect|::field(|tables|::EfiBootServicesFields::handle_protocol),
+        field: |reflect|::field(|tables|::EfiBootServicesFields::handle_protocol)
     };
     Build::bind_native::<|esp_bundle|::UefiHandleFileSystemProtocol::handle_protocol>(builder, uefi_x86_64, handle_sfs_protocol);
 
     let bs_allocate_pages: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiBootServicesPages::allocate_pages::this),
-        field: |reflect|::field(|tables|::EfiBootServicesFields::allocate_pages),
+        field: |reflect|::field(|tables|::EfiBootServicesFields::allocate_pages)
     };
     Build::bind_native::<|esp_bundle|::UefiBootServicesPages::allocate_pages>(builder, uefi_x86_64, bs_allocate_pages);
 
     let bs_free_pages: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiBootServicesPages::free_pages::this),
-        field: |reflect|::field(|tables|::EfiBootServicesFields::free_pages),
+        field: |reflect|::field(|tables|::EfiBootServicesFields::free_pages)
     };
     Build::bind_native::<|esp_bundle|::UefiBootServicesPages::free_pages>(builder, uefi_x86_64, bs_free_pages);
 
     let sfs_open_volume: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiSimpleFileSystem::open_volume::this),
-        field: |reflect|::field(|esp_bundle|::EfiSimpleFileSystemFields::open_volume),
+        field: |reflect|::field(|esp_bundle|::EfiSimpleFileSystemFields::open_volume)
     };
     Build::bind_native::<|esp_bundle|::UefiSimpleFileSystem::open_volume>(builder, uefi_x86_64, sfs_open_volume);
 
     let file_open: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiFileProtocol::open::this),
-        field: |reflect|::field(|esp_bundle|::EfiFileFields::open),
+        field: |reflect|::field(|esp_bundle|::EfiFileFields::open)
     };
     Build::bind_native::<|esp_bundle|::UefiFileProtocol::open>(builder, uefi_x86_64, file_open);
 
     let file_close: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiFileProtocol::close::this),
-        field: |reflect|::field(|esp_bundle|::EfiFileFields::close),
+        field: |reflect|::field(|esp_bundle|::EfiFileFields::close)
     };
     Build::bind_native::<|esp_bundle|::UefiFileProtocol::close>(builder, uefi_x86_64, file_close);
 
     let file_read_header: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiFileProtocol::read_header::this),
-        field: |reflect|::field(|esp_bundle|::EfiFileFields::read),
+        field: |reflect|::field(|esp_bundle|::EfiFileFields::read)
     };
     Build::bind_native::<|esp_bundle|::UefiFileProtocol::read_header>(builder, uefi_x86_64, file_read_header);
 
     let file_read_raw: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|esp_bundle|::UefiFileProtocol::read_raw::this),
-        field: |reflect|::field(|esp_bundle|::EfiFileFields::read),
+        field: |reflect|::field(|esp_bundle|::EfiFileFields::read)
     };
     Build::bind_native::<|esp_bundle|::UefiFileProtocol::read_raw>(builder, uefi_x86_64, file_read_raw);
 
     let locate_protocol: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|gop|::UefiLocateProtocol::locate_protocol::this),
-        field: |reflect|::field(|gop|::EfiBootServicesLocateFields::locate_protocol),
+        field: |reflect|::field(|gop|::EfiBootServicesLocateFields::locate_protocol)
     };
     Build::bind_native::<|gop|::UefiLocateProtocol::locate_protocol>(builder, uefi_x86_64, locate_protocol);
 
     let gop_query_mode: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|gop|::UefiGraphicsOutput::query_mode::this),
-        field: |reflect|::field(|gop|::EfiGraphicsOutputFields::query_mode),
+        field: |reflect|::field(|gop|::EfiGraphicsOutputFields::query_mode)
     };
     Build::bind_native::<|gop|::UefiGraphicsOutput::query_mode>(builder, uefi_x86_64, gop_query_mode);
 
     let gop_set_mode: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
         table: |reflect|::parameter(|gop|::UefiGraphicsOutput::set_mode::this),
-        field: |reflect|::field(|gop|::EfiGraphicsOutputFields::set_mode),
+        field: |reflect|::field(|gop|::EfiGraphicsOutputFields::set_mode)
     };
     Build::bind_native::<|gop|::UefiGraphicsOutput::set_mode>(builder, uefi_x86_64, gop_set_mode);
 
@@ -226,24 +236,24 @@ machine build<'selection>(builder: @mutable BuildPlan) {
     Build::select_provider::<|task_state|::TaskStatePreparation, |task_state|::BootstrapTaskStatePreparation>(builder, uefi_x86_64);
     Build::accept_boundary::<|segments|::BootstrapSegmentPreparation>(builder);
     Build::select_provider::<|segments|::SegmentTablePreparation, |segments|::BootstrapSegmentPreparation>(builder, uefi_x86_64);
-    Build::select_provider::<
-        |layout|::AccessLifecycle<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables>,
-        |layout|::NativeAccess<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables, |inactive_builder|::InactivePageTableStorage, |profile|::BootMemory>
-    >(builder, uefi_x86_64);
-    Build::select_provider::<
-        |layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>,
-        |layout|::NativeAccess<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>
-    >(builder, uefi_x86_64);
-    Build::select_provider::<
-        |layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>,
-        |layout|::NativeAccess<|page_access|::KernelPagePlacement, |page_storage|::KernelPage, |page_storage|::KernelPageStorage, |profile|::BootMemory>
-    >(builder, uefi_x86_64);
-    Build::select_provider::<
-        |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
-        |layout|::NativeAccess<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_storage|::MappingRegionStorage, |profile|::BootMemory>
-    >(builder, uefi_x86_64);
+    Build::select_provider::<|layout|::AccessLifecycle<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables>, |layout|::NativeAccess<|inactive_builder|::InactivePageTablePlacement, |inactive_builder|::InactivePageTables, |inactive_builder|::InactivePageTableStorage, |profile|::BootMemory>>(
+        builder,
+        uefi_x86_64
+    );
+    Build::select_provider::<|layout|::AccessLifecycle<|word_access|::KernelWordPlacement, |word_storage|::KernelWord>, |layout|::NativeAccess<|word_access|::KernelWordPlacement, |word_storage|::KernelWord, |word_storage|::KernelWordStorage, |profile|::BootMemory>>(
+        builder,
+        uefi_x86_64
+    );
+    Build::select_provider::<|layout|::AccessLifecycle<|page_access|::KernelPagePlacement, |page_storage|::KernelPage>, |layout|::NativeAccess<|page_access|::KernelPagePlacement, |page_storage|::KernelPage, |page_storage|::KernelPageStorage, |profile|::BootMemory>>(
+        builder,
+        uefi_x86_64
+    );
+    Build::select_provider::<|layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>, |layout|::NativeAccess<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion, |region_storage|::MappingRegionStorage, |profile|::BootMemory>>(
+        builder,
+        uefi_x86_64
+    );
     Build::select_provider::<|program_image|::ProgramImage, |program_image|::ProgramImageNativeProvider>(builder, uefi_x86_64);
     Build::bind(builder, uefi_x86_64::PhysicalEntry, |main|::efi_main);
 
-    builder.subsystem    = Subsystem::EfiApplication;   // import-free PE32+ firmware loads directly
+    builder.subsystem = Subsystem::EfiApplication; // import-free PE32+ firmware loads directly
 }

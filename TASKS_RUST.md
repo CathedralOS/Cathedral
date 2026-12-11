@@ -10807,10 +10807,12 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   cold saves, in depth order, with two flushes per save and zero collection
   passes. Every boot finished all 43 fresh or 39 cold steps. The revised driver
   also passed both boots on the older kernel through its scalar fallback.
-- [ ] **Let the lab desktops run from the store too.** The probe desktop and
-  the notes fixtures still lend the boot catalogue, which keeps the admission
-  and funding proofs on their original path. When those proofs have store
-  equivalents, retire RUN by catalogue image from the matrix. In
+- [ ] **Let the lab desktops run from the store too.** Both Notes fixtures
+  install and launch Matrix and Notes from the store. Each fresh/cold pair
+  verifies both private notes and all 442 expected records. The recovery
+  fixture also verifies explicit grants after replacing the storage provider.
+  The probe desktop, its admission and funding probes, and the remaining
+  catalogue RUN callers still need equivalents before removing that operation. In
   `matrix-storage-test`, an owner twice attempted to launch the same stored
   executable into the same slot with insufficient physical funding. Both
   attempts returned `NO_MEMORY`. Restaging four private and four reader pages
@@ -10844,8 +10846,9 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   now sizes and restores BAR0 through the platform code in four OVMF boots
   (slots 01.0, 02.0, 03.0 and device absent). The same guest now locates the
   ACPI 2.0 root pointer through the EFI configuration table, validates both
-  RSDP checksums and reads a nonzero XSDT address before scanning PCI. Reading
-  the XSDT and its child tables in the live guest remains open.
+  RSDP checksums and follows the XSDT and FADT to the complete DSDT. The
+  probe checks every read against the active EFI memory map and validates all
+  three table checksums. Guest AML method evaluation and driver admission remain open.
 
 An intermittent ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a

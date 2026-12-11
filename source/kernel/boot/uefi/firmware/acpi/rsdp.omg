@@ -1,6 +1,8 @@
 // The ACPI 2.0 EFI configuration-table GUID supplies the 36-byte RSDP prefix.
 // Copy its bytes before returning. The platform ACPI consumer validates them.
 use configuration.omg;
+use ranges.omg;
+use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
 use {omega}/language/core/memory/access.omg;
 use {omega}/language/core/memory/c_layout.omg;
 use {omega}/language/core/memory/extent.omg;
@@ -55,6 +57,52 @@ public machine snapshot(
                 false -> false
             },
         _ -> false
+    }
+}
+
+// Copy only bytes covered by the exact acquired map buffer. A trailing
+// partial window reuses the final 36 bytes of the checked interval.
+public machine snapshot_table(
+    boot: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
+    snapshot: @|handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired,
+    map: @[u8; 65536],
+    physical: u64,
+    output: @mutable [u8]
+) -> bool
+    requires address::Bound == 18446744073709551616
+    reaches |extent|::ExtentRootProvider
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition {
+        snapshot.buffer_base != address_of(map) || snapshot.buffer_capacity != 65536 || output.length < 36 || physical > 0xffffffffffffffff - output.length ->
+            false,
+        !|ranges|::readable(map, snapshot.map_size, snapshot.descriptor_size, snapshot.descriptor_version, physical, output.length) -> false,
+        _ -> windows(physical, output, 0)
+    }
+}
+
+machine windows(
+    physical: u64,
+    output: @mutable [u8],
+    offset: u64
+) -> bool
+    requires address::Bound == 18446744073709551616 && output.length >= 36 && physical <= 0xffffffffffffffff - output.length && offset <= output.length
+    terminates by output.length - offset
+    crashes? Trap
+    crashes? Abort
+{
+    transition {
+        offset == output.length -> true,
+        output.length - offset <= 36 -> snapshot_at(physical + (output.length - 36), @mutable output[output.length - 36..output.length]),
+        offset > 0xffffffffffffffdb || offset > output.length - 36 || physical > 0xffffffffffffffdb - offset -> false,
+        _ ->
+            match snapshot_at(physical + offset, @mutable output[offset..offset + 36]) {
+                true -> windows(physical, output, offset + 36),
+                false -> false
+            }
     }
 }
 

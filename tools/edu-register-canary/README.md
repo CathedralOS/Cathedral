@@ -169,10 +169,19 @@ read-only views of the entries and the 36-byte RSDP prefix. The guest passes
 a copy to the platform parser and requires a revision-2 RSDP with a nonzero
 XSDT address. Two modified copies exercise the checksums independently,
 including a bad legacy checksum compensated in the extended checksum. Status
-37 signals a failed ACPI check. XSDT and child-table reads are still pending.
+37 signals a failed ACPI check.
+
+The probe also acquires the active EFI memory map and follows the live XSDT to
+the unique FADT and then to its DSDT. Each header and complete table must lie
+in readable ACPI reclaim or ACPI nonvolatile memory. The reader checks the
+descriptor version, stride, arithmetic and buffer identity, accepts adjacent
+ACPI descriptors in either order and rejects gaps and overlaps. The XSDT and
+FADT buffers hold up to 4 KiB each. The canary's DSDT buffer holds up to 16 KiB.
+The platform parser verifies each complete checksum. Corrupting the final byte
+of the copied DSDT must produce a checksum error.
 
 Build the guest from the repository root and copy it into an empty ESP directory.
-The four boots with the RSDP checks passed with stock Omega `ab36a529ac6`.
+The four boots with the complete table-chain checks passed with stock Omega `ab36a529ac6`.
 On the same OVMF image, Omega `3b822fb2e60` generated an EFI binary that
 stopped on an invalid-opcode exception at image offset `0x1033` in a
 `vpxor` instruction with CR4.OSXSAVE clear.
