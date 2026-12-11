@@ -35,7 +35,9 @@ public machine resources_snapshot(
     ipc: @|itable|::Ipc,
     reg: @|regions|::Regions,
     account: u64
-) -> ResourceSnapshot reaches none {
+) -> ResourceSnapshot
+    reaches none
+{
     let lims: |regions|::LimitsPair = |regions|::regions_limits(reg, account);
     let chg: |regions|::LimitsPair = |regions|::regions_charged(reg, account);
     ResourceSnapshot {
@@ -44,7 +46,7 @@ public machine resources_snapshot(
         channel_limit: |ibudget|::ipc_channel_limit(ipc, account),
         private_charged: chg.private_pages,
         shared_charged: chg.shared_pages,
-        channel_charged: |ibudget|::ipc_charged_channels(ipc, account),
+        channel_charged: |ibudget|::ipc_charged_channels(ipc, account)
     }
 }
 
@@ -55,18 +57,36 @@ machine check_family(
     prev_chg: u64,
     requested: u64,
     maximum: u64
-) -> CheckedOne reaches none {
+) -> CheckedOne
+    reaches none
+{
     transition parent_lim > MAX_U64 - prev_lim {
         true -> (CheckedOne::Err { code: |user|::NO_MEMORY }),
         _ -> check_sub(parent_lim +% prev_lim, parent_chg, prev_chg, requested, maximum)
     }
-    machine check_sub(total: u64, parent_chg: u64, prev_chg: u64, requested: u64, maximum: u64) -> CheckedOne reaches none {
+    machine check_sub(
+        total: u64,
+        parent_chg: u64,
+        prev_chg: u64,
+        requested: u64,
+        maximum: u64
+    ) -> CheckedOne
+        reaches none
+    {
         transition requested > total {
             true -> (CheckedOne::Err { code: |user|::NO_MEMORY }),
             _ -> check_bounds(total - requested, parent_chg, prev_chg, requested, maximum)
         }
     }
-    machine check_bounds(rem: u64, parent_chg: u64, prev_chg: u64, requested: u64, maximum: u64) -> CheckedOne reaches none {
+    machine check_bounds(
+        rem: u64,
+        parent_chg: u64,
+        prev_chg: u64,
+        requested: u64,
+        maximum: u64
+    ) -> CheckedOne
+        reaches none
+    {
         transition {
             requested > maximum || rem > maximum -> (CheckedOne::Err { code: |user|::INVALID_ARGUMENT }),
             rem < parent_chg || requested < prev_chg -> (CheckedOne::Err { code: |user|::BUSY }),
@@ -83,7 +103,9 @@ public machine resources_assign(
     req_private: u64,
     req_shared: u64,
     req_channels: u64
-) -> ResourceStatus reaches none {
+) -> ResourceStatus
+    reaches none
+{
     transition owner >= MAX_TASKS || child >= MAX_TASKS || owner == child {
         true -> (ResourceStatus::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> validate(ipc, reg, owner, child, req_private, req_shared, req_channels)
@@ -93,15 +115,25 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
-    ) -> ResourceStatus reaches none {
-        let p: ResourceSnapshot = resources_snapshot(ipc, reg, owner);
-        let prev: ResourceSnapshot = resources_snapshot(ipc, reg, child);
-        transition check_family(p.private_limit, p.private_charged, prev.private_limit, prev.private_charged, req_p, |kmem|::MAX_PRIVATE_PAGES) {
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
+    ) -> ResourceStatus
+        reaches none
+    {
+        let owner_snapshot: ResourceSnapshot = resources_snapshot(ipc, reg, owner);
+        let child_snapshot: ResourceSnapshot = resources_snapshot(ipc, reg, child);
+        transition check_family(
+                owner_snapshot.private_limit,
+                owner_snapshot.private_charged,
+                child_snapshot.private_limit,
+                child_snapshot.private_charged,
+                requested_private_pages,
+                |kmem|::MAX_PRIVATE_PAGES
+            ) {
             CheckedOne::Err { code } -> (ResourceStatus::Err { code: code }),
-            CheckedOne::Ok { remaining } -> check_s(ipc, reg, owner, child, p, prev, remaining, req_p, req_s, req_c)
+            CheckedOne::Ok { remaining } ->
+                check_s(ipc, reg, owner, child, owner_snapshot, child_snapshot, remaining, requested_private_pages, requested_shared_pages, requested_channels)
         }
     }
     machine check_s(
@@ -109,16 +141,38 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        p: ResourceSnapshot,
-        prev: ResourceSnapshot,
-        rem_p: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
-    ) -> ResourceStatus reaches none {
-        transition check_family(p.shared_limit, p.shared_charged, prev.shared_limit, prev.shared_charged, req_s, |kmem|::MAX_READER_PAGES) {
+        owner_snapshot: ResourceSnapshot,
+        child_snapshot: ResourceSnapshot,
+        remaining_private_pages: u64,
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
+    ) -> ResourceStatus
+        reaches none
+    {
+        transition check_family(
+                owner_snapshot.shared_limit,
+                owner_snapshot.shared_charged,
+                child_snapshot.shared_limit,
+                child_snapshot.shared_charged,
+                requested_shared_pages,
+                |kmem|::MAX_READER_PAGES
+            ) {
             CheckedOne::Err { code } -> (ResourceStatus::Err { code: code }),
-            CheckedOne::Ok { remaining } -> check_c(ipc, reg, owner, child, p, prev, rem_p, remaining, req_p, req_s, req_c)
+            CheckedOne::Ok { remaining } ->
+                check_c(
+                    ipc,
+                    reg,
+                    owner,
+                    child,
+                    owner_snapshot,
+                    child_snapshot,
+                    remaining_private_pages,
+                    remaining,
+                    requested_private_pages,
+                    requested_shared_pages,
+                    requested_channels
+                )
         }
     }
     machine check_c(
@@ -126,17 +180,38 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        p: ResourceSnapshot,
-        prev: ResourceSnapshot,
-        rem_p: u64,
-        rem_s: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
-    ) -> ResourceStatus reaches none {
-        transition check_family(p.channel_limit, p.channel_charged, prev.channel_limit, prev.channel_charged, req_c, |user|::MAX_CREATED_CHANNELS) {
+        owner_snapshot: ResourceSnapshot,
+        child_snapshot: ResourceSnapshot,
+        remaining_private_pages: u64,
+        remaining_shared_pages: u64,
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
+    ) -> ResourceStatus
+        reaches none
+    {
+        transition check_family(
+                owner_snapshot.channel_limit,
+                owner_snapshot.channel_charged,
+                child_snapshot.channel_limit,
+                child_snapshot.channel_charged,
+                requested_channels,
+                |user|::MAX_CREATED_CHANNELS
+            ) {
             CheckedOne::Err { code } -> (ResourceStatus::Err { code: code }),
-            CheckedOne::Ok { remaining } -> commit(ipc, reg, owner, child, rem_p, rem_s, remaining, req_p, req_s, req_c)
+            CheckedOne::Ok { remaining } ->
+                commit(
+                    ipc,
+                    reg,
+                    owner,
+                    child,
+                    remaining_private_pages,
+                    remaining_shared_pages,
+                    remaining,
+                    requested_private_pages,
+                    requested_shared_pages,
+                    requested_channels
+                )
         }
     }
     machine commit(
@@ -144,17 +219,19 @@ public machine resources_assign(
         reg: @mutable |regions|::Regions,
         owner: u64,
         child: u64,
-        rem_p: u64,
-        rem_s: u64,
-        rem_c: u64,
-        req_p: u64,
-        req_s: u64,
-        req_c: u64
-    ) -> ResourceStatus reaches none {
-        |regions|::regions_install_limits(reg, owner, rem_p, rem_s);
-        |regions|::regions_install_limits(reg, child, req_p, req_s);
-        |ibudget|::ipc_install_limit(ipc, owner, rem_c);
-        |ibudget|::ipc_install_limit(ipc, child, req_c);
+        remaining_private_pages: u64,
+        remaining_shared_pages: u64,
+        remaining_channels: u64,
+        requested_private_pages: u64,
+        requested_shared_pages: u64,
+        requested_channels: u64
+    ) -> ResourceStatus
+        reaches none
+    {
+        |regions|::regions_install_limits(reg, owner, remaining_private_pages, remaining_shared_pages);
+        |regions|::regions_install_limits(reg, child, requested_private_pages, requested_shared_pages);
+        |ibudget|::ipc_install_limit(ipc, owner, remaining_channels);
+        |ibudget|::ipc_install_limit(ipc, child, requested_channels);
         ResourceStatus::Ok
     }
 }
@@ -168,7 +245,9 @@ public machine resources_grow(
     owner: u64,
     child: u64,
     delta: [u64; 5]
-) -> ResourceStatus reaches none {
+) -> ResourceStatus
+    reaches none
+{
     transition owner >= MAX_TASKS || child >= MAX_TASKS || owner == child {
         true -> (ResourceStatus::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> check_adds(ipc, reg, fund, p, owner, child, delta)
@@ -181,30 +260,30 @@ public machine resources_grow(
         owner: u64,
         child: u64,
         delta: [u64; 5]
-    ) -> ResourceStatus reaches none {
+    ) -> ResourceStatus
+        reaches none
+    {
         let old: ResourceSnapshot = resources_snapshot(ipc, reg, child);
         let old_f: u64 = |funding|::funding_snapshot(fund, child).limit;
         let old_s: u64 = |pool|::pool_available(p, child);
-        let ovf: bool = old.private_limit > MAX_U64 - delta[0]
-            || old.shared_limit > MAX_U64 - delta[1]
-            || old.channel_limit > MAX_U64 - delta[2]
-            || old_s > MAX_U64 - delta[3]
-            || old_f > MAX_U64 - delta[4];
+        let ovf: bool = old.private_limit > MAX_U64 - delta[0] || old.shared_limit > MAX_U64 - delta[1] || old.channel_limit > MAX_U64 - delta[2]
+            || old_s > MAX_U64 - delta[3] || old_f > MAX_U64 - delta[4];
         transition ovf {
             true -> (ResourceStatus::Err { code: |user|::INVALID_ARGUMENT }),
-            _ -> check_fund(
-                ipc,
-                reg,
-                fund,
-                p,
-                owner,
-                child,
-                old.private_limit +% delta[0],
-                old.shared_limit +% delta[1],
-                old.channel_limit +% delta[2],
-                old_s +% delta[3],
-                old_f +% delta[4]
-            )
+            _ ->
+                check_fund(
+                    ipc,
+                    reg,
+                    fund,
+                    p,
+                    owner,
+                    child,
+                    old.private_limit +% delta[0],
+                    old.shared_limit +% delta[1],
+                    old.channel_limit +% delta[2],
+                    old_s +% delta[3],
+                    old_f +% delta[4]
+                )
         }
     }
     machine check_fund(
@@ -219,7 +298,9 @@ public machine resources_grow(
         lim_c: u64,
         slots: u64,
         frames: u64
-    ) -> ResourceStatus reaches none {
+    ) -> ResourceStatus
+        reaches none
+    {
         transition |funding|::funding_check_assign(fund, owner, child, frames) {
             |funding|::CheckAssignOutcome::Err { code } -> (ResourceStatus::Err { code: code }),
             |funding|::CheckAssignOutcome::Ok { remaining } -> stage_pool(ipc, reg, fund, p, owner, child, lim_p, lim_s, lim_c, slots, frames)
@@ -237,14 +318,20 @@ public machine resources_grow(
         lim_c: u64,
         slots: u64,
         frames: u64
-    ) -> ResourceStatus reaches none {
+    ) -> ResourceStatus
+        reaches none
+    {
         mutable staged: |pool|::Pool = |pool|::Pool { owners: p.owners, occupied: p.occupied };
         transition |pool|::pool_assign(@mutable staged, owner, child, slots) {
             |pool|::PoolStatus::Err { code } -> (ResourceStatus::Err { code: map_pool_err(code) }),
             |pool|::PoolStatus::Ok -> commit_assign(ipc, reg, fund, p, staged, owner, child, lim_p, lim_s, lim_c, frames)
         }
     }
-    machine map_pool_err(code: u64) -> u64 reaches none {
+    machine map_pool_err(
+        code: u64
+    ) -> u64
+        reaches none
+    {
         transition code == |user|::NO_MEMORY {
             true -> (|user|::NO_PROCESS_CAPACITY),
             _ -> (code)
@@ -262,7 +349,9 @@ public machine resources_grow(
         lim_s: u64,
         lim_c: u64,
         frames: u64
-    ) -> ResourceStatus reaches none {
+    ) -> ResourceStatus
+        reaches none
+    {
         transition resources_assign(ipc, reg, owner, child, lim_p, lim_s, lim_c) {
             ResourceStatus::Err { code } -> (ResourceStatus::Err { code: code }),
             ResourceStatus::Ok -> commit_rest(fund, p, staged, owner, child, frames)
@@ -275,7 +364,9 @@ public machine resources_grow(
         owner: u64,
         child: u64,
         frames: u64
-    ) -> ResourceStatus reaches none {
+    ) -> ResourceStatus
+        reaches none
+    {
         _ = |funding|::funding_assign(fund, owner, child, frames);
         p.owners = staged.owners;
         p.occupied = staged.occupied;
