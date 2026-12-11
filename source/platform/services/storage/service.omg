@@ -371,38 +371,38 @@ machine describe_object(
     |wire|::reply_encode(|wire|::Reply { object: obj.id, revision: obj.head.revision, length: obj.head.len, extra: 0u64, })
 }
 
-machine copy_tail32(
-    pkt: @mutable [u8; 64],
-    src: @[u8; 32]
+machine copy_inline_reply_payload(
+    reply_packet: @mutable [u8; 64],
+    payload_bytes: @[u8; 32]
 )
     reaches none
 {
-    loop_c(pkt, src, 0u64)
-    machine loop_c(
-        pkt: @mutable [u8; 64],
-        src: @[u8; 32],
-        idx: u64
+    copy_payload_bytes(reply_packet, payload_bytes, 0u64)
+    machine copy_payload_bytes(
+        reply_packet: @mutable [u8; 64],
+        payload_bytes: @[u8; 32],
+        payload_byte_index: u64
     )
-        requires idx <= 32u64
+        requires payload_byte_index <= 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by payload_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition idx < 32u64 {
-            true -> step(pkt, src, idx),
+        transition payload_byte_index < 32u64 {
+            true -> step(reply_packet, payload_bytes, payload_byte_index),
             _ -> done()
         }
     }
     machine step(
-        pkt: @mutable [u8; 64],
-        src: @[u8; 32],
-        idx: u64
+        reply_packet: @mutable [u8; 64],
+        payload_bytes: @[u8; 32],
+        payload_byte_index: u64
     )
-        requires idx < 32u64
+        requires payload_byte_index < 32u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by payload_byte_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        pkt[32u64 + idx] = src[idx];
-        loop_c(pkt, src, idx + 1u64)
+        reply_packet[32u64 + payload_byte_index] = payload_bytes[payload_byte_index];
+        copy_payload_bytes(reply_packet, payload_bytes, payload_byte_index + 1u64)
     }
     machine done()
         reaches none
@@ -735,7 +735,7 @@ machine dispatch_hierarchy(
     ) -> DispatchOutcome
         reaches none
     {
-        copy_tail32(pkt, field);
+        copy_inline_reply_payload(pkt, field);
         DispatchOutcome::Packet { packet: copy64(pkt) }
     }
     machine put_media(
@@ -744,7 +744,7 @@ machine dispatch_hierarchy(
     ) -> DispatchOutcome
         reaches none
     {
-        copy_tail32(pkt, field);
+        copy_inline_reply_payload(pkt, field);
         DispatchOutcome::Packet { packet: copy64(pkt) }
     }
     machine copy64(
@@ -1003,23 +1003,31 @@ machine dispatch_request(
         requires r.len <= |wire|::READ_BYTES
         reaches none
     {
-        mutable buf: [u8; 32];
-        let hr: |db_rec|::HeadOutcome = |db_store|::store_read(engine, backing, root, r.object, r.expected, r.argument, @mutable buf[0..r.len]);
-        transition hr {
+        mutable read_payload_bytes: [u8; 32];
+        let record_read_outcome: |db_rec|::HeadOutcome = |db_store|::store_read(
+            engine,
+            backing,
+            root,
+            r.object,
+            r.expected,
+            r.argument,
+            @mutable read_payload_bytes[0..r.len]
+        );
+        transition record_read_outcome {
             |db_rec|::HeadOutcome::Err { error } -> (DispatchOutcome::Err { error: error }),
-            |db_rec|::HeadOutcome::Valid { head } -> finish_read_pkt(r.object, head, @buf)
+            |db_rec|::HeadOutcome::Valid { head } -> finish_read_pkt(r.object, head, @read_payload_bytes)
         }
     }
     machine finish_read_pkt(
-        obj_id: u64,
+        object_id: u64,
         head: |db_rec|::Head,
-        buf: @[u8; 32]
+        read_payload_bytes: @[u8; 32]
     ) -> DispatchOutcome
         reaches none
     {
-        mutable pkt: [u8; 64] = describe_object(|db_rec|::Object { id: obj_id, head: head });
-        copy_tail32(@mutable pkt, buf);
-        DispatchOutcome::Packet { packet: pkt }
+        mutable reply_packet: [u8; 64] = describe_object(|db_rec|::Object { id: object_id, head: head });
+        copy_inline_reply_payload(@mutable reply_packet, read_payload_bytes);
+        DispatchOutcome::Packet { packet: reply_packet }
     }
     machine do_publish(
         engine: @mutable |eng|::Engine,
