@@ -87,26 +87,30 @@ public machine run_nested_matrix(
         reaches none
         blocks?
     {
-        let b0: |c|::BudgetSnap = |c|::read_budget(gate);
-        let p0: |c|::PhysSnap = |c|::read_phys(gate);
+        let initial_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+        let initial_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
         let child_phys: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES + 6u64;
         // Reserve Grandchild A1 (priv=6, shared=2, chan=4) and Grandchild A2 (priv=6, shared=2, chan=4).
         let a1_l: u64 = |task|::reserve(gate, image, 6u64, 2u64, 4u64, 0u64, 256u64, child_phys);
         let a2_l: u64 = |task|::reserve(gate, image, 6u64, 2u64, 4u64, 0u64, 256u64, child_phys);
-        let b_mid: |c|::BudgetSnap = |c|::read_budget(gate);
-        let p_mid: |c|::PhysSnap = |c|::read_phys(gate);
+        let intermediate_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+        let intermediate_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
         // Conservation check: Nested Matrix's remaining priv_lim decreased by exactly 12,
         // and physical limit decreased by exactly 2 * child_phys!
-        let conserve_ok: bool = b0.ok && p0.ok && b_mid.ok && p_mid.ok && b_mid.priv_lim <= b0.priv_lim && b0.priv_lim - b_mid.priv_lim == 12u64
-            && p_mid.limit <= p0.limit && p0.limit - p_mid.limit == 2u64 * child_phys;
+        let conserve_ok: bool = initial_resource_budget.ok && initial_physical_budget.ok && intermediate_resource_budget.ok && intermediate_physical_budget.ok
+            && intermediate_resource_budget.priv_lim <= initial_resource_budget.priv_lim && initial_resource_budget.priv_lim - intermediate_resource_budget.priv_lim == 12u64
+            && intermediate_physical_budget.limit <= initial_physical_budget.limit && initial_physical_budget.limit - intermediate_physical_budget.limit == 2u64 * child_phys;
         // Over-delegation refusal: attempting to assign more physical frames than
         // Nested Matrix + A1 combined MUST fail with NO_MEMORY without changing budgets!
-        let over_phys: u64 = |task|::assign_frames(gate, a1_l, p0.limit +% 1u64);
-        let over_priv: u64 = |task|::assign_limits(gate, a1_l, b0.priv_lim +% 1u64, 2u64, 4u64);
-        let p_after_ref: |c|::PhysSnap = |c|::read_phys(gate);
-        let ref_ok: bool = over_phys == |kernel|::NO_MEMORY && over_priv == |kernel|::NO_MEMORY && |c|::phys_eq(p_mid, p_after_ref);
+        let over_phys: u64 = |task|::assign_frames(gate, a1_l, initial_physical_budget.limit +% 1u64);
+        let over_priv: u64 = |task|::assign_limits(gate, a1_l, initial_resource_budget.priv_lim +% 1u64, 2u64, 4u64);
+        let physical_budget_after_refusal: |c|::PhysSnap = |c|::read_phys(gate);
+        let ref_ok: bool = over_phys == |kernel|::NO_MEMORY && over_priv == |kernel|::NO_MEMORY && |c|::phys_eq(
+            intermediate_physical_budget,
+            physical_budget_after_refusal
+        );
         transition |c|::is_ok(a1_l) && |c|::is_ok(a2_l) && conserve_ok && ref_ok {
-            true -> blocks? spawn_grandchildren(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, b0, p0),
+            true -> blocks? spawn_grandchildren(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, initial_resource_budget, initial_physical_budget),
             _ -> (13u64)
         }
     }
@@ -117,8 +121,8 @@ public machine run_nested_matrix(
         ctrl_tx: u64,
         a1_l: u64,
         a2_l: u64,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> u64
         reaches none
         blocks?
@@ -130,7 +134,7 @@ public machine run_nested_matrix(
         let a1_ctrl: |task|::Control = |task|::control(gate, a1_l);
         let a2_ctrl: |task|::Control = |task|::control(gate, a2_l);
         transition |c|::is_ok(a1_c) && |c|::is_ok(a2_c) {
-            true -> blocks? unwrap_a1(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, a1_ctrl, a2_ctrl, b0, p0),
+            true -> blocks? unwrap_a1(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, a1_ctrl, a2_ctrl, initial_resource_budget, initial_physical_budget),
             _ -> (14u64)
         }
     }
@@ -145,14 +149,15 @@ public machine run_nested_matrix(
         a2_c: u64,
         a1_ctrl: |task|::Control,
         a2_ctrl: |task|::Control,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> u64
         reaches none
         blocks?
     {
         transition a1_ctrl {
-            |task|::Control::Ready { channel as ch1 } -> blocks? unwrap_a2(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, ch1, a2_ctrl, b0, p0),
+            |task|::Control::Ready { channel as ch1 } ->
+                blocks? unwrap_a2(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, ch1, a2_ctrl, initial_resource_budget, initial_physical_budget),
             _ -> (15u64)
         }
     }
@@ -167,14 +172,15 @@ public machine run_nested_matrix(
         a2_c: u64,
         ch1: |ipc|::Channel,
         a2_ctrl: |task|::Control,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> u64
         reaches none
         blocks?
     {
         transition a2_ctrl {
-            |task|::Control::Ready { channel as ch2 } -> blocks? run_gc_tests(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, ch1, ch2, b0, p0),
+            |task|::Control::Ready { channel as ch2 } ->
+                blocks? run_gc_tests(gate, ctrl_rx, ctrl_tx, a1_l, a2_l, a1_c, a2_c, ch1, ch2, initial_resource_budget, initial_physical_budget),
             _ -> (16u64)
         }
     }
@@ -189,8 +195,8 @@ public machine run_nested_matrix(
         a2_c: u64,
         ch1: |ipc|::Channel,
         ch2: |ipc|::Channel,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> u64
         reaches none
         blocks?
@@ -235,12 +241,12 @@ public machine run_nested_matrix(
         let _cl3: u64 = |kernel|::Kernel::close(gate, ch2.receiver);
         let rel1: u64 = |task|::release(gate, a1_l);
         let rel2: u64 = |task|::release(gate, a2_l);
-        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
-        let p1: |c|::PhysSnap = |c|::read_phys(gate);
-        let end_ok: bool = mid_ok && go.ok && go.w0 == |c|::OP_STOP && w1 && w2 && rel1 == 0u64 && rel2 == 0u64 && |c|::budget_eq(b0, b1) && |c|::phys_eq(
-            p0,
-            p1
-        );
+        let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+        let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
+        let end_ok: bool = mid_ok && go.ok && go.w0 == |c|::OP_STOP && w1 && w2 && rel1 == 0u64 && rel2 == 0u64 && |c|::budget_eq(
+            initial_resource_budget,
+            final_resource_budget
+        ) && |c|::phys_eq(initial_physical_budget, final_physical_budget);
         let _fin: bool = blocks? |c|::send_cmd(
             gate,
             ctrl_tx,
@@ -481,8 +487,8 @@ public machine run_phase2(
     reaches none
     blocks?
 {
-    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
-    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let initial_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+    let initial_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
     // Partition envelope:
     //   Nested Matrix: priv=20, shared=8, chan=14, slots=2, phys=3*ADMISSION+20
     //   Sibling B:     priv=8,  shared=4, chan=4,  slots=0, phys=ADMISSION+8
@@ -491,18 +497,22 @@ public machine run_phase2(
     let nested_l: u64 = |task|::reserve(gate, image, 20u64, 8u64, 14u64, 2u64, 256u64, nested_phys);
     let sib_l: u64 = |task|::reserve(gate, image, 8u64, 4u64, 4u64, 0u64, 256u64, sib_phys);
     let allow_ok: u64 = |task|::allow_image(gate, nested_l, image);
-    let b_mid: |c|::BudgetSnap = |c|::read_budget(gate);
-    let p_mid: |c|::PhysSnap = |c|::read_phys(gate);
+    let intermediate_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+    let intermediate_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
     // Conservation check at Root Matrix level!
-    let root_conserve: bool = b0.ok && p0.ok && b_mid.ok && p_mid.ok && b_mid.priv_lim <= b0.priv_lim && b0.priv_lim - b_mid.priv_lim == 28u64
-        && p_mid.limit <= p0.limit && p0.limit - p_mid.limit == nested_phys + sib_phys;
+    let root_conserve: bool = initial_resource_budget.ok && initial_physical_budget.ok && intermediate_resource_budget.ok && intermediate_physical_budget.ok
+        && intermediate_resource_budget.priv_lim <= initial_resource_budget.priv_lim && initial_resource_budget.priv_lim - intermediate_resource_budget.priv_lim == 28u64
+        && intermediate_physical_budget.limit <= initial_physical_budget.limit && initial_physical_budget.limit - intermediate_physical_budget.limit == nested_phys + sib_phys;
     // Over-delegation refusal at Root Matrix level!
-    let over_p: u64 = |task|::assign_frames(gate, sib_l, p0.limit +% 1u64);
-    let over_r: u64 = |task|::assign_limits(gate, sib_l, b0.priv_lim +% 1u64, 4u64, 4u64);
-    let p_after_over: |c|::PhysSnap = |c|::read_phys(gate);
-    let over_ok: bool = over_p == |kernel|::NO_MEMORY && over_r == |kernel|::NO_MEMORY && |c|::phys_eq(p_mid, p_after_over);
+    let over_p: u64 = |task|::assign_frames(gate, sib_l, initial_physical_budget.limit +% 1u64);
+    let over_r: u64 = |task|::assign_limits(gate, sib_l, initial_resource_budget.priv_lim +% 1u64, 4u64, 4u64);
+    let physical_budget_after_refusal: |c|::PhysSnap = |c|::read_phys(gate);
+    let over_ok: bool = over_p == |kernel|::NO_MEMORY && over_r == |kernel|::NO_MEMORY && |c|::phys_eq(
+        intermediate_physical_budget,
+        physical_budget_after_refusal
+    );
     transition |c|::is_ok(nested_l) && |c|::is_ok(sib_l) && allow_ok == 0u64 && root_conserve && over_ok {
-        true -> blocks? spawn_top(gate, nested_l, sib_l, b0, p0),
+        true -> blocks? spawn_top(gate, nested_l, sib_l, initial_resource_budget, initial_physical_budget),
         _ -> (false)
     }
 
@@ -510,8 +520,8 @@ public machine run_phase2(
         gate: @|kernel|::Gate,
         nested_l: u64,
         sib_l: u64,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
@@ -523,7 +533,7 @@ public machine run_phase2(
         let n_ctrl: |task|::Control = |task|::control(gate, nested_l);
         let s_ctrl: |task|::Control = |task|::control(gate, sib_l);
         transition |c|::is_ok(nested_c) && |c|::is_ok(sib_c) {
-            true -> blocks? unwrap_n(gate, nested_l, sib_l, nested_c, sib_c, n_ctrl, s_ctrl, b0, p0),
+            true -> blocks? unwrap_n(gate, nested_l, sib_l, nested_c, sib_c, n_ctrl, s_ctrl, initial_resource_budget, initial_physical_budget),
             _ -> (false)
         }
     }
@@ -536,14 +546,15 @@ public machine run_phase2(
         sib_c: u64,
         n_ctrl: |task|::Control,
         s_ctrl: |task|::Control,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
     {
         transition n_ctrl {
-            |task|::Control::Ready { channel as nch } -> blocks? unwrap_s(gate, nested_l, sib_l, nested_c, sib_c, nch, s_ctrl, b0, p0),
+            |task|::Control::Ready { channel as nch } ->
+                blocks? unwrap_s(gate, nested_l, sib_l, nested_c, sib_c, nch, s_ctrl, initial_resource_budget, initial_physical_budget),
             _ -> (false)
         }
     }
@@ -556,14 +567,15 @@ public machine run_phase2(
         sib_c: u64,
         nch: |ipc|::Channel,
         s_ctrl: |task|::Control,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
     {
         transition s_ctrl {
-            |task|::Control::Ready { channel as sch } -> blocks? run_coord_phase2(gate, nested_l, sib_l, nested_c, sib_c, nch, sch, b0, p0),
+            |task|::Control::Ready { channel as sch } ->
+                blocks? run_coord_phase2(gate, nested_l, sib_l, nested_c, sib_c, nch, sch, initial_resource_budget, initial_physical_budget),
             _ -> (false)
         }
     }
@@ -576,8 +588,8 @@ public machine run_phase2(
         sib_c: u64,
         nch: |ipc|::Channel,
         sch: |ipc|::Channel,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
@@ -605,13 +617,13 @@ public machine run_phase2(
         let _cl3: u64 = |kernel|::Kernel::close(gate, sch.receiver);
         let rel_n: u64 = |task|::release(gate, nested_l);
         let rel_s: u64 = |task|::release(gate, sib_l);
-        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
-        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+        let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
         m_ex.ok && m_ex.w0 == 0u64 && m_ex.w1 == 6u64 && r_sb.ok && r_sb.w0 == 0u64 && r_sb.w1 == 16384u64 && g_ok == 0u64 && r_sb2.ok && r_sb2.w0 == 0u64
-            && r_sb2.w1 == 36864u64 && m_fin.ok && m_fin.w0 == 0u64 && wn && ws && rel_n == 0u64 && rel_s == 0u64 && |c|::budget_eq(b0, b1) && |c|::phys_eq(
-            p0,
-            p1
-        )
+            && r_sb2.w1 == 36864u64 && m_fin.ok && m_fin.w0 == 0u64 && wn && ws && rel_n == 0u64 && rel_s == 0u64 && |c|::budget_eq(
+            initial_resource_budget,
+            final_resource_budget
+        ) && |c|::phys_eq(initial_physical_budget, final_physical_budget)
     }
 }
 
@@ -624,8 +636,8 @@ public machine run_phase4(
     reaches none
     blocks?
 {
-    let b0: |c|::BudgetSnap = |c|::read_budget(gate);
-    let p0: |c|::PhysSnap = |c|::read_phys(gate);
+    let initial_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+    let initial_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
     // Reserve Nested Matrix (slots=1, priv=12, phys=2*ADMISSION+12) + external Retained Reader (shared=8, phys=ADMISSION).
     let nested_phys: u64 = 2u64 * |kernel|::ADMISSION_ALLOWANCE_FRAMES + 12u64;
     let reader_phys: u64 = |kernel|::ADMISSION_ALLOWANCE_FRAMES;
@@ -633,7 +645,7 @@ public machine run_phase4(
     let reader_l: u64 = |task|::reserve(gate, image, 0u64, 8u64, 4u64, 0u64, 256u64, reader_phys);
     let allow_ok: u64 = |task|::allow_image(gate, nested_l, image);
     transition |c|::is_ok(nested_l) && |c|::is_ok(reader_l) && allow_ok == 0u64 {
-        true -> blocks? spawn_p4(gate, nested_l, reader_l, b0, p0),
+        true -> blocks? spawn_p4(gate, nested_l, reader_l, initial_resource_budget, initial_physical_budget),
         _ -> (false)
     }
 
@@ -641,8 +653,8 @@ public machine run_phase4(
         gate: @|kernel|::Gate,
         nested_l: u64,
         reader_l: u64,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
@@ -654,7 +666,7 @@ public machine run_phase4(
         let n_ctrl: |task|::Control = |task|::control(gate, nested_l);
         let r_ctrl: |task|::Control = |task|::control(gate, reader_l);
         transition |c|::is_ok(nested_c) && |c|::is_ok(reader_c) {
-            true -> blocks? unwrap_n(gate, nested_l, reader_l, nested_c, reader_c, n_ctrl, r_ctrl, b0, p0),
+            true -> blocks? unwrap_n(gate, nested_l, reader_l, nested_c, reader_c, n_ctrl, r_ctrl, initial_resource_budget, initial_physical_budget),
             _ -> (false)
         }
     }
@@ -667,14 +679,15 @@ public machine run_phase4(
         reader_c: u64,
         n_ctrl: |task|::Control,
         r_ctrl: |task|::Control,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
     {
         transition n_ctrl {
-            |task|::Control::Ready { channel as nch } -> blocks? unwrap_r(gate, nested_l, reader_l, nested_c, reader_c, nch, r_ctrl, b0, p0),
+            |task|::Control::Ready { channel as nch } ->
+                blocks? unwrap_r(gate, nested_l, reader_l, nested_c, reader_c, nch, r_ctrl, initial_resource_budget, initial_physical_budget),
             _ -> (false)
         }
     }
@@ -687,14 +700,15 @@ public machine run_phase4(
         reader_c: u64,
         nch: |ipc|::Channel,
         r_ctrl: |task|::Control,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
     {
         transition r_ctrl {
-            |task|::Control::Ready { channel as rch } -> blocks? run_coord_phase4(gate, nested_l, reader_l, nested_c, reader_c, nch, rch, b0, p0),
+            |task|::Control::Ready { channel as rch } ->
+                blocks? run_coord_phase4(gate, nested_l, reader_l, nested_c, reader_c, nch, rch, initial_resource_budget, initial_physical_budget),
             _ -> (false)
         }
     }
@@ -707,8 +721,8 @@ public machine run_phase4(
         reader_c: u64,
         nch: |ipc|::Channel,
         rch: |ipc|::Channel,
-        b0: |c|::BudgetSnap,
-        p0: |c|::PhysSnap
+        initial_resource_budget: |c|::BudgetSnap,
+        initial_physical_budget: |c|::PhysSnap
     ) -> bool
         reaches none
         blocks?
@@ -761,11 +775,13 @@ public machine run_phase4(
         // Now that Retained Reader released the 4-page object, `ret_prod_l` AND `reader_l` release cleanly!
         let rel_prod: u64 = |task|::release(gate, ret_prod_l);
         let rel_reader: u64 = |task|::release(gate, reader_l);
-        let b1: |c|::BudgetSnap = |c|::read_budget(gate);
-        let p1: |c|::PhysSnap = |c|::read_phys(gate);
+        let final_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
+        let final_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
         c1 == 0u64 && c2 == 0u64 && e_r && e_n0 && e_n1 && m1.ok && m1.w0 == 1u64 && m1.w1 == 7u64 && r_acc.ok && r_acc.w0 == 0u64 && r_acc.w1 == 4u64
             && cl_q == 0u64 && m2.ok && m2.w0 == 2u64 && m2.w1 == 4u64 && canc == 0u64 && wn && rel_n == 0u64 && |c|::is_ok(ret_prod_l) && ret_prod_l != reader_l
-            && ret_busy == |kernel|::BUSY && r_rel_rep.ok && r_rel_rep.w0 == 0u64 && wr && rel_prod == 0u64 && rel_reader == 0u64 && |c|::budget_eq(b0, b1)
-            && |c|::phys_eq(p0, p1)
+            && ret_busy == |kernel|::BUSY && r_rel_rep.ok && r_rel_rep.w0 == 0u64 && wr && rel_prod == 0u64 && rel_reader == 0u64 && |c|::budget_eq(
+            initial_resource_budget,
+            final_resource_budget
+        ) && |c|::phys_eq(initial_physical_budget, final_physical_budget)
     }
 }
