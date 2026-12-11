@@ -1,0 +1,87 @@
+// The caller supplies a clock and copy buffers. All scheduling, IPC, grants and
+// accounting run through the kernel packages used by the UEFI session.
+use {session}/session.omg;
+use {session}/composition.omg;
+use {session}/lifecycle.omg;
+use {scheduler}/scheduler.omg as sch;
+use {scheduler}/shares.omg;
+use {ipc}/table.omg;
+use {ipc}/link.omg;
+use {ipc}/budget.omg;
+use {tasks}/regions.omg;
+use {tasks}/pending.omg;
+
+public machine start(s: @mutable |session|::Session, tick: u64) -> bool {
+    let endpoints: [|table|::EndpointSpec; 1] = [
+        |table|::EndpointSpec { sender: 1u64, receiver: 0u64, has_revoker: false, revoker: 0u64 }
+    ];
+    let supervisors: [|composition|::SupervisionSpec; 0] = [];
+    let links: [|link|::LinkSpec; 0] = [];
+    let grants: [|regions|::MemoryGrant; 0] = [];
+    let empty: [u64; 0] = [];
+    let clock_readers: [u64; 1] = [0u64];
+    let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
+        s, 2u64, 0u64, 0u64, @supervisors[..], @endpoints[..], @links[..],
+        @empty[..], @empty[..], @grants[..], @clock_readers[..], 0u64, false, false
+    );
+    prepared in |composition|::PrepareOutcome::Ok
+        && |sch|::scheduler_admit(@mutable s.scheduler, 0u64) in |sch|::AdmitOutcome::Ok
+        && select_slot(s, |sch|::Event::Continue, tick, 0u64)
+        && |sch|::scheduler_admit(@mutable s.scheduler, 1u64) in |sch|::AdmitOutcome::Ok
+        && accounts(s, 0, 0, 0) && accounts(s, 1, 0, 0)
+}
+
+public machine accounts(s: @|session|::Session, caller: u64, channels: u64, tickets: u64) -> bool {
+    transition |budget|::ipc_budget(@s.ipc, caller) {
+        |table|::BudgetOutcome::Ok { limit, charged, max_handles, handles } ->
+            (charged == channels && handles == tickets && handles <= max_handles && charged <= limit),
+        _ -> false
+    }
+}
+
+public machine select_slot(s: @mutable |session|::Session, event: |sch|::Event, now: u64, expected: u64) -> bool {
+    transition |sch|::scheduler_advance(@mutable s.scheduler, event, now, false) {
+        |shares|::SlotOutcome::Some { slot } -> (slot == expected),
+        _ -> false
+    }
+}
+
+// Both initial tasks have no physical mappings. Complete the board adapter's
+// retirement step before letting the session collect the exited task.
+machine retire(s: @mutable |session|::Session, expected: u64, tick: u64) -> bool
+requires expected < 2u64 {
+    |lifecycle|::lifecycle_withdraw_task(s, expected);
+    transition |pending|::pending_next(@mutable s.deferred, |pending|::Work::Retire) {
+        |pending|::SlotOutcome::Some { slot } -> (slot == expected && collect(s, expected, tick)),
+        _ -> false
+    }
+    machine collect(s: @mutable |session|::Session, slot: u64, tick: u64) -> bool
+    requires slot < 2u64 {
+        s.tasks[slot].active_space = false;
+        |pending|::pending_insert(@mutable s.deferred, |pending|::Work::Collect, slot);
+        _ = |lifecycle|::lifecycle_collect(s, tick);
+        s.scheduler.states[slot] in |sch|::TaskState::Vacant
+    }
+}
+
+public machine finish(s: @mutable |session|::Session, tick: u64) -> bool {
+    select_slot(s, |sch|::Event::Exit, tick, 1u64)
+        && retire(s, 0u64, tick)
+        && |sch|::scheduler_advance(@mutable s.scheduler, |sch|::Event::Exit, tick, false) in |shares|::SlotOutcome::None
+        && retire(s, 1u64, tick)
+        && |sch|::scheduler_finished(@s.scheduler)
+        && !|pending|::pending_any(@s.deferred)
+        && s.ipc.alive == 0u32 && !s.ipc.boot_grants[0].active && !s.ipc.boot_grants[1].active
+        && empty(@s.ipc, |table|::MAX_DYNAMIC_HANDLES)
+        && |budget|::ipc_charged_channels(@s.ipc, 0u64) == 0u64
+        && |budget|::ipc_charged_channels(@s.ipc, 1u64) == 0u64
+    machine empty(ipc: @|table|::Ipc, remaining: u64) -> bool
+    requires remaining <= |table|::MAX_DYNAMIC_HANDLES
+    terminates by remaining {
+        transition {
+            remaining == 0 -> true,
+            ipc.dyn_grants[0].slots[remaining - 1].active || ipc.dyn_grants[1].slots[remaining - 1].active -> false,
+            _ -> empty(ipc, remaining - 1)
+        }
+    }
+}

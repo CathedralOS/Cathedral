@@ -11,6 +11,17 @@ supplies a missing mechanism needed by that migration.
 
 Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host tooling.** Every shipping layer of Cathedral — the UEFI x86-64 93-syscall multi-task kernel (`source/kernel/`), all platform services/drivers/libraries (`source/platform/`), the complete desktop distribution (`source/distribution/`: shell, stock and independent matrices, installed apps, probes, and kernel labs), and all host tooling (`tools/boot-harness/harness-cli/`, `tools/boot-harness-rs/harness/`, `tools/omega-user/builder/`, and all 28 pure-Omega tools) — now builds and runs in pure Omega with zero Rust, zero Python, zero shell, and zero PowerShell scripts remaining anywhere in the repository. The entire `source-rs/` workspace, `tools/ports/`, `tools/source-layout/format-rust/`, and all legacy Python/shell host scripts have been deleted. Earlier migration entries below are historical milestones.
 
+### Hosted session replay
+
+[The two-task runner](tools/hosted-session/README.md) passed on Linux x86-64
+in Psi and native execution with Omega `e1d91b054fd`. It checks scheduler
+choices, receive deadlines and ties, closure, capability transfer and grant
+cleanup. Both source-layout runs found 782 Omega package edges and zero Rust
+edges. The fixture supplies copy buffers and the retirement step for unmapped
+tasks. Trap entry and physical reclamation remain guest checks. A separate
+smoke build stopped before QEMU at the interrupt-handler state check on that
+compiler. Omega #13408 addresses that failure.
+
 ### Stock desktop playback verification
 
 The stock audio profile leaves 24 dynamic task slots. Its two audio services

@@ -1,0 +1,40 @@
+# Replay a kernel session on the host
+
+Run from the Cathedral root on Linux x86-64 with a release Omega compiler.
+
+```sh
+omega run --psi-work-budget 1000000000 --target linux_x86_64 tools/hosted-session/build.omg
+omega build --target linux_x86_64 --build-dir build/hosted-session tools/hosted-session/build.omg
+build/hosted-session/omega-program
+```
+
+Both executions must print `PASS: hosted session`. The work budget above
+limits the Psi interpreter. The smaller replay budget counts scheduled turns
+in the race, independent of backend speed.
+
+[main.omg](main.omg) holds the replay records. Each starts a fresh
+[fixture](kernel/fixture.omg) with a clock reader at slot 0 and its peer at
+slot 1. The only initial endpoint goes from 1 to 0. The records supply the
+clock values, the peer action and the expected slot for each turn. The real
+scheduler chooses the next task. A wrong choice stops the case.
+
+1. At `start`, slot 0 obtains its handle and waits until `deadline`.
+2. At `observe - 1`, check that it is still blocked. At `observe`,
+   slot 1 sends, closes or lets the deadline expire. Process wakes and
+   compare the completion. A send already queued at the deadline wins.
+3. After yielding to slot 0, consume the completion and advance a tick.
+   Check for a duplicate, inspect the queue and task counters. For a timeout
+   send a late message and receive it separately before cleanup.
+
+[replay.omg](replay.omg) reports the first failing stage. The suite includes
+clock wraparound, a deliberately wrong second slot and exhaustion before
+the third turn. [transfer.omg](transfer.omg) moves a newly created send
+right, checks the old ticket immediately and uses the new one for a reply.
+Both successful paths exit and collect both tasks and check dynamic grants
+and channel charges. The two deliberately interrupted runs discard their
+private in-memory sessions.
+
+The fixture supplies copied buffers at the session adapter and retires tasks
+without physical mappings. User pointers, frame reclamation, native trap
+entry, interrupts and preemption still need the guest tests. See the
+[hosted testing plan](../../wiki/drafts/hosted_cathedral.md).
