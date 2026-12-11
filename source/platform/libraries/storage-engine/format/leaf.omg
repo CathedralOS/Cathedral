@@ -352,229 +352,313 @@ public machine leaf_validate_checked(
     reaches none
 {
     transition digest_verified || |page|::verify_data_page(page) {
-        true -> check_header(page, page_count),
+        true -> check_leaf_header(page, page_count),
         _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
     }
-    machine check_header(
+    machine check_leaf_header(
         page: @[u8; 4096],
         page_count: u64
     ) -> LeafValidateOutcome
         reaches none
     {
-        let kind: u64 = |page|::get_u64_le(page, 0u64);
-        let count: u64 = |page|::get_u64_le(page, 8u64);
-        let used: u64 = |page|::get_u64_le(page, 16u64);
-        transition kind != |page|::KIND_LEAF || count == 0u64 || count > MAX_LEAF_ENTRIES || used < LEAF_HEADER_BYTES || used > |page|::PAGE_USABLE {
+        let page_kind: u64 = |page|::get_u64_le(page, 0u64);
+        let leaf_entry_count: u64 = |page|::get_u64_le(page, 8u64);
+        let used_leaf_byte_count: u64 = |page|::get_u64_le(page, 16u64);
+        transition page_kind != |page|::KIND_LEAF || leaf_entry_count == 0u64 || leaf_entry_count > MAX_LEAF_ENTRIES || used_leaf_byte_count < LEAF_HEADER_BYTES
+                || used_leaf_byte_count > |page|::PAGE_USABLE {
             true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> walk(page, LEAF_HEADER_BYTES, 0u64, count, used, page_count)
+            _ -> validate_remaining_leaf_entries(page, LEAF_HEADER_BYTES, 0u64, leaf_entry_count, used_leaf_byte_count, page_count)
         }
     }
-    machine walk(
+    machine validate_remaining_leaf_entries(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64
     ) -> LeafValidateOutcome
-        requires idx <= count && count <= MAX_LEAF_ENTRIES && off >= LEAF_HEADER_BYTES && off <= used && used <= |page|::PAGE_USABLE
+        requires entry_index <= leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        transition idx < count {
-            true -> check_one(page, off, idx, count, used, page_count),
-            _ -> finish(off, count, used)
+        transition entry_index < leaf_entry_count {
+            true -> check_leaf_entry_header(page, entry_byte_offset, entry_index, leaf_entry_count, used_leaf_byte_count, page_count),
+            _ -> check_leaf_used_byte_count(entry_byte_offset, leaf_entry_count, used_leaf_byte_count)
         }
     }
-    machine finish(
-        off: u64,
-        count: u64,
-        used: u64
+    machine check_leaf_used_byte_count(
+        entry_byte_offset: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64
     ) -> LeafValidateOutcome
         reaches none
     {
-        transition off == used {
-            true -> (LeafValidateOutcome::Valid { entry_count: count, used_bytes: used }),
+        transition entry_byte_offset == used_leaf_byte_count {
+            true -> (LeafValidateOutcome::Valid { entry_count: leaf_entry_count, used_bytes: used_leaf_byte_count }),
             _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine check_one(
+    machine check_leaf_entry_header(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64
     ) -> LeafValidateOutcome
-        requires idx < count && count <= MAX_LEAF_ENTRIES && off >= LEAF_HEADER_BYTES && off <= used && used <= |page|::PAGE_USABLE
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        transition used - off < ENTRY_HEADER_BYTES {
+        transition used_leaf_byte_count - entry_byte_offset < ENTRY_HEADER_BYTES {
             true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> check_body(page, off, idx, count, used, page_count)
+            _ -> read_leaf_entry_header(page, entry_byte_offset, entry_index, leaf_entry_count, used_leaf_byte_count, page_count)
         }
     }
-    machine check_body(
+    machine read_leaf_entry_header(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64
     ) -> LeafValidateOutcome
-        requires idx < count && count <= MAX_LEAF_ENTRIES && used <= |page|::PAGE_USABLE && off >= LEAF_HEADER_BYTES && off <= used && used - off >= 4u64
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && used_leaf_byte_count - entry_byte_offset >= 4u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        let klen: u64 = page[off] as u64;
-        let flags: u8 = page[off + 1u64];
-        let ilen: u64 = |page|::get_u16_le(page, off + 2u64) as u64;
-        transition klen <= |page|::MAX_KEY_BYTES && ilen <= |page|::INLINE_VALUE_LIMIT {
-            true -> check_flags(page, off, idx, count, used, page_count, klen, flags, ilen),
+        let key_byte_count: u64 = page[entry_byte_offset] as u64;
+        let flags: u8 = page[entry_byte_offset + 1u64];
+        let inline_byte_count: u64 = |page|::get_u16_le(page, entry_byte_offset + 2u64) as u64;
+        transition key_byte_count <= |page|::MAX_KEY_BYTES && inline_byte_count <= |page|::INLINE_VALUE_LIMIT {
+            true ->
+                check_leaf_entry_flags(
+                    page,
+                    entry_byte_offset,
+                    entry_index,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    page_count,
+                    key_byte_count,
+                    flags,
+                    inline_byte_count
+                ),
             _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine check_flags(
+    machine check_leaf_entry_flags(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64,
-        klen: u64,
+        key_byte_count: u64,
         flags: u8,
-        ilen: u64
+        inline_byte_count: u64
     ) -> LeafValidateOutcome
-        requires idx < count
-            && count <= MAX_LEAF_ENTRIES
-            && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && used - off >= 4u64
-            && klen <= |page|::MAX_KEY_BYTES
-            && ilen <= |page|::INLINE_VALUE_LIMIT
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && used_leaf_byte_count - entry_byte_offset >= 4u64
+            && key_byte_count <= |page|::MAX_KEY_BYTES
+            && inline_byte_count <= |page|::INLINE_VALUE_LIMIT
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        let ok: bool = flags == ENTRY_FLAG_INLINE || (flags == ENTRY_FLAG_OVERFLOW && ilen == OVERFLOW_DESC_BYTES);
-        transition ok {
-            true -> check_span(page, off, idx, count, used, page_count, klen, flags, ilen),
+        let has_valid_entry_flags: bool = flags == ENTRY_FLAG_INLINE || (flags == ENTRY_FLAG_OVERFLOW && inline_byte_count == OVERFLOW_DESC_BYTES);
+        transition has_valid_entry_flags {
+            true ->
+                check_leaf_entry_extent(
+                    page,
+                    entry_byte_offset,
+                    entry_index,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    page_count,
+                    key_byte_count,
+                    flags,
+                    inline_byte_count
+                ),
             _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine check_span(
+    machine check_leaf_entry_extent(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64,
-        klen: u64,
+        key_byte_count: u64,
         flags: u8,
-        ilen: u64
+        inline_byte_count: u64
     ) -> LeafValidateOutcome
-        requires idx < count
-            && count <= MAX_LEAF_ENTRIES
-            && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && used - off >= 4u64
-            && used <= |page|::PAGE_USABLE
-            && klen <= |page|::MAX_KEY_BYTES
-            && ilen <= |page|::INLINE_VALUE_LIMIT
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && used_leaf_byte_count - entry_byte_offset >= 4u64
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && key_byte_count <= |page|::MAX_KEY_BYTES
+            && inline_byte_count <= |page|::INLINE_VALUE_LIMIT
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        let sz: u64 = ENTRY_HEADER_BYTES + klen + ilen;
-        transition sz > used - off {
+        let entry_byte_count: u64 = ENTRY_HEADER_BYTES + key_byte_count + inline_byte_count;
+        transition entry_byte_count > used_leaf_byte_count - entry_byte_offset {
             true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> check_ov_ptr(page, off, idx, count, used, page_count, klen, flags, sz)
+            _ ->
+                check_leaf_overflow_flag(
+                    page,
+                    entry_byte_offset,
+                    entry_index,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    page_count,
+                    key_byte_count,
+                    flags,
+                    entry_byte_count
+                )
         }
     }
-    machine check_ov_ptr(
+    machine check_leaf_overflow_flag(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64,
-        klen: u64,
+        key_byte_count: u64,
         flags: u8,
-        sz: u64
+        entry_byte_count: u64
     ) -> LeafValidateOutcome
-        requires idx < count
-            && count <= MAX_LEAF_ENTRIES
-            && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && sz <= used - off
-            && used <= |page|::PAGE_USABLE
-            && klen <= |page|::MAX_KEY_BYTES
-            && sz >= 4u64
-            && sz <= 324u64
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && entry_byte_count <= used_leaf_byte_count - entry_byte_offset
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && key_byte_count <= |page|::MAX_KEY_BYTES
+            && entry_byte_count >= 4u64
+            && entry_byte_count <= 324u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
         transition flags == ENTRY_FLAG_OVERFLOW {
-            true -> verify_ov(page, off, idx, count, used, page_count, klen, sz),
-            _ -> walk(page, off + sz, idx + 1u64, count, used, page_count)
+            true ->
+                check_overflow_descriptor_bounds(
+                    page,
+                    entry_byte_offset,
+                    entry_index,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    page_count,
+                    key_byte_count,
+                    entry_byte_count
+                ),
+            _ ->
+                validate_remaining_leaf_entries(
+                    page,
+                    entry_byte_offset + entry_byte_count,
+                    entry_index + 1u64,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    page_count
+                )
         }
     }
-    machine verify_ov(
+    machine check_overflow_descriptor_bounds(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64,
-        klen: u64,
-        sz: u64
+        key_byte_count: u64,
+        entry_byte_count: u64
     ) -> LeafValidateOutcome
-        requires idx < count
-            && count <= MAX_LEAF_ENTRIES
-            && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && sz <= used - off
-            && klen <= |page|::MAX_KEY_BYTES
-            && sz >= 4u64
-            && sz <= 324u64
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && entry_byte_count <= used_leaf_byte_count - entry_byte_offset
+            && key_byte_count <= |page|::MAX_KEY_BYTES
+            && entry_byte_count >= 4u64
+            && entry_byte_count <= 324u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        let voff: u64 = off + ENTRY_HEADER_BYTES + klen;
-        transition voff <= used && voff + 16u64 <= used {
-            true -> check_ov_values(page, off, idx, count, used, page_count, voff, sz),
+        let overflow_descriptor_offset: u64 = entry_byte_offset + ENTRY_HEADER_BYTES + key_byte_count;
+        transition overflow_descriptor_offset <= used_leaf_byte_count && overflow_descriptor_offset + 16u64 <= used_leaf_byte_count {
+            true ->
+                validate_overflow_descriptor(
+                    page,
+                    entry_byte_offset,
+                    entry_index,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    page_count,
+                    overflow_descriptor_offset,
+                    entry_byte_count
+                ),
             _ -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine check_ov_values(
+    machine validate_overflow_descriptor(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         page_count: u64,
-        voff: u64,
-        sz: u64
+        overflow_descriptor_offset: u64,
+        entry_byte_count: u64
     ) -> LeafValidateOutcome
-        requires idx < count
-            && count <= MAX_LEAF_ENTRIES
-            && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && sz <= used - off
-            && voff <= used
-            && voff + 16u64 <= used
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && entry_byte_count <= used_leaf_byte_count - entry_byte_offset
+            && overflow_descriptor_offset <= used_leaf_byte_count
+            && overflow_descriptor_offset + 16u64 <= used_leaf_byte_count
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        let total: u64 = |page|::get_u64_le(page, voff);
-        let ov_page: u64 = |page|::get_u64_le(page, voff + 8u64);
-        transition total <= |page|::INLINE_VALUE_LIMIT || total > |page|::MAX_VALUE_BYTES || ov_page < 2u64 || ov_page >= page_count {
+        let overflow_value_byte_count: u64 = |page|::get_u64_le(page, overflow_descriptor_offset);
+        let first_overflow_page_index: u64 = |page|::get_u64_le(page, overflow_descriptor_offset + 8u64);
+        transition overflow_value_byte_count <= |page|::INLINE_VALUE_LIMIT || overflow_value_byte_count > |page|::MAX_VALUE_BYTES || first_overflow_page_index < 2u64
+                || first_overflow_page_index >= page_count {
             true -> (LeafValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> walk(page, off + sz, idx + 1u64, count, used, page_count)
+            _ ->
+                validate_remaining_leaf_entries(
+                    page,
+                    entry_byte_offset + entry_byte_count,
+                    entry_index + 1u64,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    page_count
+                )
         }
     }
 }
