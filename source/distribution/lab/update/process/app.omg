@@ -829,63 +829,86 @@ machine handle_update_prepare(
 
     machine checkpoint_and_ready(
         gate: @|kernel|::Gate,
-        st: @mutable AppState,
-        req_id: u64,
+        app_state: @mutable AppState,
+        request_id: u64,
         incarnation: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let obj: u64 = st.chk_obj;
-        let rev: u64 = st.chk_rev;
-        let val: u64 = st.chk_val;
-        transition obj != 0u64 {
-            true -> blocks? save_checkpoint(gate, st, req_id, incarnation, obj, rev, val),
-            _ -> blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_READY, req_id, incarnation, 0u64, 0u64, 0u64, 0u64])
+        let checkpoint_object_id: u64 = app_state.chk_obj;
+        let checkpoint_revision: u64 = app_state.chk_rev;
+        let checkpoint_value: u64 = app_state.chk_val;
+        transition checkpoint_object_id != 0u64 {
+            true -> blocks? save_checkpoint(gate, app_state, request_id, incarnation, checkpoint_object_id, checkpoint_revision, checkpoint_value),
+            _ -> blocks? reply_continue(gate, app_state, [0u64, |matrix|::UPDATE_DECISION_READY, request_id, incarnation, 0u64, 0u64, 0u64, 0u64])
         }
     }
 
     machine save_checkpoint(
         gate: @|kernel|::Gate,
-        st: @mutable AppState,
-        req_id: u64,
+        app_state: @mutable AppState,
+        request_id: u64,
         incarnation: u64,
-        obj: u64,
-        rev: u64,
-        val: u64
+        checkpoint_object_id: u64,
+        checkpoint_revision: u64,
+        checkpoint_value: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let res: |wire|::CallResult = blocks? storage_publish(gate, st, obj, rev, 0u64, 16u64, |wire|::CHECKPOINT_SEQ, val, 0u64);
-        transition res {
-            |wire|::CallResult::Ok { words, bytes } -> blocks? finish_checkpoint(gate, st, req_id, incarnation, words, val),
+        let publish_result: |wire|::CallResult = blocks? storage_publish(
+            gate,
+            app_state,
+            checkpoint_object_id,
+            checkpoint_revision,
+            0u64,
+            16u64,
+            |wire|::CHECKPOINT_SEQ,
+            checkpoint_value,
+            0u64
+        );
+        transition publish_result {
+            |wire|::CallResult::Ok { words, bytes } -> blocks? finish_checkpoint(gate, app_state, request_id, incarnation, words, checkpoint_value),
             |wire|::CallResult::Failed { code } ->
-                blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_REJECT, req_id, incarnation, 0u64, 0u64, 0u64, 0u64])
+                blocks? reply_continue(gate, app_state, [0u64, |matrix|::UPDATE_DECISION_REJECT, request_id, incarnation, 0u64, 0u64, 0u64, 0u64])
         }
     }
 
     machine finish_checkpoint(
         gate: @|kernel|::Gate,
-        st: @mutable AppState,
-        req_id: u64,
+        app_state: @mutable AppState,
+        request_id: u64,
         incarnation: u64,
-        rw: [u64; 8],
-        val: u64
+        publish_reply_words: [u64; 8],
+        checkpoint_value: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        transition rw[0] == 0u64 {
+        transition publish_reply_words[0] == 0u64 {
             true -> {
-                st.saved_seq = |wire|::CHECKPOINT_SEQ;
-                st.saved_val = val;
-                blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_READY, req_id, incarnation, rw[2], 0u64, 0u64, 0u64])
+                app_state.saved_seq = |wire|::CHECKPOINT_SEQ;
+                app_state.saved_val = checkpoint_value;
+                blocks? reply_continue(
+                    gate,
+                    app_state,
+                    [
+                        0u64,
+                        |matrix|::UPDATE_DECISION_READY,
+                        request_id,
+                        incarnation,
+                        publish_reply_words[2],
+                        0u64,
+                        0u64,
+                        0u64
+                    ]
+                )
             },
-            _ -> blocks? reply_continue(gate, st, [0u64, |matrix|::UPDATE_DECISION_REJECT, req_id, incarnation, 0u64, 0u64, 0u64, 0u64])
+            _ -> blocks? reply_continue(gate, app_state, [0u64, |matrix|::UPDATE_DECISION_REJECT, request_id, incarnation, 0u64, 0u64, 0u64, 0u64])
         }
     }
 }
