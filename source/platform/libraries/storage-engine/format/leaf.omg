@@ -676,80 +676,81 @@ public machine leaf_first_gte(
     requires count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE && start_key.length <= |page|::MAX_KEY_BYTES
     reaches none
 {
-    scan(page, LEAF_HEADER_BYTES, 0u64, count, used, start_key)
-    machine scan(
+    walk_leaf_entries(page, LEAF_HEADER_BYTES, 0u64, count, used, start_key)
+    machine walk_leaf_entries(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         start_key: @[u8]
     ) -> LeafScanOutcome
-        requires idx <= count
-            && count <= MAX_LEAF_ENTRIES
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && used <= |page|::PAGE_USABLE
+        requires entry_index <= leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
             && start_key.length <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        transition idx < count && used - off >= ENTRY_HEADER_BYTES {
-            true -> check_entry(page, off, idx, count, used, start_key),
+        transition entry_index < leaf_entry_count && used_leaf_byte_count - entry_byte_offset >= ENTRY_HEADER_BYTES {
+            true -> check_leaf_entry_bounds(page, entry_byte_offset, entry_index, leaf_entry_count, used_leaf_byte_count, start_key),
             _ -> (LeafScanOutcome::Exhausted)
         }
     }
-    machine check_entry(
+    machine check_leaf_entry_bounds(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         start_key: @[u8]
     ) -> LeafScanOutcome
-        requires idx < count
-            && count <= MAX_LEAF_ENTRIES
-            && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && used - off >= 4u64
-            && used <= |page|::PAGE_USABLE
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && used_leaf_byte_count - entry_byte_offset >= 4u64
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
             && start_key.length <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        let e: LeafEntry = parse_entry(page, off, used);
-        transition e.entry_size > used - off || e.key_len > |page|::MAX_KEY_BYTES || off + ENTRY_HEADER_BYTES + e.key_len > used {
+        let leaf_entry: LeafEntry = parse_entry(page, entry_byte_offset, used_leaf_byte_count);
+        transition leaf_entry.entry_size > used_leaf_byte_count - entry_byte_offset || leaf_entry.key_len > |page|::MAX_KEY_BYTES || entry_byte_offset + ENTRY_HEADER_BYTES + leaf_entry.key_len > used_leaf_byte_count {
             true -> (LeafScanOutcome::Exhausted),
-            _ -> cmp_entry(page, off, idx, count, used, start_key, e)
+            _ -> compare_entry_key(page, entry_byte_offset, entry_index, leaf_entry_count, used_leaf_byte_count, start_key, leaf_entry)
         }
     }
-    machine cmp_entry(
+    machine compare_entry_key(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
-        count: u64,
-        used: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         start_key: @[u8],
-        e: LeafEntry
+        leaf_entry: LeafEntry
     ) -> LeafScanOutcome
-        requires idx < count
-            && count <= MAX_LEAF_ENTRIES
-            && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && e.entry_size <= used - off
-            && used <= |page|::PAGE_USABLE
+        requires entry_index < leaf_entry_count
+            && leaf_entry_count <= MAX_LEAF_ENTRIES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used_leaf_byte_count
+            && leaf_entry.entry_size <= used_leaf_byte_count - entry_byte_offset
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
             && start_key.length <= |page|::MAX_KEY_BYTES
-            && e.key_len <= |page|::MAX_KEY_BYTES
-            && off + ENTRY_HEADER_BYTES + e.key_len <= used
+            && leaf_entry.key_len <= |page|::MAX_KEY_BYTES
+            && entry_byte_offset + ENTRY_HEADER_BYTES + leaf_entry.key_len <= used_leaf_byte_count
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(leaf_entry_count)
     {
-        let ord: |page|::Ordering = |page|::compare_page_slice_with_key(page, off + ENTRY_HEADER_BYTES, e.key_len, start_key);
-        transition ord {
-            |page|::Ordering::Less -> scan(page, off + e.entry_size, idx + 1u64, count, used, start_key),
-            _ -> (LeafScanOutcome::Entry { key: extract_key(page, off + ENTRY_HEADER_BYTES, e.key_len), entry: e, })
+        let key_ordering: |page|::Ordering = |page|::compare_page_slice_with_key(page, entry_byte_offset + ENTRY_HEADER_BYTES, leaf_entry.key_len, start_key);
+        transition key_ordering {
+            |page|::Ordering::Less ->
+                walk_leaf_entries(page, entry_byte_offset + leaf_entry.entry_size, entry_index + 1u64, leaf_entry_count, used_leaf_byte_count, start_key),
+            _ -> (LeafScanOutcome::Entry { key: extract_key(page, entry_byte_offset + ENTRY_HEADER_BYTES, leaf_entry.key_len), entry: leaf_entry, })
         }
     }
 }

@@ -1104,10 +1104,10 @@ public machine engine_next_key_gte(
     {
         transition !(pages <= vol.engine_pages) || root < 2u64 || root >= pages {
             true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> blocks? do_scan(gate, clock, vol, pages, root, start_key, out_key)
+            _ -> blocks? descend_for_key_scan(gate, clock, vol, pages, root, start_key, out_key)
         }
     }
-    machine do_scan(
+    machine descend_for_key_scan(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
@@ -1125,24 +1125,24 @@ public machine engine_next_key_gte(
         blocks?
         terminates?
     {
-        mutable leaf_buf: [u8; 4096];
+        mutable leaf_page_buffer: [u8; 4096];
         mutable path: TreePath;
-        let d: DescendOutcome = blocks? descend_to_leaf(gate, clock, vol, pages, root, start_key, @mutable leaf_buf, @mutable path);
-        transition d {
+        let leaf_descent_result: DescendOutcome = blocks? descend_to_leaf(gate, clock, vol, pages, root, start_key, @mutable leaf_page_buffer, @mutable path);
+        transition leaf_descent_result {
             DescendOutcome::Err { error } -> (GetOutcome::Err { error: error }),
             DescendOutcome::Leaf { entry_count, used_bytes } ->
-                blocks? scan_leaf(gate, clock, vol, pages, @path, @mutable leaf_buf, entry_count, used_bytes, start_key, out_key)
+                blocks? check_leaf_scan_bounds(gate, clock, vol, pages, @path, @mutable leaf_page_buffer, entry_count, used_bytes, start_key, out_key)
         }
     }
-    machine scan_leaf(
+    machine check_leaf_scan_bounds(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        leaf_buf: @mutable [u8; 4096],
-        ec: u64,
-        ub: u64,
+        leaf_page_buffer: @mutable [u8; 4096],
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         start_key: @[u8],
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
@@ -1151,37 +1151,37 @@ public machine engine_next_key_gte(
         blocks?
         terminates?
     {
-        transition ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> blocks? check_leaf(gate, clock, vol, pages, path, leaf_buf, ec, ub, start_key, out_key),
+        transition leaf_entry_count <= |leaf|::MAX_LEAF_ENTRIES && used_leaf_byte_count >= |leaf|::LEAF_HEADER_BYTES && used_leaf_byte_count <= |page|::PAGE_USABLE {
+            true -> blocks? scan_leaf_for_key(gate, clock, vol, pages, path, leaf_page_buffer, leaf_entry_count, used_leaf_byte_count, start_key, out_key),
             _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine check_leaf(
+    machine scan_leaf_for_key(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        leaf_buf: @mutable [u8; 4096],
-        ec: u64,
-        ub: u64,
+        leaf_page_buffer: @mutable [u8; 4096],
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         start_key: @[u8],
         out_key: @mutable |page|::KeyBuf
     ) -> GetOutcome
         requires pages >= |superblock|::MIN_PAGES
             && pages <= |superblock|::MAX_PAGES
-            && ec <= |leaf|::MAX_LEAF_ENTRIES
-            && ub >= |leaf|::LEAF_HEADER_BYTES
-            && ub <= |page|::PAGE_USABLE
+            && leaf_entry_count <= |leaf|::MAX_LEAF_ENTRIES
+            && used_leaf_byte_count >= |leaf|::LEAF_HEADER_BYTES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
             && start_key.length <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
     {
-        let s: |leaf|::LeafScanOutcome = |leaf|::leaf_first_gte(leaf_buf, ec, ub, start_key);
-        transition s {
+        let leaf_scan_result: |leaf|::LeafScanOutcome = |leaf|::leaf_first_gte(leaf_page_buffer, leaf_entry_count, used_leaf_byte_count, start_key);
+        transition leaf_scan_result {
             |leaf|::LeafScanOutcome::Entry { key, entry } -> write_key(out_key, key, entry.val_len),
-            |leaf|::LeafScanOutcome::Exhausted -> blocks? find_right_sibling(gate, clock, vol, pages, path, leaf_buf, out_key)
+            |leaf|::LeafScanOutcome::Exhausted -> blocks? find_right_sibling(gate, clock, vol, pages, path, leaf_page_buffer, out_key)
         }
     }
     machine write_key(
