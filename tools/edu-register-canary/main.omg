@@ -1,11 +1,18 @@
 use firmware_routes.omg;
 use routing_table.omg;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/arguments.omg as args;
+use {system}/console.omg;
+use {system}/filesystem.omg as fs;
 use {arch}/board/pci/edu.omg;
 use {facts}/qemu_edu.omg as device;
 use {omega}/language/core/math/nat.omg;
 
 public machine entry()
+    blocks?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardInput
     crashes? Trap
+    terminates?
 {
     let base: bool = match |edu|::bar0(0x11e81234, 0x80000000, 0x100000) {
         |edu|::Bar::Assigned { base } -> base == 0x80000000,
@@ -18,7 +25,8 @@ public machine entry()
         0xffffffffffffffff,
         4
     );
-    transition valid && |firmware_routes|::check() && |routing_table|::check() {
+    let input_ok: bool = blocks? firmware_input();
+    transition valid && input_ok && |firmware_routes|::check() && |routing_table|::check() {
         true -> {
         },
         false -> {
@@ -49,5 +57,50 @@ machine page_matches(
         offset >= 4096 -> true,
         |edu|::permits_read(offset, 4) != read || |edu|::permits_write(offset, 4) != write -> false,
         _ -> page_matches(offset + 1)
+    }
+}
+
+machine firmware_input(
+) -> bool
+    blocks?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardInput
+    terminates?
+{
+    mutable flag: [u8; 32];
+    transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
+        |args|::ArgumentRead::End -> true,
+        |args|::ArgumentRead::Ok { length } ->
+            match length == 1 && flag[0] == 45 {
+                true -> {
+                    mutable input: [u8; 1853];
+                    blocks? read_fixture(@mutable input, 0)
+                },
+                false -> false
+            },
+        _ -> false
+    }
+}
+
+machine read_fixture(
+    input: @mutable [u8; 1853],
+    at: u64
+) -> bool
+    requires at <= 1853
+    blocks?
+    reaches |proc_auth|::StandardInput
+    terminates?
+{
+    transition at < 1853 {
+        true ->
+            match blocks? |console|::Console::read_stdin_bytes(@mutable input[at..1853]) {
+                |fs|::IoResult::Ok { count } ->
+                    match {
+                        count == 0 -> at == 1852 && |routing_table|::q35_literal(@input[0..at]),
+                        count <= 1853 - at -> blocks? read_fixture(input, at + count),
+                        _ -> false
+                    },
+                _ -> false
+            },
+        false -> false
     }
 }
