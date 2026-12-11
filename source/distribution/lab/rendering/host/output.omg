@@ -87,21 +87,21 @@ public machine push_byte(
 )
     reaches none
 {
-    let pipe_byte_offset: u64 = clamp_u64(buf.len, BUF_CAP);
-    transition pipe_byte_offset < BUF_CAP {
-        true -> write_one(buf, pipe_byte_offset, b),
+    let output_byte_index: u64 = clamp_u64(buf.len, BUF_CAP);
+    transition output_byte_index < BUF_CAP {
+        true -> write_one(buf, output_byte_index, b),
         false -> mark_ovf(buf)
     }
     machine write_one(
         buf: @mutable TextBuf,
-        pipe_byte_offset: u64,
+        output_byte_index: u64,
         b: u8
     )
-        requires pipe_byte_offset < BUF_CAP
+        requires output_byte_index < BUF_CAP
         reaches none
     {
-        buf.bytes[pipe_byte_offset] = b;
-        buf.len = pipe_byte_offset + 1;
+        buf.bytes[output_byte_index] = b;
+        buf.len = output_byte_index + 1;
     }
     machine mark_ovf(
         buf: @mutable TextBuf
@@ -157,51 +157,51 @@ public machine push_u64(
 )
     reaches none
 {
-    mutable tmp: [u8; 24];
+    mutable digits: [u8; 24];
     transition value == 0 {
         true -> push_byte(buf, 48),
-        false -> fmt(buf, value, @mutable tmp, 24, 24)
+        false -> fmt(buf, value, @mutable digits, 24, 24)
     }
     machine fmt(
         buf: @mutable TextBuf,
-        v: u64,
-        tmp: @mutable [u8; 24],
-        pipe_byte_offset: u64,
+        remaining_value: u64,
+        digits: @mutable [u8; 24],
+        digit_start_index: u64,
         fuel: u64
     )
-        requires pipe_byte_offset <= 24 && fuel <= 24
+        requires digit_start_index <= 24 && fuel <= 24
         terminates by fuel -> |nat|::Nat::Descending
         reaches none
     {
-        transition v > 0 && pipe_byte_offset > 0 && fuel > 0 {
-            true -> step(buf, v, tmp, pipe_byte_offset, fuel),
-            false -> emit(buf, tmp, pipe_byte_offset)
+        transition remaining_value > 0 && digit_start_index > 0 && fuel > 0 {
+            true -> step(buf, remaining_value, digits, digit_start_index, fuel),
+            false -> emit(buf, digits, digit_start_index)
         }
     }
     machine step(
         buf: @mutable TextBuf,
-        v: u64,
-        tmp: @mutable [u8; 24],
-        pipe_byte_offset: u64,
+        remaining_value: u64,
+        digits: @mutable [u8; 24],
+        digit_start_index: u64,
         fuel: u64
     )
-        requires pipe_byte_offset > 0 && pipe_byte_offset <= 24 && fuel > 0 && fuel <= 24
+        requires digit_start_index > 0 && digit_start_index <= 24 && fuel > 0 && fuel <= 24
         terminates by fuel -> |nat|::Nat::Descending
         reaches none
     {
-        let next_pos: u64 = pipe_byte_offset - 1;
-        tmp[next_pos] = ((v % 10) + 48) as u8;
-        fmt(buf, v / 10, tmp, next_pos, fuel - 1);
+        let next_digit_index: u64 = digit_start_index - 1;
+        digits[next_digit_index] = ((remaining_value % 10) + 48) as u8;
+        fmt(buf, remaining_value / 10, digits, next_digit_index, fuel - 1);
     }
     machine emit(
         buf: @mutable TextBuf,
-        tmp: @[u8; 24],
-        pipe_byte_offset: u64
+        digits: @[u8; 24],
+        digit_start_index: u64
     )
-        requires pipe_byte_offset <= 24
+        requires digit_start_index <= 24
         reaches none
     {
-        push_bytes(buf, @tmp[pipe_byte_offset..24]);
+        push_bytes(buf, @digits[digit_start_index..24]);
     }
 }
 
@@ -518,15 +518,19 @@ machine run_git_capture(
         terminates?
         reaches none
     {
-        let rem: u64 = SMALL_CAP - pipe_byte_offset;
-        let r: |cp|::PipeTransferOutcome = blocks? |cp|::ConsoleProcessService::read_pipe(pipe, @mutable out.bytes[pipe_byte_offset..SMALL_CAP], rem);
+        let remaining_capacity: u64 = SMALL_CAP - pipe_byte_offset;
+        let r: |cp|::PipeTransferOutcome = blocks? |cp|::ConsoleProcessService::read_pipe(
+            pipe,
+            @mutable out.bytes[pipe_byte_offset..SMALL_CAP],
+            remaining_capacity
+        );
         transition r {
             |cp|::PipeTransferOutcome::Ok { count } ->
                 match count == 0 {
                     true -> true,
                     false -> {
-                        let adv: u64 = clamp_u64(count, rem);
-                        out.len = pipe_byte_offset + adv;
+                        let bytes_read: u64 = clamp_u64(count, remaining_capacity);
+                        out.len = pipe_byte_offset + bytes_read;
                         blocks? drain(pipe, out)
                     }
                 },
@@ -651,11 +655,11 @@ public machine write_artifacts(
         terminates?
         reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation + |launch_auth|::ProgramLaunch
     {
-        let csv_p_len: u64 = clamp_u64(csv_path.len, FIELD_CAP);
-        let ctx_p_len: u64 = clamp_u64(ctx_path.len, FIELD_CAP);
-        let wrote_csv: bool = blocks? write_file_all(@csv_path.bytes[0..csv_p_len], csv_bytes);
+        let csv_path_byte_count: u64 = clamp_u64(csv_path.len, FIELD_CAP);
+        let context_path_byte_count: u64 = clamp_u64(ctx_path.len, FIELD_CAP);
+        let wrote_csv: bool = blocks? write_file_all(@csv_path.bytes[0..csv_path_byte_count], csv_bytes);
         transition wrote_csv {
-            true -> blocks? emit_context(@ctx_path.bytes[0..ctx_p_len], utc, platform_str, processor_str, compiler, target, binary_path, git_exe),
+            true -> blocks? emit_context(@ctx_path.bytes[0..context_path_byte_count], utc, platform_str, processor_str, compiler, target, binary_path, git_exe),
             false -> false
         }
     }
@@ -679,9 +683,9 @@ public machine write_artifacts(
         let status_argv: [@[u8]; 2] = ["status", "--porcelain"];
         let rev_ok: bool = blocks? run_git_capture(git_exe, @rev_argv[..], @mutable rev_buf);
         let status_ok: bool = blocks? run_git_capture(git_exe, @status_argv[..], @mutable status_buf);
-        let rev_raw_len: u64 = clamp_u64(rev_buf.len, SMALL_CAP);
+        let raw_revision_byte_count: u64 = clamp_u64(rev_buf.len, SMALL_CAP);
         let rev_len: u64 = match rev_ok {
-            true -> trimmed_len(@rev_buf.bytes[0..rev_raw_len]),
+            true -> trimmed_len(@rev_buf.bytes[0..raw_revision_byte_count]),
             false -> 0
         };
         let dirty: bool = status_ok && status_buf.len > 0;
@@ -709,10 +713,10 @@ public machine write_artifacts(
             @mutable json,
             "\n  ],\n  \"samples_per_case\": 5,\n  \"timing\": \"Median host microseconds: metadata resolution, allocation/zeroing, scalar render and copy. Excludes pixel verification and deallocation.\",\n  \"bytes\": \"Logical pixel buffer lengths/work, not allocator capacity, RSS or physical memory bus traffic. flat-pages rounds sizes; host storage is not MMU isolated across peers.\"\n}\n"
         );
-        let j_len: u64 = clamp_u64(json.len, BUF_CAP);
+        let json_byte_count: u64 = clamp_u64(json.len, BUF_CAP);
         transition json.overflow {
             true -> false,
-            false -> blocks? write_file_all(ctx_path, @json.bytes[0..j_len])
+            false -> blocks? write_file_all(ctx_path, @json.bytes[0..json_byte_count])
         }
     }
 }
