@@ -4,76 +4,185 @@
 // See PORT.md and licenses/rust-osdev/acpi for provenance and changes.
 use {omega}/language/core/math/nat.omg;
 use model.omg;
-public machine read_le(input: @[u8; 1024], end: u64, at: u64, width: u64) -> |model|::Read {
- transition end <= 1024 && at <= end && width <= 8 {
-  true -> room(input,end,at,width), _ -> (|model|::Read { outcome: |model|::Outcome::InvalidState, value: 0, next: 0, offset: at })
- }
- machine room(input: @[u8; 1024],end:u64,at:u64,width:u64) -> |model|::Read {
-  let result:|model|::Read=read_le_scan(input,end,at,width,0,0);
-  transition width <= end-at { true -> (result), _ -> (|model|::Read { outcome: |model|::Outcome::Truncated, value: 0, next: 0, offset: at }) }
- }
+public machine read_le(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    width: u64
+) -> |model|::Read {
+    transition end <= 1024 && at <= end && width <= 8 {
+        true -> room(input, end, at, width),
+        _ -> (|model|::Read { outcome: |model|::Outcome::InvalidState, value: 0, next: 0, offset: at })
+    }
+    machine room(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        width: u64
+    ) -> |model|::Read {
+        let result: |model|::Read = read_le_scan(input, end, at, width, 0, 0);
+        transition width <= end - at {
+            true -> (result),
+            _ -> (|model|::Read { outcome: |model|::Outcome::Truncated, value: 0, next: 0, offset: at })
+        }
+    }
 }
 
-machine read_le_scan(input:@[u8;1024],end:u64,at:u64,width:u64,index:u64,value:u64) -> |model|::Read 
-terminates by (index,width) -> |nat|::Nat::BoundedDistance {
- let next:u64=read_le_step(input,at,index,value);
- let cursor:u64=advance_byte(at);
- transition index<width {
-  true -> read_le_scan(input,end,cursor,width,index+1,next),
-  _ -> (|model|::Read { outcome: |model|::Outcome::Success, value: value, next: at, offset: 0 })
- }
+machine read_le_scan(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    width: u64,
+    index: u64,
+    value: u64
+) -> |model|::Read
+    terminates by (index, width) -> |nat|::Nat::BoundedDistance
+{
+    let next: u64 = read_le_step(input, at, index, value);
+    let cursor: u64 = advance_byte(at);
+    transition index < width {
+        true -> read_le_scan(input, end, cursor, width, index + 1, next),
+        _ -> (|model|::Read { outcome: |model|::Outcome::Success, value: value, next: at, offset: 0 })
+    }
 }
-machine read_le_step(input:@[u8;1024],at:u64,index:u64,value:u64) -> u64 {
- transition at<1024 && index<8 { true -> (value|((input[at] as u64)<<(index*8))), _ -> (value) }
+machine read_le_step(
+    input: @[u8; 1024],
+    at: u64,
+    index: u64,
+    value: u64
+) -> u64 {
+    transition at < 1024 && index < 8 {
+        true -> (value | ((input[at] as u64) << (index * 8))),
+        _ -> (value)
+    }
 }
 
-public machine pkg_length(input:@[u8;1024],end:u64,at:u64) -> |model|::Read {
- let lead:|model|::Read=read_le(input,end,at,1);
- transition lead.outcome == |model|::Outcome::Success { true -> following(input,end,at,lead), _ -> (lead) }
- machine following(input:@[u8;1024],end:u64,at:u64,lead:|model|::Read) -> |model|::Read {
-  let count:u64=lead.value>>6;
-  transition count { 0 -> (|model|::Read { outcome: |model|::Outcome::Success, value: lead.value&63, next: lead.next, offset: 0 }), _ -> extended(input,end,at,lead,count) }
- }
- machine extended(input:@[u8;1024],end:u64,at:u64,lead:|model|::Read,count:u64) -> |model|::Read {
-  let tail:|model|::Read=read_le(input,end,lead.next,count);
-  transition lead.value&48 == 0 {
-   true -> finish(at,lead,tail), _ -> (|model|::Read { outcome: |model|::Outcome::BadEncoding, value: 0, next: 0, offset: at })
-  }
- }
- machine finish(at:u64,lead:|model|::Read,tail:|model|::Read) -> |model|::Read {
-  transition tail.outcome == |model|::Outcome::Success {
-   true -> (|model|::Read { outcome: |model|::Outcome::Success, value: (lead.value&15)|((tail.value&0x0fffffff)<<4), next: tail.next, offset: 0 }), _ -> (tail)
-  }
- }
+public machine pkg_length(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64
+) -> |model|::Read {
+    let leading_byte_read: |model|::Read = read_le(input, end, at, 1);
+    transition leading_byte_read.outcome == |model|::Outcome::Success {
+        true -> decode_length_header(input, end, at, leading_byte_read),
+        _ -> (leading_byte_read)
+    }
+    machine decode_length_header(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        leading_byte_read: |model|::Read
+    ) -> |model|::Read {
+        let following_byte_count: u64 = leading_byte_read.value >> 6;
+        transition following_byte_count {
+            0 -> (|model|::Read { outcome: |model|::Outcome::Success, value: leading_byte_read.value & 63, next: leading_byte_read.next, offset: 0 }),
+            _ -> read_multi_byte_length(input, end, at, leading_byte_read, following_byte_count)
+        }
+    }
+    machine read_multi_byte_length(
+        input: @[u8; 1024],
+        end: u64,
+        at: u64,
+        leading_byte_read: |model|::Read,
+        following_byte_count: u64
+    ) -> |model|::Read {
+        let following_bytes_read: |model|::Read = read_le(input, end, leading_byte_read.next, following_byte_count);
+        transition leading_byte_read.value & 48 == 0 {
+            true -> combine_package_length(at, leading_byte_read, following_bytes_read),
+            _ -> (|model|::Read { outcome: |model|::Outcome::BadEncoding, value: 0, next: 0, offset: at })
+        }
+    }
+    machine combine_package_length(
+        at: u64,
+        leading_byte_read: |model|::Read,
+        following_bytes_read: |model|::Read
+    ) -> |model|::Read {
+        transition following_bytes_read.outcome == |model|::Outcome::Success {
+            true ->
+                (|model|::Read {
+                    outcome: |model|::Outcome::Success,
+                    value: (leading_byte_read.value & 15) | ((following_bytes_read.value & 0x0fffffff) << 4),
+                    next: following_bytes_read.next,
+                    offset: 0
+                }),
+            _ -> (following_bytes_read)
+        }
+    }
 }
-public machine envelope(input:@[u8;1024],end:u64,at:u64) -> |model|::Envelope {
- let length:|model|::Read=pkg_length(input,end,at);
- transition length.outcome == |model|::Outcome::Success && at <= end && length.next >= at {
-  true -> bounds(end,at,length), _ -> (|model|::Envelope { outcome: length.outcome, body: 0, end: 0, offset: length.offset })
- }
- machine bounds(end:u64,at:u64,length:|model|::Read) -> |model|::Envelope {
-  transition length.value >= length.next-at && length.value <= end-at {
-   true -> (|model|::Envelope { outcome: |model|::Outcome::Success, body: length.next, end: at+length.value, offset: 0 }), _ -> (|model|::Envelope { outcome: |model|::Outcome::BadEncoding, body: 0, end: 0, offset: at })
-  }
- }
+public machine envelope(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64
+) -> |model|::Envelope {
+    let length: |model|::Read = pkg_length(input, end, at);
+    transition length.outcome == |model|::Outcome::Success && at <= end && length.next >= at {
+        true -> bounds(end, at, length),
+        _ -> (|model|::Envelope { outcome: length.outcome, body: 0, end: 0, offset: length.offset })
+    }
+    machine bounds(
+        end: u64,
+        at: u64,
+        length: |model|::Read
+    ) -> |model|::Envelope {
+        transition length.value >= length.next - at && length.value <= end - at {
+            true -> (|model|::Envelope { outcome: |model|::Outcome::Success, body: length.next, end: at + length.value, offset: 0 }),
+            _ -> (|model|::Envelope { outcome: |model|::Outcome::BadEncoding, body: 0, end: 0, offset: at })
+        }
+    }
 }
 // Opcode tokenization is separate from supported load-time term semantics.
-public machine opcode(input:@[u8;1024],end:u64,at:u64) -> |model|::Read {
- let lead:|model|::Read=read_le(input,end,at,1);
- transition lead.outcome == |model|::Outcome::Success {true -> choose(input,end,lead), _ -> (lead)}
- machine choose(input:@[u8;1024],end:u64,lead:|model|::Read) -> |model|::Read {
-  transition lead.value { 0x5b -> extended(input,end,lead), 0x92 -> logical(input,end,lead), _ -> (lead) }
- }
- machine extended(input:@[u8;1024],end:u64,lead:|model|::Read) -> |model|::Read {
-  let tail:|model|::Read=read_le(input,end,lead.next,1);
-  transition tail.outcome == |model|::Outcome::Success { true -> (|model|::Read { outcome: |model|::Outcome::Success, value: 0x5b00|tail.value, next: tail.next, offset: 0 }), _ -> (tail) }
- }
- machine logical(input:@[u8;1024],end:u64,lead:|model|::Read) -> |model|::Read {
-  let tail:|model|::Read=read_le(input,end,lead.next,1);
-  transition tail.outcome == |model|::Outcome::Success && tail.value >= 0x93 && tail.value <= 0x95 {
-   true -> (|model|::Read { outcome: |model|::Outcome::Success, value: 0x9200|tail.value, next: tail.next, offset: 0 }), _ -> (lead)
-  }
- }
+public machine opcode(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64
+) -> |model|::Read {
+    let leading_opcode_read: |model|::Read = read_le(input, end, at, 1);
+    transition leading_opcode_read.outcome == |model|::Outcome::Success {
+        true -> classify_leading_opcode(input, end, leading_opcode_read),
+        _ -> (leading_opcode_read)
+    }
+    machine classify_leading_opcode(
+        input: @[u8; 1024],
+        end: u64,
+        leading_opcode_read: |model|::Read
+    ) -> |model|::Read {
+        transition leading_opcode_read.value {
+            0x5b -> read_extended_opcode(input, end, leading_opcode_read),
+            0x92 -> read_logical_opcode(input, end, leading_opcode_read),
+            _ -> (leading_opcode_read)
+        }
+    }
+    machine read_extended_opcode(
+        input: @[u8; 1024],
+        end: u64,
+        leading_opcode_read: |model|::Read
+    ) -> |model|::Read {
+        let following_opcode_read: |model|::Read = read_le(input, end, leading_opcode_read.next, 1);
+        transition following_opcode_read.outcome == |model|::Outcome::Success {
+            true ->
+                (|model|::Read { outcome: |model|::Outcome::Success, value: 0x5b00 | following_opcode_read.value, next: following_opcode_read.next, offset: 0 }),
+            _ -> (following_opcode_read)
+        }
+    }
+    machine read_logical_opcode(
+        input: @[u8; 1024],
+        end: u64,
+        leading_opcode_read: |model|::Read
+    ) -> |model|::Read {
+        let following_opcode_read: |model|::Read = read_le(input, end, leading_opcode_read.next, 1);
+        transition following_opcode_read.outcome == |model|::Outcome::Success && following_opcode_read.value >= 0x93 && following_opcode_read.value <= 0x95 {
+            true ->
+                (|model|::Read { outcome: |model|::Outcome::Success, value: 0x9200 | following_opcode_read.value, next: following_opcode_read.next, offset: 0 }),
+            _ -> (leading_opcode_read)
+        }
+    }
 }
 
-machine advance_byte(at:u64)->u64 {transition at<1024 {true -> (at+1), _ -> (at)}}
+machine advance_byte(
+    at: u64
+) -> u64 {
+    transition at < 1024 {
+        true -> (at + 1),
+        _ -> (at)
+    }
+}
