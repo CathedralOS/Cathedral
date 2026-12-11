@@ -11,21 +11,36 @@ use pointer_sup.omg;
 use sup_common.omg as sup;
 use transport.omg;
 
-machine ok0(r: |transport|::ExchangeResult) -> bool reaches none {
-    w_eq(r, 0u64, 0u64)
+machine ok0(
+    exchange_result: |transport|::ExchangeResult
+) -> bool
+    reaches none
+{
+    reply_word_equals(exchange_result, 0u64, 0u64)
 }
 
-machine w_eq(r: |transport|::ExchangeResult, idx: u64, expected: u64) -> bool
-requires idx < 6u64
-reaches none {
-    transition r {
-        |transport|::ExchangeResult::Ok { words } -> (words[idx] == expected),
+machine reply_word_equals(
+    exchange_result: |transport|::ExchangeResult,
+    reply_word_index: u64,
+    expected_word: u64
+) -> bool
+    requires reply_word_index < 6u64
+    reaches none
+{
+    transition exchange_result {
+        |transport|::ExchangeResult::Ok { words } -> (words[reply_word_index] == expected_word),
         |transport|::ExchangeResult::Err { code } -> (false)
     }
 }
 
-machine drawing_checks(gate: @|kernel|::Gate, sess: @mutable |sup|::Session) -> bool
-reaches none blocks? terminates? {
+machine drawing_checks(
+    gate: @|kernel|::Gate,
+    sess: @mutable |sup|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     let r_bg: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.display, |w|::BACKGROUND, 0x101827u64);
     let p0: bool = blocks? |sup|::place(gate, sess.clock, @mutable sess.display, 0u64, 80u64, 160u64);
     let p1: bool = blocks? |sup|::place(gate, sess.clock, @mutable sess.display, 1u64, 400u64, 160u64);
@@ -38,67 +53,108 @@ reaches none blocks? terminates? {
     let px4: bool = blocks? |sup|::check_pixel(gate, sess.clock, @mutable sess.display, 136u64, 224u64, 0x59d9ccu64);
     let px5: bool = blocks? |sup|::check_pixel(gate, sess.clock, @mutable sess.display, 400u64, 160u64, 0x79c99eu64);
     let r_stale: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.a, 1u64, 2u64);
-    transition ok0(r_bg) && p0 && p1 && ok0(ra1) && ok0(rb1)
-        && px0 && px1 && px2 && px3 && px4 && px5 {
+    transition ok0(r_bg) && p0 && p1 && ok0(ra1) && ok0(rb1) && px0 && px1 && px2 && px3 && px4 && px5 {
         true -> blocks? check_offers(gate, sess, r_stale),
         _ -> (false)
     }
 
-    machine check_offers(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, r_stale: |transport|::ExchangeResult) -> bool
-    reaches none blocks? terminates? {
+    machine check_offers(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        r_stale: |transport|::ExchangeResult
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition r_stale {
             |transport|::ExchangeResult::Ok { words } -> blocks? run_offers(gate, sess, words[1u64]),
             |transport|::ExchangeResult::Err { code } -> (false)
         }
     }
 
-    machine run_offers(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, stale: u64) -> bool
-    reaches none blocks? terminates? {
+    machine run_offers(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        stale: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let r_dup: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.a, 3u64, 2u64);
         let r_inv: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.a, 2u64, 3u64);
         let r_den: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.a, 11u64, 0u64);
         let r_st: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.display, |w|::STATUS, 0u64);
         let r_st_sub: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, sess.clock, @mutable sess.a, [4u64, 3u64, stale, 0u64, 0u64, 0u64]);
         let r_for: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.b, 5u64, 0u64);
-        transition w_eq(r_dup, 0u64, |kernel|::BAD_HANDLE)
-            && w_eq(r_inv, 0u64, |kernel|::INVALID_ARGUMENT)
-            && w_eq(r_den, 0u64, |kernel|::DENIED)
-            && w_eq(r_st, 2u64, 2u64)
-            && w_eq(r_st_sub, 0u64, |kernel|::BAD_HANDLE) {
+        transition reply_word_equals(r_dup, 0u64, |kernel|::BAD_HANDLE) && reply_word_equals(r_inv, 0u64, |kernel|::INVALID_ARGUMENT) && reply_word_equals(
+                r_den,
+                0u64,
+                |kernel|::DENIED
+            ) && reply_word_equals(r_st, 2u64, 2u64) && reply_word_equals(r_st_sub, 0u64, |kernel|::BAD_HANDLE) {
             true -> blocks? check_foreign(gate, sess, r_for),
             _ -> (false)
         }
     }
 
-    machine check_foreign(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, r_for: |transport|::ExchangeResult) -> bool
-    reaches none blocks? terminates? {
+    machine check_foreign(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        r_for: |transport|::ExchangeResult
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition r_for {
             |transport|::ExchangeResult::Ok { words } -> blocks? use_foreign(gate, sess, words[1u64]),
             |transport|::ExchangeResult::Err { code } -> (false)
         }
     }
 
-    machine use_foreign(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, foreign: u64) -> bool
-    reaches none blocks? terminates? {
+    machine use_foreign(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        foreign: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let r_forge: |transport|::ExchangeResult = blocks? |transport|::try_exchange(gate, sess.clock, @mutable sess.a, [4u64, 3u64, foreign, 0u64, 0u64, 0u64]);
         let r_true: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.b, 6u64, 2u64);
         let rev_ok: bool = blocks? submit_revs(gate, sess, 3u64);
-        transition w_eq(r_forge, 0u64, |kernel|::BAD_HANDLE) && ok0(r_true) && rev_ok {
+        transition reply_word_equals(r_forge, 0u64, |kernel|::BAD_HANDLE) && ok0(r_true) && rev_ok {
             true -> blocks? check_movement(gate, sess),
             _ -> (false)
         }
     }
 
-    machine submit_revs(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, rev: u64) -> bool
-    requires rev <= 19u64
-    reaches none blocks? terminates? {
+    machine submit_revs(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        rev: u64
+    ) -> bool
+        requires rev <= 19u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition rev < 19u64 {
             true -> blocks? step_rev(gate, sess, rev),
             _ -> (true)
         }
-        machine step_rev(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, rev: u64) -> bool
-        requires rev < 19u64
-        reaches none blocks? terminates? {
+        machine step_rev(
+            gate: @|kernel|::Gate,
+            sess: @mutable |sup|::Session,
+            rev: u64
+        ) -> bool
+            requires rev < 19u64
+            reaches none
+            blocks?
+            terminates?
+        {
             let r: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.a, 1u64, rev);
             transition ok0(r) {
                 true -> blocks? submit_revs(gate, sess, rev + 1u64),
@@ -107,8 +163,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_movement(gate: @|kernel|::Gate, sess: @mutable |sup|::Session) -> bool
-    reaches none blocks? terminates? {
+    machine check_movement(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let m1: [u8; 91] = "Cathedral compositor: scopes nested clips atomic snapshots stale and foreign offers passed\n";
         |log|::marker(gate, @m1[..]);
         let mv0: bool = blocks? |sup|::place(gate, sess.clock, @mutable sess.display, 0u64, 350u64, 160u64);
@@ -125,15 +187,25 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine emit_move(gate: @|kernel|::Gate) -> bool reaches none {
+    machine emit_move(
+        gate: @|kernel|::Gate
+    ) -> bool
+        reaches none
+    {
         let m2: [u8; 82] = "Cathedral compositor: movement overlap and exposure redrawn from retained content\n";
         |log|::marker(gate, @m2[..]);
         true
     }
 }
 
-machine client_recovery(gate: @|kernel|::Gate, sess: @mutable |sup|::Session) -> bool
-reaches none blocks? terminates? {
+machine client_recovery(
+    gate: @|kernel|::Gate,
+    sess: @mutable |sup|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     let right_id: u64 = sess.right;
     let ok10: bool = blocks? run_mode(gate, sess, 10u64, right_id);
     let ok7: bool = blocks? run_mode(gate, sess, 7u64, right_id);
@@ -143,16 +215,32 @@ reaches none blocks? terminates? {
         _ -> (false)
     }
 
-    machine run_mode(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64) -> bool
-    reaches none blocks? terminates? {
+    machine run_mode(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition mode == 10u64 {
             true -> blocks? do_fault(gate, sess, mode, right_id),
             _ -> blocks? do_hostile(gate, sess, mode, right_id)
         }
     }
 
-    machine do_fault(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64) -> bool
-    reaches none blocks? terminates? {
+    machine do_fault(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let payload: [u64; 8] = [mode, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let b: u64 = blocks? |conn|::begin_bytes(gate, @mutable sess.a, @payload, 48u64);
         let deadline: u64 = |time|::after(|transport|::read_now(gate, sess.clock), 300u64);
@@ -163,32 +251,67 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_fault(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64, done: |task|::Completion) -> bool
-    reaches none blocks? terminates? {
+    machine check_fault(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64,
+        done: |task|::Completion
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition done {
             |task|::Completion::Ready { outcome } -> blocks? check_fault_vec(gate, sess, mode, right_id, outcome),
             _ -> (false)
         }
     }
 
-    machine check_fault_vec(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64, outcome: |task|::Exit) -> bool
-    reaches none blocks? terminates? {
+    machine check_fault_vec(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64,
+        outcome: |task|::Exit
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition outcome {
             |task|::Exit::Fault { vector, error, address, instruction } -> blocks? verify_vec(gate, sess, mode, right_id, vector),
             _ -> (false)
         }
     }
 
-    machine verify_vec(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64, vector: u64) -> bool
-    reaches none blocks? terminates? {
+    machine verify_vec(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64,
+        vector: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition vector == 14u64 || vector == 6u64 {
             true -> blocks? replace_left(gate, sess, mode, right_id),
             _ -> (false)
         }
     }
 
-    machine do_hostile(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64) -> bool
-    reaches none blocks? terminates? {
+    machine do_hostile(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let ra: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.a, mode, 0u64);
         let rb: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.b, 1u64, 10u64 +% mode);
         let cc: u64 = blocks? |task|::cancel(gate, sess.left);
@@ -199,16 +322,33 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_cancelled(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64, ex: |task|::Exit) -> bool
-    reaches none blocks? terminates? {
+    machine check_cancelled(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64,
+        ex: |task|::Exit
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition ex {
             |task|::Exit::Cancelled -> blocks? replace_left(gate, sess, mode, right_id),
             _ -> (false)
         }
     }
 
-    machine replace_left(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, mode: u64, right_id: u64) -> bool
-    reaches none blocks? terminates? {
+    machine replace_left(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        mode: u64,
+        right_id: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let gone: bool = blocks? |sup|::wait_gone(gate, sess.clock, @mutable sess.display, 0u64);
         let p0: bool = blocks? |sup|::check_pixel(gate, sess.clock, @mutable sess.display, 80u64, 160u64, 0x101827u64);
         let p1: bool = blocks? |sup|::check_pixel(gate, sess.clock, @mutable sess.display, 400u64, 160u64, 0x79c99eu64);
@@ -224,20 +364,35 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine set_left(sess: @mutable |sup|::Session, repl: u64) -> bool reaches none {
+    machine set_left(
+        sess: @mutable |sup|::Session,
+        repl: u64
+    ) -> bool
+        reaches none
+    {
         sess.left = repl;
         true
     }
 
-    machine emit_rec(gate: @|kernel|::Gate) -> bool reaches none {
+    machine emit_rec(
+        gate: @|kernel|::Gate
+    ) -> bool
+        reaches none
+    {
         let msg: [u8; 86] = "Cathedral compositor: client fault spin flood and replacement preserved peer progress\n";
         |log|::marker(gate, @msg[..]);
         true
     }
 }
 
-machine provider_recovery(gate: @|kernel|::Gate, sess: @mutable |sup|::Session) -> bool
-reaches none blocks? terminates? {
+machine provider_recovery(
+    gate: @|kernel|::Gate,
+    sess: @mutable |sup|::Session
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     let cc: u64 = blocks? |task|::cancel(gate, sess.provider);
     let ex: |task|::Exit = blocks? |task|::wait(gate, sess.provider);
     transition cc == 0u64 {
@@ -245,16 +400,29 @@ reaches none blocks? terminates? {
         _ -> (false)
     }
 
-    machine check_ex(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, ex: |task|::Exit) -> bool
-    reaches none blocks? terminates? {
+    machine check_ex(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        ex: |task|::Exit
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         transition ex {
             |task|::Exit::Cancelled -> blocks? respawn(gate, sess),
             _ -> (false)
         }
     }
 
-    machine respawn(gate: @|kernel|::Gate, sess: @mutable |sup|::Session) -> bool
-    reaches none blocks? terminates? {
+    machine respawn(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored_cl: u64 = blocks? |conn|::close(gate, @mutable sess.display);
         let fresh: |conn|::Peer;
         sess.display = fresh;
@@ -269,14 +437,20 @@ reaches none blocks? terminates? {
         let rb1: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.b, 1u64, 1u64);
         let px0: bool = blocks? |sup|::check_pixel(gate, sess.clock, @mutable sess.display, 136u64, 224u64, 0x59d9ccu64);
         let px1: bool = blocks? |sup|::check_pixel(gate, sess.clock, @mutable sess.display, 456u64, 224u64, 0x59d9ccu64);
-        transition prov < |kernel|::ERROR_BASE && cd == 0u64 && ok0(r_bg) && pl0 && pl1
-            && ok0(ra9) && ok0(rb9) && ok0(ra1) && ok0(rb1) && px0 && px1 {
+        transition prov < |kernel|::ERROR_BASE && cd == 0u64 && ok0(r_bg) && pl0 && pl1 && ok0(ra9) && ok0(rb9) && ok0(ra1) && ok0(rb1) && px0
+                && px1 {
             true -> finish(gate, sess, prov),
             _ -> (false)
         }
     }
 
-    machine finish(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, prov: u64) -> bool reaches none {
+    machine finish(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        prov: u64
+    ) -> bool
+        reaches none
+    {
         sess.provider = prov;
         let msg: [u8; 78] = "Cathedral compositor: provider replacement reconnected both surviving clients\n";
         |log|::marker(gate, @msg[..]);
@@ -284,20 +458,35 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine run(gate: @|kernel|::Gate, with_probes: bool) -> u64
-reaches none blocks? terminates? {
+public machine run(
+    gate: @|kernel|::Gate,
+    with_probes: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let prov: u64 = blocks? |sup|::spawn_at(gate, 0u64, 0u64);
     let left: u64 = blocks? |sup|::spawn_at(gate, 1u64, 0u64);
     let right: u64 = blocks? |sup|::spawn_at(gate, 2u64, 0u64);
-    transition clock < |kernel|::ERROR_BASE && prov < |kernel|::ERROR_BASE
-        && left < |kernel|::ERROR_BASE && right < |kernel|::ERROR_BASE {
+    transition clock < |kernel|::ERROR_BASE && prov < |kernel|::ERROR_BASE && left < |kernel|::ERROR_BASE && right < |kernel|::ERROR_BASE {
         true -> blocks? connect_base(gate, clock, prov, left, right, with_probes),
         _ -> (1u64)
     }
 
-    machine connect_base(gate: @|kernel|::Gate, clock: u64, prov: u64, left: u64, right: u64, with_probes: bool) -> u64
-    reaches none blocks? terminates? {
+    machine connect_base(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        prov: u64,
+        left: u64,
+        right: u64,
+        with_probes: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable sess: |sup|::Session;
         sess.clock = clock;
         sess.provider = prov;
@@ -312,8 +501,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine choose_profile(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, with_probes: bool) -> u64
-    reaches none blocks? terminates? {
+    machine choose_profile(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        with_probes: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let child_launch: u64 = |task|::launch(gate, 4u64);
         transition child_launch < |kernel|::ERROR_BASE && !with_probes {
             true -> blocks? interactive_session_start(gate, sess, child_launch),
@@ -321,8 +517,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine interactive_session_start(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, child_launch: u64) -> u64
-    reaches none blocks? terminates? {
+    machine interactive_session_start(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        child_launch: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ra: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.a, 1u64, 1u64);
         let rb: |transport|::ExchangeResult = blocks? |sup|::call_op(gate, sess.clock, @mutable sess.b, 1u64, 1u64);
         transition ok0(ra) && ok0(rb) {
@@ -331,15 +534,30 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine launch_desktop_fast(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, child_launch: u64) -> u64
-    reaches none blocks? terminates? {
+    machine launch_desktop_fast(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        child_launch: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let msg: [u8; 68] = "Cathedral session: interactive startup; destructive probes disabled\n";
         |log|::marker(gate, @msg[..]);
         blocks? |desktop|::run(gate, sess, child_launch, false)
     }
 
-    machine run_startup_checks(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, child_launch: u64, with_probes: bool) -> u64
-    reaches none blocks? terminates? {
+    machine run_startup_checks(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        child_launch: u64,
+        with_probes: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let d_ok: bool = blocks? drawing_checks(gate, sess);
         let c_ok: bool = blocks? client_recovery(gate, sess);
         let p_ok: bool = blocks? provider_recovery(gate, sess);
@@ -349,8 +567,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine after_compositor_ready(gate: @|kernel|::Gate, sess: @mutable |sup|::Session, child_launch: u64, with_probes: bool) -> u64
-    reaches none blocks? terminates? {
+    machine after_compositor_ready(
+        gate: @|kernel|::Gate,
+        sess: @mutable |sup|::Session,
+        child_launch: u64,
+        with_probes: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let msg: [u8; 28] = "Cathedral compositor: ready\n";
         |log|::marker(gate, @msg[..]);
         let src_launch: u64 = |task|::launch(gate, 3u64);
@@ -361,8 +587,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine idle_forever(gate: @|kernel|::Gate, clock: u64) -> u64
-    reaches none blocks? terminates? {
+    machine idle_forever(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ok: bool = blocks? |transport|::idle(gate, clock, 100u64);
         transition ok {
             true -> blocks? idle_forever(gate, clock),
