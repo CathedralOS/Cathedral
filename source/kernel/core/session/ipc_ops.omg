@@ -106,64 +106,64 @@ data TryRecvOutcome [copy] {
 machine try_receive(
     s: @mutable |sess|::Session,
     slot: u64,
-    w: |sess|::ReceiveWait,
+    receive_wait: |sess|::ReceiveWait,
     writable_out: bool
 ) -> TryRecvOutcome
     requires slot < |sess|::MAX_TASKS
     reaches none
 {
-    transition |itable|::ipc_check(@s.ipc, slot, w.handle, |itable|::Right::Receive) {
+    transition |itable|::ipc_check(@s.ipc, slot, receive_wait.handle, |itable|::Right::Receive) {
         |itable|::IndexOutcome::Err { code } -> (TryRecvOutcome::Err { code: code }),
-        |itable|::IndexOutcome::Ok { index } -> check_bounds(s, slot, w, writable_out)
+        |itable|::IndexOutcome::Ok { index } -> check_bounds(s, slot, receive_wait, writable_out)
     }
     machine check_bounds(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         writable_out: bool
     ) -> TryRecvOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
         transition {
-            w.capacity > |user|::MAX_MESSAGE -> (TryRecvOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            receive_wait.capacity > |user|::MAX_MESSAGE -> (TryRecvOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             !writable_out -> (TryRecvOutcome::Err { code: |user|::BAD_ADDRESS }),
-            _ -> dequeue(s, slot, w)
+            _ -> dequeue(s, slot, receive_wait)
         }
     }
     machine dequeue(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait
+        receive_wait: |sess|::ReceiveWait
     ) -> TryRecvOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        let receive_outcome: |itable|::ReceiveOutcome = do_deq(@mutable s.ipc, slot, w);
-        finish_deq(s, slot, w, receive_outcome)
-        machine do_deq(
+        let receive_outcome: |itable|::ReceiveOutcome = dequeue_by_receive_mode(@mutable s.ipc, slot, receive_wait);
+        process_dequeue_outcome(s, slot, receive_wait, receive_outcome)
+        machine dequeue_by_receive_mode(
             ipc: @mutable |itable|::Ipc,
             slot: u64,
-            w: |sess|::ReceiveWait
+            receive_wait: |sess|::ReceiveWait
         ) -> |itable|::ReceiveOutcome
             reaches none
         {
-            transition w.mode {
-                |sess|::ReceiveMode::Shared -> |ichan|::ipc_receive_shared(ipc, slot, w.handle, w.capacity),
-                |sess|::ReceiveMode::Notification -> |ichan|::ipc_receive_notification(ipc, slot, w.handle, w.capacity),
-                |sess|::ReceiveMode::TryNotification -> |ichan|::ipc_receive_notification(ipc, slot, w.handle, w.capacity),
-                |sess|::ReceiveMode::Memory -> |ichan|::ipc_receive_memory(ipc, slot, w.handle, w.capacity),
-                |sess|::ReceiveMode::TryMemory -> |ichan|::ipc_receive_memory(ipc, slot, w.handle, w.capacity),
-                |sess|::ReceiveMode::Endpoint -> |ichan|::ipc_receive_cap(ipc, slot, w.handle, w.capacity, true),
-                |sess|::ReceiveMode::TryEndpoint -> |ichan|::ipc_receive_cap(ipc, slot, w.handle, w.capacity, true),
-                |sess|::ReceiveMode::Bytes -> |ichan|::ipc_receive_cap(ipc, slot, w.handle, w.capacity, false)
+            transition receive_wait.mode {
+                |sess|::ReceiveMode::Shared -> |ichan|::ipc_receive_shared(ipc, slot, receive_wait.handle, receive_wait.capacity),
+                |sess|::ReceiveMode::Notification -> |ichan|::ipc_receive_notification(ipc, slot, receive_wait.handle, receive_wait.capacity),
+                |sess|::ReceiveMode::TryNotification -> |ichan|::ipc_receive_notification(ipc, slot, receive_wait.handle, receive_wait.capacity),
+                |sess|::ReceiveMode::Memory -> |ichan|::ipc_receive_memory(ipc, slot, receive_wait.handle, receive_wait.capacity),
+                |sess|::ReceiveMode::TryMemory -> |ichan|::ipc_receive_memory(ipc, slot, receive_wait.handle, receive_wait.capacity),
+                |sess|::ReceiveMode::Endpoint -> |ichan|::ipc_receive_cap(ipc, slot, receive_wait.handle, receive_wait.capacity, true),
+                |sess|::ReceiveMode::TryEndpoint -> |ichan|::ipc_receive_cap(ipc, slot, receive_wait.handle, receive_wait.capacity, true),
+                |sess|::ReceiveMode::Bytes -> |ichan|::ipc_receive_cap(ipc, slot, receive_wait.handle, receive_wait.capacity, false)
             }
         }
     }
-    machine finish_deq(
+    machine process_dequeue_outcome(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         receive_outcome: |itable|::ReceiveOutcome
     ) -> TryRecvOutcome
         requires slot < |sess|::MAX_TASKS
@@ -172,13 +172,13 @@ machine try_receive(
         transition receive_outcome {
             |itable|::ReceiveOutcome::Err { code } -> (TryRecvOutcome::Err { code: code }),
             |itable|::ReceiveOutcome::Empty -> (TryRecvOutcome::Empty),
-            |itable|::ReceiveOutcome::Some { msg } -> publish_and_pack(s, slot, w, msg)
+            |itable|::ReceiveOutcome::Some { msg } -> publish_and_pack(s, slot, receive_wait, msg)
         }
     }
     machine publish_and_pack(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         msg: |itable|::Message
     ) -> TryRecvOutcome
         requires slot < |sess|::MAX_TASKS
@@ -188,7 +188,7 @@ machine try_receive(
         let len: u64 = clamp_msg(msg.len);
         mutable out: [u8; 80];
         s.tasks[slot].report.ipc_received = s.tasks[slot].report.ipc_received +% 1u64;
-        transition mode_is_bytes(w.mode) {
+        transition mode_is_bytes(receive_wait.mode) {
             true -> pack_raw(msg.bytes, len, @mutable out),
             _ -> pack_pkt(msg.bytes, len, cap, @mutable out)
         }
@@ -495,46 +495,46 @@ public machine session_receive_op(
     machine run_recv(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         now: u64,
         writable_out: bool
     ) -> |sess|::SyscallOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition try_receive(s, slot, w, writable_out) {
+        transition try_receive(s, slot, receive_wait, writable_out) {
             TryRecvOutcome::Err { code } -> |sess|::syscall_err(code),
             TryRecvOutcome::Delivered { len, copy_len, out } -> |sess|::syscall_out(len, |sch|::Event::Continue, copy_len, out),
-            TryRecvOutcome::Empty -> park_or_fail(s, slot, w, now)
+            TryRecvOutcome::Empty -> park_or_fail(s, slot, receive_wait, now)
         }
     }
     machine park_or_fail(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         now: u64
     ) -> |sess|::SyscallOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
         transition {
-            mode_is_try(w.mode) -> |sess|::syscall_err(|user|::WOULD_BLOCK),
-            |clock|::deadline_timed_out(now, w.has_deadline, w.deadline, false) -> |sess|::syscall_err(|user|::TIMED_OUT),
-            _ -> register_recv(s, slot, w, now)
+            mode_is_try(receive_wait.mode) -> |sess|::syscall_err(|user|::WOULD_BLOCK),
+            |clock|::deadline_timed_out(now, receive_wait.has_deadline, receive_wait.deadline, false) -> |sess|::syscall_err(|user|::TIMED_OUT),
+            _ -> register_recv(s, slot, receive_wait, now)
         }
     }
     machine register_recv(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         now: u64
     ) -> |sess|::SyscallOutcome
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
         s.tasks[slot].has_receive = true;
-        s.tasks[slot].receive_wait = w;
-        _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Receive, w.has_deadline, w.deadline, now);
+        s.tasks[slot].receive_wait = receive_wait;
+        _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Receive, receive_wait.has_deadline, receive_wait.deadline, now);
         s.tasks[slot].report.receives_blocked = s.tasks[slot].report.receives_blocked +% 1u64;
         |sess|::syscall_ok(0u64, |sch|::Event::Block)
     }
@@ -1429,46 +1429,46 @@ public machine session_wake_receive(
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        let w: |sess|::ReceiveWait = s.tasks[slot].receive_wait;
+        let receive_wait: |sess|::ReceiveWait = s.tasks[slot].receive_wait;
         transition s.tasks[slot].has_receive {
-            true -> eval(s, slot, w, now, writable_out),
+            true -> check_receive_outcome(s, slot, receive_wait, now, writable_out),
             _ -> done()
         }
     }
-    machine eval(
+    machine check_receive_outcome(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         now: u64,
         writable_out: bool
     )
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition try_receive(s, slot, w, writable_out) {
-            TryRecvOutcome::Err { code } -> finish_err(s, slot, w, now, code),
-            TryRecvOutcome::Delivered { len, copy_len, out } -> finish_ok(s, slot, w, now, len, copy_len, out),
-            TryRecvOutcome::Empty -> check_to(s, slot, w, now)
+        transition try_receive(s, slot, receive_wait, writable_out) {
+            TryRecvOutcome::Err { code } -> finish_err(s, slot, receive_wait, now, code),
+            TryRecvOutcome::Delivered { len, copy_len, out } -> finish_ok(s, slot, receive_wait, now, len, copy_len, out),
+            TryRecvOutcome::Empty -> check_receive_timeout(s, slot, receive_wait, now)
         }
     }
-    machine check_to(
+    machine check_receive_timeout(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         now: u64
     )
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition |clock|::deadline_timed_out(now, w.has_deadline, w.deadline, false) {
-            true -> finish_err(s, slot, w, now, |user|::TIMED_OUT),
+        transition |clock|::deadline_timed_out(now, receive_wait.has_deadline, receive_wait.deadline, false) {
+            true -> finish_err(s, slot, receive_wait, now, |user|::TIMED_OUT),
             _ -> done()
         }
     }
     machine finish_ok(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         now: u64,
         len: u64,
         copy_len: u64,
@@ -1479,14 +1479,14 @@ public machine session_wake_receive(
     {
         s.tasks[slot].has_receive = false;
         |waits|::registry_remove(@mutable s.waits, slot);
-        |sess|::session_complete_copyout(s, slot, true, len, w.address, copy_len, out);
+        |sess|::session_complete_copyout(s, slot, true, len, receive_wait.address, copy_len, out);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
-        maybe_wait_timing(s, slot, |waits|::WaitKind::Receive, w.has_deadline, w.deadline, now);
+        maybe_wait_timing(s, slot, |waits|::WaitKind::Receive, receive_wait.has_deadline, receive_wait.deadline, now);
     }
     machine finish_err(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ReceiveWait,
+        receive_wait: |sess|::ReceiveWait,
         now: u64,
         code: u64
     )
@@ -1497,7 +1497,7 @@ public machine session_wake_receive(
         |waits|::registry_remove(@mutable s.waits, slot);
         |sess|::session_complete(s, slot, false, code);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
-        maybe_wait_timing(s, slot, |waits|::WaitKind::Receive, w.has_deadline, w.deadline, now);
+        maybe_wait_timing(s, slot, |waits|::WaitKind::Receive, receive_wait.has_deadline, receive_wait.deadline, now);
     }
     machine done()
         reaches none
