@@ -1,6 +1,6 @@
 // Watchdog client, hung service (blocked and spinning), and independent observer.
 // Matches source-rs/distribution/lab/supervision/watchdog/watchdog.rs.
-use {runtime}/connection/call.omg as call;
+use {runtime}/connection/call.omg;
 use {runtime}/connection/main.omg as connection;
 use {runtime}/ipc/main.omg as ipc;
 use {runtime}/kernel.omg;
@@ -11,16 +11,22 @@ use {runtime}/waiting.omg;
 use helpers.omg;
 
 const ROUNDS: u64 = 8u64;
-const MSG_STALE: u64 = 0x000000656c617473u64;   // "stale" (5)
+const MSG_STALE: u64 = 0x000000656c617473u64; // "stale" (5)
 const MSG_PREPARE: u64 = 0x0065726170657270u64; // "prepare" (7)
-const MSG_READY: u64 = 0x0000007964616572u64;   // "ready" (5)
+const MSG_READY: u64 = 0x0000007964616572u64; // "ready" (5)
 const MSG_AWAIT_0: u64 = 0x6c632d7469617761u64; // "await-cl"
 const MSG_AWAIT_1: u64 = 0x000000657275736fu64; // "osure" (13)
-const MSG_HANG: u64 = 0x00000000676e6168u64;    // "hang" (4)
-const MSG_CLOSED: u64 = 0x00006465736f6c63u64;  // "closed" (6)
-const MSG_FINISH: u64 = 0x00006873696e6966u64;  // "finish" (6)
+const MSG_HANG: u64 = 0x00000000676e6168u64; // "hang" (4)
+const MSG_CLOSED: u64 = 0x00006465736f6c63u64; // "closed" (6)
+const MSG_FINISH: u64 = 0x00006873696e6966u64; // "finish" (6)
 
-public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+public machine client(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let port: u64 = |kernel|::Kernel::task_port(gate, 0u64);
     let tick: |time|::Tick = |time|::read(gate, clock);
@@ -29,16 +35,32 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         _ -> (1u64)
     }
 
-    machine open_owner(gate: @|kernel|::Gate, clock: u64, port: u64, tick: |time|::Tick) -> u64
-    reaches none blocks? terminates? {
+    machine open_owner(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? opened(gate, clock, port, value),
             |time|::Tick::Failed { code } -> (2u64)
         }
     }
 
-    machine opened(gate: @|kernel|::Gate, clock: u64, port: u64, current: u64) -> u64
-    reaches none blocks? terminates? {
+    machine opened(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        current: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable owner: |server|::Server;
         let status: u64 = blocks? |owner_open|::open(gate, @mutable owner, |time|::after(current, 200u64));
         transition status == 0u64 {
@@ -47,62 +69,111 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         }
     }
 
-    machine rounds(gate: @|kernel|::Gate, clock: u64, port: u64,
-        owner: @mutable |server|::Server, round: u64, prev_send: u64, prev_recv: u64) -> u64
-    requires round <= ROUNDS
-    reaches none blocks? terminates? {
+    machine rounds(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous_send_handle: u64,
+        previous_receive_handle: u64
+    ) -> u64
+        requires round <= ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         transition round < ROUNDS {
-            true -> blocks? round_step(gate, clock, port, owner, round, prev_send, prev_recv),
+            true -> blocks? round_step(gate, clock, port, owner, round, previous_send_handle, previous_receive_handle),
             _ -> (0u64)
         }
     }
 
-    machine round_step(gate: @|kernel|::Gate, clock: u64, port: u64,
-        owner: @mutable |server|::Server, round: u64, prev_send: u64, prev_recv: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine round_step(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous_send_handle: u64,
+        previous_receive_handle: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, owner, clock);
         transition ev {
-            |server|::Event::Request { frame } -> blocks? check_cmd(gate, clock, port, owner, round, prev_send, prev_recv, frame),
+            |server|::Event::Request { frame } -> blocks? check_cmd(gate, clock, port, owner, round, previous_send_handle, previous_receive_handle, frame),
             _ -> (4u64)
         }
     }
 
-    machine check_cmd(gate: @|kernel|::Gate, clock: u64, port: u64,
-        owner: @mutable |server|::Server, round: u64, prev_send: u64, prev_recv: u64,
-        frame: |connection|::Frame) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine check_cmd(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous_send_handle: u64,
+        previous_receive_handle: u64,
+        frame: |connection|::Frame
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let stolen_cancel: u64 = blocks? |kernel|::Kernel::task_cancel(gate, frame.payload[1]);
-        let stale_ok: bool = blocks? check_prev(gate, prev_send, prev_recv);
-        transition frame.bytes == 16u64 && frame.payload[0] == round
-            && stolen_cancel == |kernel|::BAD_HANDLE && stale_ok {
+        let previous_endpoints_rejected: bool = blocks? check_prev(gate, previous_send_handle, previous_receive_handle);
+        transition frame.bytes == 16u64 && frame.payload[0] == round && stolen_cancel == |kernel|::BAD_HANDLE && previous_endpoints_rejected {
             true -> blocks? connect_service(gate, clock, port, owner, round),
             _ -> (5u64)
         }
     }
 
-    machine check_prev(gate: @|kernel|::Gate, prev_send: u64, prev_recv: u64) -> bool
-    reaches none blocks? {
-        transition prev_send != 0u64 {
-            true -> blocks? probe_stale(gate, prev_send, prev_recv),
+    machine check_prev(
+        gate: @|kernel|::Gate,
+        previous_send_handle: u64,
+        previous_receive_handle: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition previous_send_handle != 0u64 {
+            true -> blocks? probe_stale(gate, previous_send_handle, previous_receive_handle),
             _ -> (true)
         }
-        machine probe_stale(gate: @|kernel|::Gate, prev_send: u64, prev_recv: u64) -> bool
-        reaches none blocks? {
-            mutable msg: [u64; 8];
-            msg[0] = MSG_STALE;
-            let s: u64 = |kernel|::Kernel::send(gate, prev_send, @msg, 5u64);
-            mutable buf: [u64; 8];
-            let r: u64 = blocks? |kernel|::Kernel::receive(gate, prev_recv, @mutable buf);
-            s == |kernel|::BAD_HANDLE && r == |kernel|::BAD_HANDLE
+        machine probe_stale(
+            gate: @|kernel|::Gate,
+            previous_send_handle: u64,
+            previous_receive_handle: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable probe_message: [u64; 8];
+            probe_message[0] = MSG_STALE;
+            let send_status: u64 = |kernel|::Kernel::send(gate, previous_send_handle, @probe_message, 5u64);
+            mutable receive_buffer: [u64; 8];
+            let receive_status: u64 = blocks? |kernel|::Kernel::receive(gate, previous_receive_handle, @mutable receive_buffer);
+            send_status == |kernel|::BAD_HANDLE && receive_status == |kernel|::BAD_HANDLE
         }
     }
 
-    machine connect_service(gate: @|kernel|::Gate, clock: u64, port: u64,
-        owner: @mutable |server|::Server, round: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine connect_service(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        owner: @mutable |server|::Server,
+        round: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let opened: |ipc|::Opened = |helpers|::port_connect(gate, port);
         transition opened {
             |ipc|::Opened::Ready { channel } -> blocks? read_and_connect(gate, clock, port, owner, round, channel),
@@ -110,10 +181,19 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         }
     }
 
-    machine read_and_connect(gate: @|kernel|::Gate, clock: u64, port: u64,
-        owner: @mutable |server|::Server, round: u64, pair: |ipc|::Channel) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine read_and_connect(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        pair: |ipc|::Channel
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? run_service(gate, clock, port, owner, round, pair, value),
@@ -121,10 +201,20 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         }
     }
 
-    machine run_service(gate: @|kernel|::Gate, clock: u64, port: u64,
-        owner: @mutable |server|::Server, round: u64, pair: |ipc|::Channel, current: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine run_service(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        port: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        pair: |ipc|::Channel,
+        current: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let ok: bool = blocks? exercise_service(gate, clock, owner, round, pair.sender, pair.receiver, current);
         transition ok {
             true -> blocks? rounds(gate, clock, port, owner, round + 1u64, pair.sender, pair.receiver),
@@ -132,10 +222,20 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         }
     }
 
-    machine exercise_service(gate: @|kernel|::Gate, clock: u64,
-        owner: @mutable |server|::Server, round: u64, sender: u64, receiver: u64, current: u64) -> bool
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine exercise_service(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        sender: u64,
+        receiver: u64,
+        current: u64
+    ) -> bool
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable service: |connection|::Peer;
         let status: u64 = blocks? |connection|::connect(gate, @mutable service, sender, receiver, |time|::after(current, 100u64));
         transition status == 0u64 {
@@ -144,11 +244,18 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         }
     }
 
-    machine prepare_service(gate: @|kernel|::Gate, clock: u64,
-        owner: @mutable |server|::Server, round: u64,
-        service: @mutable |connection|::Peer) -> bool
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine prepare_service(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        service: @mutable |connection|::Peer
+    ) -> bool
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable id_msg: [u64; 8];
         id_msg[0] = round;
         let r1: |call|::CallReply = blocks? |call|::exchange_bytes(gate, service, clock, @id_msg, 8u64);
@@ -164,9 +271,16 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         }
     }
 
-    machine wait_closure(gate: @|kernel|::Gate, clock: u64,
-        owner: @mutable |server|::Server, service: @mutable |connection|::Peer) -> bool
-    reaches none blocks? terminates? {
+    machine wait_closure(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        service: @mutable |connection|::Peer
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, owner, clock);
         transition ev {
             |server|::Event::Request { frame } -> blocks? hang_service(gate, clock, owner, service, frame),
@@ -174,10 +288,17 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         }
     }
 
-    machine hang_service(gate: @|kernel|::Gate, clock: u64,
-        owner: @mutable |server|::Server, service: @mutable |connection|::Peer,
-        frame: |connection|::Frame) -> bool
-    reaches none blocks? terminates? {
+    machine hang_service(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        service: @mutable |connection|::Peer,
+        frame: |connection|::Frame
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable hang: [u64; 8];
         hang[0] = MSG_HANG;
         // Retain both this owner request and one service call until cancellation.
@@ -186,18 +307,23 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
         mutable closed_msg: [u64; 8];
         closed_msg[0] = MSG_CLOSED;
         let replied: u64 = blocks? |server|::reply_bytes(gate, owner, @closed_msg, 6u64);
-        frame.bytes == 13u64 && frame.payload[0] == MSG_AWAIT_0
-            && frame.payload[1] == MSG_AWAIT_1 && is_peer_closed(r) && replied == 0u64
+        frame.bytes == 13u64 && frame.payload[0] == MSG_AWAIT_0 && frame.payload[1] == MSG_AWAIT_1 && is_peer_closed(r) && replied == 0u64
     }
 
-    machine is_msg(reply: |call|::CallReply, len: u64, word0: u64) -> bool {
+    machine is_msg(
+        reply: |call|::CallReply,
+        len: u64,
+        word0: u64
+    ) -> bool {
         transition reply {
             |call|::CallReply::Received { frame, notification } -> (frame.bytes == len && frame.payload[0] == word0),
             _ -> (false)
         }
     }
 
-    machine is_peer_closed(reply: |call|::CallReply) -> bool {
+    machine is_peer_closed(
+        reply: |call|::CallReply
+    ) -> bool {
         transition reply {
             |call|::CallReply::Failed { code } -> (code == |kernel|::PEER_CLOSED),
             _ -> (false)
@@ -205,8 +331,14 @@ public machine client(gate: @|kernel|::Gate) -> u64 reaches none blocks? termina
     }
 }
 
-public machine service(gate: @|kernel|::Gate, round: u64) -> u64
-reaches none blocks? terminates? {
+public machine service(
+    gate: @|kernel|::Gate,
+    round: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition clock < |kernel|::ERROR_BASE {
@@ -214,16 +346,32 @@ reaches none blocks? terminates? {
         _ -> (1u64)
     }
 
-    machine open_client(gate: @|kernel|::Gate, round: u64, clock: u64, tick: |time|::Tick) -> u64
-    reaches none blocks? terminates? {
+    machine open_client(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? opened(gate, round, clock, value),
             |time|::Tick::Failed { code } -> (2u64)
         }
     }
 
-    machine opened(gate: @|kernel|::Gate, round: u64, clock: u64, current: u64) -> u64
-    reaches none blocks? terminates? {
+    machine opened(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        current: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable client: |server|::Server;
         let status: u64 = blocks? |owner_open|::open(gate, @mutable client, |time|::after(current, 200u64));
         transition status == 0u64 {
@@ -232,9 +380,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine handle_id(gate: @|kernel|::Gate, round: u64, clock: u64,
-        client: @mutable |server|::Server) -> u64
-    reaches none blocks? terminates? {
+    machine handle_id(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        client: @mutable |server|::Server
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, client, clock);
         transition ev {
             |server|::Event::Request { frame } -> blocks? reply_id(gate, round, clock, client, frame),
@@ -242,9 +397,17 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine reply_id(gate: @|kernel|::Gate, round: u64, clock: u64,
-        client: @mutable |server|::Server, frame: |connection|::Frame) -> u64
-    reaches none blocks? terminates? {
+    machine reply_id(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        client: @mutable |server|::Server,
+        frame: |connection|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let replied: u64 = blocks? |server|::reply_bytes(gate, client, @frame.payload, 8u64);
         transition frame.bytes == 8u64 && frame.payload[0] == round && replied == 0u64 {
             true -> blocks? handle_prepare(gate, round, clock, client),
@@ -252,9 +415,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine handle_prepare(gate: @|kernel|::Gate, round: u64, clock: u64,
-        client: @mutable |server|::Server) -> u64
-    reaches none blocks? terminates? {
+    machine handle_prepare(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        client: @mutable |server|::Server
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, client, clock);
         transition ev {
             |server|::Event::Request { frame } -> blocks? reply_prepare(gate, round, clock, client, frame),
@@ -262,9 +432,17 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine reply_prepare(gate: @|kernel|::Gate, round: u64, clock: u64,
-        client: @mutable |server|::Server, frame: |connection|::Frame) -> u64
-    reaches none blocks? terminates? {
+    machine reply_prepare(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        client: @mutable |server|::Server,
+        frame: |connection|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable ready: [u64; 8];
         ready[0] = MSG_READY;
         let replied: u64 = blocks? |server|::reply_bytes(gate, client, @ready, 5u64);
@@ -274,9 +452,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine handle_hang(gate: @|kernel|::Gate, round: u64, clock: u64,
-        client: @mutable |server|::Server) -> u64
-    reaches none blocks? terminates? {
+    machine handle_hang(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        client: @mutable |server|::Server
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, client, clock);
         transition ev {
             |server|::Event::Request { frame } -> blocks? perform_hang(gate, round, clock, client, frame),
@@ -284,18 +469,33 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine perform_hang(gate: @|kernel|::Gate, round: u64, clock: u64,
-        client: @mutable |server|::Server, frame: |connection|::Frame) -> u64
-    reaches none blocks? terminates? {
+    machine perform_hang(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        client: @mutable |server|::Server,
+        frame: |connection|::Frame
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition frame.bytes == 4u64 && frame.payload[0] == MSG_HANG {
             true -> blocks? diverge(gate, round, clock, client),
             _ -> (9u64)
         }
     }
 
-    machine diverge(gate: @|kernel|::Gate, round: u64, clock: u64,
-        client: @|server|::Server) -> u64
-    reaches none blocks? terminates? {
+    machine diverge(
+        gate: @|kernel|::Gate,
+        round: u64,
+        clock: u64,
+        client: @|server|::Server
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition (round % 2u64) == 0u64 {
             // Even rounds block waiting for another request that never comes.
             true -> blocks? block_forever(gate, clock, client),
@@ -304,8 +504,15 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine block_forever(gate: @|kernel|::Gate, clock: u64, client: @|server|::Server) -> u64
-    reaches none blocks? terminates? {
+    machine block_forever(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        client: @|server|::Server
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? park(gate, clock, client, value),
@@ -313,8 +520,16 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine park(gate: @|kernel|::Gate, clock: u64, client: @|server|::Server, current: u64) -> u64
-    reaches none blocks? terminates? {
+    machine park(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        client: @|server|::Server,
+        current: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable set: |waiting|::Set;
         |waiting|::reset(@mutable set, |time|::after(current, 100u64));
         |server|::watch(client, @mutable set);
@@ -326,7 +541,13 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+public machine observer(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition clock < |kernel|::ERROR_BASE {
@@ -334,16 +555,30 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         _ -> (1u64)
     }
 
-    machine open_owner(gate: @|kernel|::Gate, clock: u64, tick: |time|::Tick) -> u64
-    reaches none blocks? terminates? {
+    machine open_owner(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? opened(gate, clock, value),
             |time|::Tick::Failed { code } -> (2u64)
         }
     }
 
-    machine opened(gate: @|kernel|::Gate, clock: u64, current: u64) -> u64
-    reaches none blocks? terminates? {
+    machine opened(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        current: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable owner: |server|::Server;
         let status: u64 = blocks? |owner_open|::open(gate, @mutable owner, |time|::after(current, 200u64));
         let prev_tick: |time|::Tick = |time|::read(gate, clock);
@@ -353,29 +588,52 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine start_rounds(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        prev_tick: |time|::Tick) -> u64
-    reaches none blocks? terminates? {
+    machine start_rounds(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        prev_tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition prev_tick {
             |time|::Tick::Read { value } -> blocks? rounds(gate, clock, owner, 0u64, value),
             |time|::Tick::Failed { code } -> (4u64)
         }
     }
 
-    machine rounds(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, previous: u64) -> u64
-    requires round <= ROUNDS
-    reaches none blocks? terminates? {
+    machine rounds(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous: u64
+    ) -> u64
+        requires round <= ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         transition round < ROUNDS {
             true -> blocks? round_step(gate, clock, owner, round, previous),
             _ -> (0u64)
         }
     }
 
-    machine round_step(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, previous: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine round_step(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, owner, clock);
         transition ev {
             |server|::Event::Request { frame } -> blocks? start_observe(gate, clock, owner, round, previous, frame),
@@ -383,10 +641,19 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine start_observe(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, previous: u64, frame: |connection|::Frame) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine start_observe(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous: u64,
+        frame: |connection|::Frame
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition frame.bytes == 8u64 {
             true -> blocks? reply_start(gate, clock, owner, round, previous, frame.payload[0], tick),
@@ -394,20 +661,40 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine reply_start(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, previous: u64, deadline: u64, tick: |time|::Tick) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine reply_start(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous: u64,
+        deadline: u64,
+        tick: |time|::Tick
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? check_and_spin(gate, clock, owner, round, previous, deadline, value),
             |time|::Tick::Failed { code } -> (7u64)
         }
     }
 
-    machine check_and_spin(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, previous: u64, deadline: u64, start: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine check_and_spin(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous: u64,
+        deadline: u64,
+        start: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable out: [u64; 8];
         out[0] = start;
         let replied: u64 = blocks? |server|::reply_bytes(gate, owner, @out, 8u64);
@@ -417,10 +704,20 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine spin_until(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, previous: u64, deadline: u64, iterations: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine spin_until(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous: u64,
+        deadline: u64,
+        iterations: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? check_progress(gate, clock, owner, round, previous, deadline, iterations, value),
@@ -428,10 +725,21 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine check_progress(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, previous: u64, deadline: u64, iterations: u64, current: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine check_progress(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        previous: u64,
+        deadline: u64,
+        iterations: u64,
+        current: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let next_iter: u64 = saturate_inc(iterations);
         transition {
             !|time|::reached(current, previous) -> (10u64),
@@ -440,17 +748,28 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine saturate_inc(value: u64) -> u64 {
+    machine saturate_inc(
+        value: u64
+    ) -> u64 {
         transition value < |helpers|::MAX_U64 {
             true -> (value + 1u64),
             _ -> (value)
         }
     }
 
-    machine send_report(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, end_tick: u64, iterations: u64) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine send_report(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        end_tick: u64,
+        iterations: u64
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         let ev: |server|::Event = blocks? |helpers|::server_next(gate, owner, clock);
         transition ev {
             |server|::Event::Request { frame } -> blocks? reply_report(gate, clock, owner, round, end_tick, iterations, frame),
@@ -458,10 +777,20 @@ public machine observer(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine reply_report(gate: @|kernel|::Gate, clock: u64, owner: @mutable |server|::Server,
-        round: u64, end_tick: u64, iterations: u64, frame: |connection|::Frame) -> u64
-    requires round < ROUNDS
-    reaches none blocks? terminates? {
+    machine reply_report(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        owner: @mutable |server|::Server,
+        round: u64,
+        end_tick: u64,
+        iterations: u64,
+        frame: |connection|::Frame
+    ) -> u64
+        requires round < ROUNDS
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable report: [u64; 8];
         report[0] = end_tick;
         report[1] = iterations;
