@@ -27,98 +27,181 @@ public data ClockStatus [copy] {
     case Err(code: u64);
 }
 
-machine task_bit(task: u64) -> u32
-requires task < MAX_TASKS
-reaches none {
+machine task_bit(
+    task: u64
+) -> u32
+    requires task < MAX_TASKS
+    reaches none
+{
     (1u32 << (task as u32))
 }
 
-machine bit_not_u32(x: u32) -> u32 reaches none {
+machine bit_not_u32(
+    x: u32
+) -> u32
+    reaches none
+{
     x ^ 0xffffffffu32
 }
 
-public machine clock_new(tasks: u64, readers: @[u64]) -> ClockOutcome reaches none {
+public machine clock_new(
+    tasks: u64,
+    readers: @[u64]
+) -> ClockOutcome
+    reaches none
+{
     transition tasks > MAX_TASKS {
         true -> (ClockOutcome::Err { code: |user|::INVALID_ARGUMENT }),
         _ -> collect(tasks, readers, 0u64, 0u32)
     }
-    machine collect(tasks: u64, readers: @[u64], i: u64, mask: u32) -> ClockOutcome
-    requires tasks <= MAX_TASKS && i <= readers.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(readers.length) {
+    machine collect(
+        tasks: u64,
+        readers: @[u64],
+        i: u64,
+        mask: u32
+    ) -> ClockOutcome
+        requires tasks <= MAX_TASKS && i <= readers.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(readers.length)
+    {
         transition i < readers.length {
             true -> step(tasks, readers, i, mask),
             _ -> make(mask)
         }
     }
-    machine step(tasks: u64, readers: @[u64], i: u64, mask: u32) -> ClockOutcome
-    requires tasks <= MAX_TASKS && i < readers.length
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(readers.length) {
+    machine step(
+        tasks: u64,
+        readers: @[u64],
+        i: u64,
+        mask: u32
+    ) -> ClockOutcome
+        requires tasks <= MAX_TASKS && i < readers.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(readers.length)
+    {
         let r: u64 = readers[i];
         transition {
             r >= tasks || r >= MAX_TASKS -> (ClockOutcome::Err { code: |user|::INVALID_ARGUMENT }),
             _ -> collect(tasks, readers, i + 1u64, mask | task_bit(r))
         }
     }
-    machine make(mask: u32) -> ClockOutcome reaches none {
+    machine make(
+        mask: u32
+    ) -> ClockOutcome
+        reaches none
+    {
         let handles: [u64; 31];
         ClockOutcome::Ok { clock: Clock { handles: handles, readers: mask } }
     }
 }
 
-public machine clock_allowed(c: @Clock, caller: u64) -> bool reaches none {
+public machine clock_allowed(
+    c: @Clock,
+    caller: u64
+) -> bool
+    reaches none
+{
     transition caller < MAX_TASKS {
         true -> check(c, caller),
         _ -> (false)
     }
-    machine check(c: @Clock, caller: u64) -> bool
-    requires caller < MAX_TASKS
-    reaches none {
+    machine check(
+        c: @Clock,
+        caller: u64
+    ) -> bool
+        requires caller < MAX_TASKS
+        reaches none
+    {
         (c.readers & task_bit(caller)) != 0u32
     }
 }
 
-public machine clock_allow(c: @mutable Clock, caller: u64, allowed: bool) reaches none {
+public machine clock_allow(
+    c: @mutable Clock,
+    caller: u64,
+    allowed: bool
+)
+    reaches none
+{
     transition caller < MAX_TASKS {
         true -> apply(c, caller, allowed),
         _ -> done()
     }
-    machine apply(c: @mutable Clock, caller: u64, allowed: bool)
-    requires caller < MAX_TASKS
-    reaches none {
+    machine apply(
+        c: @mutable Clock,
+        caller: u64,
+        allowed: bool
+    )
+        requires caller < MAX_TASKS
+        reaches none
+    {
         let bit: u32 = task_bit(caller);
         let cleared: u32 = c.readers & bit_not_u32(bit);
         c.readers = maybe_or(cleared, bit, allowed);
         c.handles[caller] = 0u64;
     }
-    machine maybe_or(v: u32, bit: u32, on: bool) -> u32 reaches none {
-        transition on { true -> (v | bit), _ -> (v) }
+    machine maybe_or(
+        v: u32,
+        bit: u32,
+        on: bool
+    ) -> u32
+        reaches none
+    {
+        transition on {
+            true -> (v | bit),
+            _ -> (v)
+        }
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine clock_install(c: @mutable Clock, caller: u64, name: u64) reaches none {
+public machine clock_install(
+    c: @mutable Clock,
+    caller: u64,
+    name: u64
+)
+    reaches none
+{
     transition caller < MAX_TASKS {
         true -> set_h(c, caller, name),
         _ -> done()
     }
-    machine set_h(c: @mutable Clock, caller: u64, name: u64)
-    requires caller < MAX_TASKS
-    reaches none {
+    machine set_h(
+        c: @mutable Clock,
+        caller: u64,
+        name: u64
+    )
+        requires caller < MAX_TASKS
+        reaches none
+    {
         c.handles[caller] = name;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine clock_handle(c: @Clock, caller: u64) -> ClockHandleOutcome reaches none {
+public machine clock_handle(
+    c: @Clock,
+    caller: u64
+) -> ClockHandleOutcome
+    reaches none
+{
     transition caller < MAX_TASKS {
         true -> check(c, caller),
         _ -> (ClockHandleOutcome::Err { code: |user|::DENIED })
     }
-    machine check(c: @Clock, caller: u64) -> ClockHandleOutcome
-    requires caller < MAX_TASKS
-    reaches none {
+    machine check(
+        c: @Clock,
+        caller: u64
+    ) -> ClockHandleOutcome
+        requires caller < MAX_TASKS
+        reaches none
+    {
         let h: u64 = c.handles[caller];
         transition !clock_allowed(c, caller) || h == 0u64 {
             true -> (ClockHandleOutcome::Err { code: |user|::DENIED }),
@@ -127,12 +210,23 @@ public machine clock_handle(c: @Clock, caller: u64) -> ClockHandleOutcome reache
     }
 }
 
-public machine clock_check(c: @Clock, caller: u64, handle: u64) -> ClockStatus reaches none {
+public machine clock_check(
+    c: @Clock,
+    caller: u64,
+    handle: u64
+) -> ClockStatus
+    reaches none
+{
     transition clock_handle(c, caller) {
         ClockHandleOutcome::Ok { name } -> cmp(name, handle),
         _ -> (ClockStatus::Err { code: |user|::BAD_HANDLE })
     }
-    machine cmp(name: u64, handle: u64) -> ClockStatus reaches none {
+    machine cmp(
+        name: u64,
+        handle: u64
+    ) -> ClockStatus
+        reaches none
+    {
         transition name == handle {
             true -> (ClockStatus::Ok),
             _ -> (ClockStatus::Err { code: |user|::BAD_HANDLE })
@@ -141,15 +235,32 @@ public machine clock_check(c: @Clock, caller: u64, handle: u64) -> ClockStatus r
 }
 
 // Exactly half a clock cycle is ambiguous and is rejected.
-public machine deadline_valid(now: u64, deadline: u64) -> bool reaches none {
+public machine deadline_valid(
+    now: u64,
+    deadline: u64
+) -> bool
+    reaches none
+{
     |wide|::wrapping_sub_u64(deadline, now) != HALF_CYCLE
 }
 
-public machine deadline_reached(now: u64, deadline: u64) -> bool reaches none {
+public machine deadline_reached(
+    now: u64,
+    deadline: u64
+) -> bool
+    reaches none
+{
     |wide|::wrapping_sub_u64(now, deadline) < HALF_CYCLE
 }
 
 // Completion already available at observation wins over an expired deadline.
-public machine deadline_timed_out(now: u64, has_deadline: bool, deadline: u64, ready: bool) -> bool reaches none {
+public machine deadline_timed_out(
+    now: u64,
+    has_deadline: bool,
+    deadline: u64,
+    ready: bool
+) -> bool
+    reaches none
+{
     !ready && has_deadline && deadline_reached(now, deadline)
 }
