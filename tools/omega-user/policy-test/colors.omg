@@ -1,26 +1,88 @@
 use {app}/main.omg as colors;
 use {app}/state.omg as local_state;
 use {app}/operations.omg;
-
+use {protocol}/main.omg as protocol;
 use assertion.omg;
 
-machine step(s: @mutable |local_state|::State, reply: |operations|::Reply) -> |operations|::Command {
-    let completion: |operations|::Completion = |operations|::Completion { transport_status: 0u64, reply: reply };
-    |colors|::advance(s, @completion)
+data Fixture {
+    app: |local_state|::State;
+    publishes: u64;
 }
 
-public machine load() crashes? Trap {
-    mutable active: |local_state|::State;
-    let start: |operations|::Command = step(@mutable active, |operations|::Reply::Complete);
+// Count every write emitted by the shipping app, including recovery.
+machine deliver(f: @mutable Fixture, transport: u64, reply: |operations|::Reply) -> |operations|::Command {
+    let completion: |operations|::Completion = |operations|::Completion { transport_status: transport, reply: reply };
+    let command: |operations|::Command = |colors|::advance(@mutable f.app, @completion);
+    transition command in |operations|::Command::Publish {
+        true -> { f.publishes = f.publishes +| 1u64; command },
+        false -> command
+    }
+}
+
+machine enter(f: @mutable Fixture) -> |operations|::Command {
+    let view: |operations|::View = |operations|::View {
+        status: 0, epoch: 1, width: 320, height: 200, frames: false, more: true,
+        input: |operations|::Input::Key { code: |protocol|::ENTER, action: |protocol|::PRESS }
+    };
+    deliver(f, 0, |operations|::Reply::View { view: view })
+}
+
+machine read_document(f: @mutable Fixture, revision: u64, alternate: u8) crashes? Trap {
+    let list: |operations|::Command = deliver(f, 0, |operations|::Reply::Bound { status: 0, realm: 43 });
+    |assertion|::require(match list { |operations|::Command::List { realm } -> realm == 43, _ -> false });
+    let read: |operations|::Command = deliver(f, 0, |operations|::Reply::Listed { status: 0, count: 1, object: 19 });
+    |assertion|::require(match read { |operations|::Command::Read { object } -> object == 19, _ -> false });
+    let poll: |operations|::Command = deliver(f, 0, |operations|::Reply::Read {
+        status: 0, revision: revision, length: 6, bytes: [77u8, 67u8, 48u8, 49u8, 0u8, alternate]
+    });
+    |assertion|::require(poll in |operations|::Command::Poll && f.app.object == 19 && f.app.realm == 43
+        && f.app.revision == revision && f.app.alternate == (alternate as u64) && f.app.error == 0);
+}
+
+machine begin_save(f: @mutable Fixture) crashes? Trap {
+    let start: |operations|::Command = deliver(f, 0, |operations|::Reply::Complete);
     |assertion|::require(start in |operations|::Command::AcquireInteraction);
-    let storage: |operations|::Command = step(@mutable active, |operations|::Reply::Complete);
+    let storage: |operations|::Command = deliver(f, 0, |operations|::Reply::Complete);
     |assertion|::require(storage in |operations|::Command::AcquireStorage);
-    let bind: |operations|::Command = step(@mutable active, |operations|::Reply::Complete);
+    let bind: |operations|::Command = deliver(f, 0, |operations|::Reply::Complete);
     |assertion|::require(bind in |operations|::Command::BindStorage);
-    let list: |operations|::Command = step(@mutable active, |operations|::Reply::Bound { status: 0u64, realm: 43u64 });
-    |assertion|::require(list in |operations|::Command::List && active.realm == 43u64);
-    let read: |operations|::Command = step(@mutable active, |operations|::Reply::Listed { status: 0u64, count: 1u64, object: 19u64 });
-    |assertion|::require(read in |operations|::Command::Read && active.object == 19u64);
-    let poll: |operations|::Command = step(@mutable active, |operations|::Reply::Read { status: 0u64, revision: 27u64, length: 6u64, bytes: [77u8,67u8,48u8,49u8,0u8,1u8] });
-    |assertion|::require(poll in |operations|::Command::Poll && active.revision == 27u64 && active.alternate == 1u64 && active.error == 0u64);
+    read_document(f, 27, 1);
+    let write: |operations|::Command = enter(f);
+    |assertion|::require(match write {
+        |operations|::Command::Publish { object, revision, realm, bytes } ->
+            object == 19 && revision == 27 && realm == 0 && bytes[0] == 77 && bytes[1] == 67
+            && bytes[2] == 48 && bytes[3] == 49 && bytes[4] == 0 && bytes[5] == 0,
+        _ -> false
+    });
+    |assertion|::require(f.app.alternate == 1 && f.app.revision == 27 && f.publishes == 1);
+}
+
+public machine acknowledged() crashes? Trap {
+    mutable f: Fixture;
+    begin_save(@mutable f);
+    let next: |operations|::Command = deliver(@mutable f, 0, |operations|::Reply::Saved { status: 0, object: 19, revision: 28 });
+    |assertion|::require(next in |operations|::Command::Poll && f.app.object == 19 && f.app.revision == 28
+        && f.app.alternate == 0 && f.app.error == 0 && f.publishes == 1);
+}
+
+machine reconcile(f: @mutable Fixture, next: |operations|::Command, error: u64, revision: u64, alternate: u8) crashes? Trap {
+    |assertion|::require(next in |operations|::Command::Poll && f.app.revision == 27 && f.app.alternate == 1 && f.app.error == error);
+    let reload: |operations|::Command = enter(f);
+    |assertion|::require(reload in |operations|::Command::BindStorage && f.app.revision == 27 && f.app.alternate == 1);
+    read_document(f, revision, alternate);
+    |assertion|::require(f.publishes == 1);
+}
+
+public machine rejected() crashes? Trap {
+    mutable f: Fixture;
+    begin_save(@mutable f);
+    let next: |operations|::Command = deliver(@mutable f, 0, |operations|::Reply::Saved { status: |protocol|::DENIED, object: 0, revision: 0 });
+    reconcile(@mutable f, next, |protocol|::DENIED, 27, 1);
+}
+
+public machine lost_reply() crashes? Trap {
+    mutable f: Fixture;
+    begin_save(@mutable f);
+    let next: |operations|::Command = deliver(@mutable f, |protocol|::IO_ERROR, |operations|::Reply::Complete);
+    reconcile(@mutable f, next, |protocol|::IO_ERROR, 28, 0);
 }
