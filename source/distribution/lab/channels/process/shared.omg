@@ -97,23 +97,23 @@ machine reader_accept(
     reaches none
     blocks?
 {
-    mutable pkt: [u64; 10];
-    let rc: u64 = blocks? |kernel|::Kernel::shared_receive(gate, endpoint, @mutable pkt);
-    transition |helpers|::ok(rc) {
-        true -> blocks? map_h(gate, pkt[1]),
-        _ -> rc
+    mutable shared_handle_packet: [u64; 10];
+    let shared_receive_status: u64 = blocks? |kernel|::Kernel::shared_receive(gate, endpoint, @mutable shared_handle_packet);
+    transition |helpers|::ok(shared_receive_status) {
+        true -> blocks? map_received_handle(gate, shared_handle_packet[1]),
+        _ -> shared_receive_status
     }
-    machine map_h(
+    machine map_received_handle(
         gate: @|kernel|::Gate,
-        h: u64
+        shared_handle: u64
     ) -> u64
         reaches none
         blocks?
     {
-        let m: u64 = blocks? |kernel|::Kernel::memory_map_shared(gate, h);
-        transition m == 0u64 {
-            true -> h,
-            _ -> m
+        let mapping_result: u64 = blocks? |kernel|::Kernel::memory_map_shared(gate, shared_handle);
+        transition mapping_result == 0u64 {
+            true -> shared_handle,
+            _ -> mapping_result
         }
     }
 }
@@ -559,33 +559,34 @@ machine ping_pong(
     terminates?
 {
     let output: u64 = blocks? writer_alloc(gate, 1u64);
-    let req: |helpers|::Bell = |helpers|::notify_new(gate);
-    let rep: |helpers|::Bell = |helpers|::notify_new(gate);
-    let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
-    let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 40u64);
-    let ctrl: |helpers|::Pair = |helpers|::port_connect(gate, 0u64);
-    _ = |helpers|::send_word(gate, ctrl.send, output, 8u64);
-    _ = blocks? |helpers|::recv_cap(gate, ctrl.recv);
-    _ = writer_delegate(gate, ctrl.send, output);
-    let input: u64 = blocks? reader_accept(gate, ctrl.recv);
-    _ = |helpers|::notify_delegate(gate, ctrl.send, req.wait);
-    _ = blocks? |helpers|::recv_cap(gate, ctrl.recv);
-    _ = |helpers|::notify_delegate(gate, ctrl.send, rep.signal);
-    _ = blocks? |helpers|::recv_cap(gate, ctrl.recv);
-    mutable mb: Mailbox = Mailbox { writer: output, reader: input, sent: 0u64, received: 0u64 };
-    mutable charged: [u64; 8];
-    _ = |kernel|::Kernel::resource_budget(gate, @mutable charged);
-    let ok_r: bool = blocks? do_rounds(gate, @mutable mb, req.signal, rep.wait, 0u64);
-    let out: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, child);
-    mutable now_b: [u64; 8];
-    _ = |kernel|::Kernel::resource_budget(gate, @mutable now_b);
+    let request_bell: |helpers|::Bell = |helpers|::notify_new(gate);
+    let reply_bell: |helpers|::Bell = |helpers|::notify_new(gate);
+    let launch_handle: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, launch_handle, 40u64);
+    let control_channel: |helpers|::Pair = |helpers|::port_connect(gate, 0u64);
+    _ = |helpers|::send_word(gate, control_channel.send, output, 8u64);
+    _ = blocks? |helpers|::recv_cap(gate, control_channel.recv);
+    _ = writer_delegate(gate, control_channel.send, output);
+    let input: u64 = blocks? reader_accept(gate, control_channel.recv);
+    _ = |helpers|::notify_delegate(gate, control_channel.send, request_bell.wait);
+    _ = blocks? |helpers|::recv_cap(gate, control_channel.recv);
+    _ = |helpers|::notify_delegate(gate, control_channel.send, reply_bell.signal);
+    _ = blocks? |helpers|::recv_cap(gate, control_channel.recv);
+    mutable mailbox: Mailbox = Mailbox { writer: output, reader: input, sent: 0u64, received: 0u64 };
+    mutable charged_budget: [u64; 8];
+    _ = |kernel|::Kernel::resource_budget(gate, @mutable charged_budget);
+    let rounds_succeeded: bool = blocks? do_rounds(gate, @mutable mailbox, request_bell.signal, reply_bell.wait, 0u64);
+    let child_outcome: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, child);
+    mutable after_rounds_budget: [u64; 8];
+    _ = |kernel|::Kernel::resource_budget(gate, @mutable after_rounds_budget);
     _ = blocks? |kernel|::Kernel::memory_release(gate, output);
     _ = blocks? |kernel|::Kernel::memory_release(gate, input);
-    let bh: u64 = |kernel|::Kernel::memory_address(gate, output);
-    _ = |helpers|::notify_release_all(gate, req);
-    _ = |helpers|::notify_release_all(gate, rep);
-    transition |helpers|::ok(input) && ok_r && out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 0u64 && now_b[3] == charged[3]
-            && now_b[4] == charged[4] && now_b[5] == charged[5] && bh == |kernel|::BAD_HANDLE {
+    let released_address_result: u64 = |kernel|::Kernel::memory_address(gate, output);
+    _ = |helpers|::notify_release_all(gate, request_bell);
+    _ = |helpers|::notify_release_all(gate, reply_bell);
+    transition |helpers|::ok(input) && rounds_succeeded && child_outcome.status == 0u64 && child_outcome.kind == |helpers|::EXIT_RETURNED && child_outcome.value == 0u64
+            && after_rounds_budget[3] == charged_budget[3] && after_rounds_budget[4] == charged_budget[4] && after_rounds_budget[5] == charged_budget[5]
+            && released_address_result == |kernel|::BAD_HANDLE {
         true -> 0u64,
         _ -> 7028u64
     }
