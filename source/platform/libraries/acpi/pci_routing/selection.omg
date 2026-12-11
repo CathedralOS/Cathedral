@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Selection from decoded ACPI _PRT rows. See PORT.md for sources and scope.
+use {aml}/model.omg as aml;
+use {aml}/names.omg;
+use model.omg;
+
+public machine invalid_table(
+) -> |model|::Selection {
+    |model|::Selection {
+        outcome: |aml|::Outcome::InvalidState,
+        fault: |model|::Fault::Table,
+        row: 0,
+        target: |model|::Target::None
+    }
+}
+
+// All rows must be valid, even after the first matching device and pin. The
+// caller owns the decoded backing and determines how many rows are available.
+public machine select_rows(
+    rows: @[|model|::Route],
+    device: u16,
+    pin: u8
+) -> |model|::Selection {
+    let missing: |model|::Selection = |model|::Selection {
+        outcome: |aml|::Outcome::MissingObject,
+        fault: |model|::Fault::None,
+        row: 0,
+        target: |model|::Target::None
+    };
+    transition pin < 4 {
+        true -> scan(rows, device, pin, 0, missing),
+        false -> invalid_table()
+    }
+}
+
+machine scan(
+    rows: @[|model|::Route],
+    device: u16,
+    pin: u8,
+    index: u64,
+    prior: |model|::Selection
+) -> |model|::Selection
+    requires index <= rows.length
+    terminates by rows.length - index
+{
+    transition index < rows.length {
+        true ->
+            match valid(rows[index]) {
+                true -> scan(rows, device, pin, index + 1, candidate(rows[index], device, pin, index, prior)),
+                false -> invalid_table()
+            },
+        false -> prior
+    }
+}
+
+machine valid(
+    route: |model|::Route
+) -> bool {
+    let target: bool = match route.target {
+        |model|::Target::Gsi { number } -> true,
+        |model|::Target::Link { path, source_index } -> path.absolute && path.parents == 0 && |names|::path_valid(path),
+        |model|::Target::None -> false
+    };
+    route.pin < 4 && target
+}
+
+machine candidate(
+    route: |model|::Route,
+    device: u16,
+    pin: u8,
+    index: u64,
+    prior: |model|::Selection
+) -> |model|::Selection {
+    transition prior.outcome == |aml|::Outcome::MissingObject && route.device == device && route.pin == pin {
+        true -> |model|::Selection {
+                outcome: |aml|::Outcome::Success,
+                fault: |model|::Fault::None,
+                row: index,
+                target: route.target
+            },
+        false -> prior
+    }
+}
