@@ -10763,6 +10763,25 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   monotonic elapsed time, provider CPU, sectors and flushes for the collection
   and durable commit phases. [Collection policy](source/platform/libraries/database-objects/format/window.omg)
   and [provider trace](source/platform/services/storage/process/dispatch.omg).
+  The traced q35/OVMF guest completed 43 fresh-boot and 39 cold-boot steps at
+  `1e8a300a` with QEMU 8.2.2, one Haswell vCPU, TCG and 256 MiB RAM. Each
+  depth contributed one Notes PUBLISH on each boot. Provider elapsed time
+  uses the guest monotonic clock. CPU time uses the provider account.
+
+  | Notes depth | Fresh elapsed / CPU (ms) | Cold elapsed / CPU (ms) | Fresh / cold sectors written |
+  | --- | ---: | ---: | ---: |
+  | 0 | 65.0 / 61.8 | 106.0 / 94.3 | 48 / 64 |
+  | 1 | 51.5 / 47.4 | 177.7 / 140.1 | 48 / 56 |
+  | 2 | 84.5 / 71.1 | 89.9 / 78.9 | 64 / 56 |
+  | 3 | 204.6 / 166.6 | 157.9 / 126.9 | 64 / 56 |
+
+  All eight saves issued two flushes. Cold-boot commit spans took 48.7,
+  107.3, 64.5 and 112.8 ms in depth order. The four cold collection checks
+  took 0.6–6.0 ms and emitted zero `collect-pass` markers. These eight
+  observations establish the baseline for a write-path comparison. The guest
+  kernel used Omega `c7cc604068e` with a local fix that verifies the exact
+  alignment padding in installed handler symbols. The runner retained both
+  per-step JSON reports and the cold serial log.
 - [ ] **Let the lab desktops run from the store too.** The probe desktop and
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store
