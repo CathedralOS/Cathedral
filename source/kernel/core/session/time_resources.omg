@@ -11,31 +11,66 @@ use {cathedral_core_user_tasks}/supervision.omg as sup;
 use session.omg as sess;
 use admission.omg as adm;
 
-machine sat_sub(a: u64, b: u64) -> u64 reaches none {
-    transition a >= b { true -> (a - b), _ -> (0u64) }
+machine sat_sub(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+{
+    transition a >= b {
+        true -> (a - b),
+        _ -> (0u64)
+    }
 }
 
 // Measured execution in microseconds since this slot's launch origin.
-public machine session_execution_us(s: @mutable |sess|::Session, slot: u64, cpu_time_us: u64) -> u64 reaches none {
+public machine session_execution_us(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    cpu_time_us: u64
+) -> u64
+    reaches none
+{
     _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, cpu_time_us);
     let lim: u64 = clamp_launches(s.launches_count);
     let origin: u64 = find_origin(s, slot, 0u64, lim);
     let rep: |sbudget|::CpuReport = |sch|::scheduler_cpu_report(@s.scheduler, slot);
     sat_sub(rep.direct_us, origin)
-    machine clamp_launches(v: u64) -> u64
-    ensures result <= |sess|::MAX_LAUNCHES
-    reaches none {
-        transition v <= |sess|::MAX_LAUNCHES { true -> (v), _ -> (|sess|::MAX_LAUNCHES) }
-    }
-    machine find_origin(s: @|sess|::Session, slot: u64, i: u64, n: u64) -> u64
-    requires i <= n && n <= |sess|::MAX_LAUNCHES
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        transition i < n { true -> step(s, slot, i, n), _ -> (0u64) }
-        machine step(s: @|sess|::Session, slot: u64, i: u64, n: u64) -> u64
-        requires i < n && n <= |sess|::MAX_LAUNCHES
+    machine clamp_launches(
+        v: u64
+    ) -> u64
+        ensures result <= |sess|::MAX_LAUNCHES
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    {
+        transition v <= |sess|::MAX_LAUNCHES {
+            true -> (v),
+            _ -> (|sess|::MAX_LAUNCHES)
+        }
+    }
+    machine find_origin(
+        s: @|sess|::Session,
+        slot: u64,
+        i: u64,
+        n: u64
+    ) -> u64
+        requires i <= n && n <= |sess|::MAX_LAUNCHES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(s, slot, i, n),
+            _ -> (0u64)
+        }
+        machine step(
+            s: @|sess|::Session,
+            slot: u64,
+            i: u64,
+            n: u64
+        ) -> u64
+            requires i < n && n <= |sess|::MAX_LAUNCHES
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(n)
+        {
             transition s.launches[i].model.child == slot {
                 true -> (s.launches[i].cpu_origin),
                 _ -> find_origin(s, slot, i + 1u64, n)
@@ -55,13 +90,19 @@ public machine session_time_op(
     now: u64,
     cpu_time_us: u64,
     writable_out: bool
-) -> |sess|::SyscallOutcome reaches none {
+) -> |sess|::SyscallOutcome
+    reaches none
+{
     transition {
         number == |user|::CLOCK_HANDLE -> map_clk(|clock|::clock_handle(@s.clock, slot)),
         number == |user|::CLOCK_READ || number == |user|::CPU_READ -> check_clk(s, slot, number, first, third, now, cpu_time_us, writable_out),
         _ -> |sess|::syscall_err(|user|::UNKNOWN)
     }
-    machine map_clk(o: |clock|::ClockHandleOutcome) -> |sess|::SyscallOutcome reaches none {
+    machine map_clk(
+        o: |clock|::ClockHandleOutcome
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition o {
             |clock|::ClockHandleOutcome::Ok { name } -> |sess|::syscall_ok(name, |sch|::Event::Continue),
             |clock|::ClockHandleOutcome::Err { code } -> |sess|::syscall_err(code)
@@ -76,7 +117,9 @@ public machine session_time_op(
         now: u64,
         cpu_time_us: u64,
         writable_out: bool
-    ) -> |sess|::SyscallOutcome reaches none {
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition |clock|::clock_check(@s.clock, slot, first) {
             |clock|::ClockStatus::Err { code } -> |sess|::syscall_err(code),
             |clock|::ClockStatus::Ok -> format_out(s, slot, number, third, now, cpu_time_us, writable_out)
@@ -90,7 +133,9 @@ public machine session_time_op(
         now: u64,
         cpu_time_us: u64,
         writable_out: bool
-    ) -> |sess|::SyscallOutcome reaches none {
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition {
             number == |user|::CPU_READ && third == 8u64 -> pack1(session_execution_us(s, slot, cpu_time_us), writable_out),
             number == |user|::CLOCK_READ && third == 8u64 -> pack1(now, writable_out),
@@ -98,28 +143,50 @@ public machine session_time_op(
             _ -> |sess|::syscall_err(|user|::INVALID_ARGUMENT)
         }
     }
-    machine pack1(w0: u64, writable_out: bool) -> |sess|::SyscallOutcome reaches none {
+    machine pack1(
+        w0: u64,
+        writable_out: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition !writable_out {
             true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> do_p1(w0)
         }
-        machine do_p1(w0: u64) -> |sess|::SyscallOutcome reaches none {
-            mutable out: [u8; 80];
-            |sess|::put_le64_80(@mutable out, 0u64, w0);
-            |sess|::syscall_out(0u64, |sch|::Event::Continue, 8u64, out)
+        machine do_p1(
+            w0: u64
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
+            mutable reply_bytes: [u8; 80];
+            |sess|::put_le64_80(@mutable reply_bytes, 0u64, w0);
+            |sess|::syscall_out(0u64, |sch|::Event::Continue, 8u64, reply_bytes)
         }
     }
-    machine pack3(w0: u64, w1: u64, w2: u64, writable_out: bool) -> |sess|::SyscallOutcome reaches none {
+    machine pack3(
+        w0: u64,
+        w1: u64,
+        w2: u64,
+        writable_out: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition !writable_out {
             true -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> do_p3(w0, w1, w2)
         }
-        machine do_p3(w0: u64, w1: u64, w2: u64) -> |sess|::SyscallOutcome reaches none {
-            mutable out: [u8; 80];
-            |sess|::put_le64_80(@mutable out, 0u64, w0);
-            |sess|::put_le64_80(@mutable out, 8u64, w1);
-            |sess|::put_le64_80(@mutable out, 16u64, w2);
-            |sess|::syscall_out(0u64, |sch|::Event::Continue, 24u64, out)
+        machine do_p3(
+            w0: u64,
+            w1: u64,
+            w2: u64
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
+            mutable reply_bytes: [u8; 80];
+            |sess|::put_le64_80(@mutable reply_bytes, 0u64, w0);
+            |sess|::put_le64_80(@mutable reply_bytes, 8u64, w1);
+            |sess|::put_le64_80(@mutable reply_bytes, 16u64, w2);
+            |sess|::syscall_out(0u64, |sch|::Event::Continue, 24u64, reply_bytes)
         }
     }
 }
@@ -136,42 +203,67 @@ public machine session_resource_op(
     third: u64,
     in_words: [u64; 5],
     user_range_ok: bool
-) -> |sess|::SyscallOutcome reaches none {
+) -> |sess|::SyscallOutcome
+    reaches none
+{
     transition {
         third != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
         operation == |user|::PHYSICAL_BUDGET -> op_phys_budget(s, slot, second, user_range_ok),
         operation == |user|::RESOURCE_BUDGET -> op_res_budget(s, slot, second, user_range_ok),
-        operation == |user|::RESOURCE_GROW || operation == |user|::PHYSICAL_ASSIGN || operation == |user|::RESOURCE_ASSIGN -> find_child(s, slot, operation, first, second, in_words, user_range_ok),
+        operation == |user|::RESOURCE_GROW || operation == |user|::PHYSICAL_ASSIGN || operation == |user|::RESOURCE_ASSIGN ->
+            find_child(s, slot, operation, first, second, in_words, user_range_ok),
         _ -> |sess|::syscall_err(|user|::UNKNOWN)
     }
-    machine op_phys_budget(s: @|sess|::Session, slot: u64, reserved: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+    machine op_phys_budget(
+        s: @|sess|::Session,
+        slot: u64,
+        reserved: u64,
+        destination_writable: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition {
             reserved != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            !ok_dst -> |sess|::syscall_err(|user|::BAD_ADDRESS),
+            !destination_writable -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> pack_phys(|funding|::funding_snapshot(@s.funding, slot))
         }
-        machine pack_phys(snap: |funding|::FundingSnapshot) -> |sess|::SyscallOutcome reaches none {
-            mutable out: [u8; 80];
-            |sess|::put_le64_80(@mutable out, 0u64, snap.limit);
-            |sess|::put_le64_80(@mutable out, 8u64, snap.used);
-            |sess|::syscall_out(0u64, |sch|::Event::Continue, 16u64, out)
+        machine pack_phys(
+            snap: |funding|::FundingSnapshot
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
+            mutable reply_bytes: [u8; 80];
+            |sess|::put_le64_80(@mutable reply_bytes, 0u64, snap.limit);
+            |sess|::put_le64_80(@mutable reply_bytes, 8u64, snap.used);
+            |sess|::syscall_out(0u64, |sch|::Event::Continue, 16u64, reply_bytes)
         }
     }
-    machine op_res_budget(s: @|sess|::Session, slot: u64, reserved: u64, ok_dst: bool) -> |sess|::SyscallOutcome reaches none {
+    machine op_res_budget(
+        s: @|sess|::Session,
+        slot: u64,
+        reserved: u64,
+        destination_writable: bool
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition {
             reserved != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
-            !ok_dst -> |sess|::syscall_err(|user|::BAD_ADDRESS),
+            !destination_writable -> |sess|::syscall_err(|user|::BAD_ADDRESS),
             _ -> pack_res(|resources|::resources_snapshot(@s.ipc, @s.regions, slot))
         }
-        machine pack_res(snap: |resources|::ResourceSnapshot) -> |sess|::SyscallOutcome reaches none {
-            mutable out: [u8; 80];
-            |sess|::put_le64_80(@mutable out, 0u64, snap.private_limit);
-            |sess|::put_le64_80(@mutable out, 8u64, snap.shared_limit);
-            |sess|::put_le64_80(@mutable out, 16u64, snap.channel_limit);
-            |sess|::put_le64_80(@mutable out, 24u64, snap.private_charged);
-            |sess|::put_le64_80(@mutable out, 32u64, snap.shared_charged);
-            |sess|::put_le64_80(@mutable out, 40u64, snap.channel_charged);
-            |sess|::syscall_out(0u64, |sch|::Event::Continue, 48u64, out)
+        machine pack_res(
+            snap: |resources|::ResourceSnapshot
+        ) -> |sess|::SyscallOutcome
+            reaches none
+        {
+            mutable reply_bytes: [u8; 80];
+            |sess|::put_le64_80(@mutable reply_bytes, 0u64, snap.private_limit);
+            |sess|::put_le64_80(@mutable reply_bytes, 8u64, snap.shared_limit);
+            |sess|::put_le64_80(@mutable reply_bytes, 16u64, snap.channel_limit);
+            |sess|::put_le64_80(@mutable reply_bytes, 24u64, snap.private_charged);
+            |sess|::put_le64_80(@mutable reply_bytes, 32u64, snap.shared_charged);
+            |sess|::put_le64_80(@mutable reply_bytes, 40u64, snap.channel_charged);
+            |sess|::syscall_out(0u64, |sch|::Event::Continue, 48u64, reply_bytes)
         }
     }
     machine find_child(
@@ -182,7 +274,9 @@ public machine session_resource_op(
         second: u64,
         in_words: [u64; 5],
         ok_src: bool
-    ) -> |sess|::SyscallOutcome reaches none {
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition |adm|::find_launch_by_grant(s, slot, first) {
             |adm|::FindLaunchOutcome::None -> |sess|::syscall_err(|user|::BAD_HANDLE),
             |adm|::FindLaunchOutcome::Some { index } -> dispatch_child(s, slot, operation, second, in_words, ok_src, index)
@@ -196,7 +290,9 @@ public machine session_resource_op(
         in_words: [u64; 5],
         ok_src: bool,
         index: u64
-    ) -> |sess|::SyscallOutcome reaches none {
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition index < |sess|::MAX_LAUNCHES {
             true -> run_child(s, slot, operation, second, in_words, ok_src, index),
             _ -> |sess|::syscall_err(|user|::BAD_HANDLE)
@@ -211,30 +307,36 @@ public machine session_resource_op(
         ok_src: bool,
         index: u64
     ) -> |sess|::SyscallOutcome
-    requires index < |sess|::MAX_LAUNCHES
-    reaches none {
+        requires index < |sess|::MAX_LAUNCHES
+        reaches none
+    {
         let child: u64 = s.launches[index].model.child;
         let is_idle: bool = |sup|::supervisor_idle(@s.launches[index].model);
         transition {
             operation == |user|::RESOURCE_GROW && !ok_src -> |sess|::syscall_err(|user|::BAD_ADDRESS),
-            operation == |user|::RESOURCE_GROW -> map_res(|resources|::resources_grow(
-                @mutable s.ipc, @mutable s.regions, @mutable s.funding, @mutable s.pool, slot, child, in_words
-            )),
+            operation == |user|::RESOURCE_GROW ->
+                map_res(|resources|::resources_grow(@mutable s.ipc, @mutable s.regions, @mutable s.funding, @mutable s.pool, slot, child, in_words)),
             !is_idle -> |sess|::syscall_err(|user|::BUSY),
             operation == |user|::PHYSICAL_ASSIGN -> map_fund(|funding|::funding_assign(@mutable s.funding, slot, child, second)),
             !ok_src -> |sess|::syscall_err(|user|::BAD_ADDRESS),
-            _ -> map_res(|resources|::resources_assign(
-                @mutable s.ipc, @mutable s.regions, slot, child, in_words[0], in_words[1], in_words[2]
-            ))
+            _ -> map_res(|resources|::resources_assign(@mutable s.ipc, @mutable s.regions, slot, child, in_words[0], in_words[1], in_words[2]))
         }
     }
-    machine map_res(o: |resources|::ResourceStatus) -> |sess|::SyscallOutcome reaches none {
+    machine map_res(
+        o: |resources|::ResourceStatus
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition o {
             |resources|::ResourceStatus::Ok -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
             |resources|::ResourceStatus::Err { code } -> |sess|::syscall_err(code)
         }
     }
-    machine map_fund(o: |funding|::FundingStatus) -> |sess|::SyscallOutcome reaches none {
+    machine map_fund(
+        o: |funding|::FundingStatus
+    ) -> |sess|::SyscallOutcome
+        reaches none
+    {
         transition o {
             |funding|::FundingStatus::Ok -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
             |funding|::FundingStatus::Err { code } -> |sess|::syscall_err(code)
