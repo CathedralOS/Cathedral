@@ -35,10 +35,10 @@ machine write_msg(
 )
     reaches none
 {
-    mutable buf: [u8; 256];
-    let n: u64 = min_u64(bytes.length, 256u64);
-    copy_to_256(@mutable buf, bytes, n, 0u64);
-    let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @buf, n);
+    mutable message_buffer: [u8; 256];
+    let byte_count: u64 = min_u64(bytes.length, 256u64);
+    copy_to_256(@mutable message_buffer, bytes, byte_count, 0u64);
+    let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @message_buffer, byte_count);
     machine min_u64(
         a: u64,
         b: u64
@@ -52,32 +52,32 @@ machine write_msg(
         }
     }
     machine copy_to_256(
-        dst: @mutable [u8; 256],
-        src: @[u8],
-        n: u64,
-        i: u64
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        byte_count: u64,
+        byte_index: u64
     )
-        requires n <= 256u64 && n <= src.length && i <= n
+        requires byte_count <= 256u64 && byte_count <= source.length && byte_index <= byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        transition i < n {
-            true -> step(dst, src, n, i),
+        transition byte_index < byte_count {
+            true -> step(destination, source, byte_count, byte_index),
             _ -> done()
         }
     }
     machine step(
-        dst: @mutable [u8; 256],
-        src: @[u8],
-        n: u64,
-        i: u64
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        byte_count: u64,
+        byte_index: u64
     )
-        requires n <= 256u64 && n <= src.length && i < n
+        requires byte_count <= 256u64 && byte_count <= source.length && byte_index < byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        dst[i] = src[i];
-        copy_to_256(dst, src, n, i + 1u64)
+        destination[byte_index] = source[byte_index];
+        copy_to_256(destination, source, byte_count, byte_index + 1u64)
     }
     machine done()
         reaches none
@@ -87,42 +87,50 @@ machine write_msg(
 
 machine copy_into_page(
     page: @mutable [u8; 4096],
-    off: u64,
-    src: @[u8]
+    page_byte_offset: u64,
+    source_bytes: @[u8]
 )
-    requires src.length <= 4096u64 && off <= 4096u64 - src.length
+    requires source_bytes.length <= 4096u64 && page_byte_offset <= 4096u64 - source_bytes.length
     reaches none
 {
-    loop_cp(page, off, src, 0u64, src.length)
+    loop_cp(page, page_byte_offset, source_bytes, 0u64, source_bytes.length)
     machine loop_cp(
         page: @mutable [u8; 4096],
-        off: u64,
-        src: @[u8],
-        i: u64,
-        n: u64
+        page_byte_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        source_byte_count: u64
     )
-        requires i <= n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        requires source_byte_index <= source_byte_count
+            && source_byte_count == source_bytes.length
+            && source_byte_count <= 4096u64
+            && page_byte_offset <= 4096u64
+            && page_byte_offset <= 4096u64 - source_byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(source_byte_count)
     {
-        transition i < n {
-            true -> step(page, off, src, i, n),
+        transition source_byte_index < source_byte_count {
+            true -> step(page, page_byte_offset, source_bytes, source_byte_index, source_byte_count),
             _ -> done()
         }
     }
     machine step(
         page: @mutable [u8; 4096],
-        off: u64,
-        src: @[u8],
-        i: u64,
-        n: u64
+        page_byte_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        source_byte_count: u64
     )
-        requires i < n && n == src.length && n <= 4096u64 && off <= 4096u64 && off <= 4096u64 - n
+        requires source_byte_index < source_byte_count
+            && source_byte_count == source_bytes.length
+            && source_byte_count <= 4096u64
+            && page_byte_offset <= 4096u64
+            && page_byte_offset <= 4096u64 - source_byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(source_byte_count)
     {
-        page[off + i] = src[i];
-        loop_cp(page, off, src, i + 1u64, n)
+        page[page_byte_offset + source_byte_index] = source_bytes[source_byte_index];
+        loop_cp(page, page_byte_offset, source_bytes, source_byte_index + 1u64, source_byte_count)
     }
     machine done()
         reaches none
@@ -131,40 +139,40 @@ machine copy_into_page(
 }
 
 machine copy_into_32(
-    dst: @mutable [u8; 32],
-    src: @[u8]
+    destination_bytes: @mutable [u8; 32],
+    source_bytes: @[u8]
 )
-    requires src.length <= 32u64
+    requires source_bytes.length <= 32u64
     reaches none
 {
-    loop_cp(dst, src, 0u64, src.length)
+    loop_cp(destination_bytes, source_bytes, 0u64, source_bytes.length)
     machine loop_cp(
-        dst: @mutable [u8; 32],
-        src: @[u8],
-        i: u64,
-        n: u64
+        destination_bytes: @mutable [u8; 32],
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        source_byte_count: u64
     )
-        requires i <= n && n == src.length && n <= 32u64
+        requires source_byte_index <= source_byte_count && source_byte_count == source_bytes.length && source_byte_count <= 32u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(source_byte_count)
     {
-        transition i < n {
-            true -> step(dst, src, i, n),
+        transition source_byte_index < source_byte_count {
+            true -> step(destination_bytes, source_bytes, source_byte_index, source_byte_count),
             _ -> done()
         }
     }
     machine step(
-        dst: @mutable [u8; 32],
-        src: @[u8],
-        i: u64,
-        n: u64
+        destination_bytes: @mutable [u8; 32],
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        source_byte_count: u64
     )
-        requires i < n && n == src.length && n <= 32u64
+        requires source_byte_index < source_byte_count && source_byte_count == source_bytes.length && source_byte_count <= 32u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(source_byte_count)
     {
-        dst[i] = src[i];
-        loop_cp(dst, src, i + 1u64, n)
+        destination_bytes[source_byte_index] = source_bytes[source_byte_index];
+        loop_cp(destination_bytes, source_bytes, source_byte_index + 1u64, source_byte_count)
     }
     machine done()
         reaches none
