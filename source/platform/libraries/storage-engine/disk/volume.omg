@@ -100,10 +100,10 @@ public machine volume_open(
         terminates?
     {
         mutable h0: [u8; 4096];
-        let s0: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR, @mutable h0);
-        transition s0 == 0u64 {
+        let first_cache_slot_index: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR, @mutable h0);
+        transition first_cache_slot_index == 0u64 {
             true -> blocks? load_h1(gate, clock, vol, disk, @h0),
-            _ -> (VolumeOpenOutcome::Failed { code: s0 })
+            _ -> (VolumeOpenOutcome::Failed { code: first_cache_slot_index })
         }
     }
     machine load_h1(
@@ -118,10 +118,10 @@ public machine volume_open(
         terminates?
     {
         mutable h1: [u8; 4096];
-        let s1: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR + 8u64, @mutable h1);
-        transition s1 == 0u64 {
+        let second_cache_slot_index: u64 = blocks? |ata|::ata_read_page(gate, clock, @disk, VOLUME_START_SECTOR + 8u64, @mutable h1);
+        transition second_cache_slot_index == 0u64 {
             true -> validate_headers(vol, disk, h0, @h1),
-            _ -> (VolumeOpenOutcome::Failed { code: s1 })
+            _ -> (VolumeOpenOutcome::Failed { code: second_cache_slot_index })
         }
     }
     machine validate_headers(
@@ -298,7 +298,7 @@ machine put_slot_page(
     vol: @mutable DiskVolume,
     page_index: u64,
     slot: u64,
-    src: @[u8; 4096],
+    source_page: @[u8; 4096],
     dirty: bool
 ) -> u64
     requires page_index <= 16383u64 && slot < 32u64
@@ -306,9 +306,9 @@ machine put_slot_page(
 {
     let bit: u64 = 1u64 << slot;
     vol.tags[slot] = page_index + 1u64;
-    |eng_page|::copy_page_bytes(@mutable vol.pages[slot], 0u64, src, 0u64, 4096u64);
+    |eng_page|::copy_page_bytes(@mutable vol.pages[slot], 0u64, source_page, 0u64, 4096u64);
     vol.dirty_mask = mask_set(vol.dirty_mask, bit, dirty);
-    vol.branch_mask = mask_set(vol.branch_mask, bit, src[0] == 2u8);
+    vol.branch_mask = mask_set(vol.branch_mask, bit, source_page[0] == 2u8);
     0u64
 }
 
@@ -372,10 +372,10 @@ machine flush_dirty_slot(
         |eng_page|::seal_data_page(@mutable vol.pages[slot]);
         let sector: u64 = ENGINE_START_SECTOR + page_index * 8u64;
         let disk: |ata|::AtaDisk = vol.disk;
-        let st: u64 = blocks? |ata|::ata_write_page_counted(gate, clock, @disk, sector, @vol.pages[slot], @mutable vol.ata_stats);
-        transition st == 0u64 {
+        let page_write_status: u64 = blocks? |ata|::ata_write_page_counted(gate, clock, @disk, sector, @vol.pages[slot], @mutable vol.ata_stats);
+        transition page_write_status == 0u64 {
             true -> finish_clean(vol, bit),
-            _ -> record_fault(vol, st)
+            _ -> record_fault(vol, page_write_status)
         }
     }
     machine finish_clean(
@@ -389,12 +389,12 @@ machine flush_dirty_slot(
     }
     machine record_fault(
         vol: @mutable DiskVolume,
-        st: u64
+        page_write_status: u64
     ) -> u64
         reaches none
     {
-        vol.fault = st;
-        st
+        vol.fault = page_write_status;
+        page_write_status
     }
 }
 
@@ -404,34 +404,34 @@ machine flush_dirty_slot(
 // then clean branches, spilling a dirty leaf before a dirty branch if both ways are dirty.
 machine pick_way(
     vol: @DiskVolume,
-    s0: u64,
+    first_cache_slot_index: u64,
     page_index: u64,
     for_write: bool
 ) -> u64
-    requires s0 < 31u64 && page_index >= 2u64 && page_index <= 16383u64
+    requires first_cache_slot_index < 31u64 && page_index >= 2u64 && page_index <= 16383u64
     ensures result <= 32u64
     reaches none
 {
-    let s1: u64 = s0 + 1u64;
-    let m0: u64 = 1u64 << s0;
-    let m1: u64 = 1u64 << s1;
-    let want: u64 = page_index + 1u64;
+    let second_cache_slot_index: u64 = first_cache_slot_index + 1u64;
+    let m0: u64 = 1u64 << first_cache_slot_index;
+    let m1: u64 = 1u64 << second_cache_slot_index;
+    let requested_page_tag: u64 = page_index + 1u64;
     let d0: bool = (vol.dirty_mask & m0) != 0u64;
     let d1: bool = (vol.dirty_mask & m1) != 0u64;
     let b0: bool = (vol.branch_mask & m0) != 0u64;
     let b1: bool = (vol.branch_mask & m1) != 0u64;
     transition {
-        for_write && vol.tags[s0] == want -> (s0),
-        for_write && vol.tags[s1] == want -> (s1),
+        for_write && vol.tags[first_cache_slot_index] == requested_page_tag -> (first_cache_slot_index),
+        for_write && vol.tags[second_cache_slot_index] == requested_page_tag -> (second_cache_slot_index),
         !for_write && d0 && d1 -> (32u64),
-        vol.tags[s0] == 0u64 -> (s0),
-        vol.tags[s1] == 0u64 -> (s1),
-        d0 && !d1 -> (s1),
-        d1 && !d0 -> (s0),
-        b0 && !b1 -> (s1),
-        b1 && !b0 -> (s0),
-        ((page_index >> 4u64) & 1u64) == 0u64 -> (s0),
-        _ -> (s1)
+        vol.tags[first_cache_slot_index] == 0u64 -> (first_cache_slot_index),
+        vol.tags[second_cache_slot_index] == 0u64 -> (second_cache_slot_index),
+        d0 && !d1 -> (second_cache_slot_index),
+        d1 && !d0 -> (first_cache_slot_index),
+        b0 && !b1 -> (second_cache_slot_index),
+        b1 && !b0 -> (first_cache_slot_index),
+        ((page_index >> 4u64) & 1u64) == 0u64 -> (first_cache_slot_index),
+        _ -> (second_cache_slot_index)
     }
 }
 
@@ -440,7 +440,7 @@ public machine vol_read_page(
     clock: u64,
     vol: @mutable DiskVolume,
     page_index: u64,
-    out: @mutable [u8; 4096]
+    destination_page: @mutable [u8; 4096]
 ) -> u64
     requires page_index <= 16383u64
     reaches none
@@ -449,16 +449,16 @@ public machine vol_read_page(
 {
     vol.last_verified = false;
     transition vol.fault != 0u64 || page_index >= vol.engine_pages {
-        true -> fail_read(vol, out),
-        _ -> blocks? lookup_set(gate, clock, vol, page_index, (page_index & 15u64) << 1u64, out)
+        true -> fail_read(vol, destination_page),
+        _ -> blocks? lookup_set(gate, clock, vol, page_index, (page_index & 15u64) << 1u64, destination_page)
     }
     machine fail_read(
         vol: @mutable DiskVolume,
-        out: @mutable [u8; 4096]
+        destination_page: @mutable [u8; 4096]
     ) -> u64
         reaches none
     {
-        |eng_page|::zero_page(out);
+        |eng_page|::zero_page(destination_page);
         transition vol.fault != 0u64 {
             true -> (vol.fault),
             _ -> (|abi_user|::INVALID_ARGUMENT)
@@ -469,31 +469,31 @@ public machine vol_read_page(
         clock: u64,
         vol: @mutable DiskVolume,
         page_index: u64,
-        s0: u64,
-        out: @mutable [u8; 4096]
+        first_cache_slot_index: u64,
+        destination_page: @mutable [u8; 4096]
     ) -> u64
-        requires page_index <= 16383u64 && s0 < 31u64
+        requires page_index <= 16383u64 && first_cache_slot_index < 31u64
         reaches none
         blocks?
         terminates?
     {
-        let s1: u64 = s0 + 1u64;
-        let want: u64 = page_index + 1u64;
+        let second_cache_slot_index: u64 = first_cache_slot_index + 1u64;
+        let requested_page_tag: u64 = page_index + 1u64;
         transition {
-            page_index >= 2u64 && vol.tags[s0] == want -> copy_hit(vol, s0, out),
-            page_index >= 2u64 && vol.tags[s1] == want -> copy_hit(vol, s1, out),
-            _ -> blocks? load_miss(gate, clock, vol, page_index, s0, out)
+            page_index >= 2u64 && vol.tags[first_cache_slot_index] == requested_page_tag -> copy_hit(vol, first_cache_slot_index, destination_page),
+            page_index >= 2u64 && vol.tags[second_cache_slot_index] == requested_page_tag -> copy_hit(vol, second_cache_slot_index, destination_page),
+            _ -> blocks? load_miss(gate, clock, vol, page_index, first_cache_slot_index, destination_page)
         }
     }
     machine copy_hit(
         vol: @mutable DiskVolume,
         slot: u64,
-        out: @mutable [u8; 4096]
+        destination_page: @mutable [u8; 4096]
     ) -> u64
         requires slot < 32u64
         reaches none
     {
-        |eng_page|::copy_page_bytes(out, 0u64, @vol.pages[slot], 0u64, 4096u64);
+        |eng_page|::copy_page_bytes(destination_page, 0u64, @vol.pages[slot], 0u64, 4096u64);
         vol.last_verified = true;
         0u64
     }
@@ -502,62 +502,62 @@ public machine vol_read_page(
         clock: u64,
         vol: @mutable DiskVolume,
         page_index: u64,
-        s0: u64,
-        out: @mutable [u8; 4096]
+        first_cache_slot_index: u64,
+        destination_page: @mutable [u8; 4096]
     ) -> u64
-        requires page_index <= 16383u64 && s0 < 31u64
+        requires page_index <= 16383u64 && first_cache_slot_index < 31u64
         reaches none
         blocks?
         terminates?
     {
         let sector: u64 = ENGINE_START_SECTOR + page_index * 8u64;
         let disk: |ata|::AtaDisk = vol.disk;
-        let st: u64 = blocks? |ata|::ata_read_page_counted(gate, clock, @disk, sector, out, @mutable vol.ata_stats);
-        transition st == 0u64 {
-            true -> maybe_cache(vol, page_index, s0, out),
-            _ -> record_read_fault(vol, out, st)
+        let page_read_status: u64 = blocks? |ata|::ata_read_page_counted(gate, clock, @disk, sector, destination_page, @mutable vol.ata_stats);
+        transition page_read_status == 0u64 {
+            true -> maybe_cache(vol, page_index, first_cache_slot_index, destination_page),
+            _ -> record_read_fault(vol, destination_page, page_read_status)
         }
     }
     machine record_read_fault(
         vol: @mutable DiskVolume,
-        out: @mutable [u8; 4096],
-        st: u64
+        destination_page: @mutable [u8; 4096],
+        page_read_status: u64
     ) -> u64
         reaches none
     {
-        vol.fault = st;
-        |eng_page|::zero_page(out);
-        st
+        vol.fault = page_read_status;
+        |eng_page|::zero_page(destination_page);
+        page_read_status
     }
     machine maybe_cache(
         vol: @mutable DiskVolume,
         page_index: u64,
-        s0: u64,
-        src: @[u8; 4096]
+        first_cache_slot_index: u64,
+        source_page: @[u8; 4096]
     ) -> u64
-        requires page_index <= 16383u64 && s0 < 31u64
+        requires page_index <= 16383u64 && first_cache_slot_index < 31u64
         reaches none
     {
-        let kind: u64 = |eng_page|::get_u64_le(src, 0u64);
+        let kind: u64 = |eng_page|::get_u64_le(source_page, 0u64);
         let is_tree: bool = kind == |eng_page|::KIND_LEAF || kind == |eng_page|::KIND_BRANCH;
-        transition page_index >= 2u64 && is_tree && |eng_page|::verify_data_page(src) {
-            true -> on_verified(vol, page_index, s0, src),
+        transition page_index >= 2u64 && is_tree && |eng_page|::verify_data_page(source_page) {
+            true -> on_verified(vol, page_index, first_cache_slot_index, source_page),
             _ -> (0u64)
         }
     }
     machine on_verified(
         vol: @mutable DiskVolume,
         page_index: u64,
-        s0: u64,
-        src: @[u8; 4096]
+        first_cache_slot_index: u64,
+        source_page: @[u8; 4096]
     ) -> u64
-        requires page_index >= 2u64 && page_index <= 16383u64 && s0 < 31u64
+        requires page_index >= 2u64 && page_index <= 16383u64 && first_cache_slot_index < 31u64
         reaches none
     {
         vol.last_verified = true;
-        let slot: u64 = pick_way(vol, s0, page_index, false);
+        let slot: u64 = pick_way(vol, first_cache_slot_index, page_index, false);
         transition slot < 32u64 {
-            true -> put_slot_page(vol, page_index, slot, src, false),
+            true -> put_slot_page(vol, page_index, slot, source_page, false),
             _ -> (0u64)
         }
     }
@@ -571,19 +571,19 @@ public machine vol_write_tree_page(
     clock: u64,
     vol: @mutable DiskVolume,
     page_index: u64,
-    src: @[u8; 4096]
+    source_page: @[u8; 4096]
 ) -> u64
     requires page_index >= 2u64 && page_index <= 16383u64
     reaches none
     blocks?
     terminates?
 {
-    let s0: u64 = (page_index & 15u64) << 1u64;
-    let slot: u64 = pick_way(vol, s0, page_index, true);
+    let first_cache_slot_index: u64 = (page_index & 15u64) << 1u64;
+    let slot: u64 = pick_way(vol, first_cache_slot_index, page_index, true);
     transition {
         vol.fault != 0u64 -> (vol.fault),
         page_index >= vol.engine_pages || slot >= 32u64 -> (|abi_user|::INVALID_ARGUMENT),
-        _ -> blocks? write_in_slot(gate, clock, vol, page_index, slot, src)
+        _ -> blocks? write_in_slot(gate, clock, vol, page_index, slot, source_page)
     }
     machine write_in_slot(
         gate: @|kernel|::Gate,
@@ -591,7 +591,7 @@ public machine vol_write_tree_page(
         vol: @mutable DiskVolume,
         page_index: u64,
         slot: u64,
-        src: @[u8; 4096]
+        source_page: @[u8; 4096]
     ) -> u64
         requires page_index >= 2u64 && page_index <= 16383u64 && slot < 32u64
         reaches none
@@ -600,8 +600,8 @@ public machine vol_write_tree_page(
     {
         let bit: u64 = 1u64 << slot;
         transition (vol.dirty_mask & bit) != 0u64 && vol.tags[slot] != page_index + 1u64 {
-            true -> blocks? spill_and_store(gate, clock, vol, page_index, slot, src),
-            _ -> put_slot_page(vol, page_index, slot, src, true)
+            true -> blocks? spill_and_store(gate, clock, vol, page_index, slot, source_page),
+            _ -> put_slot_page(vol, page_index, slot, source_page, true)
         }
     }
     machine spill_and_store(
@@ -610,17 +610,17 @@ public machine vol_write_tree_page(
         vol: @mutable DiskVolume,
         page_index: u64,
         slot: u64,
-        src: @[u8; 4096]
+        source_page: @[u8; 4096]
     ) -> u64
         requires page_index >= 2u64 && page_index <= 16383u64 && slot < 32u64
         reaches none
         blocks?
         terminates?
     {
-        let st: u64 = blocks? flush_dirty_slot(gate, clock, vol, slot);
-        transition st == 0u64 {
-            true -> put_slot_page(vol, page_index, slot, src, true),
-            _ -> (st)
+        let slot_flush_status: u64 = blocks? flush_dirty_slot(gate, clock, vol, slot);
+        transition slot_flush_status == 0u64 {
+            true -> put_slot_page(vol, page_index, slot, source_page, true),
+            _ -> (slot_flush_status)
         }
     }
 }
@@ -630,7 +630,7 @@ public machine vol_write_page(
     clock: u64,
     vol: @mutable DiskVolume,
     page_index: u64,
-    src: @[u8; 4096]
+    source_page: @[u8; 4096]
 ) -> u64
     requires page_index <= 16383u64
     reaches none
@@ -640,41 +640,41 @@ public machine vol_write_page(
     transition {
         vol.fault != 0u64 -> (vol.fault),
         page_index >= vol.engine_pages -> (|abi_user|::INVALID_ARGUMENT),
-        _ -> blocks? write_through(gate, clock, vol, page_index, (page_index & 15u64) << 1u64, src)
+        _ -> blocks? write_through(gate, clock, vol, page_index, (page_index & 15u64) << 1u64, source_page)
     }
     machine write_through(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable DiskVolume,
         page_index: u64,
-        s0: u64,
-        src: @[u8; 4096]
+        first_cache_slot_index: u64,
+        source_page: @[u8; 4096]
     ) -> u64
-        requires page_index <= 16383u64 && s0 < 31u64
+        requires page_index <= 16383u64 && first_cache_slot_index < 31u64
         reaches none
         blocks?
         terminates?
     {
         let sector: u64 = ENGINE_START_SECTOR + page_index * 8u64;
         let disk: |ata|::AtaDisk = vol.disk;
-        let st: u64 = blocks? |ata|::ata_write_page_counted(gate, clock, @disk, sector, src, @mutable vol.ata_stats);
-        let s1: u64 = s0 + 1u64;
-        let want: u64 = page_index + 1u64;
+        let page_write_status: u64 = blocks? |ata|::ata_write_page_counted(gate, clock, @disk, sector, source_page, @mutable vol.ata_stats);
+        let second_cache_slot_index: u64 = first_cache_slot_index + 1u64;
+        let requested_page_tag: u64 = page_index + 1u64;
         transition {
-            st != 0u64 -> record_write_fault(vol, st),
-            vol.tags[s0] == want -> clear_slot(vol, s0),
-            vol.tags[s1] == want -> clear_slot(vol, s1),
+            page_write_status != 0u64 -> record_write_fault(vol, page_write_status),
+            vol.tags[first_cache_slot_index] == requested_page_tag -> clear_slot(vol, first_cache_slot_index),
+            vol.tags[second_cache_slot_index] == requested_page_tag -> clear_slot(vol, second_cache_slot_index),
             _ -> (0u64)
         }
     }
     machine record_write_fault(
         vol: @mutable DiskVolume,
-        st: u64
+        page_write_status: u64
     ) -> u64
         reaches none
     {
-        vol.fault = st;
-        st
+        vol.fault = page_write_status;
+        page_write_status
     }
 }
 
@@ -720,10 +720,10 @@ public machine vol_flush_dirty(
         blocks?
         terminates?
     {
-        let st: u64 = blocks? flush_dirty_slot(gate, clock, vol, slot);
-        transition st == 0u64 {
+        let slot_flush_status: u64 = blocks? flush_dirty_slot(gate, clock, vol, slot);
+        transition slot_flush_status == 0u64 {
             true -> blocks? loop_slots(gate, clock, vol, slot + 1u64),
-            _ -> (st)
+            _ -> (slot_flush_status)
         }
     }
 }
@@ -839,20 +839,20 @@ public machine vol_flush(
         blocks?
         terminates?
     {
-        let st: u64 = blocks? |ata|::ata_flush_counted(gate, clock, @mutable vol.ata_stats);
-        transition st == 0u64 {
+        let disk_flush_status: u64 = blocks? |ata|::ata_flush_counted(gate, clock, @mutable vol.ata_stats);
+        transition disk_flush_status == 0u64 {
             true -> (0u64),
-            _ -> record_flush_fault(vol, st)
+            _ -> record_flush_fault(vol, disk_flush_status)
         }
     }
     machine record_flush_fault(
         vol: @mutable DiskVolume,
-        st: u64
+        disk_flush_status: u64
     ) -> u64
         reaches none
     {
-        vol.fault = st;
-        st
+        vol.fault = disk_flush_status;
+        disk_flush_status
     }
 }
 
@@ -869,22 +869,22 @@ public machine vol_zero_page(
     blocks?
     terminates?
 {
-    let s0: u64 = (page_index & 15u64) << 1u64;
-    let want: u64 = page_index + 1u64;
+    let first_cache_slot_index: u64 = (page_index & 15u64) << 1u64;
+    let requested_page_tag: u64 = page_index + 1u64;
     let zeros: [u8; 4096];
-    maybe_wipe_slot(vol, s0, want);
-    maybe_wipe_slot(vol, s0 + 1u64, want);
+    maybe_wipe_slot(vol, first_cache_slot_index, requested_page_tag);
+    maybe_wipe_slot(vol, first_cache_slot_index + 1u64, requested_page_tag);
     blocks? vol_write_page(gate, clock, vol, page_index, @zeros)
 
     machine maybe_wipe_slot(
         vol: @mutable DiskVolume,
         slot: u64,
-        want: u64
+        requested_page_tag: u64
     )
         requires slot < 32u64
         reaches none
     {
-        transition vol.tags[slot] == want {
+        transition vol.tags[slot] == requested_page_tag {
             true -> wipe_slot(vol, slot),
             _ -> done()
         }
