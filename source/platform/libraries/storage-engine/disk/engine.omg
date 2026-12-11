@@ -965,135 +965,172 @@ machine engine_get_impl(
     engine: @Engine,
     gate: @|kernel|::Gate,
     clock: u64,
-    vol: @mutable |volume|::DiskVolume,
+    disk_volume: @mutable |volume|::DiskVolume,
     key: @[u8],
-    read_val: bool,
-    out_val: @mutable [u8]
+    read_value: bool,
+    destination_bytes: @mutable [u8]
 ) -> GetOutcome
     reaches none
     blocks?
     terminates?
 {
-    let pages: u64 = engine.committed.page_count;
-    let root: u64 = active_root(engine);
+    let volume_page_count: u64 = engine.committed.page_count;
+    let root_page_index: u64 = active_root(engine);
     transition {
         engine.poisoned -> (GetOutcome::Err { error: |error|::EngineError::Poisoned }),
         key.length > |page|::MAX_KEY_BYTES -> (GetOutcome::Err { error: |error|::EngineError::Invalid }),
-        pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-        root == 0u64 -> (GetOutcome::NotFound),
-        _ -> blocks? check_and_get(gate, clock, vol, pages, root, key, read_val, out_val)
+        volume_page_count < |superblock|::MIN_PAGES || volume_page_count > |superblock|::MAX_PAGES -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
+        root_page_index == 0u64 -> (GetOutcome::NotFound),
+        _ -> blocks? validate_lookup_root(gate, clock, disk_volume, volume_page_count, root_page_index, key, read_value, destination_bytes)
     }
-    machine check_and_get(
+    machine validate_lookup_root(
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        root: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        root_page_index: u64,
         key: @[u8],
-        read_val: bool,
-        out_val: @mutable [u8]
+        read_value: bool,
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
     {
-        transition !(pages <= vol.engine_pages) || root < 2u64 || root >= pages {
+        transition !(volume_page_count <= disk_volume.engine_pages) || root_page_index < 2u64 || root_page_index >= volume_page_count {
             true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> blocks? do_get(gate, clock, vol, pages, root, key, read_val, out_val)
+            _ -> blocks? descend_for_lookup(gate, clock, disk_volume, volume_page_count, root_page_index, key, read_value, destination_bytes)
         }
     }
-    machine do_get(
+    machine descend_for_lookup(
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        root: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        root_page_index: u64,
         key: @[u8],
-        read_val: bool,
-        out_val: @mutable [u8]
+        read_value: bool,
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
-        reaches none
-        blocks?
-        terminates?
-    {
-        mutable leaf_buf: [u8; 4096];
-        mutable path: TreePath;
-        let d: DescendOutcome = blocks? descend_to_leaf(gate, clock, vol, pages, root, key, @mutable leaf_buf, @mutable path);
-        transition d {
-            DescendOutcome::Err { error } -> (GetOutcome::Err { error: error }),
-            DescendOutcome::Leaf { entry_count, used_bytes } ->
-                blocks? lookup_in_leaf(gate, clock, vol, pages, @leaf_buf, entry_count, used_bytes, key, read_val, out_val)
-        }
-    }
-    machine lookup_in_leaf(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        leaf_buf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
-        key: @[u8],
-        read_val: bool,
-        out_val: @mutable [u8]
-    ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
-        reaches none
-        blocks?
-        terminates?
-    {
-        transition ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> blocks? do_lookup(gate, clock, vol, pages, leaf_buf, ec, ub, key, read_val, out_val),
-            _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
-        }
-    }
-    machine do_lookup(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        leaf_buf: @[u8; 4096],
-        ec: u64,
-        ub: u64,
-        key: @[u8],
-        read_val: bool,
-        out_val: @mutable [u8]
-    ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && ec <= |leaf|::MAX_LEAF_ENTRIES
-            && ub >= |leaf|::LEAF_HEADER_BYTES
-            && ub <= |page|::PAGE_USABLE
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && root_page_index >= 2u64
+            && root_page_index < volume_page_count
             && key.length <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
     {
-        let f: |leaf|::LeafLookupOutcome = |leaf|::leaf_find(leaf_buf, ec, ub, key);
-        transition f {
-            |leaf|::LeafLookupOutcome::NotFound { insert_offset } -> (GetOutcome::NotFound),
-            |leaf|::LeafLookupOutcome::Found { entry } -> blocks? finish_found(gate, clock, vol, pages, leaf_buf, entry, read_val, out_val)
+        mutable leaf_page_buffer: [u8; 4096];
+        mutable path: TreePath;
+        let leaf_descent_result: DescendOutcome = blocks? descend_to_leaf(
+            gate,
+            clock,
+            disk_volume,
+            volume_page_count,
+            root_page_index,
+            key,
+            @mutable leaf_page_buffer,
+            @mutable path
+        );
+        transition leaf_descent_result {
+            DescendOutcome::Err { error } -> (GetOutcome::Err { error: error }),
+            DescendOutcome::Leaf { entry_count, used_bytes } ->
+                blocks? validate_lookup_leaf_bounds(
+                    gate,
+                    clock,
+                    disk_volume,
+                    volume_page_count,
+                    @leaf_page_buffer,
+                    entry_count,
+                    used_bytes,
+                    key,
+                    read_value,
+                    destination_bytes
+                )
         }
     }
-    machine finish_found(
+    machine validate_lookup_leaf_bounds(
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        leaf_buf: @[u8; 4096],
-        entry: |leaf|::LeafEntry,
-        read_val: bool,
-        out_val: @mutable [u8]
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        leaf_page_buffer: @[u8; 4096],
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
+        key: @[u8],
+        read_value: bool,
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
     {
-        transition read_val {
-            true -> blocks? read_entry_value(gate, clock, vol, pages, leaf_buf, entry, out_val),
+        transition leaf_entry_count <= |leaf|::MAX_LEAF_ENTRIES && used_leaf_byte_count >= |leaf|::LEAF_HEADER_BYTES && used_leaf_byte_count <= |page|::PAGE_USABLE {
+            true ->
+                blocks? find_key_in_leaf(
+                    gate,
+                    clock,
+                    disk_volume,
+                    volume_page_count,
+                    leaf_page_buffer,
+                    leaf_entry_count,
+                    used_leaf_byte_count,
+                    key,
+                    read_value,
+                    destination_bytes
+                ),
+            _ -> (GetOutcome::Err { error: |error|::EngineError::Corrupt })
+        }
+    }
+    machine find_key_in_leaf(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        leaf_page_buffer: @[u8; 4096],
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
+        key: @[u8],
+        read_value: bool,
+        destination_bytes: @mutable [u8]
+    ) -> GetOutcome
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && leaf_entry_count <= |leaf|::MAX_LEAF_ENTRIES
+            && used_leaf_byte_count >= |leaf|::LEAF_HEADER_BYTES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
+            && key.length <= |page|::MAX_KEY_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let leaf_lookup_result: |leaf|::LeafLookupOutcome = |leaf|::leaf_find(leaf_page_buffer, leaf_entry_count, used_leaf_byte_count, key);
+        transition leaf_lookup_result {
+            |leaf|::LeafLookupOutcome::NotFound { insert_offset } -> (GetOutcome::NotFound),
+            |leaf|::LeafLookupOutcome::Found { entry } ->
+                blocks? read_matched_entry(gate, clock, disk_volume, volume_page_count, leaf_page_buffer, entry, read_value, destination_bytes)
+        }
+    }
+    machine read_matched_entry(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        leaf_page_buffer: @[u8; 4096],
+        entry: |leaf|::LeafEntry,
+        read_value: bool,
+        destination_bytes: @mutable [u8]
+    ) -> GetOutcome
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition read_value {
+            true -> blocks? read_entry_value(gate, clock, disk_volume, volume_page_count, leaf_page_buffer, entry, destination_bytes),
             _ -> (GetOutcome::Found { len: entry.val_len })
         }
     }
