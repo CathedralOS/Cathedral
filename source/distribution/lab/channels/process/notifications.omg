@@ -5,7 +5,16 @@ use helpers.omg;
 
 const ROUNDS: u64 = 64u64;
 
-machine sig_wait(gate: @|kernel|::Gate, signal: u64, wait: u64, deadline: u64, timed: u64) -> u64 reaches none blocks? {
+machine sig_wait(
+    gate: @|kernel|::Gate,
+    signal: u64,
+    wait: u64,
+    deadline: u64,
+    timed: u64
+) -> u64
+    reaches none
+    blocks?
+{
     mutable req: [u64; 4];
     req[0] = signal;
     req[1] = wait;
@@ -14,7 +23,16 @@ machine sig_wait(gate: @|kernel|::Gate, signal: u64, wait: u64, deadline: u64, t
     blocks? |kernel|::Kernel::notify_signal_wait(gate, @req)
 }
 
-machine introduce2(gate: @|kernel|::Gate, control: u64, events: u64, h0: u64, h1: u64) -> u64 reaches none blocks? {
+machine introduce2(
+    gate: @|kernel|::Gate,
+    control: u64,
+    events: u64,
+    h0: u64,
+    h1: u64
+) -> u64
+    reaches none
+    blocks?
+{
     let pr: u64 = blocks? |kernel|::Kernel::channels_probe(gate, 7u64, control, 0u64);
     _ = |helpers|::send_word(gate, control, h0, 8u64);
     let r0: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, events);
@@ -22,14 +40,18 @@ machine introduce2(gate: @|kernel|::Gate, control: u64, events: u64, h0: u64, h1
     let r1: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, events);
     let d1: u64 = |helpers|::notify_delegate(gate, control, h1);
     let r2: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, events);
-    transition pr == |kernel|::BAD_ADDRESS && |helpers|::ok(r0.status) && d0 == 5u64 &&
-        |helpers|::ok(r1.status) && d1 == 5u64 && |helpers|::ok(r2.status) {
+    transition pr == |kernel|::BAD_ADDRESS && |helpers|::ok(r0.status) && d0 == 5u64 && |helpers|::ok(r1.status) && d1 == 5u64 && |helpers|::ok(r2.status) {
         true -> 0u64,
         _ -> 6001u64
     }
 }
 
-machine ping_pong(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+machine ping_pong(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
     let req: |helpers|::Bell = |helpers|::notify_new(gate);
     let rep: |helpers|::Bell = |helpers|::notify_new(gate);
     let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
@@ -45,19 +67,31 @@ machine ping_pong(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
         _ -> 6010u64
     }
 
-    machine do_rounds(gate: @|kernel|::Gate, sig: u64, wt: u64, i: u64) -> bool
+    machine do_rounds(
+        gate: @|kernel|::Gate,
+        sig: u64,
+        wt: u64,
+        i: u64
+    ) -> bool
         requires i <= ROUNDS
         terminates by ROUNDS - i -> |nat|::Nat::Descending
-        reaches none blocks?
+        reaches none
+        blocks?
     {
         transition i < ROUNDS {
             true -> blocks? step(gate, sig, wt, i),
             _ -> true
         }
-        machine step(gate: @|kernel|::Gate, sig: u64, wt: u64, i: u64) -> bool
+        machine step(
+            gate: @|kernel|::Gate,
+            sig: u64,
+            wt: u64,
+            i: u64
+        ) -> bool
             requires i < ROUNDS
             terminates by ROUNDS - i -> |nat|::Nat::Descending
-            reaches none blocks?
+            reaches none
+            blocks?
         {
             let sw: u64 = blocks? sig_wait(gate, sig, wt, |helpers|::after(gate, 300u64), 1u64);
             transition sw == |kernel|::NOTIFY_SIGNALED {
@@ -68,7 +102,13 @@ machine ping_pong(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
     }
 }
 
-machine broadcast(gate: @|kernel|::Gate, all: bool) -> u64 reaches none blocks? {
+machine broadcast(
+    gate: @|kernel|::Gate,
+    all: bool
+) -> u64
+    reaches none
+    blocks?
+{
     let req: |helpers|::Bell = |helpers|::notify_new(gate);
     let rdy: |helpers|::Bell = |helpers|::notify_new(gate);
     let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
@@ -83,7 +123,8 @@ machine broadcast(gate: @|kernel|::Gate, all: bool) -> u64 reaches none blocks? 
     let w1: u64 = blocks? |kernel|::Kernel::notify_wait(gate, rdy.wait, |helpers|::after(gate, 300u64), 1u64);
     _ = send_sig(gate, req.signal, all);
     mutable handles: [u64; 48];
-    handles[0] = p0.recv; handles[1] = p1.recv;
+    handles[0] = p0.recv;
+    handles[1] = p1.recv;
     let sel: u64 = blocks? |kernel|::Kernel::ipc_wait_many(gate, @handles, 2u64, |helpers|::after(gate, 300u64));
     let first_r: u64 = |helpers|::select_u64(sel == 0u64, p0.recv, p1.recv);
     let other_r: u64 = |helpers|::select_u64(sel == 0u64, p1.recv, p0.recv);
@@ -95,38 +136,63 @@ machine broadcast(gate: @|kernel|::Gate, all: bool) -> u64 reaches none blocks? 
     let empty_w: u64 = blocks? |kernel|::Kernel::notify_wait(gate, req.wait, |helpers|::now(gate), 1u64);
     _ = |helpers|::notify_release_all(gate, req);
     _ = |helpers|::notify_release_all(gate, rdy);
-    transition iv0 == 0u64 && w0 == |kernel|::NOTIFY_SIGNALED && iv1 == 0u64 && w1 == |kernel|::NOTIFY_SIGNALED &&
-        sel <= 1u64 && single_ok &&
-        o0.status == 0u64 && o0.kind == |helpers|::EXIT_RETURNED && o0.value == 0u64 &&
-        o1.status == 0u64 && o1.kind == |helpers|::EXIT_RETURNED && o1.value == 0u64 &&
-        empty_w == |kernel|::NOTIFY_TIMED_OUT {
+    transition iv0 == 0u64 && w0 == |kernel|::NOTIFY_SIGNALED && iv1 == 0u64 && w1 == |kernel|::NOTIFY_SIGNALED && sel <= 1u64 && single_ok && o0.status == 0u64
+            && o0.kind == |helpers|::EXIT_RETURNED && o0.value == 0u64 && o1.status == 0u64 && o1.kind == |helpers|::EXIT_RETURNED && o1.value == 0u64
+            && empty_w == |kernel|::NOTIFY_TIMED_OUT {
         true -> 0u64,
         _ -> 6017u64
     }
 
-    machine send_sig(gate: @|kernel|::Gate, sig: u64, all: bool) -> u64 reaches none {
+    machine send_sig(
+        gate: @|kernel|::Gate,
+        sig: u64,
+        all: bool
+    ) -> u64
+        reaches none
+    {
         transition all {
             true -> |kernel|::Kernel::notify_signal_all(gate, sig),
             _ -> |kernel|::Kernel::notify_signal(gate, sig)
         }
     }
 
-    machine maybe_check_single(gate: @|kernel|::Gate, all: bool, other_r: u64, sig: u64) -> bool reaches none blocks? {
+    machine maybe_check_single(
+        gate: @|kernel|::Gate,
+        all: bool,
+        other_r: u64,
+        sig: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
         transition all {
             true -> true,
             _ -> blocks? check_other_timed_out(gate, other_r, sig)
         }
     }
 
-    machine check_other_timed_out(gate: @|kernel|::Gate, other_r: u64, sig: u64) -> bool reaches none blocks? {
-        mutable buf: [u64; 8];
-        let to: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, other_r, @mutable buf, |helpers|::now(gate));
+    machine check_other_timed_out(
+        gate: @|kernel|::Gate,
+        other_r: u64,
+        sig: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable receive_words: [u64; 8];
+        let timed_receive_status: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, other_r, @mutable receive_words, |helpers|::now(gate));
         _ = |kernel|::Kernel::notify_signal_all(gate, sig);
-        to == |kernel|::TIMED_OUT
+        timed_receive_status == |kernel|::TIMED_OUT
     }
 }
 
-machine terminal(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none blocks? {
+machine terminal(
+    gate: @|kernel|::Gate,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+{
     let req: |helpers|::Bell = |helpers|::notify_new(gate);
     let rdy: |helpers|::Bell = |helpers|::notify_new(gate);
     let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
@@ -144,7 +210,15 @@ machine terminal(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none blocks? {
         _ -> 6025u64
     }
 
-    machine apply_action(gate: @|kernel|::Gate, mode: u64, control: u64, child: u64) -> u64 reaches none blocks? {
+    machine apply_action(
+        gate: @|kernel|::Gate,
+        mode: u64,
+        control: u64,
+        child: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         transition {
             mode == 11u64 -> |kernel|::Kernel::notify_control(gate, control, |helpers|::NOTIFY_CANCEL_WAITS),
             mode == 12u64 -> |kernel|::Kernel::notify_control(gate, control, |helpers|::NOTIFY_WITHDRAW_WAITS),
@@ -153,21 +227,43 @@ machine terminal(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none blocks? {
         }
     }
 
-    machine check_term_out(gate: @|kernel|::Gate, mode: u64, out: |helpers|::Outcome, sig: u64, wt: u64) -> bool reaches none blocks? {
+    machine check_term_out(
+        gate: @|kernel|::Gate,
+        mode: u64,
+        out: |helpers|::Outcome,
+        sig: u64,
+        wt: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
         transition mode == 14u64 {
             true -> blocks? check_cancel_reusable(gate, out, sig, wt),
             _ -> (out.status == 0u64 && out.kind == |helpers|::EXIT_RETURNED && out.value == 0u64)
         }
     }
 
-    machine check_cancel_reusable(gate: @|kernel|::Gate, out: |helpers|::Outcome, sig: u64, wt: u64) -> bool reaches none blocks? {
+    machine check_cancel_reusable(
+        gate: @|kernel|::Gate,
+        out: |helpers|::Outcome,
+        sig: u64,
+        wt: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
         _ = |kernel|::Kernel::notify_signal(gate, sig);
         let w: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wt, 0u64, 0u64);
         out.status == 0u64 && out.kind == |helpers|::EXIT_CANCELLED && w == |kernel|::NOTIFY_SIGNALED
     }
 }
 
-machine creator_death(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+machine creator_death(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
     let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
     let child: u64 = blocks? |kernel|::Kernel::task_spawn(gate, l0, 15u64);
     let pair: |helpers|::Pair = |helpers|::port_connect(gate, 0u64);
@@ -182,16 +278,19 @@ machine creator_death(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
     let s2: u64 = |kernel|::Kernel::notify_signal(gate, right);
     _ = |helpers|::send_word(gate, pair2.send, 0x64657361656c6572u64, 8u64);
     let o2: |helpers|::Outcome = blocks? |helpers|::wait_child(gate, next);
-    transition |helpers|::ok(right) && right != 0u64 &&
-        o1.status == 0u64 && o1.kind == |helpers|::EXIT_RETURNED && o1.value == 0u64 &&
-        s1 == 0u64 && dr == 0u64 && s2 == |kernel|::BAD_HANDLE &&
-        o2.status == 0u64 && o2.kind == |helpers|::EXIT_RETURNED && o2.value == 0u64 {
+    transition |helpers|::ok(right) && right != 0u64 && o1.status == 0u64 && o1.kind == |helpers|::EXIT_RETURNED && o1.value == 0u64 && s1 == 0u64
+            && dr == 0u64 && s2 == |kernel|::BAD_HANDLE && o2.status == 0u64 && o2.kind == |helpers|::EXIT_RETURNED && o2.value == 0u64 {
         true -> 0u64,
         _ -> 6030u64
     }
 }
 
-public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
+public machine run(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
     mutable baseline: [u64; 8];
     _ = |kernel|::Kernel::notification_budget(gate, @mutable baseline);
     let pr: u64 = blocks? |kernel|::Kernel::channels_probe(gate, 6u64, 0u64, 0u64);
@@ -209,14 +308,20 @@ public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
     let w4: u64 = blocks? |kernel|::Kernel::notify_wait(gate, b.wait, 0u64, 0u64);
     _ = |helpers|::notify_release_all(gate, b);
     _ = |helpers|::notify_release_all(gate, rep);
-    transition pr == |kernel|::BAD_ADDRESS && b.status == 0u64 && d1 == |kernel|::DENIED && d2 == |kernel|::DENIED &&
-        w1 == |kernel|::NOTIFY_SIGNALED && w2 == |kernel|::NOTIFY_TIMED_OUT && d3 == |kernel|::DENIED &&
-        w3 == |kernel|::NOTIFY_TIMED_OUT && sw1 == |kernel|::NOTIFY_TIMED_OUT && w4 == |kernel|::NOTIFY_SIGNALED {
+    transition pr == |kernel|::BAD_ADDRESS && b.status == 0u64 && d1 == |kernel|::DENIED && d2 == |kernel|::DENIED && w1 == |kernel|::NOTIFY_SIGNALED
+            && w2 == |kernel|::NOTIFY_TIMED_OUT && d3 == |kernel|::DENIED && w3 == |kernel|::NOTIFY_TIMED_OUT && sw1 == |kernel|::NOTIFY_TIMED_OUT
+            && w4 == |kernel|::NOTIFY_SIGNALED {
         true -> blocks? run_suites(gate, @baseline),
         _ -> |helpers|::write_fail(gate, 6045u64)
     }
 
-    machine run_suites(gate: @|kernel|::Gate, baseline: @[u64; 8]) -> u64 reaches none blocks? {
+    machine run_suites(
+        gate: @|kernel|::Gate,
+        baseline: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let r1: u64 = blocks? ping_pong(gate);
         let r2: u64 = blocks? broadcast(gate, false);
         let r3: u64 = blocks? broadcast(gate, true);
@@ -227,31 +332,49 @@ public machine run(gate: @|kernel|::Gate) -> u64 reaches none blocks? {
         let r4: u64 = blocks? creator_death(gate);
         mutable after: [u64; 8];
         _ = |kernel|::Kernel::notification_budget(gate, @mutable after);
-        transition r1 == 0u64 && r2 == 0u64 && r3 == 0u64 &&
-            t11 == 0u64 && t12 == 0u64 && t13 == 0u64 && t14 == 0u64 &&
-            r4 == 0u64 && |helpers|::budgets_equal4(@after, baseline) {
+        transition r1 == 0u64 && r2 == 0u64 && r3 == 0u64 && t11 == 0u64 && t12 == 0u64 && t13 == 0u64 && t14 == 0u64 && r4 == 0u64 && |helpers|::budgets_equal4(
+                @after,
+                baseline
+            ) {
             true -> announce(gate),
             _ -> |helpers|::write_fail(gate, 6050u64)
         }
     }
 
-    machine announce(gate: @|kernel|::Gate) -> u64 reaches none {
+    machine announce(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
         mutable c0: [u64; 8];
-        c0[0] = 0x6172646568746143u64; c0[1] = 0x696669746f6e206cu64;
-        c0[2] = 0x3a736e6f69746163u64; c0[3] = 0x6f702d676e697020u64;
-        c0[4] = 0x6c726165202c676eu64; c0[5] = 0x6c616e6769732079u64;
-        c0[6] = 0x65636e6163202c73u64; c0[7] = 0x2c6e6f6974616c6cu64;
+        c0[0] = 0x6172646568746143u64;
+        c0[1] = 0x696669746f6e206cu64;
+        c0[2] = 0x3a736e6f69746163u64;
+        c0[3] = 0x6f702d676e697020u64;
+        c0[4] = 0x6c726165202c676eu64;
+        c0[5] = 0x6c616e6769732079u64;
+        c0[6] = 0x65636e6163202c73u64;
+        c0[7] = 0x2c6e6f6974616c6cu64;
         mutable c1: [u64; 8];
-        c1[0] = 0x657275736f6c6320u64; c1[1] = 0x726468746977202cu64;
-        c1[2] = 0x646e61206c617761u64; c1[3] = 0x656e696174657220u64;
-        c1[4] = 0x6e69646e75662064u64; c1[5] = 0x6465737361702067u64;
+        c1[0] = 0x657275736f6c6320u64;
+        c1[1] = 0x726468746977202cu64;
+        c1[2] = 0x646e61206c617761u64;
+        c1[3] = 0x656e696174657220u64;
+        c1[4] = 0x6e69646e75662064u64;
+        c1[5] = 0x6465737361702067u64;
         c1[6] = 0x000000000000000au64;
         |helpers|::write_two(gate, @c0, 64u64, @c1, 49u64);
         0u64
     }
 }
 
-public machine worker(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none blocks? {
+public machine worker(
+    gate: @|kernel|::Gate,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+{
     let input: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     let output: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
     transition {
@@ -260,76 +383,144 @@ public machine worker(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none bloc
         _ -> blocks? peer_worker(gate, mode, input, output)
     }
 
-    machine creator_worker(gate: @|kernel|::Gate, input: u64, output: u64) -> u64 reaches none blocks? {
+    machine creator_worker(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let b: |helpers|::Bell = |helpers|::notify_new(gate);
         _ = |helpers|::notify_delegate(gate, output, b.signal);
         _ = blocks? |helpers|::recv_cap(gate, input);
         0u64
     }
 
-    machine replacement_worker(gate: @|kernel|::Gate, input: u64, output: u64) -> u64 reaches none blocks? {
+    machine replacement_worker(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         mutable nb1: [u64; 8];
         _ = |kernel|::Kernel::notification_budget(gate, @mutable nb1);
         _ = |helpers|::send_word(gate, output, 0x64656772616863u64, 7u64);
         _ = blocks? |helpers|::recv_cap(gate, input);
         mutable nb2: [u64; 8];
         _ = |kernel|::Kernel::notification_budget(gate, @mutable nb2);
-        transition nb1[1] == 1u64 && nb2[1] == 0u64 { true -> 0u64, _ -> 6061u64 }
+        transition nb1[1] == 1u64 && nb2[1] == 0u64 {
+            true -> 0u64,
+            _ -> 6061u64
+        }
     }
 
-    machine peer_worker(gate: @|kernel|::Gate, mode: u64, input: u64, output: u64) -> u64 reaches none blocks? {
+    machine peer_worker(
+        gate: @|kernel|::Gate,
+        mode: u64,
+        input: u64,
+        output: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let raw: |helpers|::PacketOut = blocks? |helpers|::recv_cap(gate, input);
         let bh: u64 = |kernel|::Kernel::notify_signal(gate, raw.words[0]);
         _ = |helpers|::send_word(gate, output, 0x6f6eu64, 2u64);
         _ = blocks? |helpers|::wait_one(gate, input, 300u64);
         let pr: u64 = blocks? |kernel|::Kernel::channels_probe(gate, 8u64, input, 0u64);
-        mutable buf: [u64; 8];
-        let ts: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable buf);
+        mutable receive_words: [u64; 8];
+        let short_receive_status: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable receive_words);
         let wait: u64 = blocks? |helpers|::notify_accept(gate, input);
         _ = |helpers|::send_word(gate, output, 0x6b6fu64, 2u64);
         let signal: u64 = blocks? |helpers|::notify_accept(gate, input);
         _ = |helpers|::send_word(gate, output, 0x6b6fu64, 2u64);
-        transition bh == |kernel|::BAD_HANDLE && pr == |kernel|::BAD_ADDRESS && ts == |kernel|::TOO_SMALL &&
-            |helpers|::ok(wait) && |helpers|::ok(signal) {
+        transition bh == |kernel|::BAD_HANDLE && pr == |kernel|::BAD_ADDRESS && short_receive_status == |kernel|::TOO_SMALL && |helpers|::ok(wait)
+                && |helpers|::ok(signal) {
             true -> blocks? run_mode(gate, mode, output, wait, signal),
             _ -> 6065u64
         }
     }
 
-    machine run_mode(gate: @|kernel|::Gate, mode: u64, output: u64, wait: u64, signal: u64) -> u64 reaches none blocks? {
+    machine run_mode(
+        gate: @|kernel|::Gate,
+        mode: u64,
+        output: u64,
+        wait: u64,
+        signal: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         transition mode == 10u64 {
             true -> blocks? worker_pp(gate, wait, signal),
             _ -> blocks? worker_term(gate, mode, output, wait, signal)
         }
     }
 
-    machine worker_pp(gate: @|kernel|::Gate, wait: u64, signal: u64) -> u64 reaches none blocks? {
+    machine worker_pp(
+        gate: @|kernel|::Gate,
+        wait: u64,
+        signal: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let w0: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait, 0u64, 0u64);
         let rest: bool = blocks? pp_step(gate, signal, wait, 1u64);
         _ = |kernel|::Kernel::notify_signal(gate, signal);
-        transition w0 == |kernel|::NOTIFY_SIGNALED && rest { true -> 0u64, _ -> 6068u64 }
+        transition w0 == |kernel|::NOTIFY_SIGNALED && rest {
+            true -> 0u64,
+            _ -> 6068u64
+        }
 
-        machine pp_step(gate: @|kernel|::Gate, sig: u64, wt: u64, i: u64) -> bool
+        machine pp_step(
+            gate: @|kernel|::Gate,
+            sig: u64,
+            wt: u64,
+            i: u64
+        ) -> bool
             requires i <= ROUNDS
             terminates by ROUNDS - i -> |nat|::Nat::Descending
-            reaches none blocks?
+            reaches none
+            blocks?
         {
             transition i < ROUNDS {
                 true -> blocks? one(gate, sig, wt, i),
                 _ -> true
             }
-            machine one(gate: @|kernel|::Gate, sig: u64, wt: u64, i: u64) -> bool
+            machine one(
+                gate: @|kernel|::Gate,
+                sig: u64,
+                wt: u64,
+                i: u64
+            ) -> bool
                 requires i < ROUNDS
                 terminates by ROUNDS - i -> |nat|::Nat::Descending
-                reaches none blocks?
+                reaches none
+                blocks?
             {
                 let sw: u64 = blocks? sig_wait(gate, sig, wt, 0u64, 0u64);
-                transition sw == |kernel|::NOTIFY_SIGNALED { true -> blocks? pp_step(gate, sig, wt, i + 1u64), _ -> false }
+                transition sw == |kernel|::NOTIFY_SIGNALED {
+                    true -> blocks? pp_step(gate, sig, wt, i + 1u64),
+                    _ -> false
+                }
             }
         }
     }
 
-    machine worker_term(gate: @|kernel|::Gate, mode: u64, output: u64, wait: u64, signal: u64) -> u64 reaches none blocks? {
+    machine worker_term(
+        gate: @|kernel|::Gate,
+        mode: u64,
+        output: u64,
+        wait: u64,
+        signal: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let res: u64 = blocks? sig_wait(gate, signal, wait, 0u64, 0u64);
         transition {
             mode == 17u64 -> finish_bcast(gate, output, res),
@@ -338,21 +529,60 @@ public machine worker(gate: @|kernel|::Gate, mode: u64) -> u64 reaches none bloc
             mode == 13u64 -> blocks? finish_close(gate, wait, res),
             _ -> 6077u64
         }
-        machine finish_bcast(gate: @|kernel|::Gate, output: u64, res: u64) -> u64 reaches none {
+        machine finish_bcast(
+            gate: @|kernel|::Gate,
+            output: u64,
+            res: u64
+        ) -> u64
+            reaches none
+        {
             _ = |helpers|::send_word(gate, output, 0x656e6fu64, 3u64);
-            transition res == |kernel|::NOTIFY_SIGNALED { true -> 0u64, _ -> 6070u64 }
+            transition res == |kernel|::NOTIFY_SIGNALED {
+                true -> 0u64,
+                _ -> 6070u64
+            }
         }
-        machine finish_cancel(gate: @|kernel|::Gate, wait: u64, res: u64) -> u64 reaches none blocks? {
+        machine finish_cancel(
+            gate: @|kernel|::Gate,
+            wait: u64,
+            res: u64
+        ) -> u64
+            reaches none
+            blocks?
+        {
             let w: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait, |helpers|::now(gate), 1u64);
-            transition res == |helpers|::NOTIFY_CANCELLED && w == |kernel|::NOTIFY_TIMED_OUT { true -> 0u64, _ -> 6071u64 }
+            transition res == |helpers|::NOTIFY_CANCELLED && w == |kernel|::NOTIFY_TIMED_OUT {
+                true -> 0u64,
+                _ -> 6071u64
+            }
         }
-        machine finish_revoke(gate: @|kernel|::Gate, wait: u64, res: u64) -> u64 reaches none blocks? {
+        machine finish_revoke(
+            gate: @|kernel|::Gate,
+            wait: u64,
+            res: u64
+        ) -> u64
+            reaches none
+            blocks?
+        {
             let w: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait, 0u64, 0u64);
-            transition res == |helpers|::NOTIFY_REVOKED && w == |kernel|::REVOKED { true -> 0u64, _ -> 6073u64 }
+            transition res == |helpers|::NOTIFY_REVOKED && w == |kernel|::REVOKED {
+                true -> 0u64,
+                _ -> 6073u64
+            }
         }
-        machine finish_close(gate: @|kernel|::Gate, wait: u64, res: u64) -> u64 reaches none blocks? {
+        machine finish_close(
+            gate: @|kernel|::Gate,
+            wait: u64,
+            res: u64
+        ) -> u64
+            reaches none
+            blocks?
+        {
             let w: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait, 0u64, 0u64);
-            transition res == |helpers|::NOTIFY_CLOSED && w == |kernel|::PEER_CLOSED { true -> 0u64, _ -> 6075u64 }
+            transition res == |helpers|::NOTIFY_CLOSED && w == |kernel|::PEER_CLOSED {
+                true -> 0u64,
+                _ -> 6075u64
+            }
         }
     }
 }
