@@ -15,12 +15,13 @@ public machine owner(
     blocks?
 {
     let descendants: u64 = argument & 255u64;
-    let l0: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
-    let l1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
-    let l2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
-    let port0: u64 = |kernel|::Kernel::task_port(gate, 0u64);
-    transition descendants <= 2u64 && l0 < |kernel|::ERROR_BASE && l1 < |kernel|::ERROR_BASE && l2 < |kernel|::ERROR_BASE && port0 < |kernel|::ERROR_BASE {
-        true -> blocks? spawn_branch(gate, argument, descendants, l0, l1, l2, port0),
+    let branch_launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let first_descendant_launch: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
+    let second_descendant_launch: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+    let branch_task_port: u64 = |kernel|::Kernel::task_port(gate, 0u64);
+    transition descendants <= 2u64 && branch_launch < |kernel|::ERROR_BASE && first_descendant_launch < |kernel|::ERROR_BASE && second_descendant_launch < |kernel|::ERROR_BASE
+            && branch_task_port < |kernel|::ERROR_BASE {
+        true -> blocks? spawn_branch(gate, argument, descendants, branch_launch, first_descendant_launch, second_descendant_launch, branch_task_port),
         _ -> (1u64)
     }
 
@@ -28,10 +29,10 @@ public machine owner(
         gate: @|kernel|::Gate,
         argument: u64,
         descendants: u64,
-        l0: u64,
-        l1: u64,
-        l2: u64,
-        port0: u64
+        branch_launch: u64,
+        first_descendant_launch: u64,
+        second_descendant_launch: u64,
+        branch_task_port: u64
     ) -> u64
         requires descendants <= 2u64
         reaches none
@@ -39,12 +40,12 @@ public machine owner(
     {
         mutable endpoints: [u64; 5];
         mutable loans: [u64; 14];
-        loans[0] = choose_loan(descendants >= 1u64, l1);
-        loans[1] = choose_loan(descendants >= 2u64, l2);
-        let child: u64 = blocks? |task|::spawn(gate, l0, argument, @endpoints, 0u64, @loans, descendants);
-        let opened: |ipc|::Opened = |helpers|::port_connect(gate, port0);
+        loans[0] = choose_loan(descendants >= 1u64, first_descendant_launch);
+        loans[1] = choose_loan(descendants >= 2u64, second_descendant_launch);
+        let child: u64 = blocks? |task|::spawn(gate, branch_launch, argument, @endpoints, 0u64, @loans, descendants);
+        let opened: |ipc|::Opened = |helpers|::port_connect(gate, branch_task_port);
         transition child < |kernel|::ERROR_BASE {
-            true -> blocks? unpack_port(gate, descendants, l1, l2, child, opened),
+            true -> blocks? unpack_port(gate, descendants, first_descendant_launch, second_descendant_launch, child, opened),
             _ -> (2u64)
         }
     }
@@ -62,8 +63,8 @@ public machine owner(
     machine unpack_port(
         gate: @|kernel|::Gate,
         descendants: u64,
-        l1: u64,
-        l2: u64,
+        first_descendant_launch: u64,
+        second_descendant_launch: u64,
         child: u64,
         opened: |ipc|::Opened
     ) -> u64
@@ -71,7 +72,8 @@ public machine owner(
         blocks?
     {
         transition opened {
-            |ipc|::Opened::Ready { channel } -> blocks? coordinate(gate, descendants, l1, l2, child, channel.sender, channel.receiver),
+            |ipc|::Opened::Ready { channel } ->
+                blocks? coordinate(gate, descendants, first_descendant_launch, second_descendant_launch, child, channel.sender, channel.receiver),
             |ipc|::Opened::Failed { code } -> (3u64)
         }
     }
@@ -79,8 +81,8 @@ public machine owner(
     machine coordinate(
         gate: @|kernel|::Gate,
         descendants: u64,
-        l1: u64,
-        l2: u64,
+        first_descendant_launch: u64,
+        second_descendant_launch: u64,
         child: u64,
         start_ep: u64,
         ready_ep: u64
@@ -97,11 +99,11 @@ public machine owner(
         let cancelled: u64 = blocks? |kernel|::Kernel::task_cancel(gate, child);
         let waited: |task|::Exit = blocks? |task|::wait(gate, child);
         // Loans return only after the entire spinning subtree is reclaimed.
-        let r1: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
-        let r2: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
+        let reclaimed_first_launch: u64 = |kernel|::Kernel::launch_at(gate, 1u64);
+        let reclaimed_second_launch: u64 = |kernel|::Kernel::launch_at(gate, 2u64);
         let lent: bool = descendants != 0u64;
-        transition w_ready && p_peer && p_branch && w_done && cancelled == 0u64 && is_cancelled(waited) && r1 < |kernel|::ERROR_BASE && r2 < |kernel|::ERROR_BASE
-                && ((r1 != l1) == lent) && ((r2 != l2) == lent) {
+        transition w_ready && p_peer && p_branch && w_done && cancelled == 0u64 && is_cancelled(waited) && reclaimed_first_launch < |kernel|::ERROR_BASE
+                && reclaimed_second_launch < |kernel|::ERROR_BASE && ((reclaimed_first_launch != first_descendant_launch) == lent) && ((reclaimed_second_launch != second_descendant_launch) == lent) {
             true -> (0u64),
             _ -> (4u64)
         }
