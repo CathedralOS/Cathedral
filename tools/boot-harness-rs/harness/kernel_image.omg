@@ -56,9 +56,34 @@ reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemContentRead + |fs_au
     transition hit {
         true -> true,
         false -> {
+            mutable psi_stamp: |u|::PathBuf;
+            mutable boot_rec: |u|::PathBuf;
+            mutable deliv_rec: |u|::PathBuf;
+            let have_paths: bool = |u|::p_join(work, "psi.inputs", @mutable psi_stamp)
+                && |u|::p_join(work, "bootstrap.rec", @mutable boot_rec)
+                && |u|::p_join(work, "delivery.rec", @mutable deliv_rec);
+            mutable saved_psi: |u|::PathBuf;
+            let psi_hit: bool = have_paths && measured
+                && (blocks? |u|::is_regular_file(|u|::pslice(@boot_rec)))
+                && (blocks? |u|::is_regular_file(|u|::pslice(@deliv_rec)))
+                && (blocks? |u|::read_file_small(|u|::pslice(@psi_stamp), @mutable saved_psi))
+                && |u|::bytes_eq(|u|::pslice(@saved_psi), |u|::pslice(@before));
             let env: [@'a [u8]; 0] = [];
-            let argv: [@'a [u8]; 5] = ["--build", compiler, repo, work, library];
-            let built: bool = (blocks? |u|::spawn_inherit(builder, @argv[..], repo, @env[..])) == 0
+            let psi_ok: bool = match psi_hit {
+                true -> true,
+                false -> {
+                    let argv1: [@'a [u8]; 5] = ["--build-psi", compiler, repo, work, library];
+                    let ok1: bool = (blocks? |u|::spawn_inherit(builder, @argv1[..], repo, @env[..])) == 0;
+                    match ok1 && have_paths && measured {
+                        true -> { _ = blocks? |u|::write_file(|u|::pslice(@psi_stamp), |u|::pslice(@before)); },
+                        false -> {}
+                    };
+                    ok1
+                }
+            };
+            let argv2: [@'a [u8]; 5] = ["--build-efi", compiler, repo, work, library];
+            let built: bool = psi_ok
+                && (blocks? |u|::spawn_inherit(builder, @argv2[..], repo, @env[..])) == 0
                 && (blocks? |u|::is_regular_file(efi));
             mutable after: |u|::PathBuf;
             match built && measured && (blocks? inputs(repo, compiler, builder, library, packager, @mutable after))
