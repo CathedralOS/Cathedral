@@ -30,6 +30,13 @@ same source compiles natively for Windows, Linux, and macOS with zero Rust or
 - `ops_fixtures.omg`: `capacity-fixture`, `failure-fixture`,
   `startup-path-fixture`, and `configure-fixture`.
 - `ops_verify.omg`: `verify-guest`, `verify-objects`, `verify-retention`,
-  `verify-colors`, `verify-notes`, `verify-desktop`, and `verify-unchanged`.
+  `verify-colors`, `verify-notes`, `verify-stored-notes`, `verify-desktop`, and `verify-unchanged`.
 - `main.omg`: Entrypoint and subcommand dispatcher accepting both
   `engines volume <subcommand> ...` and `<subcommand> ...`.
+
+For a store-backed Notes fixture, run
+`engines volume verify-stored-notes <seed-image> <guest-image> <offset> <bytes>`.
+The seed is a separate copy taken after installing the two programs and before
+boot. The verifier replays both notes' expected revisions in a private scratch
+copy and compares every resulting record, including object history, parent
+edges, allocator state and quota.
