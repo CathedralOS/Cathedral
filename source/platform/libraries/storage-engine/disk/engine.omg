@@ -2167,21 +2167,22 @@ machine step_one_level(
         blocks?
         terminates?
     {
-        mutable lb: [u8; 4096];
-        mutable rb: [u8; 4096];
-        let sp: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
+        mutable left_branch_bytes: [u8; 4096];
+        mutable right_branch_bytes: [u8; 4096];
+        let branch_split_result: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
             old_b,
             slot,
             step.left_page,
             @step.sep_key,
             step.right_page,
-            @mutable lb,
-            @mutable rb
+            @mutable left_branch_bytes,
+            @mutable right_branch_bytes
         );
-        let a1: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, @lb);
-        transition a1 {
+        let left_branch_write: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, @left_branch_bytes);
+        transition left_branch_write {
             |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? write_right_branch(engine, gate, clock, vol, bp, @rb, step, page_index, sp)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                blocks? write_right_branch(engine, gate, clock, vol, bp, @right_branch_bytes, step, page_index, branch_split_result)
         }
     }
 
@@ -2191,19 +2192,19 @@ machine step_one_level(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         bp: u64,
-        rb: @[u8; 4096],
+        right_branch_bytes: @[u8; 4096],
         step: @mutable UpStep,
         left_p: u64,
-        sp: |branch|::BranchSplitOutcome
+        branch_split_result: |branch|::BranchSplitOutcome
     ) -> TxOutcome
         reaches none
         blocks?
         terminates?
     {
-        let a2: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, rb);
-        transition a2 {
+        let right_branch_write: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, right_branch_bytes);
+        transition right_branch_write {
             |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> finish_split_branch(bp, step, left_p, page_index, sp)
+            |superblock|::AllocOutcome::Page { page_index } -> finish_split_branch(bp, step, left_p, page_index, branch_split_result)
         }
     }
 
@@ -2212,12 +2213,12 @@ machine step_one_level(
         step: @mutable UpStep,
         left_p: u64,
         right_p: u64,
-        sp: |branch|::BranchSplitOutcome
+        branch_split_result: |branch|::BranchSplitOutcome
     ) -> TxOutcome
         reaches none
     {
         record_freed(step, bp);
-        transition sp {
+        transition branch_split_result {
             |branch|::BranchSplitOutcome::Split { promoted_key } -> set_split(step, left_p, promoted_key, right_p)
         }
     }
