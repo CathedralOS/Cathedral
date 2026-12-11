@@ -32,25 +32,21 @@ standard.
 
 ## Open questions
 
-### How should the seat recover after the live root Matrix exits?
+### Which actions should the seat offer after the live root Matrix exits?
 
-The interactive shell needs a user-visible transition when its admitted root
-exits after sign-in. A replacement can reopen persisted state, but drafts held
-only by the exited process may already be lost. The [seat
-specification](wiki/spec/human_surface/compositor_and_seat.md) requires a
-protected recovery path and explicitly leaves restart policy open.
-[Admission](source/distribution/desktop/shell/process/admission.omg) records
-the display, input and root task handles. The [session
-loop](source/distribution/desktop/shell/process/session.omg) uses the admitted
-root peer. Neither contract chooses the post-exit user experience.
+The [session loop](source/distribution/desktop/shell/process/session.omg)
+detects root exit, stops playback, retires storage and admits a display for
+the static `SESSION ENDED` / `PLEASE RESTART` screen. The
+[live recovery test](tools/boot-harness-rs/qemu-runner/qmp_desktop_live_recovery.omg)
+checks that screen after a root failure. A new session can reopen persisted
+state. Unsaved drafts held by the old session may already be lost.
 
-- **Recommended:** Present protected recovery controls, disclose possible
-  draft loss, and offer an explicit return to sign-in. Starting a new session
-  then requires a user action.
-- Automatically relaunch once. This restores access with less interaction,
-  but must disclose the new session and define what happens on a second exit.
-- Keep the seat on a terminal recovery screen until an explicit restart.
-  This preserves the failure state for inspection and delays interactive use.
+The [seat specification](wiki/spec/human_surface/compositor_and_seat.md)
+requires a protected recovery path and leaves restart policy open. The
+remaining decision concerns the controls and disclosure on the terminal screen.
 
-Detecting exit, retiring stale handles, and keeping recovery input independent
-of the failed root can proceed separately from this policy choice.
+- **Recommended:** Explain the possible loss of drafts and offer a protected
+  return to sign-in. Start a new session only on explicit user action.
+- Automatically relaunch once, disclose that a new session has started and
+  fall back to the terminal screen on another exit.
+- Keep the current static terminal screen and require an external restart.
