@@ -10837,7 +10837,7 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   aligned 32-bit operations on identification, liveness, IRQ status, raise and
   acknowledge registers individually. DMA control shares the first BAR page,
   so mapping that whole page into the driver would exceed the grant.
-  The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255. The native ACPI resource decoder resolves the captured link buffers to the same GSIs. The native row decoder and selector now resolve all 128 captured four-field q35 packages by device and pin through their declared link scope. The native declaration walker finds the 1,852-byte APIC-mode package by its absolute path in the complete DSDT. The same 128 queries pass after inserting another declaration ahead of the routing packages. Evaluating the guest firmware method to choose its result remains open.
+  The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255. The native ACPI resource decoder resolves the captured link buffers to the same GSIs. The native row decoder and selector now resolve all 128 captured four-field q35 packages by device and pin through their declared link scope. The native declaration walker finds the 1,852-byte APIC-mode package by its absolute path in the complete DSDT. The same 128 queries pass after inserting another declaration ahead of the routing packages. The EFI witness now evaluates the firmware methods that choose the routing package.
   A stopped-VM qtest also verified level-triggered delivery to CPU 0's local APIC in all three slots, including remote IRR and acknowledgement. The native board encoder covers the corresponding redirection entries.
   The live witness must verify the inverted liveness value, interrupt wake and
   acknowledge, cancellation of a blocked waiter on driver retirement, and
@@ -10851,7 +10851,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   three table checksums. The EFI witness executes the original `_PIC` and `_PRT`
   methods in both interrupt modes. The APIC-mode resource check follows the
   returned link’s Device, hardware ID and current resource buffer. The
-  userspace driver, interrupt waiter retirement and fresh lease remain open.
+  board also enumerates multifunction PCI endpoints and checks the declared
+  interrupt pin. In six QEMU/OVMF boots it selected EDU at 01.0, 02.0,
+  03.0 and 02.1, reported absence, and refused two EDU functions without
+  changing either BAR or command word. Userspace register access, interrupt
+  waiter retirement and fresh lease remain open.
 
 An intermittent ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a

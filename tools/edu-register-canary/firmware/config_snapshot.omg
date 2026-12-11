@@ -1,0 +1,49 @@
+// Independent before/after check for each EDU function in the guest.
+use {hardware}/pci_config.omg as config;
+use {arch}/board/pci/edu.omg;
+use {arch}/board/pci/pci.omg;
+use {omega}/language/core/hardware/assembly.omg;
+
+machine identity(index: u64) -> u64 requires index < 256 reaches |assembly|::PortIo {
+    let device: u8 = (index / 8) as u8;
+    let function: u8 = (index % 8) as u8;
+    transition device < 32 && function < 8 {
+        true -> {
+            let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
+            transition |edu|::is_edu(id) {
+                true -> {
+                    let bar: u32 = |config|::read32(0, device, function, |pci|::REG_BAR0);
+                    let command: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
+                    0x8000000000000000u64 | ((command as u64) << 32) | (bar as u64)
+                },
+                false -> 0
+            }
+        },
+        false -> 0
+    }
+}
+
+public machine capture(before: @mutable [u64; 256], index: u64)
+requires index <= 256 terminates by 256 - index reaches |assembly|::PortIo {
+    transition index < 256 {
+        true -> { before[index] = identity(index); capture(before, index + 1) },
+        false -> {}
+    }
+}
+
+public machine matches(before: @[u64; 256], index: u64, selected: u64) -> bool
+requires index <= 256 terminates by 256 - index reaches |assembly|::PortIo {
+    transition index < 256 {
+        true -> {
+            let expected: u64 = match index == selected {
+                true -> before[index] & (0xffffffffffffffffu64 ^ ((|pci|::CMD_BUS_MASTER as u64) << 32)),
+                false -> before[index]
+            };
+            transition identity(index) == expected {
+                true -> matches(before, index + 1, selected),
+                false -> false
+            }
+        },
+        false -> true
+    }
+}
