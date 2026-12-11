@@ -165,8 +165,18 @@ public machine process_resource_set(
         reaches none
         blocks?
     {
-        let out: |resources|::SetOutcome = |resources|::resources_set(@mutable comp.resources, owner_scope, res_id, gen, rw, rh, stride, object, bytes);
-        transition out {
+        let resource_set_outcome: |resources|::SetOutcome = |resources|::resources_set(
+            @mutable comp.resources,
+            owner_scope,
+            res_id,
+            gen,
+            rw,
+            rh,
+            stride,
+            object,
+            bytes
+        );
+        transition resource_set_outcome {
             |resources|::SetOutcome::Inserted -> ([0u64, res_id, gen, 0u64, 0u64, 0u64]),
             |resources|::SetOutcome::Replaced { old_handle } -> blocks? after_replace(gate, old_handle, object, res_id, gen),
             |resources|::SetOutcome::Full -> blocks? reject_obj(gate, object, |user|::NO_MEMORY)
@@ -434,7 +444,7 @@ public machine process_draw(
     {
         let op: u64 = frame.payload[0u64];
         let lo: u64 = op & 0xffffu64;
-        let tile_idx: u64 = (op >> 16u64) & 0xffu64;
+        let tile_index: u64 = (op >> 16u64) & 0xffu64;
         let flags: u64 = (op >> 24u64) & 0xffu64;
         let hi: u64 = op >> 32u64;
         let x: u64 = frame.payload[1u64];
@@ -444,9 +454,9 @@ public machine process_draw(
         let owner_scope: u64 = frame.payload[5u64];
         let pages: u64 = |kernel|::Kernel::memory_pages(gate, object);
         let rect_ok: bool = (rw == 0u64 && rh == 0u64) || |display|::valid_rect(surf.width, surf.height, x, y, rw, rh);
-        transition frame.bytes == 48u64 && lo == |draw|::MATRIX_DRAW && tile_idx < |wire|::MATRIX_TILES && flags <= 1u64 && hi == 0u64 && pages == 1u64
+        transition frame.bytes == 48u64 && lo == |draw|::MATRIX_DRAW && tile_index < |wire|::MATRIX_TILES && flags <= 1u64 && hi == 0u64 && pages == 1u64
                 && rect_ok && !comp.presentation.has_revision {
-            true -> blocks? map_batch(gate, surf, comp, draw_buf, tile_idx, flags, x, y, rw, rh, owner_scope, object),
+            true -> blocks? map_batch(gate, surf, comp, draw_buf, tile_index, flags, x, y, rw, rh, owner_scope, object),
             _ -> blocks? reject_obj(gate, object, |user|::INVALID_ARGUMENT)
         }
     }
@@ -456,7 +466,7 @@ public machine process_draw(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         draw_buf: @mutable [u8; 4096],
-        tile_idx: u64,
+        tile_index: u64,
         flags: u64,
         x: u64,
         y: u64,
@@ -465,13 +475,13 @@ public machine process_draw(
         owner_scope: u64,
         object: u64
     ) -> [u64; 6]
-        requires tile_idx < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        requires tile_index < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
         reaches none
         blocks?
     {
         let object_map_status: u64 = blocks? |kernel|::Kernel::memory_map_object(gate, object);
         transition object_map_status == 0u64 {
-            true -> blocks? read_batch(gate, surf, comp, draw_buf, tile_idx, flags, x, y, rw, rh, owner_scope, object),
+            true -> blocks? read_batch(gate, surf, comp, draw_buf, tile_index, flags, x, y, rw, rh, owner_scope, object),
             _ -> blocks? reject_obj(gate, object, object_map_status)
         }
     }
@@ -481,7 +491,7 @@ public machine process_draw(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         draw_buf: @mutable [u8; 4096],
-        tile_idx: u64,
+        tile_index: u64,
         flags: u64,
         x: u64,
         y: u64,
@@ -490,13 +500,13 @@ public machine process_draw(
         owner_scope: u64,
         object: u64
     ) -> [u64; 6]
-        requires tile_idx < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        requires tile_index < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
         reaches none
         blocks?
     {
         let rd: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, object, 0u64, draw_buf, 4096u64);
         transition rd == 0u64 {
-            true -> blocks? check_batch(gate, surf, comp, draw_buf, tile_idx, flags, x, y, rw, rh, owner_scope, object),
+            true -> blocks? check_batch(gate, surf, comp, draw_buf, tile_index, flags, x, y, rw, rh, owner_scope, object),
             _ -> blocks? reject_obj(gate, object, rd)
         }
     }
@@ -506,7 +516,7 @@ public machine process_draw(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         draw_buf: @mutable [u8; 4096],
-        tile_idx: u64,
+        tile_index: u64,
         flags: u64,
         x: u64,
         y: u64,
@@ -515,14 +525,14 @@ public machine process_draw(
         owner_scope: u64,
         object: u64
     ) -> [u64; 6]
-        requires tile_idx < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        requires tile_index < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
         reaches none
         blocks?
     {
         let v: |draw|::BatchValidation = |draw|::validate_batch(draw_buf, 4096u64);
         transition v {
             |draw|::BatchValidation::Valid { submission_id, cmd_count, total_bytes } ->
-                blocks? check_cnt(gate, surf, comp, draw_buf, tile_idx, flags, x, y, rw, rh, owner_scope, object, submission_id, cmd_count, total_bytes),
+                blocks? check_cnt(gate, surf, comp, draw_buf, tile_index, flags, x, y, rw, rh, owner_scope, object, submission_id, cmd_count, total_bytes),
             |draw|::BatchValidation::Invalid -> blocks? reject_obj(gate, object, |user|::INVALID_ARGUMENT)
         }
     }
@@ -532,7 +542,7 @@ public machine process_draw(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         draw_buf: @mutable [u8; 4096],
-        tile_idx: u64,
+        tile_index: u64,
         flags: u64,
         x: u64,
         y: u64,
@@ -544,12 +554,12 @@ public machine process_draw(
         cmd_count: u64,
         total_bytes: u64
     ) -> [u64; 6]
-        requires tile_idx < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
+        requires tile_index < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM
         reaches none
         blocks?
     {
         transition cmd_count <= |draw|::MAX_DRAW_COMMANDS {
-            true -> blocks? commit_draw(gate, surf, comp, draw_buf, tile_idx, flags, x, y, rw, rh, owner_scope, object, submission_id, cmd_count, total_bytes),
+            true -> blocks? commit_draw(gate, surf, comp, draw_buf, tile_index, flags, x, y, rw, rh, owner_scope, object, submission_id, cmd_count, total_bytes),
             _ -> blocks? reject_obj(gate, object, |user|::INVALID_ARGUMENT)
         }
     }
@@ -559,7 +569,7 @@ public machine process_draw(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |comp_engine|::CompositorState,
         draw_buf: @mutable [u8; 4096],
-        tile_idx: u64,
+        tile_index: u64,
         flags: u64,
         x: u64,
         y: u64,
@@ -571,27 +581,27 @@ public machine process_draw(
         cmd_count: u64,
         total_bytes: u64
     ) -> [u64; 6]
-        requires tile_idx < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && cmd_count <= |draw|::MAX_DRAW_COMMANDS
+        requires tile_index < 64u64 && surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && cmd_count <= |draw|::MAX_DRAW_COMMANDS
         reaches none
         blocks?
     {
-        let ev: |resources|::BatchEval = |resources|::evaluate_batch(@comp.resources, owner_scope, draw_buf, cmd_count);
-        let old_token: u64 = comp.image_tokens[tile_idx];
+        let batch_evaluation: |resources|::BatchEval = |resources|::evaluate_batch(@comp.resources, owner_scope, draw_buf, cmd_count);
+        let old_token: u64 = comp.image_tokens[tile_index];
         let rect: |geometry|::Rect = make_rect(x, y, rw, rh);
-        let drect: |geometry|::Rect = |tiles|::tiles_draw(@mutable comp.tiles, tile_idx, rect, total_bytes);
-        comp.image_tokens[tile_idx] = object;
-        comp.draw_owners[tile_idx] = owner_scope;
+        let drect: |geometry|::Rect = |tiles|::tiles_draw(@mutable comp.tiles, tile_index, rect, total_bytes);
+        comp.image_tokens[tile_index] = object;
+        comp.draw_owners[tile_index] = owner_scope;
         mutable dmg: |geometry|::DamageList = |geometry|::damage_empty();
         |geometry|::damage_push(@mutable dmg, drect);
         blocks? |scanout|::redraw_list(gate, surf, comp, @dmg, draw_buf);
-        blocks? finalize_custody(gate, comp, tile_idx, flags, old_token, object);
+        blocks? finalize_custody(gate, comp, tile_index, flags, old_token, object);
         [
             0u64,
             submission_id,
-            ev.missing_count,
-            ev.first_missing_id,
-            ev.first_missing_gen,
-            ev.executed_count
+            batch_evaluation.missing_count,
+            batch_evaluation.first_missing_id,
+            batch_evaluation.first_missing_gen,
+            batch_evaluation.executed_count
         ]
     }
 
@@ -612,19 +622,19 @@ public machine process_draw(
     machine finalize_custody(
         gate: @|kernel|::Gate,
         comp: @mutable |comp_engine|::CompositorState,
-        tile_idx: u64,
+        tile_index: u64,
         flags: u64,
         old_token: u64,
         object: u64
     )
-        requires tile_idx < 64u64
+        requires tile_index < 64u64
         reaches none
         blocks?
     {
         // Release prior tile backing strictly after scanout completes.
         blocks? release_if(gate, old_token != 0u64 && old_token != object, old_token);
         transition (flags & |draw|::DRAW_FLAG_ONESHOT) != 0u64 {
-            true -> blocks? clear_oneshot(gate, comp, tile_idx, object),
+            true -> blocks? clear_oneshot(gate, comp, tile_index, object),
             _ -> done()
         }
     }
@@ -632,16 +642,16 @@ public machine process_draw(
     machine clear_oneshot(
         gate: @|kernel|::Gate,
         comp: @mutable |comp_engine|::CompositorState,
-        tile_idx: u64,
+        tile_index: u64,
         object: u64
     )
-        requires tile_idx < 64u64
+        requires tile_index < 64u64
         reaches none
         blocks?
     {
-        comp.tiles.entries[tile_idx] = |tiles|::tile_empty();
-        comp.image_tokens[tile_idx] = 0u64;
-        comp.draw_owners[tile_idx] = 0u64;
+        comp.tiles.entries[tile_index] = |tiles|::tile_empty();
+        comp.image_tokens[tile_index] = 0u64;
+        comp.draw_owners[tile_index] = 0u64;
         blocks? release_if(gate, object != 0u64, object)
     }
 

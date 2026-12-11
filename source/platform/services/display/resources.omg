@@ -167,14 +167,14 @@ public machine resources_set(
 
     machine replace_at(
         res: @mutable Resources,
-        idx: u64,
+        resource_slot_index: u64,
         slot: ResourceSlot
     ) -> SetOutcome
-        requires idx < MAX_RESOURCES
+        requires resource_slot_index < MAX_RESOURCES
         reaches none
     {
-        let old: u64 = res.entries[idx].handle;
-        res.entries[idx] = slot;
+        let old: u64 = res.entries[resource_slot_index].handle;
+        res.entries[resource_slot_index] = slot;
         SetOutcome::Replaced { old_handle: old }
     }
 
@@ -193,13 +193,13 @@ public machine resources_set(
 
     machine insert_at(
         res: @mutable Resources,
-        idx: u64,
+        resource_slot_index: u64,
         slot: ResourceSlot
     ) -> SetOutcome
-        requires idx < MAX_RESOURCES
+        requires resource_slot_index < MAX_RESOURCES
         reaches none
     {
-        res.entries[idx] = slot;
+        res.entries[resource_slot_index] = slot;
         SetOutcome::Inserted
     }
 }
@@ -211,21 +211,21 @@ public machine resources_drop_one(
 ) -> u64
     reaches none
 {
-    let idx: u64 = resources_find(res, owner_scope, res_id);
-    transition idx < MAX_RESOURCES {
-        true -> clear_at(res, idx),
+    let resource_slot_index: u64 = resources_find(res, owner_scope, res_id);
+    transition resource_slot_index < MAX_RESOURCES {
+        true -> clear_at(res, resource_slot_index),
         _ -> (0u64)
     }
 
     machine clear_at(
         res: @mutable Resources,
-        idx: u64
+        resource_slot_index: u64
     ) -> u64
-        requires idx < MAX_RESOURCES
+        requires resource_slot_index < MAX_RESOURCES
         reaches none
     {
-        let old: u64 = res.entries[idx].handle;
-        res.entries[idx] = resource_empty();
+        let old: u64 = res.entries[resource_slot_index].handle;
+        res.entries[resource_slot_index] = resource_empty();
         old
     }
 }
@@ -313,30 +313,30 @@ public machine image_available(
     ensures result <= MAX_RESOURCES
     reaches none
 {
-    let idx: u64 = resources_find(res, owner_scope, res_id);
-    transition idx < MAX_RESOURCES {
-        true -> check_slot(res, idx, expected_gen, src_x, src_y, dst_w, dst_h),
+    let resource_slot_index: u64 = resources_find(res, owner_scope, res_id);
+    transition resource_slot_index < MAX_RESOURCES {
+        true -> check_slot(res, resource_slot_index, expected_gen, src_x, src_y, dst_w, dst_h),
         _ -> (MAX_RESOURCES)
     }
 
     machine check_slot(
         res: @Resources,
-        idx: u64,
+        resource_slot_index: u64,
         expected_gen: u64,
         src_x: u64,
         src_y: u64,
         dst_w: u64,
         dst_h: u64
     ) -> u64
-        requires idx < MAX_RESOURCES
+        requires resource_slot_index < MAX_RESOURCES
         ensures result <= MAX_RESOURCES
         reaches none
     {
-        let e: ResourceSlot = res.entries[idx];
+        let e: ResourceSlot = res.entries[resource_slot_index];
         let x_ok: bool = src_x <= e.width && dst_w <= e.width - src_x;
         let y_ok: bool = src_y <= e.height && dst_h <= e.height - src_y;
         transition e.live && e.handle != 0u64 && e.generation == expected_gen && x_ok && y_ok {
-            true -> (idx),
+            true -> (resource_slot_index),
             _ -> (MAX_RESOURCES)
         }
     }
@@ -358,19 +358,39 @@ public machine evaluate_batch(
         owner_scope: u64,
         buf: @[u8; 4096],
         cmd_count: u64,
-        i: u64,
-        missing: u64,
-        first_id: u64,
-        first_gen: u64,
-        executed: u64
+        command_index: u64,
+        missing_resource_count: u64,
+        first_missing_resource_id: u64,
+        first_missing_generation: u64,
+        executed_command_count: u64
     ) -> BatchEval
-        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i <= cmd_count && missing <= i && executed <= i
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index <= cmd_count
+            && missing_resource_count <= command_index
+            && executed_command_count <= command_index
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
-        transition i < cmd_count {
-            true -> step(res, owner_scope, buf, cmd_count, i, missing, first_id, first_gen, executed),
-            _ -> (BatchEval { missing_count: missing, first_missing_id: first_id, first_missing_gen: first_gen, executed_count: executed })
+        transition command_index < cmd_count {
+            true ->
+                step(
+                    res,
+                    owner_scope,
+                    buf,
+                    cmd_count,
+                    command_index,
+                    missing_resource_count,
+                    first_missing_resource_id,
+                    first_missing_generation,
+                    executed_command_count
+                ),
+            _ ->
+                (BatchEval {
+                    missing_count: missing_resource_count,
+                    first_missing_id: first_missing_resource_id,
+                    first_missing_gen: first_missing_generation,
+                    executed_count: executed_command_count
+                })
         }
     }
 
@@ -379,23 +399,59 @@ public machine evaluate_batch(
         owner_scope: u64,
         buf: @[u8; 4096],
         cmd_count: u64,
-        i: u64,
-        missing: u64,
-        first_id: u64,
-        first_gen: u64,
-        executed: u64
+        command_index: u64,
+        missing_resource_count: u64,
+        first_missing_resource_id: u64,
+        first_missing_generation: u64,
+        executed_command_count: u64
     ) -> BatchEval
-        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i < cmd_count && missing <= i && executed <= i
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < cmd_count
+            && missing_resource_count <= command_index
+            && executed_command_count <= command_index
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
-        let w: [u64; 8] = |draw|::decode_cmd(buf, i);
+        let w: [u64; 8] = |draw|::decode_cmd(buf, command_index);
         let op: u64 = w[0u64];
         transition {
             op == |draw|::DRAW_OP_FILL_RECT || op == |draw|::DRAW_OP_STROKE_RECT || op == |draw|::DRAW_OP_GLYPH_RUN ->
-                walk(res, owner_scope, buf, cmd_count, i + 1u64, missing, first_id, first_gen, executed + 1u64),
-            op == |draw|::DRAW_OP_IMAGE -> check_img(res, owner_scope, buf, cmd_count, i, missing, first_id, first_gen, executed, w),
-            _ -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing, first_id, first_gen, executed)
+                walk(
+                    res,
+                    owner_scope,
+                    buf,
+                    cmd_count,
+                    command_index + 1u64,
+                    missing_resource_count,
+                    first_missing_resource_id,
+                    first_missing_generation,
+                    executed_command_count + 1u64
+                ),
+            op == |draw|::DRAW_OP_IMAGE ->
+                check_img(
+                    res,
+                    owner_scope,
+                    buf,
+                    cmd_count,
+                    command_index,
+                    missing_resource_count,
+                    first_missing_resource_id,
+                    first_missing_generation,
+                    executed_command_count,
+                    w
+                ),
+            _ ->
+                walk(
+                    res,
+                    owner_scope,
+                    buf,
+                    cmd_count,
+                    command_index + 1u64,
+                    missing_resource_count,
+                    first_missing_resource_id,
+                    first_missing_generation,
+                    executed_command_count
+                )
         }
     }
 
@@ -404,23 +460,50 @@ public machine evaluate_batch(
         owner_scope: u64,
         buf: @[u8; 4096],
         cmd_count: u64,
-        i: u64,
-        missing: u64,
-        first_id: u64,
-        first_gen: u64,
-        executed: u64,
+        command_index: u64,
+        missing_resource_count: u64,
+        first_missing_resource_id: u64,
+        first_missing_generation: u64,
+        executed_command_count: u64,
         w: [u64; 8]
     ) -> BatchEval
-        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i < cmd_count && missing <= i && executed <= i
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < cmd_count
+            && missing_resource_count <= command_index
+            && executed_command_count <= command_index
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
         let src_x: u64 = w[7u64] & 0xffffffffu64;
         let src_y: u64 = w[7u64] >> 32u64;
-        let idx: u64 = image_available(res, owner_scope, w[5u64], w[6u64], src_x, src_y, w[3u64], w[4u64]);
-        transition idx < MAX_RESOURCES {
-            true -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing, first_id, first_gen, executed + 1u64),
-            _ -> record_missing(res, owner_scope, buf, cmd_count, i, missing, first_id, first_gen, executed, w[5u64], w[6u64])
+        let resource_slot_index: u64 = image_available(res, owner_scope, w[5u64], w[6u64], src_x, src_y, w[3u64], w[4u64]);
+        transition resource_slot_index < MAX_RESOURCES {
+            true ->
+                walk(
+                    res,
+                    owner_scope,
+                    buf,
+                    cmd_count,
+                    command_index + 1u64,
+                    missing_resource_count,
+                    first_missing_resource_id,
+                    first_missing_generation,
+                    executed_command_count + 1u64
+                ),
+            _ ->
+                record_missing(
+                    res,
+                    owner_scope,
+                    buf,
+                    cmd_count,
+                    command_index,
+                    missing_resource_count,
+                    first_missing_resource_id,
+                    first_missing_generation,
+                    executed_command_count,
+                    w[5u64],
+                    w[6u64]
+                )
         }
     }
 
@@ -429,21 +512,35 @@ public machine evaluate_batch(
         owner_scope: u64,
         buf: @[u8; 4096],
         cmd_count: u64,
-        i: u64,
-        missing: u64,
-        first_id: u64,
-        first_gen: u64,
-        executed: u64,
+        command_index: u64,
+        missing_resource_count: u64,
+        first_missing_resource_id: u64,
+        first_missing_generation: u64,
+        executed_command_count: u64,
         res_id: u64,
         gen: u64
     ) -> BatchEval
-        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS && i < cmd_count && missing <= i && executed <= i
+        requires cmd_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < cmd_count
+            && missing_resource_count <= command_index
+            && executed_command_count <= command_index
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
-        transition first_id == 0u64 {
-            true -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing + 1u64, res_id, gen, executed),
-            _ -> walk(res, owner_scope, buf, cmd_count, i + 1u64, missing + 1u64, first_id, first_gen, executed)
+        transition first_missing_resource_id == 0u64 {
+            true -> walk(res, owner_scope, buf, cmd_count, command_index + 1u64, missing_resource_count + 1u64, res_id, gen, executed_command_count),
+            _ ->
+                walk(
+                    res,
+                    owner_scope,
+                    buf,
+                    cmd_count,
+                    command_index + 1u64,
+                    missing_resource_count + 1u64,
+                    first_missing_resource_id,
+                    first_missing_generation,
+                    executed_command_count
+                )
         }
     }
 }
