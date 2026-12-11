@@ -588,81 +588,81 @@ public machine leaf_find(
     requires count <= MAX_LEAF_ENTRIES && used >= LEAF_HEADER_BYTES && used <= |page|::PAGE_USABLE && key.length <= |page|::MAX_KEY_BYTES
     reaches none
 {
-    scan(page, LEAF_HEADER_BYTES, 0u64, count, used, key)
-    machine scan(
+    walk_leaf_entries(page, LEAF_HEADER_BYTES, 0u64, count, used, key)
+    machine walk_leaf_entries(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
         count: u64,
         used: u64,
         key: @[u8]
     ) -> LeafLookupOutcome
-        requires idx <= count
+        requires entry_index <= count
             && count <= MAX_LEAF_ENTRIES
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used
             && used <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition idx < count && used - off >= ENTRY_HEADER_BYTES {
-            true -> check_entry(page, off, idx, count, used, key),
-            _ -> (LeafLookupOutcome::NotFound { insert_offset: off })
+        transition entry_index < count && used - entry_byte_offset >= ENTRY_HEADER_BYTES {
+            true -> check_leaf_entry_bounds(page, entry_byte_offset, entry_index, count, used, key),
+            _ -> (LeafLookupOutcome::NotFound { insert_offset: entry_byte_offset })
         }
     }
-    machine check_entry(
+    machine check_leaf_entry_bounds(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
         count: u64,
         used: u64,
         key: @[u8]
     ) -> LeafLookupOutcome
-        requires idx < count
+        requires entry_index < count
             && count <= MAX_LEAF_ENTRIES
             && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && used - off >= 4u64
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used
+            && used - entry_byte_offset >= 4u64
             && used <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(count)
     {
-        let e: LeafEntry = parse_entry(page, off, used);
-        transition e.entry_size > used - off || e.key_len > |page|::MAX_KEY_BYTES || off + ENTRY_HEADER_BYTES + e.key_len > used {
-            true -> (LeafLookupOutcome::NotFound { insert_offset: off }),
-            _ -> cmp_entry(page, off, idx, count, used, key, e)
+        let leaf_entry: LeafEntry = parse_entry(page, entry_byte_offset, used);
+        transition leaf_entry.entry_size > used - entry_byte_offset || leaf_entry.key_len > |page|::MAX_KEY_BYTES || entry_byte_offset + ENTRY_HEADER_BYTES + leaf_entry.key_len > used {
+            true -> (LeafLookupOutcome::NotFound { insert_offset: entry_byte_offset }),
+            _ -> compare_entry_key(page, entry_byte_offset, entry_index, count, used, key, leaf_entry)
         }
     }
-    machine cmp_entry(
+    machine compare_entry_key(
         page: @[u8; 4096],
-        off: u64,
-        idx: u64,
+        entry_byte_offset: u64,
+        entry_index: u64,
         count: u64,
         used: u64,
         key: @[u8],
-        e: LeafEntry
+        leaf_entry: LeafEntry
     ) -> LeafLookupOutcome
-        requires idx < count
+        requires entry_index < count
             && count <= MAX_LEAF_ENTRIES
             && used <= |page|::PAGE_USABLE
-            && off >= LEAF_HEADER_BYTES
-            && off <= used
-            && e.entry_size <= used - off
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= used
+            && leaf_entry.entry_size <= used - entry_byte_offset
             && used <= |page|::PAGE_USABLE
             && key.length <= |page|::MAX_KEY_BYTES
-            && e.key_len <= |page|::MAX_KEY_BYTES
-            && off + ENTRY_HEADER_BYTES + e.key_len <= used
+            && leaf_entry.key_len <= |page|::MAX_KEY_BYTES
+            && entry_byte_offset + ENTRY_HEADER_BYTES + leaf_entry.key_len <= used
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+        terminates by entry_index -> |nat|::Nat::IncreasingTo(count)
     {
-        let ord: |page|::Ordering = |page|::compare_page_slice_with_key(page, off + ENTRY_HEADER_BYTES, e.key_len, key);
-        transition ord {
-            |page|::Ordering::Equal -> (LeafLookupOutcome::Found { entry: e }),
-            |page|::Ordering::Greater -> (LeafLookupOutcome::NotFound { insert_offset: off }),
-            |page|::Ordering::Less -> scan(page, off + e.entry_size, idx + 1u64, count, used, key)
+        let key_ordering: |page|::Ordering = |page|::compare_page_slice_with_key(page, entry_byte_offset + ENTRY_HEADER_BYTES, leaf_entry.key_len, key);
+        transition key_ordering {
+            |page|::Ordering::Equal -> (LeafLookupOutcome::Found { entry: leaf_entry }),
+            |page|::Ordering::Greater -> (LeafLookupOutcome::NotFound { insert_offset: entry_byte_offset }),
+            |page|::Ordering::Less -> walk_leaf_entries(page, entry_byte_offset + leaf_entry.entry_size, entry_index + 1u64, count, used, key)
         }
     }
 }
