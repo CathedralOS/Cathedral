@@ -215,54 +215,54 @@ public machine run(
 
 machine serve(
     gate: @|kernel|::Gate,
-    st: @mutable AppState
+    app_state: @mutable AppState
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let tick: |time|::Tick = |time|::read(gate, st.clock);
+    let tick: |time|::Tick = |time|::read(gate, app_state.clock);
     transition tick {
-        |time|::Tick::Read { value } -> blocks? poll_ctrl(gate, st, value),
+        |time|::Tick::Read { value } -> blocks? poll_control_channel(gate, app_state, value),
         |time|::Tick::Failed { code } -> (1u64)
     }
 
-    machine poll_ctrl(
+    machine poll_control_channel(
         gate: @|kernel|::Gate,
-        st: @mutable AppState,
-        now: u64
+        app_state: @mutable AppState,
+        current_tick: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let event: |server|::Event = blocks? |server|::poll(gate, @mutable st.control, now);
+        let event: |server|::Event = blocks? |server|::poll(gate, @mutable app_state.control, current_tick);
         transition event {
             |server|::Event::Failed { code } -> (0u64),
-            |server|::Event::Pending -> blocks? wait_ctrl(gate, st, now),
-            |server|::Event::Request { frame } -> blocks? handle_frame(gate, st, frame)
+            |server|::Event::Pending -> blocks? wait_for_control_event(gate, app_state, current_tick),
+            |server|::Event::Request { frame } -> blocks? handle_frame(gate, app_state, frame)
         }
     }
 
-    machine wait_ctrl(
+    machine wait_for_control_event(
         gate: @|kernel|::Gate,
-        st: @mutable AppState,
-        now: u64
+        app_state: @mutable AppState,
+        current_tick: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        mutable set: |waiting|::Set;
-        |waiting|::reset(@mutable set, |time|::after(now, 100u64));
-        |server|::watch(@st.control, @mutable set);
-        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
-        blocks? serve(gate, st)
+        mutable control_wait_set: |waiting|::Set;
+        |waiting|::reset(@mutable control_wait_set, |time|::after(current_tick, 100u64));
+        |server|::watch(@app_state.control, @mutable control_wait_set);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @control_wait_set);
+        blocks? serve(gate, app_state)
     }
 
     machine handle_frame(
         gate: @|kernel|::Gate,
-        st: @mutable AppState,
+        app_state: @mutable AppState,
         frame: |conn|::Frame
     ) -> u64
         reaches none
@@ -270,7 +270,7 @@ machine serve(
         terminates?
     {
         transition frame.bytes == 64u64 {
-            true -> blocks? dispatch(gate, st, frame.payload),
+            true -> blocks? dispatch(gate, app_state, frame.payload),
             _ -> (1u64)
         }
     }
@@ -278,16 +278,16 @@ machine serve(
 
 machine reply_continue(
     gate: @|kernel|::Gate,
-    st: @mutable AppState,
-    words: [u64; 8]
+    app_state: @mutable AppState,
+    reply_words: [u64; 8]
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    let status: u64 = blocks? |server|::reply(gate, @mutable st.control, @words);
-    transition status == 0u64 {
-        true -> blocks? serve(gate, st),
+    let reply_status: u64 = blocks? |server|::reply(gate, @mutable app_state.control, @reply_words);
+    transition reply_status == 0u64 {
+        true -> blocks? serve(gate, app_state),
         _ -> (0u64)
     }
 }
