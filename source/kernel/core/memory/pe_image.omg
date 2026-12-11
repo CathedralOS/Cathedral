@@ -324,17 +324,18 @@ public machine pe_image_parse_header(
         align: u64,
         img_bytes: u64,
         headers: u64,
-        secs: @mutable [|img|::ImageSection; 16],
-        i: u64,
+        image_sections: @mutable [|img|::ImageSection; 16],
+        section_index: u64,
         has_exec: bool
     ) -> PeParseOutcome
-        requires sec_table <= 0x100010018u64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS && align >= |img|::PAGE && i <= count
+        requires sec_table <= 0x100010018u64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS && align >= |img|::PAGE && section_index <= count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by section_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition i < count {
-            true -> read_size(bytes, base, sec_table, count, align, img_bytes, headers, secs, i, has_exec, sec_table + i * 40u64),
-            _ -> finalize(base, img_bytes, secs, count, has_exec)
+        transition section_index < count {
+            true ->
+                read_size(bytes, base, sec_table, count, align, img_bytes, headers, image_sections, section_index, has_exec, sec_table + section_index * 40u64),
+            _ -> finalize(base, img_bytes, image_sections, count, has_exec)
         }
     }
     machine read_size(
@@ -345,23 +346,24 @@ public machine pe_image_parse_header(
         align: u64,
         img_bytes: u64,
         headers: u64,
-        secs: @mutable [|img|::ImageSection; 16],
-        i: u64,
+        image_sections: @mutable [|img|::ImageSection; 16],
+        section_index: u64,
         has_exec: bool,
-        off: u64
+        section_header_offset: u64
     ) -> PeParseOutcome
         requires sec_table <= 0x100010018u64
             && count >= 1u64
             && count <= |img|::MAX_IMAGE_SECTIONS
             && align >= |img|::PAGE
-            && i < count
-            && off <= 0x100010298u64
+            && section_index < count
+            && section_header_offset <= 0x100010298u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by section_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition read_u32(bytes, off + 8u64) {
+        transition read_u32(bytes, section_header_offset + 8u64) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> read_rva(bytes, base, sec_table, count, align, img_bytes, headers, secs, i, has_exec, off, value)
+            U32Outcome::Ok { value } ->
+                read_rva(bytes, base, sec_table, count, align, img_bytes, headers, image_sections, section_index, has_exec, section_header_offset, value)
         }
     }
     machine read_rva(
@@ -372,24 +374,39 @@ public machine pe_image_parse_header(
         align: u64,
         img_bytes: u64,
         headers: u64,
-        secs: @mutable [|img|::ImageSection; 16],
-        i: u64,
+        image_sections: @mutable [|img|::ImageSection; 16],
+        section_index: u64,
         has_exec: bool,
-        off: u64,
-        sz: u64
+        section_header_offset: u64,
+        section_virtual_size: u64
     ) -> PeParseOutcome
         requires sec_table <= 0x100010018u64
             && count >= 1u64
             && count <= |img|::MAX_IMAGE_SECTIONS
             && align >= |img|::PAGE
-            && i < count
-            && off <= 0x100010298u64
+            && section_index < count
+            && section_header_offset <= 0x100010298u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by section_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition read_u32(bytes, off + 12u64) {
+        transition read_u32(bytes, section_header_offset + 12u64) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> read_flags(bytes, base, sec_table, count, align, img_bytes, headers, secs, i, has_exec, off, sz, value)
+            U32Outcome::Ok { value } ->
+                read_flags(
+                    bytes,
+                    base,
+                    sec_table,
+                    count,
+                    align,
+                    img_bytes,
+                    headers,
+                    image_sections,
+                    section_index,
+                    has_exec,
+                    section_header_offset,
+                    section_virtual_size,
+                    value
+                )
         }
     }
     machine read_flags(
@@ -400,25 +417,26 @@ public machine pe_image_parse_header(
         align: u64,
         img_bytes: u64,
         headers: u64,
-        secs: @mutable [|img|::ImageSection; 16],
-        i: u64,
+        image_sections: @mutable [|img|::ImageSection; 16],
+        section_index: u64,
         has_exec: bool,
-        off: u64,
-        sz: u64,
+        section_header_offset: u64,
+        section_virtual_size: u64,
         rva: u64
     ) -> PeParseOutcome
         requires sec_table <= 0x100010018u64
             && count >= 1u64
             && count <= |img|::MAX_IMAGE_SECTIONS
             && align >= |img|::PAGE
-            && i < count
-            && off <= 0x100010298u64
+            && section_index < count
+            && section_header_offset <= 0x100010298u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by section_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition read_u32(bytes, off + 36u64) {
+        transition read_u32(bytes, section_header_offset + 36u64) {
             U32Outcome::Err -> (PeParseOutcome::Err { err: PeError::ShortHeader }),
-            U32Outcome::Ok { value } -> store_sec(bytes, base, sec_table, count, align, img_bytes, headers, secs, i, has_exec, sz, rva, value)
+            U32Outcome::Ok { value } ->
+                store_sec(bytes, base, sec_table, count, align, img_bytes, headers, image_sections, section_index, has_exec, section_virtual_size, rva, value)
         }
     }
     machine store_sec(
@@ -429,21 +447,37 @@ public machine pe_image_parse_header(
         align: u64,
         img_bytes: u64,
         headers: u64,
-        secs: @mutable [|img|::ImageSection; 16],
-        i: u64,
+        image_sections: @mutable [|img|::ImageSection; 16],
+        section_index: u64,
         has_exec: bool,
-        sz: u64,
+        section_virtual_size: u64,
         rva: u64,
         flags: u64
     ) -> PeParseOutcome
-        requires sec_table <= 0x100010018u64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS && align >= |img|::PAGE && i < count
+        requires sec_table <= 0x100010018u64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS && align >= |img|::PAGE && section_index < count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by section_index -> |nat|::Nat::IncreasingTo(count)
     {
         transition {
-            sz == 0u64 || sz > 0xffffffffu64 || rva < headers || (rva & (align - 1u64)) != 0u64 -> (PeParseOutcome::Err { err: PeError::InvalidSection }),
+            section_virtual_size == 0u64 || section_virtual_size > 0xffffffffu64 || rva < headers || (rva & (align - 1u64)) != 0u64 ->
+                (PeParseOutcome::Err { err: PeError::InvalidSection }),
             rva > |img|::MAX_U64 - base -> (PeParseOutcome::Err { err: PeError::AddressOverflow }),
-            _ -> write_sec(bytes, base, sec_table, count, align, img_bytes, headers, secs, i, has_exec, sz, base + rva, flags)
+            _ ->
+                write_sec(
+                    bytes,
+                    base,
+                    sec_table,
+                    count,
+                    align,
+                    img_bytes,
+                    headers,
+                    image_sections,
+                    section_index,
+                    has_exec,
+                    section_virtual_size,
+                    base + rva,
+                    flags
+                )
         }
     }
     machine write_sec(
@@ -454,25 +488,30 @@ public machine pe_image_parse_header(
         align: u64,
         img_bytes: u64,
         headers: u64,
-        secs: @mutable [|img|::ImageSection; 16],
-        i: u64,
+        image_sections: @mutable [|img|::ImageSection; 16],
+        section_index: u64,
         has_exec: bool,
-        sz: u64,
+        section_virtual_size: u64,
         sec_base: u64,
         flags: u64
     ) -> PeParseOutcome
-        requires sec_table <= 0x100010018u64 && count >= 1u64 && count <= |img|::MAX_IMAGE_SECTIONS && align >= |img|::PAGE && i < count && sz <= 0xffffffffu64
+        requires sec_table <= 0x100010018u64
+            && count >= 1u64
+            && count <= |img|::MAX_IMAGE_SECTIONS
+            && align >= |img|::PAGE
+            && section_index < count
+            && section_virtual_size <= 0xffffffffu64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by section_index -> |nat|::Nat::IncreasingTo(count)
     {
-        let wr: bool = (flags & 0x80000000u64) != 0u64;
-        let ex: bool = (flags & 0x20000000u64) != 0u64;
-        let rounded: u64 = (sz + 4095u64) & 0xfffffffffffff000u64;
-        secs[i] = |img|::ImageSection {
+        let is_writable: bool = (flags & 0x80000000u64) != 0u64;
+        let is_executable: bool = (flags & 0x20000000u64) != 0u64;
+        let rounded: u64 = (section_virtual_size + 4095u64) & 0xfffffffffffff000u64;
+        image_sections[section_index] = |img|::ImageSection {
             range: |img|::ImageRange { base: sec_base, bytes: rounded },
-            permissions: |img|::Permissions { writable: wr, executable: ex }
+            permissions: |img|::Permissions { writable: is_writable, executable: is_executable }
         };
-        scan(bytes, base, sec_table, count, align, img_bytes, headers, secs, i + 1u64, has_exec || ex)
+        scan(bytes, base, sec_table, count, align, img_bytes, headers, image_sections, section_index + 1u64, has_exec || is_executable)
     }
     machine finalize(
         base: u64,
