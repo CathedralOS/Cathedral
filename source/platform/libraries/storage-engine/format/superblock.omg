@@ -71,10 +71,10 @@ public machine bitmap_is_allocated(
     requires page_index < MAX_PAGES
     reaches none
 {
-    let byte_idx: u64 = page_index >> 3u64;
-    let bit: u64 = page_index & 7u64;
-    let mask: u8 = (1u64 << bit) as u8;
-    (bitmap[byte_idx] & mask) != 0u8
+    let bitmap_byte_index: u64 = page_index >> 3u64;
+    let page_bit_index: u64 = page_index & 7u64;
+    let page_bit_mask: u8 = (1u64 << page_bit_index) as u8;
+    (bitmap[bitmap_byte_index] & page_bit_mask) != 0u8
 }
 
 public machine bitmap_set(
@@ -84,10 +84,10 @@ public machine bitmap_set(
     requires page_index < MAX_PAGES
     reaches none
 {
-    let byte_idx: u64 = page_index >> 3u64;
-    let bit: u64 = page_index & 7u64;
-    let mask: u8 = (1u64 << bit) as u8;
-    bitmap[byte_idx] = bitmap[byte_idx] | mask;
+    let bitmap_byte_index: u64 = page_index >> 3u64;
+    let page_bit_index: u64 = page_index & 7u64;
+    let page_bit_mask: u8 = (1u64 << page_bit_index) as u8;
+    bitmap[bitmap_byte_index] = bitmap[bitmap_byte_index] | page_bit_mask;
 }
 
 public machine bitmap_clear(
@@ -97,65 +97,65 @@ public machine bitmap_clear(
     requires page_index < MAX_PAGES
     reaches none
 {
-    let byte_idx: u64 = page_index >> 3u64;
-    let bit: u64 = page_index & 7u64;
-    let mask: u8 = (1u64 << bit) as u8;
-    let inv: u8 = 255u8 ^ mask;
-    bitmap[byte_idx] = bitmap[byte_idx] & inv;
+    let bitmap_byte_index: u64 = page_index >> 3u64;
+    let page_bit_index: u64 = page_index & 7u64;
+    let page_bit_mask: u8 = (1u64 << page_bit_index) as u8;
+    let clear_bit_mask: u8 = 255u8 ^ page_bit_mask;
+    bitmap[bitmap_byte_index] = bitmap[bitmap_byte_index] & clear_bit_mask;
 }
 
 // Allocate the lowest page index >= 2 that is free in BOTH the committed snapshot
 // and the active staged transaction, guaranteeing committed pages are never overwritten.
 public machine bitmap_alloc_cow(
-    committed: @[u8; 2048],
-    staged: @mutable [u8; 2048],
+    committed_bitmap: @[u8; 2048],
+    staged_bitmap: @mutable [u8; 2048],
     page_count: u64
 ) -> AllocOutcome
     requires page_count >= MIN_PAGES && page_count <= MAX_PAGES
     reaches none
 {
-    scan(committed, staged, 2u64, page_count)
-    machine scan(
-        committed: @[u8; 2048],
-        staged: @mutable [u8; 2048],
-        idx: u64,
-        limit: u64
+    scan_free_pages(committed_bitmap, staged_bitmap, 2u64, page_count)
+    machine scan_free_pages(
+        committed_bitmap: @[u8; 2048],
+        staged_bitmap: @mutable [u8; 2048],
+        candidate_page_index: u64,
+        page_count: u64
     ) -> AllocOutcome
-        requires idx >= 2u64 && idx <= limit && limit <= MAX_PAGES
+        requires candidate_page_index >= 2u64 && candidate_page_index <= page_count && page_count <= MAX_PAGES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+        terminates by candidate_page_index -> |nat|::Nat::IncreasingTo(page_count)
     {
-        transition idx < limit {
-            true -> check_one(committed, staged, idx, limit),
+        transition candidate_page_index < page_count {
+            true -> check_candidate_page(committed_bitmap, staged_bitmap, candidate_page_index, page_count),
             _ -> (AllocOutcome::Full)
         }
     }
-    machine check_one(
-        committed: @[u8; 2048],
-        staged: @mutable [u8; 2048],
-        idx: u64,
-        limit: u64
+    machine check_candidate_page(
+        committed_bitmap: @[u8; 2048],
+        staged_bitmap: @mutable [u8; 2048],
+        candidate_page_index: u64,
+        page_count: u64
     ) -> AllocOutcome
-        requires idx >= 2u64 && idx < limit && limit <= MAX_PAGES
+        requires candidate_page_index >= 2u64 && candidate_page_index < page_count && page_count <= MAX_PAGES
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+        terminates by candidate_page_index -> |nat|::Nat::IncreasingTo(page_count)
     {
-        let used_c: bool = bitmap_is_allocated(committed, idx);
-        let used_s: bool = bitmap_is_allocated(staged, idx);
-        transition !used_c && !used_s {
-            true -> take_page(staged, idx),
-            _ -> scan(committed, staged, idx + 1u64, limit)
+        let committed_page_is_allocated: bool = bitmap_is_allocated(committed_bitmap, candidate_page_index);
+        let staged_page_is_allocated: bool = bitmap_is_allocated(staged_bitmap, candidate_page_index);
+        transition !committed_page_is_allocated && !staged_page_is_allocated {
+            true -> reserve_candidate_page(staged_bitmap, candidate_page_index),
+            _ -> scan_free_pages(committed_bitmap, staged_bitmap, candidate_page_index + 1u64, page_count)
         }
     }
-    machine take_page(
-        staged: @mutable [u8; 2048],
-        idx: u64
+    machine reserve_candidate_page(
+        staged_bitmap: @mutable [u8; 2048],
+        candidate_page_index: u64
     ) -> AllocOutcome
-        requires idx >= 2u64 && idx < MAX_PAGES
+        requires candidate_page_index >= 2u64 && candidate_page_index < MAX_PAGES
         reaches none
     {
-        bitmap_set(staged, idx);
-        AllocOutcome::Page { page_index: idx }
+        bitmap_set(staged_bitmap, candidate_page_index);
+        AllocOutcome::Page { page_index: candidate_page_index }
     }
 }
 
