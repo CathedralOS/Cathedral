@@ -222,46 +222,52 @@ machine start_storage(
 
     machine connect_ctrl(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
-        ch: |ipc|::Channel
+        driver: @mutable Driver,
+        control_channel: |ipc|::Channel
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let tick: |time|::Tick = |time|::read(gate, d.clock);
+        let tick: |time|::Tick = |time|::read(gate, driver.clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? do_connect(gate, d, ch, |time|::after(value, 400u64)),
+            |time|::Tick::Read { value } -> blocks? connect_store_control(gate, driver, control_channel, |time|::after(value, 400u64)),
             |time|::Tick::Failed { code } -> (5u64)
         }
     }
 
-    machine do_connect(
+    machine connect_store_control(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
-        ch: |ipc|::Channel,
+        driver: @mutable Driver,
+        control_channel: |ipc|::Channel,
         deadline: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let st: u64 = blocks? |conn|::connect(gate, @mutable d.store_ctrl, ch.sender, ch.receiver, deadline);
-        transition st == 0u64 {
-            true -> blocks? check_health(gate, d),
+        let store_control_connect_status: u64 = blocks? |conn|::connect(
+            gate,
+            @mutable driver.store_ctrl,
+            control_channel.sender,
+            control_channel.receiver,
+            deadline
+        );
+        transition store_control_connect_status == 0u64 {
+            true -> blocks? check_health(gate, driver),
             _ -> (6u64)
         }
     }
 
     machine check_health(
         gate: @|kernel|::Gate,
-        d: @mutable Driver
+        driver: @mutable Driver
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let clk: u64 = d.clock;
+        let clk: u64 = driver.clock;
         let req: [u64; 8] = [
             |wire|::STORAGE_HEALTH_WORD,
             0u64,
@@ -272,7 +278,7 @@ machine start_storage(
             0u64,
             0u64
         ];
-        let res: |wire|::CallResult = blocks? |wire|::call_bytes(gate, @mutable d.store_ctrl, clk, @req, |wire|::STORAGE_HEALTH_BYTES, 400u64);
+        let res: |wire|::CallResult = blocks? |wire|::call_bytes(gate, @mutable driver.store_ctrl, clk, @req, |wire|::STORAGE_HEALTH_BYTES, 400u64);
         transition res {
             |wire|::CallResult::Ok { words, bytes } -> check_ready(words, bytes),
             |wire|::CallResult::Failed { code } -> (7u64)
@@ -294,7 +300,7 @@ machine start_storage(
 
 machine start_root_matrix(
     gate: @|kernel|::Gate,
-    d: @mutable Driver
+    driver: @mutable Driver
 ) -> u64
     reaches none
     blocks?
@@ -305,13 +311,13 @@ machine start_root_matrix(
     let second_launch_loan: u64 = |task|::launch(gate, 2u64);
     let third_launch_loan: u64 = |task|::launch(gate, 3u64);
     transition root_launch < |kernel|::ERROR_BASE && first_launch_loan < |kernel|::ERROR_BASE && second_launch_loan < |kernel|::ERROR_BASE && third_launch_loan < |kernel|::ERROR_BASE {
-        true -> blocks? fund_root(gate, d, root_launch, first_launch_loan, second_launch_loan, third_launch_loan),
+        true -> blocks? fund_root(gate, driver, root_launch, first_launch_loan, second_launch_loan, third_launch_loan),
         _ -> (9u64)
     }
 
     machine fund_root(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
+        driver: @mutable Driver,
         root_launch: u64,
         first_launch_loan: u64,
         second_launch_loan: u64,
@@ -323,14 +329,14 @@ machine start_root_matrix(
     {
         let dyn_slots: u64 = |kernel|::Kernel::pool_available(gate);
         transition dyn_slots > 0u64 && dyn_slots <= 1024u64 {
-            true -> blocks? assign_pool(gate, d, root_launch, first_launch_loan, second_launch_loan, third_launch_loan, dyn_slots),
+            true -> blocks? assign_pool(gate, driver, root_launch, first_launch_loan, second_launch_loan, third_launch_loan, dyn_slots),
             _ -> (10u64)
         }
     }
 
     machine assign_pool(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
+        driver: @mutable Driver,
         root_launch: u64,
         first_launch_loan: u64,
         second_launch_loan: u64,
@@ -346,14 +352,14 @@ machine start_root_matrix(
         let frames: u64 = (dyn_slots + 1u64) * |kernel|::ADMISSION_ALLOWANCE_FRAMES;
         let frame_assignment_status: u64 = |task|::assign_frames(gate, root_launch, frames);
         transition slot_assignment_status == 0u64 && frame_assignment_status == 0u64 {
-            true -> blocks? spawn_root(gate, d, root_launch, first_launch_loan, second_launch_loan, third_launch_loan),
+            true -> blocks? spawn_root(gate, driver, root_launch, first_launch_loan, second_launch_loan, third_launch_loan),
             _ -> (11u64)
         }
     }
 
     machine spawn_root(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
+        driver: @mutable Driver,
         root_launch: u64,
         first_launch_loan: u64,
         second_launch_loan: u64,
@@ -382,14 +388,14 @@ machine start_root_matrix(
         ];
         let root: u64 = blocks? |task|::spawn(gate, root_launch, 0u64, @empty_ep, 0u64, @loans, 3u64);
         transition root < |kernel|::ERROR_BASE {
-            true -> blocks? open_root_ctrl(gate, d, root_launch, root),
+            true -> blocks? open_root_ctrl(gate, driver, root_launch, root),
             _ -> (11u64)
         }
     }
 
     machine open_root_ctrl(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
+        driver: @mutable Driver,
         root_launch: u64,
         root: u64
     ) -> u64
@@ -397,43 +403,49 @@ machine start_root_matrix(
         blocks?
         terminates?
     {
-        d.root_task = root;
+        driver.root_task = root;
         let ctrl: |task|::Control = |task|::control(gate, root_launch);
         transition ctrl {
-            |task|::Control::Ready { channel } -> blocks? connect_root(gate, d, channel),
+            |task|::Control::Ready { channel } -> blocks? connect_root(gate, driver, channel),
             |task|::Control::Failed { code } -> (11u64)
         }
     }
 
     machine connect_root(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
-        ch: |ipc|::Channel
+        driver: @mutable Driver,
+        control_channel: |ipc|::Channel
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let tick: |time|::Tick = |time|::read(gate, d.clock);
+        let tick: |time|::Tick = |time|::read(gate, driver.clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? do_connect(gate, d, ch, |time|::after(value, 400u64)),
+            |time|::Tick::Read { value } -> blocks? connect_root_control(gate, driver, control_channel, |time|::after(value, 400u64)),
             |time|::Tick::Failed { code } -> (11u64)
         }
     }
 
-    machine do_connect(
+    machine connect_root_control(
         gate: @|kernel|::Gate,
-        d: @mutable Driver,
-        ch: |ipc|::Channel,
+        driver: @mutable Driver,
+        control_channel: |ipc|::Channel,
         deadline: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let st: u64 = blocks? |conn|::connect(gate, @mutable d.root_ctrl, ch.sender, ch.receiver, deadline);
-        transition st == 0u64 {
-            true -> blocks? check_root_health(gate, d),
+        let root_control_connect_status: u64 = blocks? |conn|::connect(
+            gate,
+            @mutable driver.root_ctrl,
+            control_channel.sender,
+            control_channel.receiver,
+            deadline
+        );
+        transition root_control_connect_status == 0u64 {
+            true -> blocks? check_root_health(gate, driver),
             _ -> (11u64)
         }
     }
