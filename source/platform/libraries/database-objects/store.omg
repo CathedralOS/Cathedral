@@ -2911,12 +2911,13 @@ public machine store_read(
 ) -> |records|::HeadOutcome
     reaches none
 {
-    let head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
-    transition head_lookup_result {
+    let current_head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, id);
+    transition current_head_lookup_result {
         |records|::HeadOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
-        |records|::HeadOutcome::Valid { head } -> check_expected_revision(engine, backing, root, id, expected, head, offset, out)
+        |records|::HeadOutcome::Valid { head as current_head } ->
+            check_requested_current_revision(engine, backing, root, id, expected, current_head, offset, out)
     }
-    machine check_expected_revision(
+    machine check_requested_current_revision(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
@@ -2944,8 +2945,8 @@ public machine store_read(
     ) -> |records|::HeadOutcome
         reaches none
     {
-        let content_read_result: |ops|::UnitOutcome = read_contents(engine, backing, root, object_id, head, read_offset, destination_bytes);
-        transition content_read_result {
+        let current_revision_read_result: |ops|::UnitOutcome = read_contents(engine, backing, root, object_id, head, read_offset, destination_bytes);
+        transition current_revision_read_result {
             |ops|::UnitOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok -> (|records|::HeadOutcome::Valid { head: head })
         }
@@ -2966,9 +2967,9 @@ public machine store_read_pinned(
 {
     transition slot >= |records|::PIN_SLOTS || revision == 0u64 || id == 0u64 {
         true -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Invalid }),
-        _ -> fetch_pin_record(engine, backing, root, slot, id, revision, offset, out)
+        _ -> read_pin_record_for_revision(engine, backing, root, slot, id, revision, offset, out)
     }
-    machine fetch_pin_record(
+    machine read_pin_record_for_revision(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_namespace: u8,
@@ -2982,12 +2983,22 @@ public machine store_read_pinned(
     {
         let pin_record_key: [u8; 3] = |records|::pin_key(root_namespace, pin_slot);
         mutable pin_record_bytes: [u8; 64];
-        let pin_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @pin_record_key[..], @mutable pin_record_bytes[..]);
-        transition pin_lookup_result {
+        let pin_record_lookup_result: |eng|::GetOutcome = |eng|::engine_get(engine, backing, @pin_record_key[..], @mutable pin_record_bytes[..]);
+        transition pin_record_lookup_result {
             |eng|::GetOutcome::NotFound -> (|records|::HeadOutcome::Err { error: |error|::StoreError::Conflict }),
             |eng|::GetOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } ->
-                decode_pin_record(engine, backing, root_namespace, object_id, requested_revision, @pin_record_bytes, len, read_offset, destination_bytes)
+            |eng|::GetOutcome::Found { len as pin_record_length } ->
+                decode_pin_record(
+                    engine,
+                    backing,
+                    root_namespace,
+                    object_id,
+                    requested_revision,
+                    @pin_record_bytes,
+                    pin_record_length,
+                    read_offset,
+                    destination_bytes
+                )
         }
     }
     machine decode_pin_record(
@@ -3024,19 +3035,19 @@ public machine store_read_pinned(
         root_namespace: u8,
         object_id: u64,
         requested_revision: u64,
-        pin_decode_result: |records|::PinOutcome,
+        pin_record_decode_result: |records|::PinOutcome,
         read_offset: u64,
         destination_bytes: @mutable [u8]
     ) -> |records|::HeadOutcome
         reaches none
     {
-        transition pin_decode_result {
+        transition pin_record_decode_result {
             |records|::PinOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
-            |records|::PinOutcome::Valid { object } ->
-                check_pinned_object_revision(engine, backing, root_namespace, object_id, requested_revision, object, read_offset, destination_bytes)
+            |records|::PinOutcome::Valid { object as pinned_object } ->
+                verify_pinned_object_and_revision(engine, backing, root_namespace, object_id, requested_revision, pinned_object, read_offset, destination_bytes)
         }
     }
-    machine check_pinned_object_revision(
+    machine verify_pinned_object_and_revision(
         engine: @|eng|::Engine,
         backing: @[u8],
         root_namespace: u8,
@@ -3064,8 +3075,16 @@ public machine store_read_pinned(
     ) -> |records|::HeadOutcome
         reaches none
     {
-        let content_read_result: |ops|::UnitOutcome = read_contents(engine, backing, root_namespace, object_id, revision_head, read_offset, destination_bytes);
-        transition content_read_result {
+        let pinned_revision_read_result: |ops|::UnitOutcome = read_contents(
+            engine,
+            backing,
+            root_namespace,
+            object_id,
+            revision_head,
+            read_offset,
+            destination_bytes
+        );
+        transition pinned_revision_read_result {
             |ops|::UnitOutcome::Err { error } -> (|records|::HeadOutcome::Err { error: error }),
             |ops|::UnitOutcome::Ok -> (|records|::HeadOutcome::Valid { head: revision_head })
         }
