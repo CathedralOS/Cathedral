@@ -269,114 +269,114 @@ machine serve(
 
     machine clear_page(
         page: @mutable [u8; 4096],
-        i: u64
+        byte_index: u64
     )
-        requires i <= 4096u64
+        requires byte_index <= 4096u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(4096u64)
     {
-        transition i < 4096u64 {
-            true -> step_clr(page, i),
+        transition byte_index < 4096u64 {
+            true -> clear_byte(page, byte_index),
             _ -> done()
         }
-        machine step_clr(
+        machine clear_byte(
             page: @mutable [u8; 4096],
-            i: u64
+            byte_index: u64
         )
-            requires i < 4096u64
+            requires byte_index < 4096u64
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(4096u64)
+            terminates by byte_index -> |nat|::Nat::IncreasingTo(4096u64)
         {
-            page[i] = 0u8;
-            clear_page(page, i + 1u64)
+            page[byte_index] = 0u8;
+            clear_page(page, byte_index + 1u64)
         }
     }
 
     machine fill_solid_rgbx(
         page: @mutable [u8; 4096],
         color: u64,
-        count: u64,
-        i: u64
+        pixel_count: u64,
+        pixel_index: u64
     )
-        requires count <= 1024u64 && i <= count
+        requires pixel_count <= 1024u64 && pixel_index <= pixel_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(1024u64)
+        terminates by pixel_index -> |nat|::Nat::IncreasingTo(1024u64)
     {
-        transition i < count {
-            true -> step_px(page, color, count, i),
+        transition pixel_index < pixel_count {
+            true -> write_pixel(page, color, pixel_count, pixel_index),
             _ -> done()
         }
-        machine step_px(
+        machine write_pixel(
             page: @mutable [u8; 4096],
             color: u64,
-            count: u64,
-            i: u64
+            pixel_count: u64,
+            pixel_index: u64
         )
-            requires count <= 1024u64 && i < count
+            requires pixel_count <= 1024u64 && pixel_index < pixel_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(1024u64)
+            terminates by pixel_index -> |nat|::Nat::IncreasingTo(1024u64)
         {
-            let off: u64 = i * 4u64;
-            page[off] = (color & 0xffu64) as u8;
-            page[off + 1u64] = ((color >> 8u64) & 0xffu64) as u8;
-            page[off + 2u64] = ((color >> 16u64) & 0xffu64) as u8;
-            page[off + 3u64] = 0xffu8;
-            fill_solid_rgbx(page, color, count, i + 1u64)
+            let pixel_byte_offset: u64 = pixel_index * 4u64;
+            page[pixel_byte_offset] = (color & 0xffu64) as u8;
+            page[pixel_byte_offset + 1u64] = ((color >> 8u64) & 0xffu64) as u8;
+            page[pixel_byte_offset + 2u64] = ((color >> 16u64) & 0xffu64) as u8;
+            page[pixel_byte_offset + 3u64] = 0xffu8;
+            fill_solid_rgbx(page, color, pixel_count, pixel_index + 1u64)
         }
     }
 
     machine freeze_page(
         gate: @|kernel|::Gate,
         page: @[u8; 4096],
-        bytes: u64
+        byte_count: u64
     ) -> FreezeOutcome
-        requires bytes >= 1u64 && bytes <= 4096u64
+        requires byte_count >= 1u64 && byte_count <= 4096u64
         reaches none
         blocks?
     {
-        let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-        transition h < |kernel|::ERROR_BASE {
-            true -> blocks? write_and_freeze(gate, h, page, bytes),
-            _ -> (FreezeOutcome::Failed { code: h })
+        let page_handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition page_handle < |kernel|::ERROR_BASE {
+            true -> blocks? write_and_freeze(gate, page_handle, page, byte_count),
+            _ -> (FreezeOutcome::Failed { code: page_handle })
         }
         machine write_and_freeze(
             gate: @|kernel|::Gate,
-            h: u64,
+            page_handle: u64,
             page: @[u8; 4096],
-            bytes: u64
+            byte_count: u64
         ) -> FreezeOutcome
-            requires bytes >= 1u64 && bytes <= 4096u64
+            requires byte_count >= 1u64 && byte_count <= 4096u64
             reaches none
             blocks?
         {
-            let ws: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, page, bytes);
-            transition ws == 0u64 {
-                true -> blocks? seal(gate, h),
-                _ -> blocks? fail_rel(gate, h, ws)
+            let page_write_status: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, page_handle, 0u64, page, byte_count);
+            transition page_write_status == 0u64 {
+                true -> blocks? seal(gate, page_handle),
+                _ -> blocks? release_failed_page(gate, page_handle, page_write_status)
             }
         }
         machine seal(
             gate: @|kernel|::Gate,
-            h: u64
+            page_handle: u64
         ) -> FreezeOutcome
             reaches none
             blocks?
         {
-            let fs: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
-            transition fs == 0u64 {
-                true -> (FreezeOutcome::Ok { handle: h }),
-                _ -> blocks? fail_rel(gate, h, fs)
+            let object_freeze_status: u64 = blocks? |kernel|::Kernel::object_freeze(gate, page_handle);
+            transition object_freeze_status == 0u64 {
+                true -> (FreezeOutcome::Ok { handle: page_handle }),
+                _ -> blocks? release_failed_page(gate, page_handle, object_freeze_status)
             }
         }
-        machine fail_rel(
+        machine release_failed_page(
             gate: @|kernel|::Gate,
-            h: u64,
+            page_handle: u64,
             code: u64
         ) -> FreezeOutcome
             reaches none
             blocks?
         {
-            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+            let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, page_handle);
             FreezeOutcome::Failed { code: code }
         }
     }

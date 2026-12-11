@@ -205,67 +205,76 @@ machine route_nested(
 
 machine call_nested(
     gate: @|kernel|::Gate,
-    st: @mutable LabState,
-    child: u64,
-    words: [u64; 8]
+    lab_state: @mutable LabState,
+    child_slot: u64,
+    request_words: [u64; 8]
 ) -> |wire|::CallResult
-    requires child <= 4u64
+    requires child_slot <= 4u64
     reaches none
     blocks?
     terminates?
 {
-    let r: [u64; 8] = route_nested(words, child);
-    blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @r)
+    let routed_request_words: [u64; 8] = route_nested(request_words, child_slot);
+    blocks? |wire|::call64(gate, @mutable lab_state.matrix, lab_state.clock, @routed_request_words)
 }
 
 machine call_root_child(
     gate: @|kernel|::Gate,
-    st: @mutable LabState,
-    child: u64,
-    words: [u64; 8]
+    lab_state: @mutable LabState,
+    child_slot: u64,
+    request_words: [u64; 8]
 ) -> |wire|::CallResult
-    requires child <= 4u64
+    requires child_slot <= 4u64
     reaches none
     blocks?
     terminates?
 {
-    let r: [u64; 8] = |wire|::route(words, child);
-    blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @r)
+    let routed_request_words: [u64; 8] = |wire|::route(request_words, child_slot);
+    blocks? |wire|::call64(gate, @mutable lab_state.matrix, lab_state.clock, @routed_request_words)
 }
 
 machine pixel_eq(
     gate: @|kernel|::Gate,
-    st: @mutable LabState,
-    x: u64,
-    y: u64,
-    expected: u64
+    lab_state: @mutable LabState,
+    pixel_x: u64,
+    pixel_y: u64,
+    expected_pixel: u64
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [|matrix|::READ_PIXEL, x, y, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let rep: |wire|::CallResult = blocks? |wire|::call64(gate, @mutable st.matrix, st.clock, @req);
-    transition rep {
-        |wire|::CallResult::Ok { frame } -> (frame.bytes == 64u64 && frame.payload[0] == 0u64 && frame.payload[1] == expected),
+    let pixel_request_words: [u64; 8] = [
+        |matrix|::READ_PIXEL,
+        pixel_x,
+        pixel_y,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let pixel_reply: |wire|::CallResult = blocks? |wire|::call64(gate, @mutable lab_state.matrix, lab_state.clock, @pixel_request_words);
+    transition pixel_reply {
+        |wire|::CallResult::Ok { frame } -> (frame.bytes == 64u64 && frame.payload[0] == 0u64 && frame.payload[1] == expected_pixel),
         |wire|::CallResult::Failed { code } -> (false)
     }
 }
 
 machine match_draw_reply(
-    r: |wire|::CallResult,
-    sub_id: u64,
-    missing: u64,
-    first_id: u64,
-    first_gen: u64,
-    executed: u64
+    draw_reply: |wire|::CallResult,
+    submission_id: u64,
+    missing_count: u64,
+    first_missing_id: u64,
+    first_missing_generation: u64,
+    executed_count: u64
 ) -> bool
     reaches none
 {
-    transition r {
+    transition draw_reply {
         |wire|::CallResult::Ok { frame } ->
-            (frame.bytes == 64u64 && frame.payload[0] == 0u64 && frame.payload[1] == sub_id && frame.payload[2] == missing && frame.payload[3] == first_id
-                && frame.payload[4] == first_gen && frame.payload[5] == executed),
+            (frame.bytes == 64u64 && frame.payload[0] == 0u64 && frame.payload[1] == submission_id && frame.payload[2] == missing_count && frame.payload[3] == first_missing_id
+                && frame.payload[4] == first_missing_generation && frame.payload[5] == executed_count),
         |wire|::CallResult::Failed { code } -> (false)
     }
 }
