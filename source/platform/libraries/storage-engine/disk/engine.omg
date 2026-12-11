@@ -2233,33 +2233,41 @@ machine update_parent_branch(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        nb: @[u8; 4096],
+        original_branch_page_index: u64,
+        updated_branch_page: @[u8; 4096],
         step: @mutable UpStep
     ) -> TxOutcome
         reaches none
         blocks?
         terminates?
     {
-        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, bp, true, nb);
-        transition a {
+        let branch_page_write_result: |superblock|::AllocOutcome = blocks? write_cow_tree_page(
+            engine,
+            gate,
+            clock,
+            vol,
+            original_branch_page_index,
+            true,
+            updated_branch_page
+        );
+        transition branch_page_write_result {
             |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> finish_single_branch(bp, page_index, step)
+            |superblock|::AllocOutcome::Page { page_index } -> finish_single_branch(original_branch_page_index, page_index, step)
         }
     }
 
     machine finish_single_branch(
-        bp: u64,
-        new_bp: u64,
+        original_branch_page_index: u64,
+        updated_branch_page_index: u64,
         step: @mutable UpStep
     ) -> TxOutcome
         reaches none
     {
-        transition new_bp == bp {
-            true -> mark_in_place(step),
-            _ -> mark_cow(bp, new_bp, step)
+        transition updated_branch_page_index == original_branch_page_index {
+            true -> record_in_place_branch_write(step),
+            _ -> record_branch_replacement(original_branch_page_index, updated_branch_page_index, step)
         }
-        machine mark_in_place(
+        machine record_in_place_branch_write(
             step: @mutable UpStep
         ) -> TxOutcome
             reaches none
@@ -2267,16 +2275,16 @@ machine update_parent_branch(
             step.done_in_place = true;
             TxOutcome::Ok
         }
-        machine mark_cow(
-            bp: u64,
-            new_bp: u64,
+        machine record_branch_replacement(
+            original_branch_page_index: u64,
+            updated_branch_page_index: u64,
             step: @mutable UpStep
         ) -> TxOutcome
             reaches none
         {
-            record_freed(step, bp);
+            record_freed(step, original_branch_page_index);
             step.is_split = false;
-            step.left_page = new_bp;
+            step.left_page = updated_branch_page_index;
             step.right_page = 0u64;
             TxOutcome::Ok
         }

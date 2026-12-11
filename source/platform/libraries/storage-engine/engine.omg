@@ -1905,29 +1905,30 @@ machine update_parent_branch(
     machine commit_single_branch(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        nb: @[u8; 4096]
+        original_branch_page_index: u64,
+        updated_branch_page: @[u8; 4096]
     ) -> LevelOutcome
         reaches none
     {
-        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
-        transition a {
+        let branch_page_write_result: |superblock|::AllocOutcome = allocate_staged_page(engine);
+        transition branch_page_write_result {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> store_single_branch(engine, backing, bp, nb, page_index)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                validate_updated_branch_page_index(engine, backing, original_branch_page_index, updated_branch_page, page_index)
         }
     }
 
-    machine store_single_branch(
+    machine validate_updated_branch_page_index(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        nb: @[u8; 4096],
-        new_bp: u64
+        original_branch_page_index: u64,
+        updated_branch_page: @[u8; 4096],
+        updated_branch_page_index: u64
     ) -> LevelOutcome
         reaches none
     {
-        transition new_bp < |superblock|::MAX_PAGES {
-            true -> write_single_branch(engine, backing, bp, nb, new_bp),
+        transition updated_branch_page_index < |superblock|::MAX_PAGES {
+            true -> write_single_branch(engine, backing, original_branch_page_index, updated_branch_page, updated_branch_page_index),
             _ -> (LevelOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -1935,19 +1936,19 @@ machine update_parent_branch(
     machine write_single_branch(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        nb: @[u8; 4096],
-        new_bp: u64
+        original_branch_page_index: u64,
+        updated_branch_page: @[u8; 4096],
+        updated_branch_page_index: u64
     ) -> LevelOutcome
-        requires new_bp < |superblock|::MAX_PAGES
+        requires updated_branch_page_index < |superblock|::MAX_PAGES
         reaches none
     {
-        |page|::store_page_to_backing(backing, new_bp, nb);
-        free_page_staged(engine, bp);
+        |page|::store_page_to_backing(backing, updated_branch_page_index, updated_branch_page);
+        free_page_staged(engine, original_branch_page_index);
         LevelOutcome::Next {
             step: UpStep {
                 is_split: false,
-                left_page: new_bp,
+                left_page: updated_branch_page_index,
                 sep_key: |page|::key_empty(),
                 right_page: 0u64
             }
