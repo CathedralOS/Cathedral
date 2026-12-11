@@ -221,73 +221,82 @@ public machine compare_page_slice_with_key(
     requires len <= 64u64 && off <= 4096u64 && key.length <= 64u64
     reaches none
 {
-    let limit: u64 = min_u64(len, key.length);
-    loop_cmp(page, off, len, key, 0u64, limit)
-    machine loop_cmp(
+    let shared_key_byte_count: u64 = min_u64(len, key.length);
+    compare_remaining_key_bytes(page, off, len, key, 0u64, shared_key_byte_count)
+    machine compare_remaining_key_bytes(
         page: @[u8; 4096],
         off: u64,
         len: u64,
         key: @[u8],
-        idx: u64,
-        limit: u64
+        key_byte_index: u64,
+        shared_key_byte_count: u64
     ) -> Ordering
-        requires idx <= limit && limit <= len && limit <= key.length && len <= 64u64 && off <= 4096u64
+        requires key_byte_index <= shared_key_byte_count
+            && shared_key_byte_count <= len
+            && shared_key_byte_count <= key.length
+            && len <= 64u64
+            && off <= 4096u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+        terminates by key_byte_index -> |nat|::Nat::IncreasingTo(shared_key_byte_count)
     {
-        transition idx < limit {
-            true -> cmp_at(page, off, len, key, idx, limit),
-            _ -> cmp_len(len, key.length)
+        transition key_byte_index < shared_key_byte_count {
+            true -> check_page_key_byte_offset(page, off, len, key, key_byte_index, shared_key_byte_count),
+            _ -> compare_key_lengths(len, key.length)
         }
     }
-    machine cmp_at(
+    machine check_page_key_byte_offset(
         page: @[u8; 4096],
         off: u64,
         len: u64,
         key: @[u8],
-        idx: u64,
-        limit: u64
+        key_byte_index: u64,
+        shared_key_byte_count: u64
     ) -> Ordering
-        requires idx < limit && limit <= len && limit <= key.length && len <= 64u64 && off <= 4096u64
+        requires key_byte_index < shared_key_byte_count && shared_key_byte_count <= len && shared_key_byte_count <= key.length && len <= 64u64 && off <= 4096u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+        terminates by key_byte_index -> |nat|::Nat::IncreasingTo(shared_key_byte_count)
     {
-        let pos: u64 = off + idx;
-        transition pos < 4096u64 {
-            true -> cmp_byte(page, off, len, key, idx, limit, pos),
+        let page_byte_offset: u64 = off + key_byte_index;
+        transition page_byte_offset < 4096u64 {
+            true -> compare_key_byte(page, off, len, key, key_byte_index, shared_key_byte_count, page_byte_offset),
             _ -> (Ordering::Less)
         }
     }
-    machine cmp_byte(
+    machine compare_key_byte(
         page: @[u8; 4096],
         off: u64,
         len: u64,
         key: @[u8],
-        idx: u64,
-        limit: u64,
-        pos: u64
+        key_byte_index: u64,
+        shared_key_byte_count: u64,
+        page_byte_offset: u64
     ) -> Ordering
-        requires idx < limit && limit <= len && limit <= key.length && len <= 64u64 && off <= 4096u64 && pos < 4096u64
+        requires key_byte_index < shared_key_byte_count
+            && shared_key_byte_count <= len
+            && shared_key_byte_count <= key.length
+            && len <= 64u64
+            && off <= 4096u64
+            && page_byte_offset < 4096u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+        terminates by key_byte_index -> |nat|::Nat::IncreasingTo(shared_key_byte_count)
     {
-        let av: u8 = page[pos];
-        let bv: u8 = key[idx];
+        let page_key_byte: u8 = page[page_byte_offset];
+        let lookup_key_byte: u8 = key[key_byte_index];
         transition {
-            av < bv -> (Ordering::Less),
-            av > bv -> (Ordering::Greater),
-            _ -> loop_cmp(page, off, len, key, idx + 1u64, limit)
+            page_key_byte < lookup_key_byte -> (Ordering::Less),
+            page_key_byte > lookup_key_byte -> (Ordering::Greater),
+            _ -> compare_remaining_key_bytes(page, off, len, key, key_byte_index + 1u64, shared_key_byte_count)
         }
     }
-    machine cmp_len(
-        al: u64,
-        bl: u64
+    machine compare_key_lengths(
+        page_key_byte_count: u64,
+        lookup_key_byte_count: u64
     ) -> Ordering
         reaches none
     {
         transition {
-            al < bl -> (Ordering::Less),
-            al > bl -> (Ordering::Greater),
+            page_key_byte_count < lookup_key_byte_count -> (Ordering::Less),
+            page_key_byte_count > lookup_key_byte_count -> (Ordering::Greater),
             _ -> (Ordering::Equal)
         }
     }
