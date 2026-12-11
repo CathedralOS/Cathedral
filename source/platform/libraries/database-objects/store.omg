@@ -674,9 +674,10 @@ public machine store_filter(
     let media_type_parse_result: |metadata|::FieldOutcome = |metadata|::parse_field(media_type);
     transition media_type_parse_result {
         |metadata|::FieldOutcome::Invalid -> (|ops|::U64Outcome::Err { error: |error|::StoreError::Invalid }),
-        |metadata|::FieldOutcome::Valid { value } -> check_nonempty(engine, backing, root, parent, value, after, out)
+        |metadata|::FieldOutcome::Valid { value as media_type_field } ->
+            check_media_type_and_cursor(engine, backing, root, parent, media_type_field, after, out)
     }
-    machine check_nonempty(
+    machine check_media_type_and_cursor(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
@@ -706,10 +707,10 @@ public machine store_filter(
         let parent_check_result: |ops|::UnitOutcome = |ops|::check_parent(engine, backing, root, parent);
         transition parent_check_result {
             |ops|::UnitOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: error }),
-            |ops|::UnitOutcome::Ok -> start_scan(engine, backing, root, parent, media_type_field, first_child_id, child_ids)
+            |ops|::UnitOutcome::Ok -> start_media_type_scan(engine, backing, root, parent, media_type_field, first_child_id, child_ids)
         }
     }
-    machine start_scan(
+    machine start_media_type_scan(
         engine: @|eng|::Engine,
         backing: @[u8],
         root: u8,
@@ -720,12 +721,12 @@ public machine store_filter(
     ) -> |ops|::U64Outcome
         reaches none
     {
-        let first_type_key_bytes: [u8; 50] = |records|::type_key(root, parent, @media_type_field, first_child_id);
-        let first_type_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@first_type_key_bytes[..]);
+        let first_media_type_key_bytes: [u8; 50] = |records|::type_key(root, parent, @media_type_field, first_child_id);
+        let first_media_type_key: |eng_page|::KeyBuf = |eng_page|::key_from_slice(@first_media_type_key_bytes[..]);
         let output_capacity: u64 = child_ids.length;
-        scan_matching_children(engine, backing, first_type_key_bytes, first_type_key, 0u64, output_capacity, child_ids)
+        scan_matching_children(engine, backing, first_media_type_key_bytes, first_media_type_key, 0u64, output_capacity, child_ids)
     }
-    machine read_next_type_key(
+    machine read_next_media_type_key(
         engine: @|eng|::Engine,
         backing: @[u8],
         search_key: |eng_page|::KeyBuf
@@ -740,7 +741,7 @@ public machine store_filter(
     machine scan_matching_children(
         engine: @|eng|::Engine,
         backing: @[u8],
-        type_prefix_key_bytes: [u8; 50],
+        media_type_prefix_key_bytes: [u8; 50],
         search_key: |eng_page|::KeyBuf,
         matching_child_count: u64,
         output_capacity: u64,
@@ -751,14 +752,14 @@ public machine store_filter(
         terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
         transition matching_child_count < output_capacity {
-            true -> scan_next_type_key(engine, backing, type_prefix_key_bytes, search_key, matching_child_count, output_capacity, child_ids),
+            true -> scan_next_media_type_key(engine, backing, media_type_prefix_key_bytes, search_key, matching_child_count, output_capacity, child_ids),
             _ -> (|ops|::U64Outcome::Ok { value: matching_child_count })
         }
     }
-    machine scan_next_type_key(
+    machine scan_next_media_type_key(
         engine: @|eng|::Engine,
         backing: @[u8],
-        type_prefix_key_bytes: [u8; 50],
+        media_type_prefix_key_bytes: [u8; 50],
         search_key: |eng_page|::KeyBuf,
         matching_child_count: u64,
         output_capacity: u64,
@@ -768,19 +769,19 @@ public machine store_filter(
         reaches none
         terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        let scan_result: |eng|::ScanOutcome = read_next_type_key(engine, backing, search_key);
-        transition scan_result {
+        let type_key_scan_result: |eng|::ScanOutcome = read_next_media_type_key(engine, backing, search_key);
+        transition type_key_scan_result {
             |eng|::ScanOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: matching_child_count }),
             |eng|::ScanOutcome::Err { error } -> (|ops|::U64Outcome::Err { error: |ops|::map_engine_err(error) }),
-            |eng|::ScanOutcome::Entry { key, len as _ } ->
-                check_prefix(engine, backing, type_prefix_key_bytes, key, matching_child_count, output_capacity, child_ids)
+            |eng|::ScanOutcome::Entry { key as found_type_key, len as _ } ->
+                check_media_type_key_prefix(engine, backing, media_type_prefix_key_bytes, found_type_key, matching_child_count, output_capacity, child_ids)
         }
     }
-    machine check_prefix(
+    machine check_media_type_key_prefix(
         engine: @|eng|::Engine,
         backing: @[u8],
-        type_prefix_key_bytes: [u8; 50],
-        found_key: |eng_page|::KeyBuf,
+        media_type_prefix_key_bytes: [u8; 50],
+        found_type_key: |eng_page|::KeyBuf,
         matching_child_count: u64,
         output_capacity: u64,
         child_ids: @mutable [u64]
@@ -789,32 +790,32 @@ public machine store_filter(
         reaches none
         terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        transition found_key.len == 50u64 && |ops|::slices_equal(@found_key.bytes[0..42], @type_prefix_key_bytes[0..42]) {
-            true -> store_matching_child_id(engine, backing, type_prefix_key_bytes, found_key, matching_child_count, output_capacity, child_ids),
+        transition found_type_key.len == 50u64 && |ops|::slices_equal(@found_type_key.bytes[0..42], @media_type_prefix_key_bytes[0..42]) {
+            true -> store_matching_child_id(engine, backing, media_type_prefix_key_bytes, found_type_key, matching_child_count, output_capacity, child_ids),
             _ -> (|ops|::U64Outcome::Ok { value: matching_child_count })
         }
     }
     machine store_matching_child_id(
         engine: @|eng|::Engine,
         backing: @[u8],
-        type_prefix_key_bytes: [u8; 50],
-        found_key: |eng_page|::KeyBuf,
+        media_type_prefix_key_bytes: [u8; 50],
+        found_type_key: |eng_page|::KeyBuf,
         matching_child_count: u64,
         output_capacity: u64,
         child_ids: @mutable [u64]
     ) -> |ops|::U64Outcome
-        requires matching_child_count < output_capacity && output_capacity == child_ids.length && found_key.len == 50u64
+        requires matching_child_count < output_capacity && output_capacity == child_ids.length && found_type_key.len == 50u64
         reaches none
         terminates by matching_child_count -> |nat|::Nat::IncreasingTo(output_capacity)
     {
-        let child_id: u64 = |ops|::get_u64_be_slice(@found_key.bytes[0..50], 42u64);
+        let child_id: u64 = |ops|::get_u64_be_slice(@found_type_key.bytes[0..50], 42u64);
         child_ids[matching_child_count] = child_id;
         let next_child_count: u64 = matching_child_count + 1u64;
-        let successor_result: |ops|::NextKeyOutcome = |ops|::next_key_after(@found_key);
-        transition successor_result {
+        let successor_key_result: |ops|::NextKeyOutcome = |ops|::next_key_after(@found_type_key);
+        transition successor_key_result {
             |ops|::NextKeyOutcome::Exhausted -> (|ops|::U64Outcome::Ok { value: next_child_count }),
-            |ops|::NextKeyOutcome::Ok { key } ->
-                scan_matching_children(engine, backing, type_prefix_key_bytes, key, next_child_count, output_capacity, child_ids)
+            |ops|::NextKeyOutcome::Ok { key as successor_key } ->
+                scan_matching_children(engine, backing, media_type_prefix_key_bytes, successor_key, next_child_count, output_capacity, child_ids)
         }
     }
 }
