@@ -407,80 +407,80 @@ public machine registry_remove(
 }
 
 public machine registry_candidates(
-    r: @mutable Registry,
+    registry: @mutable Registry,
     now: u64,
     ipc: u32,
     devices: u32
 ) -> [u32; 4]
     reaches none
 {
-    advance_clock(r, now);
-    let due: u32 = drain_due(r, 0u32, 0u64);
-    let notifs: u32 = r.notification_changes;
-    r.notification_changes = 0u32;
-    let ch: u32 = r.changed_children;
-    r.changed_children = 0u32;
+    advance_clock(registry, now);
+    let due_slot_mask: u32 = drain_due(registry, 0u32, 0u64);
+    let notification_change_mask: u32 = registry.notification_changes;
+    registry.notification_changes = 0u32;
+    let child_change_mask: u32 = registry.changed_children;
+    registry.changed_children = 0u32;
     [
-        (ipc | due) & r.active[0],
-        (ipc | devices | notifs | due) & r.active[1],
-        (ch | due) & r.active[2],
-        (notifs | due) & r.active[3]
+        (ipc | due_slot_mask) & registry.active[0],
+        (ipc | devices | notification_change_mask | due_slot_mask) & registry.active[1],
+        (child_change_mask | due_slot_mask) & registry.active[2],
+        (notification_change_mask | due_slot_mask) & registry.active[3]
     ]
     machine drain_due(
-        r: @mutable Registry,
-        acc: u32,
-        steps: u64
+        registry: @mutable Registry,
+        due_slots: u32,
+        deadlines_processed: u64
     ) -> u32
-        requires steps <= MAX_TASKS
+        requires deadlines_processed <= MAX_TASKS
         reaches none
-        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+        terminates by deadlines_processed -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
-        transition steps < MAX_TASKS {
-            true -> pop_one(r, acc, steps),
-            _ -> (acc)
+        transition deadlines_processed < MAX_TASKS {
+            true -> pop_due_deadline(registry, due_slots, deadlines_processed),
+            _ -> (due_slots)
         }
     }
-    machine pop_one(
-        r: @mutable Registry,
-        acc: u32,
-        steps: u64
+    machine pop_due_deadline(
+        registry: @mutable Registry,
+        due_slots: u32,
+        deadlines_processed: u64
     ) -> u32
-        requires steps < MAX_TASKS
+        requires deadlines_processed < MAX_TASKS
         reaches none
-        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+        terminates by deadlines_processed -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
-        let ticks: |wide|::U128 = r.ticks;
-        transition |deadlines|::deadlines_pop_due(@mutable r.deadlines, ticks) {
-            |deadlines|::PopOutcome::None -> (acc),
-            |deadlines|::PopOutcome::Some { slot } -> add_slot(r, acc, slot, steps)
+        let ticks: |wide|::U128 = registry.ticks;
+        transition |deadlines|::deadlines_pop_due(@mutable registry.deadlines, ticks) {
+            |deadlines|::PopOutcome::None -> (due_slots),
+            |deadlines|::PopOutcome::Some { slot } -> add_slot(registry, due_slots, slot, deadlines_processed)
         }
     }
     machine add_slot(
-        r: @mutable Registry,
-        acc: u32,
+        registry: @mutable Registry,
+        due_slots: u32,
         slot: u64,
-        steps: u64
+        deadlines_processed: u64
     ) -> u32
-        requires steps < MAX_TASKS
+        requires deadlines_processed < MAX_TASKS
         reaches none
-        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+        terminates by deadlines_processed -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
         transition slot < MAX_TASKS {
-            true -> or_bit(r, acc, slot, steps),
-            _ -> drain_due(r, acc, steps + 1u64)
+            true -> include_due_slot(registry, due_slots, slot, deadlines_processed),
+            _ -> drain_due(registry, due_slots, deadlines_processed + 1u64)
         }
     }
-    machine or_bit(
-        r: @mutable Registry,
-        acc: u32,
+    machine include_due_slot(
+        registry: @mutable Registry,
+        due_slots: u32,
         slot: u64,
-        steps: u64
+        deadlines_processed: u64
     ) -> u32
-        requires steps < MAX_TASKS && slot < MAX_TASKS
+        requires deadlines_processed < MAX_TASKS && slot < MAX_TASKS
         reaches none
-        terminates by steps -> |nat|::Nat::IncreasingTo(MAX_TASKS)
+        terminates by deadlines_processed -> |nat|::Nat::IncreasingTo(MAX_TASKS)
     {
-        drain_due(r, acc | slot_bit(slot), steps + 1u64)
+        drain_due(registry, due_slots | slot_bit(slot), deadlines_processed + 1u64)
     }
 }
 

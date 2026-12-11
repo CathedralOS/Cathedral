@@ -122,7 +122,7 @@ machine max_u64(
     }
 }
 
-machine kind_idx(
+machine wait_kind_index(
     k: |waits|::WaitKind
 ) -> u64
     ensures result < 4u64
@@ -257,85 +257,86 @@ public machine obs_init(
 }
 
 public machine obs_complete(
-    o: @mutable WaitObservations,
-    slot: u64,
+    observations: @mutable WaitObservations,
+    task_slot: u64,
     kind: |waits|::WaitKind,
     has_deadline: bool,
     deadline: u64,
-    now: u64,
-    now_us: u64
+    current_ticks: u64,
+    current_us: u64
 ) -> bool
     reaches none
 {
     transition {
-        slot < o.tasks && o.tasks <= MAX_TASKS -> check(o, slot, kind_idx(kind), has_deadline, deadline, now, now_us),
+        task_slot < observations.tasks && observations.tasks <= MAX_TASKS ->
+            check(observations, task_slot, wait_kind_index(kind), has_deadline, deadline, current_ticks, current_us),
         _ -> (false)
     }
     machine check(
-        o: @mutable WaitObservations,
-        slot: u64,
-        k: u64,
-        has_dl: bool,
-        dl: u64,
-        now: u64,
-        now_us: u64
+        observations: @mutable WaitObservations,
+        task_slot: u64,
+        kind_index: u64,
+        deadline_present: bool,
+        deadline_ticks: u64,
+        current_ticks: u64,
+        current_us: u64
     ) -> bool
-        requires slot < MAX_TASKS && k < 4u64
+        requires task_slot < MAX_TASKS && kind_index < 4u64
         reaches none
     {
-        transition o.ready[slot].active {
+        transition observations.ready[task_slot].active {
             true -> (false),
-            _ -> commit(o, slot, k, has_dl, dl, now, now_us)
+            _ -> record_completed_wait(observations, task_slot, kind_index, deadline_present, deadline_ticks, current_ticks, current_us)
         }
     }
-    machine commit(
-        o: @mutable WaitObservations,
-        slot: u64,
-        k: u64,
-        has_dl: bool,
-        dl: u64,
-        now: u64,
-        now_us: u64
+    machine record_completed_wait(
+        observations: @mutable WaitObservations,
+        task_slot: u64,
+        kind_index: u64,
+        deadline_present: bool,
+        deadline_ticks: u64,
+        current_ticks: u64,
+        current_us: u64
     ) -> bool
-        requires slot < MAX_TASKS && k < 4u64
+        requires task_slot < MAX_TASKS && kind_index < 4u64
         reaches none
     {
-        o.ready[slot] = ReadyStamp { active: true, kind: k, since_us: now_us };
-        let cur: WaitSample = o.samples[slot].by_kind[k];
-        let is_due: bool = has_dl && |clock|::deadline_reached(now, dl);
-        let late: u64 = |wide|::wrapping_sub_u64(now, dl);
-        o.samples[slot].by_kind[k] = update_sample(cur, is_due, late);
+        observations.ready[task_slot] = ReadyStamp { active: true, kind: kind_index, since_us: current_us };
+        let current_sample: WaitSample = observations.samples[task_slot].by_kind[kind_index];
+        let deadline_reached: bool = deadline_present && |clock|::deadline_reached(current_ticks, deadline_ticks);
+        let lateness_ticks: u64 = |wide|::wrapping_sub_u64(current_ticks, deadline_ticks);
+        observations.samples[task_slot].by_kind[kind_index] = update_sample(current_sample, deadline_reached, lateness_ticks);
         true
     }
     machine update_sample(
-        s: WaitSample,
-        is_due: bool,
-        late: u64
+        sample: WaitSample,
+        deadline_reached: bool,
+        lateness_ticks: u64
     ) -> WaitSample
         reaches none
     {
-        transition is_due {
+        transition deadline_reached {
             true ->
                 (WaitSample {
-                    completed: sat_add(s.completed, 1u64),
-                    selected: s.selected,
-                    cancelled: s.cancelled,
-                    total_ready_us: s.total_ready_us,
-                    max_ready_us: s.max_ready_us,
-                    due: sat_add(s.due, 1u64),
-                    total_late_ticks: sat_add(s.total_late_ticks, late),
-                    max_late_ticks: max_u64(s.max_late_ticks, late)
+                    completed: sat_add(sample.completed, 1u64),
+                    selected: sample.selected,
+                    cancelled: sample.cancelled,
+                    total_ready_us: sample.total_ready_us,
+                    max_ready_us: sample.max_ready_us,
+                    due: sat_add(sample.due, 1u64),
+                    total_late_ticks: sat_add(sample.total_late_ticks, lateness_ticks),
+                    max_late_ticks: max_u64(sample.max_late_ticks, lateness_ticks)
                 }),
             _ ->
                 (WaitSample {
-                    completed: sat_add(s.completed, 1u64),
-                    selected: s.selected,
-                    cancelled: s.cancelled,
-                    total_ready_us: s.total_ready_us,
-                    max_ready_us: s.max_ready_us,
-                    due: s.due,
-                    total_late_ticks: s.total_late_ticks,
-                    max_late_ticks: s.max_late_ticks
+                    completed: sat_add(sample.completed, 1u64),
+                    selected: sample.selected,
+                    cancelled: sample.cancelled,
+                    total_ready_us: sample.total_ready_us,
+                    max_ready_us: sample.max_ready_us,
+                    due: sample.due,
+                    total_late_ticks: sample.total_late_ticks,
+                    max_late_ticks: sample.max_late_ticks
                 })
         }
     }
@@ -473,7 +474,7 @@ public machine obs_sample(
     reaches none
 {
     transition {
-        slot < o.tasks && o.tasks <= MAX_TASKS -> get_s(o, slot, kind_idx(kind)),
+        slot < o.tasks && o.tasks <= MAX_TASKS -> get_s(o, slot, wait_kind_index(kind)),
         _ -> empty_wait_sample()
     }
     machine get_s(
