@@ -1340,14 +1340,14 @@ machine engine_next_gte_impl(
 }
 
 // Allocate a CoW page from `engine.staged.bitmap` that is free in BOTH committed and staged.
-machine alloc_page(
+machine allocate_staged_page(
     engine: @mutable Engine
 ) -> |superblock|::AllocOutcome
     reaches none
 {
-    let pages: u64 = engine.staged.page_count;
-    transition pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES {
-        true -> (|superblock|::bitmap_alloc_cow(@engine.committed.bitmap, @mutable engine.staged.bitmap, pages)),
+    let volume_page_count: u64 = engine.staged.page_count;
+    transition volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES {
+        true -> (|superblock|::bitmap_alloc_cow(@engine.committed.bitmap, @mutable engine.staged.bitmap, volume_page_count)),
         _ -> (|superblock|::AllocOutcome::Full)
     }
 }
@@ -1549,7 +1549,7 @@ machine write_overflow_chain(
         reaches none
         terminates by chunk_index -> |nat|::Nat::Descending
     {
-        let page_allocation_result: |superblock|::AllocOutcome = alloc_page(engine);
+        let page_allocation_result: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition page_allocation_result {
             |superblock|::AllocOutcome::Full -> (WriteOvOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } ->
@@ -1718,7 +1718,7 @@ machine step_one_level(
         requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
         reaches none
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition a {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_replaced(engine, backing, bp, slot, kc, old_b, new_child, page_index)
@@ -1830,7 +1830,7 @@ machine step_one_level(
     ) -> LevelOutcome
         reaches none
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition a {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_single_branch(engine, backing, bp, nb, page_index)
@@ -1885,7 +1885,7 @@ machine step_one_level(
         requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let left_branch_allocation: |superblock|::AllocOutcome = alloc_page(engine);
+        let left_branch_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition left_branch_allocation {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> allocate_right_branch(engine, backing, bp, slot, old_b, step, page_index)
@@ -1904,7 +1904,7 @@ machine step_one_level(
         requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let right_branch_allocation: |superblock|::AllocOutcome = alloc_page(engine);
+        let right_branch_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition right_branch_allocation {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_split_branches(engine, backing, bp, slot, old_b, step, left_branch_page_index, page_index)
@@ -2067,7 +2067,7 @@ machine propagate_up(
         requires step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition a {
             |superblock|::AllocOutcome::Full -> (PropagateOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_root(backing, page_index, step)
@@ -2247,7 +2247,7 @@ public machine engine_put(
             && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= val.length))
         reaches none
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition a {
             |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_first_leaf(engine, backing, key, val, desc, page_index)
@@ -2430,7 +2430,7 @@ public machine engine_put(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition a {
             |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_single_leaf(engine, backing, pages, path, new_leaf, page_index, replaced, old_ov)
@@ -2505,7 +2505,7 @@ public machine engine_put(
             && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= inline_value_bytes.length))
         reaches none
     {
-        let left_page_allocation: |superblock|::AllocOutcome = alloc_page(engine);
+        let left_page_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition left_page_allocation {
             |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } ->
@@ -2549,7 +2549,7 @@ public machine engine_put(
             && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= inline_value_bytes.length))
         reaches none
     {
-        let right_page_allocation: |superblock|::AllocOutcome = alloc_page(engine);
+        let right_page_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition right_page_allocation {
             |superblock|::AllocOutcome::Full -> (PutOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } ->
@@ -2958,7 +2958,7 @@ public machine engine_remove(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition a {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_rm_leaf(engine, backing, pages, path, new_leaf, page_index, old_ov)
@@ -3191,7 +3191,7 @@ public machine engine_remove(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        let a: |superblock|::AllocOutcome = alloc_page(engine);
+        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
         transition a {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } -> store_pruned(engine, backing, pages, truncated, bp, nb, page_index)
