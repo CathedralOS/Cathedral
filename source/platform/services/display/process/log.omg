@@ -15,14 +15,14 @@ public machine write_line(
     machine pack(
         text: @[u8],
         words: @mutable [u64; 8],
-        index: u64
+        byte_index: u64
     )
-        requires text.length <= 64u64 && index <= text.length
+        requires text.length <= 64u64 && byte_index <= text.length
         reaches none
-        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition index < text.length {
-            true -> put_next(text, words, index),
+        transition byte_index < text.length {
+            true -> put_next(text, words, byte_index),
             _ -> done()
         }
     }
@@ -30,16 +30,16 @@ public machine write_line(
     machine put_next(
         text: @[u8],
         words: @mutable [u64; 8],
-        index: u64
+        byte_index: u64
     )
-        requires text.length <= 64u64 && index < text.length
+        requires text.length <= 64u64 && byte_index < text.length
         reaches none
-        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        let word_idx: u64 = index / 8u64;
-        let shift: u64 = (index % 8u64) * 8u64;
-        words[word_idx] = words[word_idx] | ((text[index] as u64) << shift);
-        pack(text, words, index + 1u64)
+        let word_index: u64 = byte_index / 8u64;
+        let bit_shift: u64 = (byte_index % 8u64) * 8u64;
+        words[word_index] = words[word_index] | ((text[byte_index] as u64) << bit_shift);
+        pack(text, words, byte_index + 1u64)
     }
 
     machine done()
@@ -59,141 +59,151 @@ public machine write_storage_sample(
     requires label.length <= 24u64
     reaches none
 {
-    mutable buf: [u8; 64];
+    mutable log_bytes: [u8; 64];
     let prefix: [u8; 14] = "STORAGE_TRACE ";
-    copy_bytes(@mutable buf, 0u64, @prefix[..], 0u64, 14u64);
-    copy_bytes(@mutable buf, 14u64, label, 0u64, label.length);
-    let pos: u64 = 14u64 + label.length;
+    copy_bytes(@mutable log_bytes, 0u64, @prefix[..], 0u64, 14u64);
+    copy_bytes(@mutable log_bytes, 14u64, label, 0u64, label.length);
+    let log_byte_offset: u64 = 14u64 + label.length;
     transition has_value {
-        true -> append_value(gate, @mutable buf, pos, value),
-        _ -> finish_line(gate, @mutable buf, pos)
+        true -> append_value(gate, @mutable log_bytes, log_byte_offset, value),
+        _ -> finish_line(gate, @mutable log_bytes, log_byte_offset)
     }
 
     machine copy_bytes(
-        dst: @mutable [u8; 64],
-        dst_off: u64,
-        src: @[u8],
-        i: u64,
-        n: u64
+        destination_bytes: @mutable [u8; 64],
+        destination_byte_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        byte_count: u64
     )
-        requires dst_off <= 64u64 && n <= 64u64 && n <= 64u64 - dst_off && n <= src.length && i <= n && i <= 64u64
+        requires destination_byte_offset <= 64u64
+            && byte_count <= 64u64
+            && byte_count <= 64u64 - destination_byte_offset
+            && byte_count <= source_bytes.length
+            && source_byte_index <= byte_count
+            && source_byte_index <= 64u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition i < n {
-            true -> copy_step(dst, dst_off, src, i, n),
+        transition source_byte_index < byte_count {
+            true -> copy_step(destination_bytes, destination_byte_offset, source_bytes, source_byte_index, byte_count),
             _ -> done()
         }
     }
 
     machine copy_step(
-        dst: @mutable [u8; 64],
-        dst_off: u64,
-        src: @[u8],
-        i: u64,
-        n: u64
+        destination_bytes: @mutable [u8; 64],
+        destination_byte_offset: u64,
+        source_bytes: @[u8],
+        source_byte_index: u64,
+        byte_count: u64
     )
-        requires dst_off <= 64u64 && n <= 64u64 && n <= 64u64 - dst_off && n <= src.length && i < n && i < 64u64
+        requires destination_byte_offset <= 64u64
+            && byte_count <= 64u64
+            && byte_count <= 64u64 - destination_byte_offset
+            && byte_count <= source_bytes.length
+            && source_byte_index < byte_count
+            && source_byte_index < 64u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        dst[dst_off + i] = src[i];
-        copy_bytes(dst, dst_off, src, i + 1u64, n)
+        destination_bytes[destination_byte_offset + source_byte_index] = source_bytes[source_byte_index];
+        copy_bytes(destination_bytes, destination_byte_offset, source_bytes, source_byte_index + 1u64, byte_count)
     }
 
     machine append_value(
         gate: @|kernel|::Gate,
-        buf: @mutable [u8; 64],
-        pos: u64,
-        val: u64
+        log_bytes: @mutable [u8; 64],
+        log_byte_offset: u64,
+        value: u64
     ) -> u64
-        requires pos <= 38u64
+        requires log_byte_offset <= 38u64
         reaches none
     {
-        buf[pos] = 32u8;
-        mutable rev: [u8; 20];
-        let count: u64 = format_rev(@mutable rev, val, 0u64);
-        write_digits(buf, pos + 1u64, @rev, count, 0u64);
-        finish_line(gate, buf, pos + 1u64 + count)
+        log_bytes[log_byte_offset] = 32u8;
+        mutable reversed_digits: [u8; 20];
+        let digit_count: u64 = format_rev(@mutable reversed_digits, value, 0u64);
+        write_digits(log_bytes, log_byte_offset + 1u64, @reversed_digits, digit_count, 0u64);
+        finish_line(gate, log_bytes, log_byte_offset + 1u64 + digit_count)
     }
 
     machine format_rev(
-        rev: @mutable [u8; 20],
-        rem: u64,
-        count: u64
+        reversed_digits: @mutable [u8; 20],
+        remaining_value: u64,
+        digit_count: u64
     ) -> u64
-        requires count <= 20u64
+        requires digit_count <= 20u64
         ensures result >= 1u64 && result <= 20u64
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(20u64)
+        terminates by digit_count -> |nat|::Nat::IncreasingTo(20u64)
     {
-        transition count < 20u64 {
-            true -> digit_step(rev, rem, count),
+        transition digit_count < 20u64 {
+            true -> digit_step(reversed_digits, remaining_value, digit_count),
             _ -> (20u64)
         }
     }
 
     machine digit_step(
-        rev: @mutable [u8; 20],
-        rem: u64,
-        count: u64
+        reversed_digits: @mutable [u8; 20],
+        remaining_value: u64,
+        digit_count: u64
     ) -> u64
-        requires count < 20u64
+        requires digit_count < 20u64
         ensures result >= 1u64 && result <= 20u64
         reaches none
-        terminates by count -> |nat|::Nat::IncreasingTo(20u64)
+        terminates by digit_count -> |nat|::Nat::IncreasingTo(20u64)
     {
-        rev[count] = (48u64 + (rem % 10u64)) as u8;
-        let next: u64 = rem / 10u64;
-        let next_count: u64 = count + 1u64;
-        transition next == 0u64 {
-            true -> (next_count),
-            _ -> format_rev(rev, next, next_count)
+        reversed_digits[digit_count] = (48u64 + (remaining_value % 10u64)) as u8;
+        let next_value: u64 = remaining_value / 10u64;
+        let next_digit_count: u64 = digit_count + 1u64;
+        transition next_value == 0u64 {
+            true -> (next_digit_count),
+            _ -> format_rev(reversed_digits, next_value, next_digit_count)
         }
     }
 
     machine write_digits(
-        buf: @mutable [u8; 64],
-        dst_off: u64,
-        rev: @[u8; 20],
-        count: u64,
-        i: u64
+        log_bytes: @mutable [u8; 64],
+        destination_byte_offset: u64,
+        reversed_digits: @[u8; 20],
+        digit_count: u64,
+        digit_index: u64
     )
-        requires dst_off <= 39u64 && count >= 1u64 && count <= 20u64 && i <= count
+        requires destination_byte_offset <= 39u64 && digit_count >= 1u64 && digit_count <= 20u64 && digit_index <= digit_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(20u64)
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(20u64)
     {
-        transition i < count {
-            true -> write_digit_step(buf, dst_off, rev, count, i),
+        transition digit_index < digit_count {
+            true -> write_digit_step(log_bytes, destination_byte_offset, reversed_digits, digit_count, digit_index),
             _ -> done()
         }
     }
 
     machine write_digit_step(
-        buf: @mutable [u8; 64],
-        dst_off: u64,
-        rev: @[u8; 20],
-        count: u64,
-        i: u64
+        log_bytes: @mutable [u8; 64],
+        destination_byte_offset: u64,
+        reversed_digits: @[u8; 20],
+        digit_count: u64,
+        digit_index: u64
     )
-        requires dst_off <= 39u64 && count >= 1u64 && count <= 20u64 && i < count
+        requires destination_byte_offset <= 39u64 && digit_count >= 1u64 && digit_count <= 20u64 && digit_index < digit_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(20u64)
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(20u64)
     {
-        buf[dst_off + i] = rev[count - 1u64 - i];
-        write_digits(buf, dst_off, rev, count, i + 1u64)
+        log_bytes[destination_byte_offset + digit_index] = reversed_digits[digit_count - 1u64 - digit_index];
+        write_digits(log_bytes, destination_byte_offset, reversed_digits, digit_count, digit_index + 1u64)
     }
 
     machine finish_line(
         gate: @|kernel|::Gate,
-        buf: @mutable [u8; 64],
-        pos: u64
+        log_bytes: @mutable [u8; 64],
+        log_byte_offset: u64
     ) -> u64
-        requires pos <= 59u64
+        requires log_byte_offset <= 59u64
         reaches none
     {
-        buf[pos] = 10u8;
-        write_line(gate, @buf[0u64..pos + 1u64])
+        log_bytes[log_byte_offset] = 10u8;
+        write_line(gate, @log_bytes[0u64..log_byte_offset + 1u64])
     }
 
     machine done()

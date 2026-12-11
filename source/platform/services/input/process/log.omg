@@ -15,14 +15,14 @@ public machine write_line(
     machine pack(
         text: @[u8],
         words: @mutable [u64; 8],
-        index: u64
+        byte_index: u64
     )
-        requires text.length <= 64u64 && index <= text.length
+        requires text.length <= 64u64 && byte_index <= text.length
         reaches none
-        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition index < text.length {
-            true -> put_next(text, words, index),
+        transition byte_index < text.length {
+            true -> put_next(text, words, byte_index),
             _ -> done()
         }
     }
@@ -30,16 +30,16 @@ public machine write_line(
     machine put_next(
         text: @[u8],
         words: @mutable [u64; 8],
-        index: u64
+        byte_index: u64
     )
-        requires text.length <= 64u64 && index < text.length
+        requires text.length <= 64u64 && byte_index < text.length
         reaches none
-        terminates by index -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        let word_idx: u64 = index / 8u64;
-        let shift: u64 = (index % 8u64) * 8u64;
-        words[word_idx] = words[word_idx] | ((text[index] as u64) << shift);
-        pack(text, words, index + 1u64)
+        let word_index: u64 = byte_index / 8u64;
+        let bit_shift: u64 = (byte_index % 8u64) * 8u64;
+        words[word_index] = words[word_index] | ((text[byte_index] as u64) << bit_shift);
+        pack(text, words, byte_index + 1u64)
     }
 
     machine done()
@@ -57,186 +57,186 @@ public machine storage_sample(
     requires count <= 8u64
     reaches none
 {
-    mutable out: [u8; 256];
+    mutable log_bytes: [u8; 256];
     let prefix: [u8; 14] = "STORAGE_TRACE ";
-    let p0: u64 = copy_slice(@mutable out, 0u64, @prefix[..]);
-    let p1: u64 = copy_slice_cap(@mutable out, p0, label, 32u64);
-    let p2: u64 = append_values(@mutable out, p1, values, count, 0u64);
-    transition p2 < 256u64 {
-        true -> emit(gate, @mutable out, p2),
-        _ -> emit_full(gate, @out)
+    let prefix_end_offset: u64 = copy_slice(@mutable log_bytes, 0u64, @prefix[..]);
+    let label_end_offset: u64 = copy_slice_cap(@mutable log_bytes, prefix_end_offset, label, 32u64);
+    let values_end_offset: u64 = append_values(@mutable log_bytes, label_end_offset, values, count, 0u64);
+    transition values_end_offset < 256u64 {
+        true -> emit(gate, @mutable log_bytes, values_end_offset),
+        _ -> emit_full(gate, @log_bytes)
     }
     machine emit(
         gate: @|kernel|::Gate,
-        out: @mutable [u8; 256],
-        pos: u64
+        log_bytes: @mutable [u8; 256],
+        log_byte_offset: u64
     )
-        requires pos < 256u64
+        requires log_byte_offset < 256u64
         reaches none
     {
-        out[pos] = 10u8;
-        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, pos + 1u64);
+        log_bytes[log_byte_offset] = 10u8;
+        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, log_bytes, log_byte_offset + 1u64);
     }
     machine emit_full(
         gate: @|kernel|::Gate,
-        out: @[u8; 256]
+        log_bytes: @[u8; 256]
     )
         reaches none
     {
-        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, out, 256u64);
+        let ignored: u64 = |kernel|::Kernel::write_bytes(gate, log_bytes, 256u64);
     }
 }
 
 machine append_values(
-    out: @mutable [u8; 256],
-    pos: u64,
+    log_bytes: @mutable [u8; 256],
+    log_byte_offset: u64,
     values: @[u64; 8],
-    count: u64,
-    i: u64
+    value_count: u64,
+    value_index: u64
 ) -> u64
-    requires pos <= 256u64 && count <= 8u64 && i <= 8u64
+    requires log_byte_offset <= 256u64 && value_count <= 8u64 && value_index <= 8u64
     ensures result <= 256u64
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    terminates by value_index -> |nat|::Nat::IncreasingTo(8u64)
 {
-    transition i < count && pos < 255u64 {
-        true -> append_one(out, pos, values, count, i),
-        _ -> (pos)
+    transition value_index < value_count && log_byte_offset < 255u64 {
+        true -> append_one(log_bytes, log_byte_offset, values, value_count, value_index),
+        _ -> (log_byte_offset)
     }
     machine append_one(
-        out: @mutable [u8; 256],
-        pos: u64,
+        log_bytes: @mutable [u8; 256],
+        log_byte_offset: u64,
         values: @[u64; 8],
-        count: u64,
-        i: u64
+        value_count: u64,
+        value_index: u64
     ) -> u64
-        requires pos < 255u64 && count <= 8u64 && i < count
+        requires log_byte_offset < 255u64 && value_count <= 8u64 && value_index < value_count
         ensures result <= 256u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by value_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        out[pos] = 32u8;
-        let next: u64 = append_u64(out, pos + 1u64, values[i]);
-        append_values(out, next, values, count, i + 1u64)
+        log_bytes[log_byte_offset] = 32u8;
+        let next_log_byte_offset: u64 = append_u64(log_bytes, log_byte_offset + 1u64, values[value_index]);
+        append_values(log_bytes, next_log_byte_offset, values, value_count, value_index + 1u64)
     }
 }
 
 machine append_u64(
-    out: @mutable [u8; 256],
-    pos: u64,
+    log_bytes: @mutable [u8; 256],
+    log_byte_offset: u64,
     value: u64
 ) -> u64
-    requires pos <= 256u64
+    requires log_byte_offset <= 256u64
     ensures result <= 256u64
     reaches none
 {
     mutable digits: [u8; 20];
     let start: u64 = fill_digits(@mutable digits, value, 19u64);
-    copy_digits(out, pos, @digits, start)
+    copy_digits(log_bytes, log_byte_offset, @digits, start)
     machine fill_digits(
         digits: @mutable [u8; 20],
-        v: u64,
-        idx: u64
+        remaining_value: u64,
+        digit_index: u64
     ) -> u64
-        requires idx <= 19u64
+        requires digit_index <= 19u64
         ensures result <= 19u64
         reaches none
-        terminates by idx -> |nat|::Nat::Descending
+        terminates by digit_index -> |nat|::Nat::Descending
     {
-        digits[idx] = (48u64 + (v % 10u64)) as u8;
-        let q: u64 = v / 10u64;
-        transition q == 0u64 || idx == 0u64 {
-            true -> (idx),
-            _ -> fill_digits(digits, q, idx - 1u64)
+        digits[digit_index] = (48u64 + (remaining_value % 10u64)) as u8;
+        let next_value: u64 = remaining_value / 10u64;
+        transition next_value == 0u64 || digit_index == 0u64 {
+            true -> (digit_index),
+            _ -> fill_digits(digits, next_value, digit_index - 1u64)
         }
     }
     machine copy_digits(
-        out: @mutable [u8; 256],
-        pos: u64,
+        log_bytes: @mutable [u8; 256],
+        log_byte_offset: u64,
         digits: @[u8; 20],
-        idx: u64
+        digit_index: u64
     ) -> u64
-        requires pos <= 256u64 && idx <= 20u64
+        requires log_byte_offset <= 256u64 && digit_index <= 20u64
         ensures result <= 256u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(20u64)
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(20u64)
     {
-        transition idx < 20u64 && pos < 256u64 {
-            true -> copy_one(out, pos, digits, idx),
-            _ -> (pos)
+        transition digit_index < 20u64 && log_byte_offset < 256u64 {
+            true -> copy_one(log_bytes, log_byte_offset, digits, digit_index),
+            _ -> (log_byte_offset)
         }
     }
     machine copy_one(
-        out: @mutable [u8; 256],
-        pos: u64,
+        log_bytes: @mutable [u8; 256],
+        log_byte_offset: u64,
         digits: @[u8; 20],
-        idx: u64
+        digit_index: u64
     ) -> u64
-        requires pos < 256u64 && idx < 20u64
+        requires log_byte_offset < 256u64 && digit_index < 20u64
         ensures result <= 256u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(20u64)
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(20u64)
     {
-        out[pos] = digits[idx];
-        copy_digits(out, pos + 1u64, digits, idx + 1u64)
+        log_bytes[log_byte_offset] = digits[digit_index];
+        copy_digits(log_bytes, log_byte_offset + 1u64, digits, digit_index + 1u64)
     }
 }
 
 machine copy_slice(
-    out: @mutable [u8; 256],
-    pos: u64,
-    src: @[u8]
+    log_bytes: @mutable [u8; 256],
+    log_byte_offset: u64,
+    source_bytes: @[u8]
 ) -> u64
-    requires pos <= 256u64
+    requires log_byte_offset <= 256u64
     ensures result <= 256u64
     reaches none
 {
-    copy_slice_cap(out, pos, src, 256u64)
+    copy_slice_cap(log_bytes, log_byte_offset, source_bytes, 256u64)
 }
 
 machine copy_slice_cap(
-    out: @mutable [u8; 256],
-    pos: u64,
-    src: @[u8],
-    cap: u64
+    log_bytes: @mutable [u8; 256],
+    log_byte_offset: u64,
+    source_bytes: @[u8],
+    max_byte_count: u64
 ) -> u64
-    requires pos <= 256u64 && cap <= 256u64
+    requires log_byte_offset <= 256u64 && max_byte_count <= 256u64
     ensures result <= 256u64
     reaches none
 {
-    let limit: u64 = smaller(src.length, cap);
-    step(out, pos, src, limit, 0u64)
+    let copy_byte_count: u64 = smaller(source_bytes.length, max_byte_count);
+    step(log_bytes, log_byte_offset, source_bytes, copy_byte_count, 0u64)
     machine step(
-        out: @mutable [u8; 256],
-        pos: u64,
-        src: @[u8],
-        limit: u64,
-        i: u64
+        log_bytes: @mutable [u8; 256],
+        log_byte_offset: u64,
+        source_bytes: @[u8],
+        copy_byte_count: u64,
+        source_byte_index: u64
     ) -> u64
-        requires pos <= 256u64 && limit <= 256u64 && limit <= src.length && i <= limit
+        requires log_byte_offset <= 256u64 && copy_byte_count <= 256u64 && copy_byte_count <= source_bytes.length && source_byte_index <= copy_byte_count
         ensures result <= 256u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(copy_byte_count)
     {
-        transition i < limit && pos < 256u64 {
-            true -> write_one(out, pos, src, limit, i),
-            _ -> (pos)
+        transition source_byte_index < copy_byte_count && log_byte_offset < 256u64 {
+            true -> write_one(log_bytes, log_byte_offset, source_bytes, copy_byte_count, source_byte_index),
+            _ -> (log_byte_offset)
         }
     }
     machine write_one(
-        out: @mutable [u8; 256],
-        pos: u64,
-        src: @[u8],
-        limit: u64,
-        i: u64
+        log_bytes: @mutable [u8; 256],
+        log_byte_offset: u64,
+        source_bytes: @[u8],
+        copy_byte_count: u64,
+        source_byte_index: u64
     ) -> u64
-        requires pos < 256u64 && limit <= 256u64 && limit <= src.length && i < limit
+        requires log_byte_offset < 256u64 && copy_byte_count <= 256u64 && copy_byte_count <= source_bytes.length && source_byte_index < copy_byte_count
         ensures result <= 256u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_byte_index -> |nat|::Nat::IncreasingTo(copy_byte_count)
     {
-        out[pos] = src[i];
-        step(out, pos + 1u64, src, limit, i + 1u64)
+        log_bytes[log_byte_offset] = source_bytes[source_byte_index];
+        step(log_bytes, log_byte_offset + 1u64, source_bytes, copy_byte_count, source_byte_index + 1u64)
     }
 }
 
