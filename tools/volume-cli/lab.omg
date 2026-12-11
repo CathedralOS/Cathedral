@@ -447,7 +447,10 @@ reaches |process_auth|::StandardOutput
                 true -> 3u8,
                 false -> match |cli|::slice_eq(op, "restore-both") {
                     true -> 4u8,
-                    false -> 0u8
+                    false -> match |cli|::slice_eq(op, "zero-headers") {
+                        true -> 5u8,
+                        false -> 0u8
+                    }
                 }
             }
         }
@@ -491,14 +494,19 @@ reaches |process_auth|::StandardOutput
           + |authority|::FilesystemMetadataMutation
           + |authority|::FilesystemMetadataQuery {
         let sz: |io|::SizeResult = blocks? |io|::file_size(file);
-        transition sz.ok && sz.size == vol_bytes + LAB_OVERHEAD {
+        let size_ok: bool = match op_id == 5u8 {
+            true -> sz.ok && (sz.size == vol_bytes + 8192u64 || sz.size == vol_bytes + LAB_OVERHEAD),
+            false -> sz.ok && sz.size == vol_bytes + LAB_OVERHEAD
+        };
+        transition size_ok {
             true -> {
                 let scratch_off: u64 = SCRATCH_OFFSET_BASE + vol_bytes;
                 let ok: bool = match op_id {
                     1u8 -> blocks? patch_write_expect(file, scratch_off),
                     2u8 -> blocks? flip_byte0_at(file, 4096u64),
                     3u8 -> blocks? flip_byte0_at(file, 8192u64) && blocks? set_scratch_gen(file, scratch_off, 2u64),
-                    _ -> blocks? flip_byte0_at(file, 4096u64) && blocks? flip_byte0_at(file, 8192u64)
+                    4u8 -> blocks? flip_byte0_at(file, 4096u64) && blocks? flip_byte0_at(file, 8192u64),
+                    _ -> blocks? zero_headers(file)
                 };
                 let synced: bool = match ok {
                     true -> match blocks? |fs|::Filesystem::sync_data(file) { |fs|::UnitResult::Ok -> true, _ -> false },
@@ -514,6 +522,15 @@ reaches |process_auth|::StandardOutput
             },
             false -> fail_lab("patch-lab: unexpected lab image length")
         }
+    }
+
+    machine zero_headers(file: |fs|::File) -> bool
+    blocks?
+    terminates?
+    reaches |authority|::FilesystemContentWrite {
+        mutable zeros: [u8; 4096];
+        blocks? |io|::write_page_at(file, 4096u64, @zeros)
+            && blocks? |io|::write_page_at(file, 8192u64, @zeros)
     }
 
     machine patch_write_expect(file: |fs|::File, scratch_off: u64) -> bool

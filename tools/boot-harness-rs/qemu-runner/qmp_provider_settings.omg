@@ -19,16 +19,18 @@ use {system}/time_host.omg as time_host;
 // --- Shared pure serial parsers & op formatters ---
 
 // Parse all `storage-control-retired (\d+) (\d+) (\d+) (\d+) (\d+)` records and verify
-// every row equals `(1, 1, 5, 1, 3)` and either `count == want_count` (when `!any_nonempty`)
-// or `count >= 1` (when `any_nonempty`).
+// every row equals `(1, 1, 6|8, 1, 3)` with non-increasing channel counts across retries
+// (6 once stock audio stops without AC97, 8 while stock audio driver/mixer hold their 2
+// private channels; a leaked storage control channel would raise the count to 7 or 9+)
+// and either `count == want_count` (when `!any_nonempty`) or `count >= 1` (when `any_nonempty`).
 public machine verify_storage_control_retired(text: @[u8], want_count: u64, any_nonempty: bool) -> bool
 reaches none {
     transition text.length <= |qmp|::SERIAL_CAP {
-        true -> scan(text, 0, 0, want_count, any_nonempty, text.length),
+        true -> scan(text, 0, 0, 8, want_count, any_nonempty, text.length),
         false -> false
     }
 
-    machine scan(s: @[u8], pos: u64, found: u64, want: u64, any_ne: bool, fuel: u64) -> bool
+    machine scan(s: @[u8], pos: u64, found: u64, prev_ch: u64, want: u64, any_ne: bool, fuel: u64) -> bool
     requires s.length <= |qmp|::SERIAL_CAP && pos <= s.length
     terminates by fuel {
         transition fuel > 0 && pos < s.length {
@@ -56,32 +58,34 @@ reaches none {
                                                         let e5: u64 = |qcs|::scan_digits_end(s, p5);
                                                         transition e5 > p5 {
                                                             true -> {
+                                                                let ch: u64 = |qmp|::parse_u64(@s[p3..e3]);
                                                                 let row_ok: bool = |qmp|::parse_u64(@s[p1..e1]) == 1
                                                                     && |qmp|::parse_u64(@s[p2..e2]) == 1
-                                                                    && |qmp|::parse_u64(@s[p3..e3]) == 5
+                                                                    && (ch == 6 || ch == 8)
+                                                                    && ch <= prev_ch
                                                                     && |qmp|::parse_u64(@s[p4..e4]) == 1
                                                                     && |qmp|::parse_u64(@s[p5..e5]) == 3;
                                                                 match row_ok {
                                                                     true -> {
                                                                         let nf: u64 = match found < 100 { true -> found + 1, false -> 100 };
-                                                                        scan(s, e5, nf, want, any_ne, fuel - 1)
+                                                                        scan(s, e5, nf, ch, want, any_ne, fuel - 1)
                                                                     },
                                                                     false -> false
                                                                 }
                                                             },
-                                                            false -> scan(s, hit + 1, found, want, any_ne, fuel - 1)
+                                                            false -> scan(s, hit + 1, found, prev_ch, want, any_ne, fuel - 1)
                                                         }
                                                     },
-                                                    false -> scan(s, hit + 1, found, want, any_ne, fuel - 1)
+                                                    false -> scan(s, hit + 1, found, prev_ch, want, any_ne, fuel - 1)
                                                 }
                                             },
-                                            false -> scan(s, hit + 1, found, want, any_ne, fuel - 1)
+                                            false -> scan(s, hit + 1, found, prev_ch, want, any_ne, fuel - 1)
                                         }
                                     },
-                                    false -> scan(s, hit + 1, found, want, any_ne, fuel - 1)
+                                    false -> scan(s, hit + 1, found, prev_ch, want, any_ne, fuel - 1)
                                 }
                             },
-                            false -> scan(s, hit + 1, found, want, any_ne, fuel - 1)
+                            false -> scan(s, hit + 1, found, prev_ch, want, any_ne, fuel - 1)
                         }
                     },
                     false -> match any_ne { true -> { found >= 1 }, false -> { found == want } }
@@ -1352,10 +1356,12 @@ terminates? {
 
 public machine provider_settings_self_test() -> bool
 reaches none {
-    let ret_ok: bool = verify_storage_control_retired("storage-control-retired 1 1 5 1 3\nstorage-control-retired 1 1 5 1 3\n", 2, false);
-    let ret_bad_cnt: bool = !verify_storage_control_retired("storage-control-retired 1 1 5 1 3\n", 2, false);
-    let ret_bad_val: bool = !verify_storage_control_retired("storage-control-retired 1 1 6 1 3\n", 1, false);
-    let ret_any_ok: bool = verify_storage_control_retired("x\nstorage-control-retired 1 1 5 1 3\n", 0, true);
+    let ret_ok: bool = verify_storage_control_retired("storage-control-retired 1 1 8 1 3\nstorage-control-retired 1 1 6 1 3\n", 2, false);
+    let ret_bad_cnt: bool = !verify_storage_control_retired("storage-control-retired 1 1 6 1 3\n", 2, false);
+    let ret_bad_val: bool = !verify_storage_control_retired("storage-control-retired 1 1 7 1 3\n", 1, false)
+        && !verify_storage_control_retired("storage-control-retired 1 1 9 1 3\n", 1, false)
+        && !verify_storage_control_retired("storage-control-retired 1 1 6 1 3\nstorage-control-retired 1 1 8 1 3\n", 2, false);
+    let ret_any_ok: bool = verify_storage_control_retired("x\nstorage-control-retired 1 1 6 1 3\n", 0, true);
     let ret_any_empty: bool = !verify_storage_control_retired("no records here\n", 0, true);
 
     let pk1_ok: bool = verify_provider_startup_panics("Cathedral user panic: storage/main.omg:10\ndeliberate storage startup failure\n", 1);
