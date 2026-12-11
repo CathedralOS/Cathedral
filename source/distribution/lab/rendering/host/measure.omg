@@ -1,15 +1,15 @@
 // Allocation/zeroing, scalar rendering and copying are timed together;
 // validation and deallocation are outside timing.
 // Mirrors source-rs/distribution/lab/rendering/bench/measure.rs.
-use {omega}/language/core/memory/extent.omg as extent;
+use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/math/nat.omg;
 use {omega}/language/core/numeric/numeric_policy.omg;
-use {omega}/language/core/memory/run.omg as run;
+use {omega}/language/core/memory/run.omg;
 use {rendering}/error.omg as err;
-use {rendering}/pixels.omg as pixels;
-use {rendering}/scene.omg as scene;
-use {system}/time.omg as time;
-use {system}/time_host.omg as time_host;
+use {rendering}/pixels.omg;
+use {rendering}/scene.omg;
+use {system}/time.omg;
+use {system}/time_host.omg;
 use {system}/virtual_memory.omg as vm;
 
 public domain<T> T::PagePlacement;
@@ -44,7 +44,11 @@ public data MeasureOutcome [copy] {
     median_us: u64;
 }
 
-public machine strategy_name(s: Strategy) -> @[u8] reaches none {
+public machine strategy_name(
+    s: Strategy
+) -> @[u8]
+    reaches none
+{
     transition s {
         Strategy::Rows -> "rows",
         Strategy::CopyTree -> "copy-tree",
@@ -53,7 +57,10 @@ public machine strategy_name(s: Strategy) -> @[u8] reaches none {
     }
 }
 
-public machine cost_zero() -> Cost reaches none {
+public machine cost_zero(
+) -> Cost
+    reaches none
+{
     Cost {
         reserved: 0u64,
         padding: 0u64,
@@ -61,48 +68,67 @@ public machine cost_zero() -> Cost reaches none {
         rendered: 0u64,
         copied: 0u64,
         allocations: 0u64,
-        nodes: 0u64,
+        nodes: 0u64
     }
 }
 
-machine sat_add(a: u64, b: u64) -> u64 reaches none {
-    let s: u64 in |numeric_policy|::Saturating =
-        (a as + |numeric_policy|::Saturating) + (b as + |numeric_policy|::Saturating);
+machine sat_add(
+    a: u64,
+    b: u64
+) -> u64
+    reaches none
+{
+    let s: u64 in |numeric_policy|::Saturating = (a as + |numeric_policy|::Saturating) + (b as + |numeric_policy|::Saturating);
     s as - |numeric_policy|::Saturating
 }
 
 // Round payload up to a 4096-byte page multiple using additive remainder
 // arithmetic so bounds are proved without symbolic div/mul inversion.
-machine logical_length(payload: u64, pages: bool) -> u64
-requires payload <= 1073741824u64
-ensures result >= payload && result <= 1073745920u64
-reaches none {
+machine logical_length(
+    payload: u64,
+    pages: bool
+) -> u64
+    requires payload <= 1073741824u64
+    ensures result >= payload && result <= 1073745920u64
+    reaches none
+{
     transition pages {
         true -> round_4k(payload),
         _ -> payload
     }
-    machine round_4k(n: u64) -> u64
-    requires n <= 1073741824u64
-    ensures result >= n && result <= 1073745920u64
-    reaches none {
+    machine round_4k(
+        n: u64
+    ) -> u64
+        requires n <= 1073741824u64
+        ensures result >= n && result <= 1073745920u64
+        reaches none
+    {
         let rem: u64 = n & 4095u64;
         transition rem == 0u64 {
             true -> n,
             _ -> check_rem(n, rem)
         }
-        machine check_rem(n: u64, rem: u64) -> u64
-        requires n <= 1073741824u64
-        ensures result >= n && result <= 1073745920u64
-        reaches none {
+        machine check_rem(
+            n: u64,
+            rem: u64
+        ) -> u64
+            requires n <= 1073741824u64
+            ensures result >= n && result <= 1073745920u64
+            reaches none
+        {
             transition rem > 0u64 && rem < 4096u64 {
                 true -> bump(n, rem),
                 _ -> n
             }
         }
-        machine bump(n: u64, rem: u64) -> u64
-        requires n <= 1073741824u64 && rem > 0u64 && rem < 4096u64
-        ensures result >= n && result <= 1073745920u64
-        reaches none {
+        machine bump(
+            n: u64,
+            rem: u64
+        ) -> u64
+            requires n <= 1073741824u64 && rem > 0u64 && rem < 4096u64
+            ensures result >= n && result <= 1073745920u64
+            reaches none
+        {
             n + (4096u64 - rem)
         }
     }
@@ -113,10 +139,12 @@ machine alloc_run(
     payload: u64,
     pages: bool
 ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
-requires payload >= 1u64 && payload <= 1073741824u64
-ensures result.count >= payload
-reaches |vm|::OsPageMemory
-crashes? Trap crashes? Abort {
+    requires payload >= 1u64 && payload <= 1073741824u64
+    ensures result.count >= payload
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
     let length: u64 = logical_length(payload, pages);
     cost.reserved = sat_add(cost.reserved, length);
     cost.padding = sat_add(cost.padding, length - payload);
@@ -131,9 +159,11 @@ crashes? Trap crashes? Abort {
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         payload: u64
     ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
-    ensures result.count >= payload
-    reaches |vm|::OsPageMemory
-    crashes? Trap crashes? Abort {
+        ensures result.count >= payload
+        reaches |vm|::OsPageMemory
+        crashes? Trap
+        crashes? Abort
+    {
         transition storage.length >= payload {
             true -> init_ok(move storage, payload),
             _ -> drop_and_fail(move storage, payload)
@@ -144,9 +174,10 @@ crashes? Trap crashes? Abort {
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         payload: u64
     ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
-    requires storage.length >= payload
-    ensures result.count >= payload
-    reaches none {
+        requires storage.length >= payload
+        ensures result.count >= payload
+        reaches none
+    {
         |run|::Run::initialize_zeroed_bytes::<u8 in PagePlacement>(move storage)
     }
 
@@ -154,61 +185,92 @@ crashes? Trap crashes? Abort {
         storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
         payload: u64
     ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
-    ensures result.count >= payload
-    reaches |vm|::OsPageMemory
-    crashes? Trap crashes? Abort {
+        ensures result.count >= payload
+        reaches |vm|::OsPageMemory
+        crashes? Trap
+        crashes? Abort
+    {
         |vm|::VirtualMemoryHost::deallocate(move storage);
         crash Trap;
     }
 
-    machine fail_alloc(payload: u64) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
-    ensures result.count >= payload
-    reaches none
-    crashes? Trap {
+    machine fail_alloc(
+        payload: u64
+    ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+        ensures result.count >= payload
+        reaches none
+        crashes? Trap
+    {
         crash Trap;
     }
 }
 
-machine free_run(buf: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>)
-reaches |vm|::OsPageMemory
-crashes? Trap crashes? Abort {
-    let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant =
-        |run|::Run::retire_byte_run(move buf);
+machine free_run(
+    buf: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
+)
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |run|::Run::retire_byte_run(move buf);
     |vm|::VirtualMemoryHost::deallocate(move retired);
 }
 
-machine copy_slice_range(src: @[u8], from: u64, dst: @mutable [u8], to: u64, count: u64)
-requires count <= src.length && from <= src.length - count && count <= dst.length && to <= dst.length - count
-reaches none {
+machine copy_slice_range(
+    src: @[u8],
+    from: u64,
+    dst: @mutable [u8],
+    to: u64,
+    count: u64
+)
+    requires count <= src.length && from <= src.length - count && count <= dst.length && to <= dst.length - count
+    reaches none
+{
     loop_copy(src, from, dst, to, count);
 
-    machine loop_copy(src: @[u8], s: u64, dst: @mutable [u8], d: u64, rem: u64)
-    requires rem <= src.length && s <= src.length - rem && rem <= dst.length && d <= dst.length - rem
-    terminates by rem -> |nat|::Nat::Descending
-    reaches none {
+    machine loop_copy(
+        src: @[u8],
+        s: u64,
+        dst: @mutable [u8],
+        d: u64,
+        rem: u64
+    )
+        requires rem <= src.length && s <= src.length - rem && rem <= dst.length && d <= dst.length - rem
+        terminates by rem -> |nat|::Nat::Descending
+        reaches none
+    {
         transition rem > 0u64 {
             true -> step(src, s, dst, d, rem),
-            _ -> {}
+            _ -> {
+            }
         }
     }
 
-    machine step(src: @[u8], s: u64, dst: @mutable [u8], d: u64, rem: u64)
-    requires rem > 0u64 && rem <= src.length && s <= src.length - rem && rem <= dst.length && d <= dst.length - rem
-    terminates by rem -> |nat|::Nat::Descending
-    reaches none {
+    machine step(
+        src: @[u8],
+        s: u64,
+        dst: @mutable [u8],
+        d: u64,
+        rem: u64
+    )
+        requires rem > 0u64 && rem <= src.length && s <= src.length - rem && rem <= dst.length && d <= dst.length - rem
+        terminates by rem -> |nat|::Nat::Descending
+        reaches none
+    {
         dst[d] = src[s];
         loop_copy(src, s + 1u64, dst, d + 1u64, rem - 1u64);
     }
 }
 
-machine elapsed_micros(start: |time|::Instant) -> u64
-reaches |time_host|::TimeHost {
+machine elapsed_micros(
+    start: |time|::Instant
+) -> u64
+    reaches |time_host|::TimeHost
+{
     let dur: |time|::Duration = |time|::elapsed_since(start);
-    let secs_us: u64 in |numeric_policy|::Saturating =
-        (dur.seconds as + |numeric_policy|::Saturating) * (1000000u64 as + |numeric_policy|::Saturating);
+    let secs_us: u64 in |numeric_policy|::Saturating = (dur.seconds as + |numeric_policy|::Saturating) * (1000000u64 as + |numeric_policy|::Saturating);
     let sub_us: u64 = (dur.subsecond_nanoseconds / 1000u32) as u64;
-    let total: u64 in |numeric_policy|::Saturating =
-        secs_us + (sub_us as + |numeric_policy|::Saturating);
+    let total: u64 in |numeric_policy|::Saturating = secs_us + (sub_us as + |numeric_policy|::Saturating);
     total as - |numeric_policy|::Saturating
 }
 
@@ -220,15 +282,16 @@ public machine run_sample(
     depth: u64,
     strategy: Strategy
 ) -> SampleOutcome
-requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     let start: |time|::Instant = |time|::instant_now();
     mutable cost: Cost = cost_zero();
     let fix: |scene|::FixtureResult = |scene|::fixture(width, height, depth);
     transition fix {
-        |scene|::FixtureResult::Ok { nodes, count } ->
-            with_fixture(width, height, depth, strategy, start, @mutable cost, nodes, count),
+        |scene|::FixtureResult::Ok { nodes, count } -> with_fixture(width, height, depth, strategy, start, @mutable cost, nodes, count),
         _ -> (SampleOutcome { ok: false, cost: cost, elapsed_us: 0u64, verified: false })
     }
 
@@ -242,9 +305,11 @@ crashes? Trap crashes? Abort {
         nodes: [|scene|::Node; 12],
         count: u64
     ) -> SampleOutcome
-    requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         transition count <= 12u64 {
             true -> with_count(width, height, depth, strategy, start, cost, @nodes, count),
             _ -> (SampleOutcome { ok: false, cost: $cost, elapsed_us: 0u64, verified: false })
@@ -261,12 +326,13 @@ crashes? Trap crashes? Abort {
         nodes: @[|scene|::Node; 12],
         count: u64
     ) -> SampleOutcome
-    requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && count <= 12u64
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && count <= 12u64
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         transition |scene|::resolve(@nodes[0..count], width, height) {
-            |scene|::PlanResult::Ok { plan } ->
-                check_frame_bytes(width, height, depth, strategy, start, cost, nodes, plan),
+            |scene|::PlanResult::Ok { plan } -> check_frame_bytes(width, height, depth, strategy, start, cost, nodes, plan),
             _ -> (SampleOutcome { ok: false, cost: $cost, elapsed_us: 0u64, verified: false })
         }
     }
@@ -281,9 +347,11 @@ crashes? Trap crashes? Abort {
         nodes: @[|scene|::Node; 12],
         plan: |scene|::Plan
     ) -> SampleOutcome
-    requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         let bytes: u64 = width * height * 4u64;
         transition bytes >= 16u64 && bytes <= 67108864u64 {
             true -> dispatch_strategy(width, height, depth, bytes, strategy, start, cost, nodes, @plan),
@@ -302,9 +370,18 @@ crashes? Trap crashes? Abort {
         nodes: @[|scene|::Node; 12],
         plan: @|scene|::Plan
     ) -> SampleOutcome
-    requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && bytes >= 16u64 && bytes <= 67108864u64
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires width >= 2u64
+            && width <= 4096u64
+            && height >= 2u64
+            && height <= 4096u64
+            && depth >= 1u64
+            && depth <= 8u64
+            && bytes >= 16u64
+            && bytes <= 67108864u64
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         cost.nodes = plan.visited;
         transition strategy {
             Strategy::Rows -> run_rows(width, height, depth, bytes, start, cost),
@@ -317,10 +394,15 @@ crashes? Trap crashes? Abort {
 
 machine draw_direct_slice(
     rw: @mutable [u8],
-    width: u64, height: u64, depth: u64, bytes: u64, cost: @mutable Cost
+    width: u64,
+    height: u64,
+    depth: u64,
+    bytes: u64,
+    cost: @mutable Cost
 ) -> bool
-requires bytes <= rw.length
-reaches none {
+    requires bytes <= rw.length
+    reaches none
+{
     match |pixels|::direct(rw, width, height, depth, false, 0u64) {
         |err|::U64Result::Ok { value } -> {
             cost.rendered = value;
@@ -330,9 +412,15 @@ reaches none {
     }
 }
 
-machine verify_slice(ro: @[u8], width: u64, height: u64, bytes: u64) -> bool
-requires bytes <= ro.length
-reaches none {
+machine verify_slice(
+    ro: @[u8],
+    width: u64,
+    height: u64,
+    bytes: u64
+) -> bool
+    requires bytes <= ro.length
+    reaches none
+{
     |pixels|::verify_prefix(ro, width, height)
 }
 
@@ -344,11 +432,12 @@ machine run_rows(
     start: |time|::Instant,
     cost: @mutable Cost
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && width >= 2u64 && height >= 2u64 && depth >= 1u64
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
-    mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> =
-        alloc_run(cost, bytes, false);
+    requires bytes >= 16u64 && bytes <= 67108864u64 && width >= 2u64 && height >= 2u64 && depth >= 1u64
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
+    mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
     let rw: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
     let ok: bool = draw_direct_slice(rw, width, height, depth, bytes, cost);
     let us: u64 = elapsed_micros(start);
@@ -365,13 +454,15 @@ machine draw_leaf_slice(
     stride: u64,
     cost: @mutable Cost
 )
-requires sz <= rw.length
-reaches none {
+    requires sz <= rw.length
+    reaches none
+{
     match |pixels|::leaf(rw, rect, stride) {
         |err|::U64Result::Ok { value } -> {
             cost.rendered = sat_add(cost.rendered, value);
         },
-        _ -> {}
+        _ -> {
+        }
     };
 }
 
@@ -382,12 +473,13 @@ machine render_leaf_run(
     stride: u64,
     pages: bool
 ) -> |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8>
-requires sz >= 4u64 && sz <= 67108864u64
-ensures result.count >= sz
-reaches |vm|::OsPageMemory
-crashes? Trap crashes? Abort {
-    mutable buf: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> =
-        alloc_run(cost, sz, pages);
+    requires sz >= 4u64 && sz <= 67108864u64
+    ensures result.count >= sz
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    mutable buf: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, sz, pages);
     let rw: @mutable [u8] = |run|::Run::as_mut_slice(@mutable buf);
     draw_leaf_slice(rw, rect, sz, stride, cost);
     move buf
@@ -395,23 +487,26 @@ crashes? Trap crashes? Abort {
 
 machine compose_into(
     plan: @|scene|::Plan,
-    s0: @[u8], sz0: u64, st0: u64,
-    s1: @[u8], sz1: u64, st1: u64,
-    s2: @[u8], sz2: u64, st2: u64,
-    s3: @[u8], sz3: u64, st3: u64,
-    dst: @mutable [u8], bytes: u64,
+    s0: @[u8],
+    sz0: u64,
+    st0: u64,
+    s1: @[u8],
+    sz1: u64,
+    st1: u64,
+    s2: @[u8],
+    sz2: u64,
+    st2: u64,
+    s3: @[u8],
+    sz3: u64,
+    st3: u64,
+    dst: @mutable [u8],
+    bytes: u64,
     cost: @mutable Cost
 ) -> bool
-requires sz0 <= s0.length && sz1 <= s1.length && sz2 <= s2.length && sz3 <= s3.length && bytes <= dst.length
-reaches none {
-    match |pixels|::compose(
-        plan,
-        s0, st0,
-        s1, st1,
-        s2, st2,
-        s3, st3,
-        dst
-    ) {
+    requires sz0 <= s0.length && sz1 <= s1.length && sz2 <= s2.length && sz3 <= s3.length && bytes <= dst.length
+    reaches none
+{
+    match |pixels|::compose(plan, s0, st0, s1, st1, s2, st2, s3, st3, dst) {
         |err|::U64Result::Ok { value } -> {
             cost.copied = sat_add(cost.copied, value);
             true
@@ -432,30 +527,57 @@ machine run_leaves(
     nodes: @[|scene|::Node; 12],
     plan: @|scene|::Plan
 ) -> SampleOutcome
-requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && bytes >= 16u64 && bytes <= 67108864u64
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires width >= 2u64
+        && width <= 4096u64
+        && height >= 2u64
+        && height <= 4096u64
+        && depth >= 1u64
+        && depth <= 8u64
+        && bytes >= 16u64
+        && bytes <= 67108864u64
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     let r0: |scene|::Rect = nodes[depth].rect;
     let r1: |scene|::Rect = nodes[depth + 1u64].rect;
     let r2: |scene|::Rect = nodes[depth + 2u64].rect;
     let r3: |scene|::Rect = nodes[depth + 3u64].rect;
-    let sz0: u64 = match |scene|::rect_bytes(r0) { |err|::U64Result::Ok { value } -> value, _ -> 0u64 };
-    let sz1: u64 = match |scene|::rect_bytes(r1) { |err|::U64Result::Ok { value } -> value, _ -> 0u64 };
-    let sz2: u64 = match |scene|::rect_bytes(r2) { |err|::U64Result::Ok { value } -> value, _ -> 0u64 };
-    let sz3: u64 = match |scene|::rect_bytes(r3) { |err|::U64Result::Ok { value } -> value, _ -> 0u64 };
-    let st0: u64 = match |err|::checked_mul(r0.width, 4u64) { |err|::OptU64::Some { value } -> value, _ -> 0u64 };
-    let st1: u64 = match |err|::checked_mul(r1.width, 4u64) { |err|::OptU64::Some { value } -> value, _ -> 0u64 };
-    let st2: u64 = match |err|::checked_mul(r2.width, 4u64) { |err|::OptU64::Some { value } -> value, _ -> 0u64 };
-    let st3: u64 = match |err|::checked_mul(r3.width, 4u64) { |err|::OptU64::Some { value } -> value, _ -> 0u64 };
+    let sz0: u64 = match |scene|::rect_bytes(r0) {
+        |err|::U64Result::Ok { value } -> value,
+        _ -> 0u64
+    };
+    let sz1: u64 = match |scene|::rect_bytes(r1) {
+        |err|::U64Result::Ok { value } -> value,
+        _ -> 0u64
+    };
+    let sz2: u64 = match |scene|::rect_bytes(r2) {
+        |err|::U64Result::Ok { value } -> value,
+        _ -> 0u64
+    };
+    let sz3: u64 = match |scene|::rect_bytes(r3) {
+        |err|::U64Result::Ok { value } -> value,
+        _ -> 0u64
+    };
+    let st0: u64 = match |err|::checked_mul(r0.width, 4u64) {
+        |err|::OptU64::Some { value } -> value,
+        _ -> 0u64
+    };
+    let st1: u64 = match |err|::checked_mul(r1.width, 4u64) {
+        |err|::OptU64::Some { value } -> value,
+        _ -> 0u64
+    };
+    let st2: u64 = match |err|::checked_mul(r2.width, 4u64) {
+        |err|::OptU64::Some { value } -> value,
+        _ -> 0u64
+    };
+    let st3: u64 = match |err|::checked_mul(r3.width, 4u64) {
+        |err|::OptU64::Some { value } -> value,
+        _ -> 0u64
+    };
     transition sz0 >= 4u64 && sz0 <= 67108864u64 && sz1 >= 4u64 && sz1 <= 67108864u64 && sz2 >= 4u64 && sz2 <= 67108864u64 && sz3 >= 4u64 && sz3 <= 67108864u64 {
-        true -> alloc_leaves_and_compose(
-            width, height, depth, bytes, pages, copy_tree, start, cost,
-            r0, sz0, st0,
-            r1, sz1, st1,
-            r2, sz2, st2,
-            r3, sz3, st3,
-            plan
-        ),
+        true ->
+            alloc_leaves_and_compose(width, height, depth, bytes, pages, copy_tree, start, cost, r0, sz0, st0, r1, sz1, st1, r2, sz2, st2, r3, sz3, st3, plan),
         _ -> (SampleOutcome { ok: false, cost: $cost, elapsed_us: 0u64, verified: false })
     }
 }
@@ -469,19 +591,40 @@ machine alloc_leaves_and_compose(
     copy_tree: bool,
     start: |time|::Instant,
     cost: @mutable Cost,
-    r0: |scene|::Rect, sz0: u64, st0: u64,
-    r1: |scene|::Rect, sz1: u64, st1: u64,
-    r2: |scene|::Rect, sz2: u64, st2: u64,
-    r3: |scene|::Rect, sz3: u64, st3: u64,
+    r0: |scene|::Rect,
+    sz0: u64,
+    st0: u64,
+    r1: |scene|::Rect,
+    sz1: u64,
+    st1: u64,
+    r2: |scene|::Rect,
+    sz2: u64,
+    st2: u64,
+    r3: |scene|::Rect,
+    sz3: u64,
+    st3: u64,
     plan: @|scene|::Plan
 ) -> SampleOutcome
-requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && bytes >= 16u64 && bytes <= 67108864u64
-    && sz0 >= 4u64 && sz0 <= 67108864u64
-    && sz1 >= 4u64 && sz1 <= 67108864u64
-    && sz2 >= 4u64 && sz2 <= 67108864u64
-    && sz3 >= 4u64 && sz3 <= 67108864u64
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires width >= 2u64
+        && width <= 4096u64
+        && height >= 2u64
+        && height <= 4096u64
+        && depth >= 1u64
+        && depth <= 8u64
+        && bytes >= 16u64
+        && bytes <= 67108864u64
+        && sz0 >= 4u64
+        && sz0 <= 67108864u64
+        && sz1 >= 4u64
+        && sz1 <= 67108864u64
+        && sz2 >= 4u64
+        && sz2 <= 67108864u64
+        && sz3 >= 4u64
+        && sz3 <= 67108864u64
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     mutable l0: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = render_leaf_run(cost, r0, sz0, st0, pages);
     mutable l1: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = render_leaf_run(cost, r1, sz1, st1, pages);
     mutable l2: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = render_leaf_run(cost, r2, sz2, st2, pages);
@@ -492,12 +635,27 @@ crashes? Trap crashes? Abort {
     let s2: @[u8] = |run|::Run::as_slice(@l2);
     let s3: @[u8] = |run|::Run::as_slice(@l3);
     let outcome: SampleOutcome = compose_on_target(
-        width, height, depth, bytes, pages, copy_tree, start, cost,
+        width,
+        height,
+        depth,
+        bytes,
+        pages,
+        copy_tree,
+        start,
+        cost,
         plan,
-        s0, sz0, st0,
-        s1, sz1, st1,
-        s2, sz2, st2,
-        s3, sz3, st3
+        s0,
+        sz0,
+        st0,
+        s1,
+        sz1,
+        st1,
+        s2,
+        sz2,
+        st2,
+        s3,
+        sz3,
+        st3
     );
     free_run(move l3);
     free_run(move l2);
@@ -516,19 +674,42 @@ machine compose_on_target(
     start: |time|::Instant,
     cost: @mutable Cost,
     plan: @|scene|::Plan,
-    s0: @[u8], sz0: u64, st0: u64,
-    s1: @[u8], sz1: u64, st1: u64,
-    s2: @[u8], sz2: u64, st2: u64,
-    s3: @[u8], sz3: u64, st3: u64
+    s0: @[u8],
+    sz0: u64,
+    st0: u64,
+    s1: @[u8],
+    sz1: u64,
+    st1: u64,
+    s2: @[u8],
+    sz2: u64,
+    st2: u64,
+    s3: @[u8],
+    sz3: u64,
+    st3: u64
 ) -> SampleOutcome
-requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && bytes >= 16u64 && bytes <= 67108864u64
-    && sz0 <= s0.length && sz1 <= s1.length && sz2 <= s2.length && sz3 <= s3.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires width >= 2u64
+        && width <= 4096u64
+        && height >= 2u64
+        && height <= 4096u64
+        && depth >= 1u64
+        && depth <= 8u64
+        && bytes >= 16u64
+        && bytes <= 67108864u64
+        && sz0 <= s0.length
+        && sz1 <= s1.length
+        && sz2 <= s2.length
+        && sz3 <= s3.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     mutable target: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, pages);
     let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable target);
     let ok: bool = compose_into(plan, s0, sz0, st0, s1, sz1, st1, s2, sz2, st2, s3, sz3, st3, dst, bytes, cost);
-    let extra_copies: u64 = match copy_tree { true -> depth - 1u64, _ -> 0u64 };
+    let extra_copies: u64 = match copy_tree {
+        true -> depth - 1u64,
+        _ -> 0u64
+    };
     let ro: @[u8] = |run|::Run::as_slice(@target);
     let outcome: SampleOutcome = anc_chain_7(extra_copies, ro, width, height, bytes, start, cost, ok);
     free_run(move target);
@@ -540,11 +721,18 @@ crashes? Trap crashes? Abort {
 machine anc_chain_7(
     remaining: u64,
     prev: @[u8],
-    width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+    width: u64,
+    height: u64,
+    bytes: u64,
+    start: |time|::Instant,
+    cost: @mutable Cost,
+    ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     transition remaining == 0u64 {
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_7(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
@@ -552,11 +740,18 @@ crashes? Trap crashes? Abort {
     machine step_7(
         rem: u64,
         prev: @[u8],
-        width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+        width: u64,
+        height: u64,
+        bytes: u64,
+        start: |time|::Instant,
+        cost: @mutable Cost,
+        ok: bool
     ) -> SampleOutcome
-    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
         let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
@@ -571,11 +766,18 @@ crashes? Trap crashes? Abort {
 machine anc_chain_6(
     remaining: u64,
     prev: @[u8],
-    width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+    width: u64,
+    height: u64,
+    bytes: u64,
+    start: |time|::Instant,
+    cost: @mutable Cost,
+    ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     transition remaining == 0u64 {
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_6(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
@@ -583,11 +785,18 @@ crashes? Trap crashes? Abort {
     machine step_6(
         rem: u64,
         prev: @[u8],
-        width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+        width: u64,
+        height: u64,
+        bytes: u64,
+        start: |time|::Instant,
+        cost: @mutable Cost,
+        ok: bool
     ) -> SampleOutcome
-    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
         let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
@@ -602,11 +811,18 @@ crashes? Trap crashes? Abort {
 machine anc_chain_5(
     remaining: u64,
     prev: @[u8],
-    width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+    width: u64,
+    height: u64,
+    bytes: u64,
+    start: |time|::Instant,
+    cost: @mutable Cost,
+    ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     transition remaining == 0u64 {
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_5(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
@@ -614,11 +830,18 @@ crashes? Trap crashes? Abort {
     machine step_5(
         rem: u64,
         prev: @[u8],
-        width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+        width: u64,
+        height: u64,
+        bytes: u64,
+        start: |time|::Instant,
+        cost: @mutable Cost,
+        ok: bool
     ) -> SampleOutcome
-    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
         let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
@@ -633,11 +856,18 @@ crashes? Trap crashes? Abort {
 machine anc_chain_4(
     remaining: u64,
     prev: @[u8],
-    width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+    width: u64,
+    height: u64,
+    bytes: u64,
+    start: |time|::Instant,
+    cost: @mutable Cost,
+    ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     transition remaining == 0u64 {
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_4(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
@@ -645,11 +875,18 @@ crashes? Trap crashes? Abort {
     machine step_4(
         rem: u64,
         prev: @[u8],
-        width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+        width: u64,
+        height: u64,
+        bytes: u64,
+        start: |time|::Instant,
+        cost: @mutable Cost,
+        ok: bool
     ) -> SampleOutcome
-    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
         let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
@@ -664,11 +901,18 @@ crashes? Trap crashes? Abort {
 machine anc_chain_3(
     remaining: u64,
     prev: @[u8],
-    width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+    width: u64,
+    height: u64,
+    bytes: u64,
+    start: |time|::Instant,
+    cost: @mutable Cost,
+    ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     transition remaining == 0u64 {
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_3(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
@@ -676,11 +920,18 @@ crashes? Trap crashes? Abort {
     machine step_3(
         rem: u64,
         prev: @[u8],
-        width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+        width: u64,
+        height: u64,
+        bytes: u64,
+        start: |time|::Instant,
+        cost: @mutable Cost,
+        ok: bool
     ) -> SampleOutcome
-    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
         let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
@@ -695,11 +946,18 @@ crashes? Trap crashes? Abort {
 machine anc_chain_2(
     remaining: u64,
     prev: @[u8],
-    width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+    width: u64,
+    height: u64,
+    bytes: u64,
+    start: |time|::Instant,
+    cost: @mutable Cost,
+    ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     transition remaining == 0u64 {
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_2(remaining - 1u64, prev, width, height, bytes, start, cost, ok)
@@ -707,11 +965,18 @@ crashes? Trap crashes? Abort {
     machine step_2(
         rem: u64,
         prev: @[u8],
-        width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+        width: u64,
+        height: u64,
+        bytes: u64,
+        start: |time|::Instant,
+        cost: @mutable Cost,
+        ok: bool
     ) -> SampleOutcome
-    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
         let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
@@ -726,22 +991,36 @@ crashes? Trap crashes? Abort {
 machine anc_chain_1(
     remaining: u64,
     prev: @[u8],
-    width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+    width: u64,
+    height: u64,
+    bytes: u64,
+    start: |time|::Instant,
+    cost: @mutable Cost,
+    ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     transition remaining == 0u64 {
         true -> finish_timing(prev, width, height, bytes, start, cost, ok),
         _ -> step_1(prev, width, height, bytes, start, cost, ok)
     }
     machine step_1(
         prev: @[u8],
-        width: u64, height: u64, bytes: u64, start: |time|::Instant, cost: @mutable Cost, ok: bool
+        width: u64,
+        height: u64,
+        bytes: u64,
+        start: |time|::Instant,
+        cost: @mutable Cost,
+        ok: bool
     ) -> SampleOutcome
-    requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires bytes >= 16u64 && bytes <= 67108864u64 && bytes <= prev.length
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         mutable parent: |run|::Run<u8 in PagePlacement, u8> in |run|::Run::Live<u8 in PagePlacement, u8> = alloc_run(cost, bytes, false);
         let dst: @mutable [u8] = |run|::Run::as_mut_slice(@mutable parent);
         copy_slice_range(prev, 0u64, dst, 0u64, bytes);
@@ -762,14 +1041,19 @@ machine finish_timing(
     cost: @mutable Cost,
     ok: bool
 ) -> SampleOutcome
-requires bytes >= 16u64 && bytes <= final_bytes.length
-reaches |time_host|::TimeHost {
+    requires bytes >= 16u64 && bytes <= final_bytes.length
+    reaches |time_host|::TimeHost
+{
     let us: u64 = elapsed_micros(start);
     let verified: bool = ok && verify_slice(final_bytes, width, height, bytes);
     SampleOutcome { ok: ok, cost: $cost, elapsed_us: us, verified: verified }
 }
 
-machine sort5(times: @mutable [u64; 5]) reaches none {
+machine sort5(
+    times: @mutable [u64; 5]
+)
+    reaches none
+{
     swap_if(times, 0u64, 1u64);
     swap_if(times, 2u64, 3u64);
     swap_if(times, 0u64, 2u64);
@@ -780,9 +1064,14 @@ machine sort5(times: @mutable [u64; 5]) reaches none {
     swap_if(times, 1u64, 2u64);
     swap_if(times, 0u64, 1u64);
 
-    machine swap_if(a: @mutable [u64; 5], i: u64, j: u64)
-    requires i < 5u64 && j < 5u64
-    reaches none {
+    machine swap_if(
+        a: @mutable [u64; 5],
+        i: u64,
+        j: u64
+    )
+        requires i < 5u64 && j < 5u64
+        reaches none
+    {
         let vi: u64 = a[i];
         let vj: u64 = a[j];
         match vi > vj {
@@ -790,7 +1079,8 @@ machine sort5(times: @mutable [u64; 5]) reaches none {
                 a[i] = vj;
                 a[j] = vi;
             },
-            _ -> {}
+            _ -> {
+            }
         };
     }
 }
@@ -801,9 +1091,11 @@ public machine measure(
     depth: u64,
     strategy: Strategy
 ) -> MeasureOutcome
-requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
-reaches |vm|::OsPageMemory, |time_host|::TimeHost
-crashes? Trap crashes? Abort {
+    requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64
+    reaches |vm|::OsPageMemory, |time_host|::TimeHost
+    crashes? Trap
+    crashes? Abort
+{
     mutable times: [u64; 5];
     mutable last_cost: Cost = cost_zero();
     let ok: bool = sample_loop(width, height, depth, strategy, @mutable times, @mutable last_cost, 0u64);
@@ -819,10 +1111,12 @@ crashes? Trap crashes? Abort {
         last_cost: @mutable Cost,
         i: u64
     ) -> bool
-    requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && i <= 5u64
-    terminates by 5u64 - i -> |nat|::Nat::Descending
-    reaches |vm|::OsPageMemory, |time_host|::TimeHost
-    crashes? Trap crashes? Abort {
+        requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && i <= 5u64
+        terminates by 5u64 - i -> |nat|::Nat::Descending
+        reaches |vm|::OsPageMemory, |time_host|::TimeHost
+        crashes? Trap
+        crashes? Abort
+    {
         transition i < 5u64 {
             true -> step(width, height, depth, strategy, times, last_cost, i),
             _ -> true
@@ -836,10 +1130,12 @@ crashes? Trap crashes? Abort {
             last_cost: @mutable Cost,
             i: u64
         ) -> bool
-        requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && i < 5u64
-        terminates by 5u64 - i -> |nat|::Nat::Descending
-        reaches |vm|::OsPageMemory, |time_host|::TimeHost
-        crashes? Trap crashes? Abort {
+            requires width >= 2u64 && width <= 4096u64 && height >= 2u64 && height <= 4096u64 && depth >= 1u64 && depth <= 8u64 && i < 5u64
+            terminates by 5u64 - i -> |nat|::Nat::Descending
+            reaches |vm|::OsPageMemory, |time_host|::TimeHost
+            crashes? Trap
+            crashes? Abort
+        {
             let s: SampleOutcome = run_sample(width, height, depth, strategy);
             times[i] = s.elapsed_us;
             last_cost.reserved = s.cost.reserved;
