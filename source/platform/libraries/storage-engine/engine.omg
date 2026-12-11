@@ -1736,81 +1736,104 @@ machine update_parent_branch(
     machine dispatch_parent(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
+        parent_page_index: u64,
+        child_slot_index: u64,
+        parent_key_count: u64,
+        original_parent_page: @[u8; 4096],
         step: UpStep
     ) -> LevelOutcome
-        requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
+        requires parent_key_count >= 1u64 && parent_key_count <= |branch|::MAX_BRANCH_KEYS && child_slot_index <= parent_key_count
         reaches none
     {
         transition !step.is_split {
-            true -> replace_only(engine, backing, bp, slot, kc, old_b, step.left_page),
-            _ -> insert_or_split(engine, backing, bp, slot, kc, old_b, step)
+            true -> replace_child_pointer(engine, backing, parent_page_index, child_slot_index, parent_key_count, original_parent_page, step.left_page),
+            _ -> insert_or_split(engine, backing, parent_page_index, child_slot_index, parent_key_count, original_parent_page, step)
         }
     }
 
-    machine replace_only(
+    machine replace_child_pointer(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
-        new_child: u64
+        parent_page_index: u64,
+        child_slot_index: u64,
+        parent_key_count: u64,
+        original_parent_page: @[u8; 4096],
+        replacement_child_page_index: u64
     ) -> LevelOutcome
-        requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
+        requires parent_key_count >= 1u64 && parent_key_count <= |branch|::MAX_BRANCH_KEYS && child_slot_index <= parent_key_count
         reaches none
     {
-        let a: |superblock|::AllocOutcome = allocate_staged_page(engine);
-        transition a {
+        let replacement_parent_allocation: |superblock|::AllocOutcome = allocate_staged_page(engine);
+        transition replacement_parent_allocation {
             |superblock|::AllocOutcome::Full -> (LevelOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> store_replaced(engine, backing, bp, slot, kc, old_b, new_child, page_index)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                validate_replacement_page_index(
+                    engine,
+                    backing,
+                    parent_page_index,
+                    child_slot_index,
+                    parent_key_count,
+                    original_parent_page,
+                    replacement_child_page_index,
+                    page_index
+                )
         }
     }
 
-    machine store_replaced(
+    machine validate_replacement_page_index(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
-        new_child: u64,
-        new_bp: u64
+        parent_page_index: u64,
+        child_slot_index: u64,
+        parent_key_count: u64,
+        original_parent_page: @[u8; 4096],
+        replacement_child_page_index: u64,
+        replacement_parent_page_index: u64
     ) -> LevelOutcome
-        requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc
+        requires parent_key_count >= 1u64 && parent_key_count <= |branch|::MAX_BRANCH_KEYS && child_slot_index <= parent_key_count
         reaches none
     {
-        transition new_bp < |superblock|::MAX_PAGES {
-            true -> write_replaced(engine, backing, bp, slot, kc, old_b, new_child, new_bp),
+        transition replacement_parent_page_index < |superblock|::MAX_PAGES {
+            true ->
+                write_replaced_parent_page(
+                    engine,
+                    backing,
+                    parent_page_index,
+                    child_slot_index,
+                    parent_key_count,
+                    original_parent_page,
+                    replacement_child_page_index,
+                    replacement_parent_page_index
+                ),
             _ -> (LevelOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
 
-    machine write_replaced(
+    machine write_replaced_parent_page(
         engine: @mutable Engine,
         backing: @mutable [u8],
-        bp: u64,
-        slot: u64,
-        kc: u64,
-        old_b: @[u8; 4096],
-        new_child: u64,
-        new_bp: u64
+        parent_page_index: u64,
+        child_slot_index: u64,
+        parent_key_count: u64,
+        original_parent_page: @[u8; 4096],
+        replacement_child_page_index: u64,
+        replacement_parent_page_index: u64
     ) -> LevelOutcome
-        requires kc >= 1u64 && kc <= |branch|::MAX_BRANCH_KEYS && slot <= kc && new_bp < |superblock|::MAX_PAGES
+        requires parent_key_count >= 1u64
+            && parent_key_count <= |branch|::MAX_BRANCH_KEYS
+            && child_slot_index <= parent_key_count
+            && replacement_parent_page_index < |superblock|::MAX_PAGES
         reaches none
     {
-        mutable nb: [u8; 4096];
-        |branch|::branch_replace_child(old_b, kc, slot, new_child, @mutable nb);
-        |page|::seal_data_page(@mutable nb);
-        |page|::store_page_to_backing(backing, new_bp, @nb);
-        free_page_staged(engine, bp);
+        mutable replacement_parent_page: [u8; 4096];
+        |branch|::branch_replace_child(original_parent_page, parent_key_count, child_slot_index, replacement_child_page_index, @mutable replacement_parent_page);
+        |page|::seal_data_page(@mutable replacement_parent_page);
+        |page|::store_page_to_backing(backing, replacement_parent_page_index, @replacement_parent_page);
+        free_page_staged(engine, parent_page_index);
         LevelOutcome::Next {
             step: UpStep {
                 is_split: false,
-                left_page: new_bp,
+                left_page: replacement_parent_page_index,
                 sep_key: |page|::key_empty(),
                 right_page: 0u64
             }
