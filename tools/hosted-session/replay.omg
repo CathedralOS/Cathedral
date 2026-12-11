@@ -1,0 +1,128 @@
+// Each record is a complete schedule for a fresh two-task session. The
+// receiver starts, the sender runs while it is parked, then yields it the CPU.
+// Stop on the first divergence. No polling or host clock participates.
+use {contracts}/user.omg;
+use {session}/session.omg;
+use {session}/ipc_ops.omg as ops;
+use {scheduler}/scheduler.omg as sch;
+use {hosted}/fixture.omg;
+use {hosted}/channel.omg;
+
+public data Action [copy] {
+    case Deliver;
+    case Close;
+    case Expire;
+}
+
+public data Schedule [copy] {
+    start: u64;
+    deadline: u64;
+    observe: u64;
+    action: Action;
+    slots: [u64; 3];
+}
+
+public data Result [copy] {
+    case Passed;
+    case Exhausted;
+    case Setup;
+    case InitialSlot;
+    case PeerSlot;
+    case Park;
+    case EarlyWake;
+    case Sender;
+    case Completion;
+    case Resume;
+    case Duplicate;
+    case Teardown;
+}
+
+public machine run(plan: Schedule, limit: u64) -> Result {
+    mutable s: |session|::Session;
+    transition {
+        limit == 0 -> (Result::Exhausted),
+        !|fixture|::start(@mutable s, plan.start) -> (Result::Setup),
+        s.scheduler.current != plan.slots[0] -> (Result::InitialSlot),
+        _ -> park(@mutable s, plan, limit)
+    }
+}
+
+machine park(s: @mutable |session|::Session, plan: Schedule, limit: u64) -> Result {
+    let rx: |session|::SyscallOutcome = |channel|::simple(s, 0, |user|::IPC_HANDLE, 0, 0, plan.start);
+    let wait: |session|::SyscallOutcome = |channel|::simple(s, 0, |user|::IPC_RECEIVE_UNTIL, rx.value, plan.deadline, plan.start);
+    transition {
+        !rx.ok || !wait.ok || !(wait.event in |sch|::Event::Block) || !s.tasks[0].has_receive -> (Result::Park),
+        limit < 2 -> (Result::Exhausted),
+        !|fixture|::select_slot(s, wait.event, plan.start, plan.slots[1]) || s.scheduler.current != 1 -> (Result::PeerSlot),
+        _ -> peer(s, plan, limit, rx.value)
+    }
+}
+
+machine peer(s: @mutable |session|::Session, plan: Schedule, limit: u64, rx: u64) -> Result {
+    |ops|::session_wake_waits(s, plan.observe -% 1u64, 3u32);
+    let tx: |session|::SyscallOutcome = |channel|::simple(s, 1, |user|::IPC_HANDLE, 0, 0, plan.observe);
+    transition {
+        s.tasks[0].completion.has_result || !(s.scheduler.states[0] in |sch|::TaskState::Blocked) -> (Result::EarlyWake),
+        !tx.ok || !act(s, plan, tx.value) -> (Result::Sender),
+        _ -> wake(s, plan, limit, rx, tx.value)
+    }
+    machine act(s: @mutable |session|::Session, plan: Schedule, tx: u64) -> bool {
+        transition plan.action {
+            Action::Deliver -> sent(|channel|::send(s, 1, tx, plan.observe)),
+            Action::Close -> closed(|channel|::simple(s, 1, |user|::IPC_CLOSE, tx, 0, plan.observe)),
+            Action::Expire -> true
+        }
+    }
+    machine sent(out: |session|::SyscallOutcome) -> bool { out.ok && out.value == 2 }
+    machine closed(out: |session|::SyscallOutcome) -> bool { out.ok && out.value == 0 }
+}
+
+machine wake(s: @mutable |session|::Session, plan: Schedule, limit: u64, rx: u64, tx: u64) -> Result {
+    |ops|::session_wake_waits(s, plan.observe, 3u32);
+    let completion: |session|::TaskCompletion = s.tasks[0].completion;
+    transition {
+        !completion.has_result || s.tasks[0].has_receive || !matches(plan.action, @completion) -> (Result::Completion),
+        limit < 3 -> (Result::Exhausted),
+        !|fixture|::select_slot(s, |sch|::Event::Yield, plan.observe, plan.slots[2]) || s.scheduler.current != 0 -> (Result::Resume),
+        _ -> consume(s, plan, rx, tx)
+    }
+    machine matches(action: Action, result_value: @|session|::TaskCompletion) -> bool {
+        transition action {
+            Action::Deliver -> (result_value.ok && |channel|::received(result_value.value, result_value.copyout_len, @result_value.copyout)),
+            Action::Close -> (!result_value.ok && result_value.value == |user|::PEER_CLOSED && result_value.copyout_len == 0),
+            Action::Expire -> (!result_value.ok && result_value.value == |user|::TIMED_OUT && result_value.copyout_len == 0)
+        }
+    }
+}
+
+machine consume(s: @mutable |session|::Session, plan: Schedule, rx: u64, tx: u64) -> Result {
+    s.tasks[0].completion = |session|::empty_completion();
+    let tick: u64 = plan.observe +% 1u64;
+    |ops|::session_wake_waits(s, tick, 3u32);
+    transition {
+        s.tasks[0].completion.has_result || s.tasks[0].report.receives_blocked != 1
+            || s.waits.active[0] != 0 || s.ipc.endpoints[0].message.active -> (Result::Duplicate),
+        !check_queue(s, plan.action, tick, rx, tx) -> (Result::Duplicate),
+        !|fixture|::finish(s, tick) -> (Result::Teardown),
+        _ -> (Result::Passed)
+    }
+    machine check_queue(s: @mutable |session|::Session, action: Action, tick: u64, rx: u64, tx: u64) -> bool {
+        transition action {
+            Action::Expire -> (s.tasks[0].report.wait_timeouts == 1 && s.tasks[0].report.ipc_received == 0
+                && late_delivery(s, tick, rx, tx)),
+            Action::Deliver -> (s.tasks[0].report.wait_timeouts == 0 && s.tasks[0].report.ipc_received == 1),
+            Action::Close -> (s.tasks[0].report.wait_timeouts == 0 && s.tasks[0].report.ipc_received == 0)
+        }
+    }
+    // A timed-out call must not consume the next message.
+    machine late_delivery(s: @mutable |session|::Session, tick: u64, rx: u64, tx: u64) -> bool {
+        let sender: bool = |fixture|::select_slot(s, |sch|::Event::Yield, tick, 1);
+        let result_send: |session|::SyscallOutcome = |channel|::send(s, 1, tx, tick);
+        |ops|::session_wake_waits(s, tick, 3u32);
+        let receiver: bool = |fixture|::select_slot(s, |sch|::Event::Yield, tick, 0);
+        let result_recv: |session|::SyscallOutcome = |channel|::simple(s, 0, |user|::IPC_RECEIVE, rx, 64, tick);
+        sender && receiver && result_send.ok && !s.tasks[0].completion.has_result && result_recv.ok
+            && |channel|::received(result_recv.value, result_recv.copyout_len, @result_recv.copyout)
+            && !s.ipc.endpoints[0].message.active
+    }
+}

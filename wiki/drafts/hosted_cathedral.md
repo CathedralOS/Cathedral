@@ -50,6 +50,10 @@ on Linux x86-64 and require all three cases in both Psi and native execution.
 
 ### 2. Exercise the kernel session without a CPU model
 
+The [two-task runner](../../tools/hosted-session/README.md) implements this
+experiment. It includes a negative replay with a wrong slot and another
+with insufficient turns.
+
 Use [the session coordinator](../../source/kernel/core/session/README.md) to
 set up two tasks, one channel and a virtual clock. Drive the existing
 [IPC operations](../../source/kernel/core/session/ipc_ops.omg) and
