@@ -109,61 +109,67 @@ public machine engine_open_into(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        vid: @[u8; 16],
-        pages: u64
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64
     ) -> TxOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
-        transition (pages <= vol.engine_pages) {
-            true -> blocks? read_supers(engine, gate, clock, vol, vid, pages),
+        transition (expected_page_count <= vol.engine_pages) {
+            true -> blocks? read_superblock_slots(engine, gate, clock, vol, expected_volume_id, expected_page_count),
             _ -> (TxOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
-    machine read_supers(
+    machine read_superblock_slots(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        vid: @[u8; 16],
-        pages: u64
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64
     ) -> TxOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
-        mutable s0: [u8; 4096];
-        mutable s1: [u8; 4096];
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, 0u64, @mutable s0);
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, 1u64, @mutable s1);
+        mutable first_slot_page: [u8; 4096];
+        mutable second_slot_page: [u8; 4096];
+        _ = blocks? |volume|::vol_read_page(gate, clock, vol, 0u64, @mutable first_slot_page);
+        _ = blocks? |volume|::vol_read_page(gate, clock, vol, 1u64, @mutable second_slot_page);
         transition vol.fault != 0u64 {
             true -> (TxOutcome::Err { error: |error|::EngineError::Poisoned }),
-            _ -> blocks? check_sel(engine, gate, clock, vol, @s0, @s1, vid, pages)
+            _ -> blocks? check_superblock_selection(engine, gate, clock, vol, @first_slot_page, @second_slot_page, expected_volume_id, expected_page_count)
         }
     }
-    machine check_sel(
+    machine check_superblock_selection(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        s0: @[u8; 4096],
-        s1: @[u8; 4096],
-        vid: @[u8; 16],
-        pages: u64
+        first_slot_page: @[u8; 4096],
+        second_slot_page: @[u8; 4096],
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64
     ) -> TxOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
-        let sel: u64 = |superblock|::superblock_select_into(s0, s1, vid, pages, @mutable engine.committed);
+        let selection_status: u64 = |superblock|::superblock_select_into(
+            first_slot_page,
+            second_slot_page,
+            expected_volume_id,
+            expected_page_count,
+            @mutable engine.committed
+        );
         transition {
-            sel == 1u64 -> (TxOutcome::Err { error: |error|::EngineError::VolumeMismatch }),
-            sel != 0u64 -> (TxOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> blocks? verify_root(engine, gate, clock, vol, pages)
+            selection_status == 1u64 -> (TxOutcome::Err { error: |error|::EngineError::VolumeMismatch }),
+            selection_status != 0u64 -> (TxOutcome::Err { error: |error|::EngineError::Corrupt }),
+            _ -> blocks? verify_root(engine, gate, clock, vol, expected_page_count)
         }
     }
     machine verify_root(
