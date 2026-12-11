@@ -3,6 +3,7 @@
 // nested calls and loops share it. No synchronization or external handler exists.
 use {omega}/language/core/math/nat.omg;
 use {aml}/model.omg;
+use {aml}/names.omg;
 use execution_model.omg;
 use generic_values.omg;
 use operands.omg;
@@ -96,6 +97,85 @@ public machine run_method(
     ) -> ExecutionResult {
         let result: ExecutionResult = run_operands(input, length, unit, space, definitions, method_path, @prepared.operands, count, size, budget);
         result
+    }
+}
+// Suspend a zero-argument method at an outermost Return(NameString) ending its current block.
+// The caller must resolve the expression in the returned AML scope before
+// using its initializer. This result carries no value or hardware authority.
+public data NamedReturn [copy] {
+    outcome: |execution_model|::ExecutionOutcome;
+    scope: |model|::Path;
+    name: |model|::Path;
+    steps: u64;
+}
+public machine run_to_named_return(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    space: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    method: |model|::Path,
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> NamedReturn {
+    mutable args: [|execution_model|::Operand; 7];
+    let start: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method, @args, 0, size, budget);
+    transition start.outcome == |execution_model|::ExecutionOutcome::Success {
+        true -> {
+            mutable runtime: |runtime_model|::Runtime;
+            runtime.count = 1;
+            runtime.unit = unit;
+            runtime.length = length;
+            runtime.frames[0] = start.frame;
+            scan(input, space, definitions, @mutable runtime, budget)
+        },
+        false -> failed(start.outcome, 0)
+    }
+
+    machine failed(
+        outcome: |execution_model|::ExecutionOutcome,
+        steps: u64
+    ) -> NamedReturn {
+        NamedReturn {
+            outcome: outcome,
+            scope: |names|::root(),
+            name: |names|::root(),
+            steps: steps
+        }
+    }
+    machine scan(
+        input: @[u8; 1024],
+        space: @mutable |model|::ObjectStore,
+        definitions: @[|model|::MethodDefinition; 64],
+        runtime: @mutable |runtime_model|::Runtime,
+        remaining: u64
+    ) -> NamedReturn
+        terminates by remaining
+    {
+        let pc: u64 = runtime.frames[0].pc;
+        let end: u64 = runtime.frames[0].end;
+        transition {
+            runtime.outcome != |execution_model|::ExecutionOutcome::Success -> failed(runtime.outcome, runtime.steps),
+            runtime.finished -> failed(|execution_model|::ExecutionOutcome::UnsupportedValue, runtime.steps),
+            remaining == 0 || runtime.steps >= 1024 -> failed(|execution_model|::ExecutionOutcome::WorkLimit, runtime.steps),
+            runtime.count == 1 && !runtime.frames[0].returned && runtime.frames[0].operation_count == 0 && pc < end && end <= runtime.length && end <= 1024 && input[pc] == 0xa4 -> {
+                let path: |model|::PathResult = |names|::namestring(input, end, pc + 1);
+                transition path.outcome == |model|::Outcome::Success && path.value.count > 0 && path.next == end {
+                    true ->
+                        NamedReturn {
+                            outcome: |execution_model|::ExecutionOutcome::Success,
+                            scope: runtime.frames[0].scope,
+                            name: path.value,
+                            steps: runtime.steps + 1
+                        },
+                    false -> failed(|execution_model|::ExecutionOutcome::UnsupportedValue, runtime.steps + 1)
+                }
+            },
+            _ -> {
+                _ = execution_run_turn(input, space, definitions, runtime, 0, 1);
+                scan(input, space, definitions, runtime, remaining - 1)
+            }
+        }
     }
 }
 machine execution_entry_frame(

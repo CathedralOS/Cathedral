@@ -106,14 +106,21 @@ selected rows and link paths with the independent ACPICA evaluations. Inserting
 and checksum moves the package six bytes. The same full-table command covers
 all rows in the relocated capture.
 
-For a complete DSDT the native canary also resolves the root `_PIC` and PCI
-root `_PRT` declarations and checks their method flags. It loads the original
-`Name (PICF, Zero)` and `_PIC` declarations into one owned AML Program. It
-invokes `_PIC(1)`, then `_PIC(0)`, and reads back the named integer after
-each call. As a negative control, changing the Store source from Arg0 to Zero
-and repairing the table checksum fails the canary at the first call.
-The EFI witness reads the DSDT in the guest. Executing the live PCI root
-`_PRT` and routing its returned package are still open.
+For a complete DSDT the native canary loads the original `PICF`, `_PIC`
+and `_PRT` declarations into one owned AML Program. The PCI root method
+retains its lexical scope. After each call to `_PIC`, the canary reads back
+the named integer and runs the original `_PRT` control flow. At a terminal
+`Return(NameString)` the engine supplies the selected name and AML scope.
+The canary resolves that Name in the PCI root, then decodes its initializer
+directly from the checksummed DSDT. This lets the 128-row packages stay in
+the table outside the interpreter's 64-object store.
+
+ACPICA 20250404 evaluated all 128 `QROW` queries separately after
+`_PIC(0)` and `_PIC(1)`. They selected LNKA–LNKH and GSIA–GSIH respectively.
+The native canary checks all 256 selections on the original and relocated
+DSDTs. Changing the Store source from Arg0 to Zero or making the APIC branch
+return the PIC package fails with a repaired SDT checksum. The EFI witness
+reads the DSDT in the guest. Executing this route lookup there remains open.
 
 ### Reproduce the first row
 
