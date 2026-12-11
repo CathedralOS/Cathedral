@@ -38,29 +38,37 @@ data MappingPadding {
 
 data MappingAttempt {
     case Unchanged(tables: BootPageTables, destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination);
-    case SourceHeld(tables: BootPageTables, destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                    source: |region|::MappingRegionPreparation);
+    case SourceHeld(
+        tables: BootPageTables,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+        source: |region|::MappingRegionPreparation
+    );
     case Prepared(padding: MappingPadding, mapping: |activation|::BootMapping);
     case Retired(padding: MappingPadding, mapping: |activation|::BootMapping, verified: bool);
 }
 
-
-machine retired(attempt: @MappingAttempt) -> bool {
+machine retired(
+    attempt: @MappingAttempt
+) -> bool {
     transition attempt {
         MappingAttempt::Retired { padding, mapping, verified } -> true,
         _ -> false
     }
 }
 
-machine verified(attempt: @MappingAttempt) -> bool {
+machine verified(
+    attempt: @MappingAttempt
+) -> bool {
     transition attempt {
         MappingAttempt::Retired { padding, mapping, verified } -> verified,
         _ -> false
     }
 }
 
-machine root(tables: @|inactive_builder|::PreparedPageTables) -> u64
-requires address::Bound == 18446744073709551616
+machine root(
+    tables: @|inactive_builder|::PreparedPageTables
+) -> u64
+    requires address::Bound == 18446744073709551616
 {
     transition tables {
         |inactive_builder|::PreparedPageTables::Ready { storage } -> |address_geometry|::offset_of(storage.base),
@@ -72,127 +80,169 @@ requires address::Bound == 18446744073709551616
 // Prepare from real retained snapshots; retire Stable construction; program
 // External tables; activate; exercise the virtual alias; restore CR3; then
 // read every physical page. Every recoverable refusal returns all claims.
-machine run(tables: BootPageTables, destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                             inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64) -> MappingAttempt
-requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |assembly|::MachineControl + |activation|::BootTranslation
-crashes? Abort
+machine run(
+    tables: BootPageTables,
+    destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+    inventory: @|firmware|::FirmwareTableInventory,
+    firmware_root: u64
+) -> MappingAttempt
+    requires address::Bound == 18446744073709551616
+    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory> + |layout|::ResourceProfileSupply<|activation|::MappedRegionMemory> + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |layout|::AccessLifecycle<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion> + |assembly|::MachineControl + |activation|::BootTranslation
+    crashes? Abort
 {
     let root: u64 = root(@tables.reservation.tables);
-    transition tables.reservation.verified && root != 0 && tables.target.length == 4096 &&
-        destination.length == |region_storage|::MAPPING_BYTE_COUNT &&
-        tables.reservation.tail.length >= |region_storage|::MAPPING_BYTE_COUNT &&
-        |address_geometry|::offset_of(tables.reservation.tail.base) % 4096 == 0 {
+    transition tables.reservation.verified && root != 0 && tables.target.length == 4096 && destination.length == |region_storage|::MAPPING_BYTE_COUNT
+            && tables.reservation.tail.length >= |region_storage|::MAPPING_BYTE_COUNT && |address_geometry|::offset_of(tables.reservation.tail.base) % 4096 == 0 {
         true -> allocate(tables, destination, inventory, firmware_root, root),
         _ -> (MappingAttempt::Unchanged { tables: tables, destination: destination })
     }
-    machine allocate(tables: BootPageTables, destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                   inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64, root: u64) -> MappingAttempt
-    requires address::Bound == 18446744073709551616 && tables.reservation.tail.length >= |region_storage|::MAPPING_BYTE_COUNT
-    crashes? Abort
+    machine allocate(
+        tables: BootPageTables,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+        inventory: @|firmware|::FirmwareTableInventory,
+        firmware_root: u64,
+        root: u64
+    ) -> MappingAttempt
+        requires address::Bound == 18446744073709551616 && tables.reservation.tail.length >= |region_storage|::MAPPING_BYTE_COUNT
+        crashes? Abort
     {
         let verified: bool = tables.reservation.verified;
         let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(tables.reservation.tail, |region_storage|::MAPPING_BYTE_COUNT);
         let retained: BootPageTables = BootPageTables {
-            leading: tables.leading, target_padding: tables.target_padding, target: tables.target,
+            leading: tables.leading,
+            target_padding: tables.target_padding,
+            target: tables.target,
             reservation: |inactive_builder|::PageTableReservation {
-                padding: tables.reservation.padding, tables: tables.reservation.tables,
-                tail: parts.rest, verified: verified,
-            },
+                padding: tables.reservation.padding,
+                tables: tables.reservation.tables,
+                tail: parts.rest,
+                verified: verified
+            }
         };
         transition |region|::prepare_mapping_region(parts.taken) {
             |region|::MappingRegionPreparation::Ready { storage } -> clone(retained, storage, destination, inventory, firmware_root, root),
-            |region|::MappingRegionPreparation::Rejected { storage } -> (MappingAttempt::SourceHeld {
-                tables: retained, destination: destination,
-                source: |region|::MappingRegionPreparation::Rejected { storage: storage },
-            })
+            |region|::MappingRegionPreparation::Rejected { storage } ->
+                (MappingAttempt::SourceHeld {
+                    tables: retained,
+                    destination: destination,
+                    source: |region|::MappingRegionPreparation::Rejected { storage: storage }
+                })
         }
     }
-    machine clone(tables: BootPageTables,
-                source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
-                destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                inventory: @|firmware|::FirmwareTableInventory, firmware_root: u64, root: u64) -> MappingAttempt
-    requires address::Bound == 18446744073709551616
-    crashes? Abort
+    machine clone(
+        tables: BootPageTables,
+        source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+        inventory: @|firmware|::FirmwareTableInventory,
+        firmware_root: u64,
+        root: u64
+    ) -> MappingAttempt
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
     {
-        transition |custody|::clone(inventory, firmware_root, root,
-            |address_geometry|::offset_of(source.base), |address_geometry|::offset_of(destination.base), source.length) {
+        transition |custody|::clone(
+                inventory,
+                firmware_root,
+                root,
+                |address_geometry|::offset_of(source.base),
+                |address_geometry|::offset_of(destination.base),
+                source.length
+            ) {
             |custody|::MappingCloneResult::Ready { tables as image } -> extract(tables, source, destination, firmware_root, image),
-            _ -> (MappingAttempt::SourceHeld {
-                tables: tables, destination: destination,
-                source: |region|::MappingRegionPreparation::Ready { storage: source },
-            })
+            _ ->
+                (MappingAttempt::SourceHeld { tables: tables, destination: destination, source: |region|::MappingRegionPreparation::Ready { storage: source } })
         }
     }
-    machine extract(tables: BootPageTables,
-                  source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
-                  destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                  firmware_root: u64, image: |clone|::X86ClonedPageTables) -> MappingAttempt
-    requires address::Bound == 18446744073709551616
-    crashes? Abort
+    machine extract(
+        tables: BootPageTables,
+        source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+        firmware_root: u64,
+        image: |clone|::X86ClonedPageTables
+    ) -> MappingAttempt
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
     {
         let padding: MappingPadding = MappingPadding {
-            leading: tables.leading, target: tables.target_padding,
+            leading: tables.leading,
+            target: tables.target_padding,
             baseline: tables.target,
-            tables: tables.reservation.padding, tail: tables.reservation.tail,
+            tables: tables.reservation.padding,
+            tail: tables.reservation.tail
         };
         transition tables.reservation.tables {
             |inactive_builder|::PreparedPageTables::Ready { storage } -> retire_resident(padding, source, destination, storage, firmware_root, image),
-            |inactive_builder|::PreparedPageTables::Rejected { storage } -> (MappingAttempt::Prepared {
-                padding: padding,
-                mapping: |activation|::BootMapping { source: source, destination: destination, tables: storage, firmware_root: firmware_root },
-            })
+            |inactive_builder|::PreparedPageTables::Rejected { storage } ->
+                (MappingAttempt::Prepared {
+                    padding: padding,
+                    mapping: |activation|::BootMapping {
+                        source: source,
+                        destination: destination,
+                        tables: storage,
+                        firmware_root: firmware_root
+                    }
+                })
         }
     }
-    machine retire_resident(padding: MappingPadding,
-                          source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
-                          destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
-                          tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|inactive_builder|::InactivePageTablePlacement, InactivePageTables>,
-                          firmware_root: u64, image: |clone|::X86ClonedPageTables) -> MappingAttempt
-    requires address::Bound == 18446744073709551616
-    crashes? Abort
+    machine retire_resident(
+        padding: MappingPadding,
+        source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+        tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|inactive_builder|::InactivePageTablePlacement, InactivePageTables>,
+        firmware_root: u64,
+        image: |clone|::X86ClonedPageTables
+    ) -> MappingAttempt
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
     {
-        let released: |layout|::AccessReturn<
-            |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-            InactivePageTables
-        > = |access|::move_out_owned::<
-            |inactive_builder|::InactivePageTablePlacement, InactivePageTables
-        >(tables);
+        let released: |layout|::AccessReturn<|extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant, InactivePageTables> = |access|::move_out_owned::<|inactive_builder|::InactivePageTablePlacement, InactivePageTables>(tables);
         program(padding, source, destination, released.source, firmware_root, image)
     }
-    machine program(padding: MappingPadding,
-                  source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
-                  destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination, tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
-                  firmware_root: u64, image: |clone|::X86ClonedPageTables) -> MappingAttempt
-    requires address::Bound == 18446744073709551616
-    crashes? Abort
+    machine program(
+        padding: MappingPadding,
+        source: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Resident<|region_access|::MappingRegionPlacement, |region_storage|::MappingRegion>,
+        destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
+        tables: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant,
+        firmware_root: u64,
+        image: |clone|::X86ClonedPageTables
+    ) -> MappingAttempt
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
     {
         mutable pending: |activation|::BootMapping = |activation|::BootMapping {
-            source: source, destination: destination, tables: tables,
-            firmware_root: firmware_root,
+            source: source,
+            destination: destination,
+            tables: tables,
+            firmware_root: firmware_root
         };
         let programmed: bool = |custody|::program((@mutable pending.tables) as @mutable |extent|::Extent in |extent|::Extent::Granted, @image);
-        transition programmed && pending.tables.length == 16384 &&
-            |address_geometry|::offset_of(pending.tables.base) % 4096 == 0 && pending.tables.base <= |address_geometry|::address_at(0x000FFFFFFFFFC000) &&
-            pending.source.length == |region_storage|::MAPPING_BYTE_COUNT && pending.destination.length == |region_storage|::MAPPING_BYTE_COUNT {
+        transition programmed && pending.tables.length == 16384 && |address_geometry|::offset_of(pending.tables.base) % 4096 == 0 && pending.tables.base <= |address_geometry|::address_at(0x000FFFFFFFFFC000)
+                && pending.source.length == |region_storage|::MAPPING_BYTE_COUNT && pending.destination.length == |region_storage|::MAPPING_BYTE_COUNT {
             true -> activate(padding, pending),
             _ -> dormant(padding, pending)
         }
     }
-    machine activate(padding: MappingPadding, pending: |activation|::BootMapping) -> MappingAttempt
-    requires address::Bound == 18446744073709551616
-    crashes? Abort
+    machine activate(
+        padding: MappingPadding,
+        pending: |activation|::BootMapping
+    ) -> MappingAttempt
+        requires address::Bound == 18446744073709551616
+        crashes? Abort
     {
         mutable retained: |activation|::BootMapping = pending;
         let mapped: bool = |activation|::BootTranslation::exercise(@mutable retained);
         let physical: bool = |region|::check_mapping_region(@mutable retained.source);
-        MappingAttempt::Retired { padding: padding, mapping: retained, verified: mapped && physical }
-    }
-    machine dormant(padding: MappingPadding, pending: |activation|::BootMapping) -> MappingAttempt {
-        MappingAttempt::Prepared {
+        MappingAttempt::Retired {
             padding: padding,
-            mapping: pending,
+            mapping: retained,
+            verified: mapped && physical
         }
+    }
+    machine dormant(
+        padding: MappingPadding,
+        pending: |activation|::BootMapping
+    ) -> MappingAttempt {
+        MappingAttempt::Prepared { padding: padding, mapping: pending }
     }
 }
 
@@ -205,27 +255,30 @@ data RetainedWxMapping {
         pages_used: u64
     );
     case Unchanged(attempt: MappingAttempt);
-    case SplitRejected(
-        attempt: MappingAttempt,
-        pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
-    );
+    case SplitRejected(attempt: MappingAttempt, pool: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant);
 }
 
-machine wx_active(retained: @RetainedWxMapping) -> bool {
+machine wx_active(
+    retained: @RetainedWxMapping
+) -> bool {
     transition retained {
         RetainedWxMapping::Active { attempt, pool, wx_root, smoke_user_cr3, pages_used } -> true,
         _ -> false
     }
 }
 
-machine wx_root(retained: @RetainedWxMapping) -> u64 {
+machine wx_root(
+    retained: @RetainedWxMapping
+) -> u64 {
     transition retained {
         RetainedWxMapping::Active { attempt, pool, wx_root, smoke_user_cr3, pages_used } -> wx_root,
         _ -> 0u64
     }
 }
 
-machine smoke_user_root(retained: @RetainedWxMapping) -> u64 {
+machine smoke_user_root(
+    retained: @RetainedWxMapping
+) -> u64 {
     transition retained {
         RetainedWxMapping::Active { attempt, pool, wx_root, smoke_user_cr3, pages_used } -> smoke_user_cr3,
         _ -> 0u64
@@ -238,9 +291,10 @@ machine activate_wx(
     firmware_root: u64,
     kernel_image: @|img|::KernelImage
 ) -> RetainedWxMapping
-requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |assembly|::MachineControl
-crashes? Abort {
+    requires address::Bound == 18446744073709551616
+    reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |assembly|::MachineControl
+    crashes? Abort
+{
     transition attempt {
         MappingAttempt::Retired { padding, mapping, verified } -> from_retired(padding, mapping, verified, inventory, firmware_root, kernel_image),
         MappingAttempt::Unchanged { tables, destination } -> unchanged_basic(tables, destination),
@@ -251,20 +305,26 @@ crashes? Abort {
         tables: BootPageTables,
         destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination
     ) -> RetainedWxMapping {
-        RetainedWxMapping::Unchanged { attempt: MappingAttempt::Unchanged { tables: tables, destination: destination } }
+        RetainedWxMapping::Unchanged {
+            attempt: MappingAttempt::Unchanged { tables: tables, destination: destination }
+        }
     }
     machine unchanged_source(
         tables: BootPageTables,
         destination: |extent|::Extent in |extent|::Extent::Granted & |activation|::BootVirtualDestination,
         source: |region|::MappingRegionPreparation
     ) -> RetainedWxMapping {
-        RetainedWxMapping::Unchanged { attempt: MappingAttempt::SourceHeld { tables: tables, destination: destination, source: source } }
+        RetainedWxMapping::Unchanged {
+            attempt: MappingAttempt::SourceHeld { tables: tables, destination: destination, source: source }
+        }
     }
     machine unchanged_prepared(
         padding: MappingPadding,
         mapping: |activation|::BootMapping
     ) -> RetainedWxMapping {
-        RetainedWxMapping::Unchanged { attempt: MappingAttempt::Prepared { padding: padding, mapping: mapping } }
+        RetainedWxMapping::Unchanged {
+            attempt: MappingAttempt::Prepared { padding: padding, mapping: mapping }
+        }
     }
     machine from_retired(
         padding: MappingPadding,
@@ -274,19 +334,17 @@ crashes? Abort {
         firmware_root: u64,
         kernel_image: @|img|::KernelImage
     ) -> RetainedWxMapping
-    requires address::Bound == 18446744073709551616
-    reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |assembly|::MachineControl
-    crashes? Abort {
+        requires address::Bound == 18446744073709551616
+        reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> + |layout|::ResourceProfileSupply<|root|::FirmwareMemory> + |assembly|::MachineControl
+        crashes? Abort
+    {
         transition |wx_activation|::activate_persistent_wx(padding.tail, inventory, firmware_root, kernel_image) {
-            |wx_activation|::WxActivationOutcome::Activated { tables } -> finish_active(
-                padding.leading, padding.target, padding.baseline, padding.tables, mapping, verified, tables
-            ),
-            |wx_activation|::WxActivationOutcome::Unchanged { tail } -> finish_unchanged(
-                padding.leading, padding.target, padding.baseline, padding.tables, tail, mapping, verified
-            ),
-            |wx_activation|::WxActivationOutcome::Rejected { pool, rest } -> finish_rejected(
-                padding.leading, padding.target, padding.baseline, padding.tables, rest, mapping, verified, pool
-            )
+            |wx_activation|::WxActivationOutcome::Activated { tables } ->
+                finish_active(padding.leading, padding.target, padding.baseline, padding.tables, mapping, verified, tables),
+            |wx_activation|::WxActivationOutcome::Unchanged { tail } ->
+                finish_unchanged(padding.leading, padding.target, padding.baseline, padding.tables, tail, mapping, verified),
+            |wx_activation|::WxActivationOutcome::Rejected { pool, rest } ->
+                finish_rejected(padding.leading, padding.target, padding.baseline, padding.tables, rest, mapping, verified, pool)
         }
     }
     machine finish_active(
@@ -305,15 +363,15 @@ crashes? Abort {
                     target: target,
                     baseline: baseline,
                     tables: tables_pad,
-                    tail: tables.tail,
+                    tail: tables.tail
                 },
                 mapping: mapping,
-                verified: verified,
+                verified: verified
             },
             pool: tables.pool,
             wx_root: tables.wx_root,
             smoke_user_cr3: tables.smoke_user_cr3,
-            pages_used: tables.pages_used,
+            pages_used: tables.pages_used
         }
     }
     machine finish_unchanged(
@@ -332,11 +390,11 @@ crashes? Abort {
                     target: target,
                     baseline: baseline,
                     tables: tables_pad,
-                    tail: tail,
+                    tail: tail
                 },
                 mapping: mapping,
-                verified: verified,
-            },
+                verified: verified
+            }
         }
     }
     machine finish_rejected(
@@ -356,12 +414,12 @@ crashes? Abort {
                     target: target,
                     baseline: baseline,
                     tables: tables_pad,
-                    tail: rest,
+                    tail: rest
                 },
                 mapping: mapping,
-                verified: verified,
+                verified: verified
             },
-            pool: pool,
+            pool: pool
         }
     }
 }
@@ -376,26 +434,22 @@ data RetainedActiveWx {
     pages_used: u64;
 }
 
-const KERNEL_RAM_POOL_BYTES: u64 = 67108864u64; // 64 MiB
-const KERNEL_SESSION_BYTES: u64 = 2097152u64;   // 2 MiB
-const KERNEL_CARVE_TOTAL_BYTES: u64 = 69206016u64; // 66 MiB
+// 64 MiB RAM pool + 2 MiB session = 66 MiB.
+const KERNEL_CARVE_TOTAL_BYTES: u64 = 69206016u64;
 
 data CarveUserPoolOutcome {
-    case Ready(
-        wx: RetainedActiveWx,
-        work_storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant
-    );
+    case Ready(wx: RetainedActiveWx, work_storage: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant);
     case Unchanged(wx: RetainedWxMapping);
 }
 
-machine carve_user_pool(wx: RetainedWxMapping) -> CarveUserPoolOutcome
-requires address::Bound == 18446744073709551616
+machine carve_user_pool(
+    wx: RetainedWxMapping
+) -> CarveUserPoolOutcome
+    requires address::Bound == 18446744073709551616
 {
     transition wx {
-        RetainedWxMapping::Active { attempt, pool, wx_root, smoke_user_cr3, pages_used } ->
-            from_active(attempt, pool, wx_root, smoke_user_cr3, pages_used),
-        RetainedWxMapping::Unchanged { attempt } ->
-            (CarveUserPoolOutcome::Unchanged { wx: RetainedWxMapping::Unchanged { attempt: attempt } }),
+        RetainedWxMapping::Active { attempt, pool, wx_root, smoke_user_cr3, pages_used } -> from_active(attempt, pool, wx_root, smoke_user_cr3, pages_used),
+        RetainedWxMapping::Unchanged { attempt } -> (CarveUserPoolOutcome::Unchanged { wx: RetainedWxMapping::Unchanged { attempt: attempt } }),
         RetainedWxMapping::SplitRejected { attempt, pool } ->
             (CarveUserPoolOutcome::Unchanged { wx: RetainedWxMapping::SplitRejected { attempt: attempt, pool: pool } })
     }
@@ -407,14 +461,20 @@ requires address::Bound == 18446744073709551616
         smoke_user_cr3: u64,
         pages_used: u64
     ) -> CarveUserPoolOutcome
-    requires address::Bound == 18446744073709551616 {
+        requires address::Bound == 18446744073709551616
+    {
         transition attempt {
-            MappingAttempt::Retired { padding, mapping, verified } ->
-                check_tail(padding, mapping, verified, pool, wx_root, smoke_user_cr3, pages_used),
+            MappingAttempt::Retired { padding, mapping, verified } -> check_tail(padding, mapping, verified, pool, wx_root, smoke_user_cr3, pages_used),
             MappingAttempt::Unchanged { tables, destination } ->
                 rebuild_unchanged(MappingAttempt::Unchanged { tables: tables, destination: destination }, pool, wx_root, smoke_user_cr3, pages_used),
             MappingAttempt::SourceHeld { tables, destination, source } ->
-                rebuild_unchanged(MappingAttempt::SourceHeld { tables: tables, destination: destination, source: source }, pool, wx_root, smoke_user_cr3, pages_used),
+                rebuild_unchanged(
+                    MappingAttempt::SourceHeld { tables: tables, destination: destination, source: source },
+                    pool,
+                    wx_root,
+                    smoke_user_cr3,
+                    pages_used
+                ),
             MappingAttempt::Prepared { padding, mapping } ->
                 rebuild_unchanged(MappingAttempt::Prepared { padding: padding, mapping: mapping }, pool, wx_root, smoke_user_cr3, pages_used)
         }
@@ -433,7 +493,7 @@ requires address::Bound == 18446744073709551616
                 pool: pool,
                 wx_root: wx_root,
                 smoke_user_cr3: smoke_user_cr3,
-                pages_used: pages_used,
+                pages_used: pages_used
             }
         }
     }
@@ -447,13 +507,13 @@ requires address::Bound == 18446744073709551616
         smoke_user_cr3: u64,
         pages_used: u64
     ) -> CarveUserPoolOutcome
-    requires address::Bound == 18446744073709551616 {
+        requires address::Bound == 18446744073709551616
+    {
         let base: u64 = |address_geometry|::offset_of(padding.tail.base);
-        transition padding.tail.length >= KERNEL_CARVE_TOTAL_BYTES
-            && (base & 4095u64) == 0u64
-            && base <= 0x000FFFFFB0000000u64 {
+        transition padding.tail.length >= KERNEL_CARVE_TOTAL_BYTES && (base & 4095u64) == 0u64 && base <= 0x000FFFFFB0000000u64 {
             true -> do_split(padding, mapping, verified, pool, wx_root, smoke_user_cr3, pages_used),
-            _ -> rebuild_unchanged(MappingAttempt::Retired { padding: padding, mapping: mapping, verified: verified }, pool, wx_root, smoke_user_cr3, pages_used)
+            _ ->
+                rebuild_unchanged(MappingAttempt::Retired { padding: padding, mapping: mapping, verified: verified }, pool, wx_root, smoke_user_cr3, pages_used)
         }
     }
 
@@ -466,9 +526,9 @@ requires address::Bound == 18446744073709551616
         smoke_user_cr3: u64,
         pages_used: u64
     ) -> CarveUserPoolOutcome
-    requires address::Bound == 18446744073709551616 && padding.tail.length >= KERNEL_CARVE_TOTAL_BYTES {
-        let parts: |extent|::VacantExtentParts =
-            |extent|::split_vacant_extent(padding.tail, KERNEL_CARVE_TOTAL_BYTES);
+        requires address::Bound == 18446744073709551616 && padding.tail.length >= KERNEL_CARVE_TOTAL_BYTES
+    {
+        let parts: |extent|::VacantExtentParts = |extent|::split_vacant_extent(padding.tail, KERNEL_CARVE_TOTAL_BYTES);
         CarveUserPoolOutcome::Ready {
             wx: RetainedActiveWx {
                 padding: MappingPadding {
@@ -476,18 +536,16 @@ requires address::Bound == 18446744073709551616
                     target: padding.target,
                     baseline: padding.baseline,
                     tables: padding.tables,
-                    tail: parts.rest,
+                    tail: parts.rest
                 },
                 mapping: mapping,
                 verified: verified,
                 pool: pool,
                 wx_root: wx_root,
                 smoke_user_cr3: smoke_user_cr3,
-                pages_used: pages_used,
+                pages_used: pages_used
             },
-            work_storage: parts.taken,
+            work_storage: parts.taken
         }
     }
 }
-
-
