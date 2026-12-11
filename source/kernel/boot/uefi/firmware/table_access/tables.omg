@@ -1,0 +1,201 @@
+// Shared EFI system-table views used during the active boot session.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {system}/targets/uefi_x86_64/session.omg;
+use {system}/targets/uefi_x86_64/tables.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
+
+public const EFI_BOOT_SERVICES_SIGNATURE: u64 = 0x5652_4553_544F_4F42;
+public const EFI_BOOT_SERVICES_REQUIRED_SIZE: u32 = 240;
+
+public machine readonly_field<'text>(
+    field: |reflect|::FieldInfo<'text>
+) -> |layout|::AccessFieldEntry<'text>
+    reaches none
+{
+    |layout|::AccessFieldEntry {
+        field: field,
+        access: |layout|::FieldAccess::Stable {
+            read: true,
+            take: false,
+            write: false,
+            swap: false,
+            exposure: |layout|::Exposure::Exported
+        }
+    }
+}
+
+// --- EFI_TABLE_HEADER read-only view for Boot Services admission -----------
+
+public EfiTableHeaderAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::signature));
+        plan.fields[1] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::revision));
+        plan.fields[2] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::header_size));
+        plan.fields[3] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::crc32));
+        plan.fields[4] = readonly_field(|reflect|::field(|tables|::EfiTableHeader::reserved));
+        plan.field_count = 5;
+        plan
+    }
+}
+
+public domain |tables|::EfiTableHeader::EfiTableHeaderReadable access EfiTableHeaderAccess;
+
+public machine validate_boot_services_header(
+    bs_extent: @|extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent,
+    expected_revision: u32
+) -> bool
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+{
+    transition |access|::view_extent::<|c_layout|::CLayout<|tables|::EfiTableHeader> in EfiTableHeaderReadable, |table_views|::EfiFirmwareTableRole>(bs_extent as = |extent|::Extent::Granted - |table_views|::EfiBootServicesTableExtent) {
+        |layout|::AccessOutcome::Ready { view } ->
+            (view.signature == EFI_BOOT_SERVICES_SIGNATURE && view.revision == expected_revision && view.header_size >= EFI_BOOT_SERVICES_REQUIRED_SIZE
+                && view.reserved == 0u32),
+        |layout|::AccessOutcome::Rejected { returned, reason } -> (false)
+    }
+}
+
+public CathedralSystemTableExtents satisfies |table_views|::EfiSystemTableExtents {
+    machine boot_services_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.boot_services != 0u64
+        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(system_table.boot_services), result.length >= |tables|::EFI_BOOT_SERVICES_TABLE_BYTES
+        reaches none
+        crashes? Trap
+        crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let ptr: u64 = system_table.boot_services;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+            base: expected_base,
+            length: |tables|::EFI_BOOT_SERVICES_TABLE_BYTES
+        });
+        match granted.base == expected_base && granted.length >= |tables|::EFI_BOOT_SERVICES_TABLE_BYTES {
+            true -> granted,
+            false -> bad(granted)
+        }
+        machine bad(
+            granted: |extent|::Extent
+        ) -> |extent|::Extent
+            crashes Trap
+            ensures false
+        {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine console_out_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.console_out != 0u64
+        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(system_table.console_out), result.length >= |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES
+        reaches none
+        crashes? Trap
+        crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let ptr: u64 = system_table.console_out;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+            base: expected_base,
+            length: |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES
+        });
+        match granted.base == expected_base && granted.length >= |tables|::EFI_TEXT_OUTPUT_PROTOCOL_BYTES {
+            true -> granted,
+            false -> bad(granted)
+        }
+        machine bad(
+            granted: |extent|::Extent
+        ) -> |extent|::Extent
+            crashes Trap
+            ensures false
+        {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine runtime_services_extent<'s, 'st>(
+        session: @'s |session|::EfiBootSession in |session|::EfiBootSession::Active,
+        system_table: @'st |tables|::EfiSystemTable in |session|::FirmwareArrival
+    ) -> |extent|::Extent
+        requires system_table.runtime_services != 0u64
+        ensures result in |extent|::Extent::Granted, embed(result.base) == embed(system_table.runtime_services), result.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES
+        reaches none
+        crashes? Trap
+        crashes? Abort
+    {
+        let _h: u64 = session.image_handle;
+        let ptr: u64 = system_table.runtime_services;
+        let expected_base: address = ptr as address;
+        let granted: |extent|::Extent = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+            base: expected_base,
+            length: |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES
+        });
+        match granted.base == expected_base && granted.length >= |tables|::EFI_RUNTIME_SERVICES_TABLE_BYTES {
+            true -> granted,
+            false -> bad(granted)
+        }
+        machine bad(
+            granted: |extent|::Extent
+        ) -> |extent|::Extent
+            crashes Trap
+            ensures false
+        {
+            let { base, length } = granted;
+            let _b: address = base;
+            let _l: u64 = length;
+            crash Trap;
+        }
+    }
+
+    machine release_boot_services_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiBootServicesTableExtent
+    )
+        reaches none
+    {
+        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - |table_views|::EfiBootServicesTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+
+    machine release_console_out_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiConsoleOutTableExtent
+    )
+        reaches none
+    {
+        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - |table_views|::EfiConsoleOutTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+
+    machine release_runtime_services_extent(
+        storage: |extent|::Extent in |extent|::Extent::Granted & |table_views|::EfiRuntimeServicesTableExtent
+    )
+        reaches none
+    {
+        let raw: |extent|::Extent = storage as - |extent|::Extent::Granted - |table_views|::EfiRuntimeServicesTableExtent;
+        let { base, length } = raw;
+        let _b: address = base;
+        let _l: u64 = length;
+    }
+}

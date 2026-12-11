@@ -1,3 +1,5 @@
+use {system}/targets/uefi_x86_64/handoff.omg as boot;
+use {firmware_tables}/tables.omg as firmware_tables;
 use {omega}/build/dependency.omg;
 use {omega}/language/core/hardware/assembly.omg;
 use main.omg as app;
@@ -11,7 +13,13 @@ machine build(
 ) {
     builder.product = BuildProduct::Application { name: "cathedral_edu_pci_probe" };
     builder.subsystem = Subsystem::EfiApplication;
-    _ = Build::dependency(builder, |dependency|::from_source(Source::Bundled { name: "system" }));
+    let system: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
+    let services: [BoundaryServiceReference; 1] = [Build::service::<|boot|::UefiBootServices>(builder)];
+    _ = |dependency|::add(builder, system, @services[..]);
+    mutable table_access: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../source/kernel/boot/uefi/firmware/table_access" });
+    |dependency|::with_alias(@mutable table_access, "firmware_tables");
+    let extent_access: [BoundaryServiceReference; 1] = [Build::service::<|extent|::ExtentRootProvider>(builder)];
+    _ = |dependency|::add(builder, table_access, @extent_access[..]);
     mutable hardware: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../source/kernel/boot/uefi/interrupts" });
     |dependency|::with_alias(@mutable hardware, "hardware");
     let allowed: [BoundaryServiceReference; 1] = [Build::service::<|assembly|::PortIo>(builder)];
@@ -26,6 +34,7 @@ machine build(
     |dependency|::with_alias(@mutable discovery, "acpi");
     let firmware_read: [BoundaryServiceReference; 1] = [Build::service::<|extent|::ExtentRootProvider>(builder)];
     _ = |dependency|::add(builder, discovery, @firmware_read[..]);
+    Build::select_provider::<|table_views|::EfiSystemTableExtents, |firmware_tables|::CathedralSystemTableExtents>(builder, uefi_x86_64);
     Build::accept_boundary::<|roots|::CathedralExtentRootProvider>(builder);
     Build::select_provider::<|extent|::ExtentRootProvider, |roots|::CathedralExtentRootProvider>(builder, uefi_x86_64);
     Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(
