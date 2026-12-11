@@ -9,7 +9,7 @@ use {aml}/namespace.omg;
 use {aml}/object_references.omg;
 use model.omg as model_file;
 use selection.omg;
-data RowRead [copy] {
+public data RowRead [copy] {
     outcome: |model|::Outcome;
     fault: |model_file|::Fault;
     route: |model_file|::Route;
@@ -119,7 +119,7 @@ machine pr_row_step(
         prior: |model_file|::Decode,
         index: u64
     ) -> |model_file|::Decode {
-        let row: RowRead = pr_parse_row(store, object, budget);
+        let row: RowRead = decode_row(store, object, budget);
         transition row.outcome == |model|::Outcome::Success {
             true -> insert(prior, index, row),
             _ -> (|model_file|::Decode { outcome: row.outcome, fault: row.fault, row: index, routes: empty_routes() })
@@ -147,13 +147,15 @@ machine pr_row_step(
         result
     }
 }
-// Validate one row privately before adding it to the candidate table.
-machine pr_parse_row(
+// Decode one evaluated four-element package using the same rules as the complete table.
+public machine decode_row(
     store: @|model|::ObjectStore,
     object: u64,
     budget: u64
 ) -> RowRead {
-    transition object < store.space.object_count && object < 64 {
+    let count: u64 = store.space.object_count;
+    let entries: u64 = store.space.count;
+    transition count <= 64 && entries <= 32 && object < count && object < 64 && budget <= 64 {
         true -> payload(store, object, budget, store.space.objects[object].value),
         _ ->
             (RowRead {
@@ -256,7 +258,9 @@ machine pr_parse_row(
         c: u64,
         d: u64,
         budget: u64
-    ) -> RowRead {
+    ) -> RowRead
+        requires a < 64
+    {
         let field: |model|::Value = store.space.objects[a].value;
         transition field {
             |model|::Value::Integer { number } -> address_number(store, b, c, d, budget, number),
@@ -277,7 +281,7 @@ machine pr_parse_row(
         address: u64
     ) -> RowRead {
         transition address <= 4294967295 && address & 65535 == 65535 {
-            true -> pin(store, b, c, d, budget, address >> 16),
+            true -> pin(store, b, c, d, budget, (address >> 16) as u16),
             _ ->
                 (RowRead {
                     outcome: |model|::Outcome::BadEncoding,
@@ -292,7 +296,7 @@ machine pr_parse_row(
         c: u64,
         d: u64,
         budget: u64,
-        device: u64
+        device: u16
     ) -> RowRead {
         transition b < 64 {
             true -> pin_value(store, store.space.objects[b].value, c, d, budget, device),
@@ -310,7 +314,7 @@ machine pr_parse_row(
         c: u64,
         d: u64,
         budget: u64,
-        device: u64
+        device: u16
     ) -> RowRead {
         transition field {
             |model|::Value::Integer { number } -> pin_number(store, c, d, budget, device, number),
@@ -327,7 +331,7 @@ machine pr_parse_row(
         c: u64,
         d: u64,
         budget: u64,
-        device: u64,
+        device: u16,
         pin: u64
     ) -> RowRead {
         transition pin < 4 && d < 64 {
@@ -337,7 +341,7 @@ machine pr_parse_row(
                     c,
                     budget,
                     |model_file|::Route {
-                        device: device as u16,
+                        device: device,
                         pin: pin as u8,
                         target: |model_file|::Target::None
                     },
