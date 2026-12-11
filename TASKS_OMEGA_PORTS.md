@@ -439,6 +439,8 @@ attenuation, complete transfer/page footprints, mediated versus placed lifetimes
 and teardown/rejection obligations. This is a specification milestone; no grants,
 provider integration or adapter execution tests are claimed.
 
+ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
+
 ACPI-005 partial evidence: [integer/byte helpers](source/platform/libraries/acpi/interpreter/PORT.md)
 pass 150 Omega scenarios and three body controls, including five translated
 upstream object-test scenarios. Width-aware arithmetic, BCD, bit copying and
