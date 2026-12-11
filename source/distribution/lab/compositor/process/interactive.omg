@@ -91,98 +91,105 @@ machine report(
 
 machine submit_marker(
     gate: @|kernel|::Gate,
-    st: @mutable State,
+    interactive_state: @mutable State,
     pipe: @mutable |transport|::Pipeline4,
-    mx: u64,
-    my: u64
+    marker_x: u64,
+    marker_y: u64
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    mutable snap: [u8; 1936];
-    let ok: bool = |scene|::encode_snapshot(st.role, false, true, mx, my, @mutable snap);
-    transition ok {
-        true -> blocks? alloc_and_send(gate, st, pipe, @snap),
+    mutable snapshot_bytes: [u8; 1936];
+    let snapshot_encoded: bool = |scene|::encode_snapshot(interactive_state.role, false, true, marker_x, marker_y, @mutable snapshot_bytes);
+    transition snapshot_encoded {
+        true -> blocks? allocate_snapshot_page(gate, interactive_state, pipe, @snapshot_bytes),
         _ -> (1u64)
     }
-    machine alloc_and_send(
+    machine allocate_snapshot_page(
         gate: @|kernel|::Gate,
-        st: @mutable State,
+        interactive_state: @mutable State,
         pipe: @mutable |transport|::Pipeline4,
-        snap: @[u8; 1936]
+        snapshot_bytes: @[u8; 1936]
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let page: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-        transition page > 0u64 && page < |kernel|::ERROR_BASE {
-            true -> blocks? write_seal(gate, st, pipe, snap, page),
+        let snapshot_page_handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        transition snapshot_page_handle > 0u64 && snapshot_page_handle < |kernel|::ERROR_BASE {
+            true -> blocks? write_and_seal_snapshot(gate, interactive_state, pipe, snapshot_bytes, snapshot_page_handle),
             _ -> (2u64)
         }
     }
-    machine write_seal(
+    machine write_and_seal_snapshot(
         gate: @|kernel|::Gate,
-        st: @mutable State,
+        interactive_state: @mutable State,
         pipe: @mutable |transport|::Pipeline4,
-        snap: @[u8; 1936],
-        page: u64
+        snapshot_bytes: @[u8; 1936],
+        snapshot_page_handle: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
         mutable snapshot_page_buffer: [u8; 4096];
-        copy_snapshot_bytes(@mutable snapshot_page_buffer, snap, 0u64);
-        let ws: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, page, 0u64, @snapshot_page_buffer, 1936u64);
-        let ss: u64 = blocks? |kernel|::Kernel::legacy_shared_seal(gate, page, st.link);
-        transition ws == 0u64 && ss == 0u64 {
-            true -> blocks? do_submit(gate, st, pipe, page),
-            _ -> blocks? fail_release(gate, page)
+        copy_snapshot_bytes(@mutable snapshot_page_buffer, snapshot_bytes, 0u64);
+        let snapshot_write_status: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, snapshot_page_handle, 0u64, @snapshot_page_buffer, 1936u64);
+        let snapshot_seal_status: u64 = blocks? |kernel|::Kernel::legacy_shared_seal(gate, snapshot_page_handle, interactive_state.link);
+        transition snapshot_write_status == 0u64 && snapshot_seal_status == 0u64 {
+            true -> blocks? submit_snapshot_page(gate, interactive_state, pipe, snapshot_page_handle),
+            _ -> blocks? release_failed_snapshot(gate, snapshot_page_handle)
         }
     }
-    machine do_submit(
+    machine submit_snapshot_page(
         gate: @|kernel|::Gate,
-        st: @mutable State,
+        interactive_state: @mutable State,
         pipe: @mutable |transport|::Pipeline4,
-        page: u64
+        snapshot_page_handle: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let res: |transport|::ExchangeResult = blocks? |transport|::try_exchange(
+        let snapshot_submit_reply: |transport|::ExchangeResult = blocks? |transport|::try_exchange(
             gate,
-            st.clock,
+            interactive_state.clock,
             @mutable pipe.peer,
-            [|w|::SUBMIT, st.revision, page, 0u64, 0u64, 0u64]
+            [
+                |w|::SUBMIT,
+                interactive_state.revision,
+                snapshot_page_handle,
+                0u64,
+                0u64,
+                0u64
+            ]
         );
-        let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, page);
-        transition res {
-            |transport|::ExchangeResult::Ok { words } -> check_ok(words[0u64], rel),
+        let snapshot_release_status: u64 = blocks? |kernel|::Kernel::memory_release(gate, snapshot_page_handle);
+        transition snapshot_submit_reply {
+            |transport|::ExchangeResult::Ok { words } -> check_submission(words[0u64], snapshot_release_status),
             |transport|::ExchangeResult::Err { code } -> (3u64)
         }
     }
-    machine check_ok(
-        w0: u64,
-        rel: u64
+    machine check_submission(
+        submission_status: u64,
+        snapshot_release_status: u64
     ) -> u64
         reaches none
     {
-        transition w0 == 0u64 && rel == 0u64 {
+        transition submission_status == 0u64 && snapshot_release_status == 0u64 {
             true -> (0u64),
             _ -> (4u64)
         }
     }
-    machine fail_release(
+    machine release_failed_snapshot(
         gate: @|kernel|::Gate,
-        page: u64
+        snapshot_page_handle: u64
     ) -> u64
         reaches none
         blocks?
     {
-        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, page);
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, snapshot_page_handle);
         5u64
     }
     machine copy_snapshot_bytes(
@@ -195,11 +202,11 @@ machine submit_marker(
         terminates by snapshot_byte_index -> |nat|::Nat::IncreasingTo(1936u64)
     {
         transition snapshot_byte_index < 1936u64 {
-            true -> step(destination, source, snapshot_byte_index),
+            true -> copy_snapshot_byte(destination, source, snapshot_byte_index),
             _ -> done()
         }
     }
-    machine step(
+    machine copy_snapshot_byte(
         destination: @mutable [u8; 4096],
         source: @[u8; 1936],
         snapshot_byte_index: u64
