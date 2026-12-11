@@ -35,6 +35,21 @@ omega --target linux_x86_64 --build-dir build/acpi-native tools/acpi-operator-ca
 build/acpi-native/omega-program
 ```
 
+## Native static loader verification
+
+The [loader canary](../../../../../tools/acpi-loader-canary/main.omg) loads
+`Name (VAL0, One)` from an initialized byte array and looks up its integer in
+the resulting namespace. A truncated second declaration reports its byte
+offset and returns the original namespace. A zero term budget returns
+`WorkLimit`. A separate Method declaration checks the observed object ID,
+definition path, flags, source unit and exact body span. A later truncated
+declaration rolls back both the method and its observation.
+
+```sh
+omega --target linux_x86_64 --build-dir build/acpi-loader tools/acpi-loader-canary/build.omg
+build/acpi-loader/omega-program
+```
+
 ## Resource and ownership policy
 
 The initial profile is **1024 initialized input bytes, 16 path segments or parent prefixes, 32 namespace path entries including root, 64 object slots, eight package frames, eight scope frames, and 32 External records**. These are Cathedral resource limits, not ACPI maxima. Independent caller budgets bound loader turns, per-value parser turns (at most 1024 each), and reference hops (at most 64). A driver may consume remaining turns as terminal no-ops; these counters are not compiler logical-work or instruction meters.
