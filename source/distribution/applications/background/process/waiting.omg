@@ -8,48 +8,108 @@ use {runtime}/server/main.omg as server_main;
 use {app}/model.omg;
 use {protocol}/main.omg as protocol_main;
 
-public machine next(gate: @|kernel|::Gate, context: @mutable |main|::Context, ticks: u64) -> |model|::Event reaches none blocks? terminates? {
+public machine next(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    ticks: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? deadline(gate, context, value, ticks),
         |time|::Tick::Failed { code } -> failed(code)
     }
 }
-machine deadline(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, ticks: u64) -> |model|::Event reaches none blocks? terminates? {
+machine deadline(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    now: u64,
+    ticks: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     transition ticks <= 0x7fffffffffffffffu64 {
         true -> blocks? poll(gate, context, now, |time|::after(now, ticks)),
         _ -> failed(|protocol_main|::INVALID_ARGUMENT)
     }
 }
-machine poll(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, deadline: u64) -> |model|::Event reaches none blocks? terminates? {
+machine poll(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    now: u64,
+    deadline: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.owner.peer.fault == 0u64 {
         true -> blocks? owner(gate, context, now, deadline),
         _ -> blocks? input(gate, context, now, deadline)
     }
 }
-machine owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, deadline: u64) -> |model|::Event reaches none blocks? terminates? {
+machine owner(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    now: u64,
+    deadline: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     let event: |server_main|::Event = blocks? |server_main|::poll(gate, @mutable context.owner, now);
     transition event {
         |server_main|::Event::Request { frame } -> control(gate, context, frame.bytes, frame.payload),
         _ -> blocks? input(gate, context, now, deadline)
     }
 }
-machine control(gate: @|kernel|::Gate, context: @mutable |main|::Context, bytes: u64, words: [u64; 8]) -> |model|::Event reaches none {
+machine control(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    bytes: u64,
+    words: [u64; 8]
+) -> |model|::Event
+    reaches none
+{
     |model|::Event::Control { accepted: observe(gate, context, bytes, words) }
 }
 // Both idle and broker-wait paths record receipt at the same boundary.
-public machine observe(gate: @|kernel|::Gate, context: @mutable |main|::Context, bytes: u64, words: [u64; 8]) -> bool reaches none {
+public machine observe(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    bytes: u64,
+    words: [u64; 8]
+) -> bool
+    reaches none
+{
     |diagnostic|::control(gate, context.clock, @mutable context.trace, 1u64);
     accepts(bytes, words)
 }
 // Background has no unsaved work. The same exact owner protocol applies while
 // idle and while presentation is pending; it cannot authorize another app's loss.
-public machine accepts(bytes: u64, words: [u64; 8]) -> bool {
-    bytes == 64u64 && (words[0] == |protocol_main|::HEALTH || words[0] == |protocol_main|::LOSS)
-        && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64 && words[4] == 0u64
-        && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64
+public machine accepts(
+    bytes: u64,
+    words: [u64; 8]
+) -> bool {
+    bytes == 64u64 && (words[0] == |protocol_main|::HEALTH || words[0] == |protocol_main|::LOSS) && words[1] == 0u64 && words[2] == 0u64 && words[3] == 0u64
+        && words[4] == 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64
 }
-machine input(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64, deadline: u64) -> |model|::Event reaches none blocks? terminates? {
+machine input(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    now: u64,
+    deadline: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     let hint: u64 = blocks? |kernel|::Kernel::notify_wait(gate, context.services.wake, now, 1u64);
     transition {
         hint == |kernel|::NOTIFY_SIGNALED -> (|model|::Event::Wake),
@@ -58,38 +118,95 @@ machine input(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64
         _ -> blocks? park(gate, context, deadline)
     }
 }
-machine park(gate: @|kernel|::Gate, context: @mutable |main|::Context, deadline: u64) -> |model|::Event reaches none blocks? terminates? {
+machine park(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    deadline: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     mutable interests: [u64; 8];
-    interests[0] = 2u64; interests[1] = context.services.wake;
+    interests[0] = 2u64;
+    interests[1] = context.services.wake;
     transition context.owner.peer.fault == 0u64 {
         true -> blocks? combined(gate, context, interests, deadline),
         _ -> blocks? wait(gate, context, interests, 1u64, deadline)
     }
-    machine combined(gate: @|kernel|::Gate, context: @mutable |main|::Context, interests: [u64; 8], deadline: u64) -> |model|::Event reaches none blocks? terminates? {
+    machine combined(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::Context,
+        interests: [u64; 8],
+        deadline: u64
+    ) -> |model|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable cur: [u64; 8] = interests;
-        cur[2] = 2u64; cur[3] = context.owner.peer.bell.wait;
+        cur[2] = 2u64;
+        cur[3] = context.owner.peer.bell.wait;
         cur[5] = context.owner.peer.receiver;
         blocks? wait(gate, context, cur, 3u64, deadline)
     }
 }
-machine wait(gate: @|kernel|::Gate, context: @mutable |main|::Context, interests: [u64; 8], count: u64, deadline: u64) -> |model|::Event requires count <= 4u64 reaches none blocks? terminates? {
+machine wait(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    interests: [u64; 8],
+    count: u64,
+    deadline: u64
+) -> |model|::Event
+    requires count <= 4u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, count, deadline);
     transition status < count || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
         true -> blocks? recheck(gate, context, deadline),
         _ -> blocks? bad_wait(gate, context, deadline, status)
     }
 }
-machine bad_wait(gate: @|kernel|::Gate, context: @mutable |main|::Context, deadline: u64, code: u64) -> |model|::Event reaches none blocks? terminates? {
+machine bad_wait(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    deadline: u64,
+    code: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.owner.peer.fault == 0u64 {
         true -> blocks? retire_owner(gate, context, deadline),
         _ -> failed(code)
     }
-    machine retire_owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, deadline: u64) -> |model|::Event reaches none blocks? terminates? {
+    machine retire_owner(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::Context,
+        deadline: u64
+    ) -> |model|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |server_main|::close(gate, @mutable context.owner);
-        transition { _ -> (blocks? recheck(gate, context, deadline)) }
+        transition {
+            _ -> (blocks? recheck(gate, context, deadline))
+        }
     }
 }
-machine recheck(gate: @|kernel|::Gate, context: @mutable |main|::Context, deadline: u64) -> |model|::Event reaches none blocks? terminates? {
+machine recheck(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    deadline: u64
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     // A wake is a hint. Drain both sources again; peer death may still leave a
     // final complete message. A bad independent grant fails its own next check.
     let tick: |time|::Tick = |time|::read(gate, context.clock);
@@ -98,18 +215,42 @@ machine recheck(gate: @|kernel|::Gate, context: @mutable |main|::Context, deadli
         |time|::Tick::Failed { code } -> failed(code)
     }
 }
-public machine reply(gate: @|kernel|::Gate, context: @mutable |main|::Context, accepted: bool) -> |model|::Event reaches none blocks? terminates? {
+public machine reply(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    accepted: bool
+) -> |model|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     mutable words: [u64; 8];
     transition accepted {
         true -> blocks? send(gate, context, @words),
         _ -> blocks? refused(gate, context, words)
     }
-    machine refused(gate: @|kernel|::Gate, context: @mutable |main|::Context, words: [u64; 8]) -> |model|::Event reaches none blocks? terminates? {
+    machine refused(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::Context,
+        words: [u64; 8]
+    ) -> |model|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable cur: [u64; 8] = words;
         cur[0] = |protocol_main|::DENIED;
         blocks? send(gate, context, @cur)
     }
-    machine send(gate: @|kernel|::Gate, context: @mutable |main|::Context, words: @[u64; 8]) -> |model|::Event reaches none blocks? terminates? {
+    machine send(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::Context,
+        words: @[u64; 8]
+    ) -> |model|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? |server_main|::reply(gate, @mutable context.owner, words);
         |diagnostic|::control(gate, context.clock, @mutable context.trace, reply_phase(status));
         transition status == 0u64 {
@@ -118,7 +259,16 @@ public machine reply(gate: @|kernel|::Gate, context: @mutable |main|::Context, a
         }
     }
 }
-machine reply_phase(status: u64) -> u64 { transition status == 0u64 { true -> (2u64), _ -> (3u64) } }
-machine failed(code: u64) -> |model|::Event {
+machine reply_phase(
+    status: u64
+) -> u64 {
+    transition status == 0u64 {
+        true -> (2u64),
+        _ -> (3u64)
+    }
+}
+machine failed(
+    code: u64
+) -> |model|::Event {
     |model|::Event::Failed { failure: |model|::Failure::Transport { code: code } }
 }
