@@ -171,7 +171,7 @@ machine advance_clock(
 }
 
 public machine registry_register(
-    r: @mutable Registry,
+    registry: @mutable Registry,
     slot: u64,
     kind: WaitKind,
     has_deadline: bool,
@@ -180,12 +180,12 @@ public machine registry_register(
 ) -> bool
     reaches none
 {
-    transition slot < r.tasks && r.tasks <= MAX_TASKS {
-        true -> check_inactive(r, slot, kind, has_deadline, deadline, now),
+    transition slot < registry.tasks && registry.tasks <= MAX_TASKS {
+        true -> check_inactive(registry, slot, kind, has_deadline, deadline, now),
         _ -> (false)
     }
     machine check_inactive(
-        r: @mutable Registry,
+        registry: @mutable Registry,
         slot: u64,
         kind: WaitKind,
         has_deadline: bool,
@@ -196,66 +196,66 @@ public machine registry_register(
         reaches none
     {
         let bit: u32 = slot_bit(slot);
-        let any_act: u32 = r.active[0] | r.active[1] | r.active[2] | r.active[3];
-        transition (any_act & bit) == 0u32 {
-            true -> commit(r, slot, kind_index(kind), bit, has_deadline, deadline, now),
+        let active_slot_mask: u32 = registry.active[0] | registry.active[1] | registry.active[2] | registry.active[3];
+        transition (active_slot_mask & bit) == 0u32 {
+            true -> commit(registry, slot, kind_index(kind), bit, has_deadline, deadline, now),
             _ -> (false)
         }
     }
     machine commit(
-        r: @mutable Registry,
+        registry: @mutable Registry,
         slot: u64,
-        kidx: u64,
+        wait_kind_index: u64,
         bit: u32,
         has_deadline: bool,
         deadline: u64,
         now: u64
     ) -> bool
-        requires slot < MAX_TASKS && kidx < 4u64
+        requires slot < MAX_TASKS && wait_kind_index < 4u64
         reaches none
     {
-        advance_clock(r, now);
-        r.active[kidx] = r.active[kidx] | bit;
-        maybe_set_dl(r, slot, has_deadline, deadline, now);
+        advance_clock(registry, now);
+        registry.active[wait_kind_index] = registry.active[wait_kind_index] | bit;
+        maybe_set_deadline(registry, slot, has_deadline, deadline, now);
         true
     }
-    machine maybe_set_dl(
-        r: @mutable Registry,
+    machine maybe_set_deadline(
+        registry: @mutable Registry,
         slot: u64,
-        has_dl: bool,
-        dl: u64,
+        has_deadline: bool,
+        deadline: u64,
         now: u64
     )
         requires slot < MAX_TASKS
         reaches none
     {
-        transition has_dl {
-            true -> set_dl(r, slot, dl, now),
+        transition has_deadline {
+            true -> set_deadline(registry, slot, deadline, now),
             _ -> done()
         }
     }
-    machine set_dl(
-        r: @mutable Registry,
+    machine set_deadline(
+        registry: @mutable Registry,
         slot: u64,
-        dl: u64,
+        deadline: u64,
         now: u64
     )
         requires slot < MAX_TASKS
         reaches none
     {
-        let delay: u64 = compute_delay(now, dl);
-        let due: |wide|::U128 = |wide|::u128_add_u64(r.ticks, delay);
-        |deadlines|::deadlines_set(@mutable r.deadlines, slot, due);
+        let delay: u64 = compute_delay(now, deadline);
+        let due: |wide|::U128 = |wide|::u128_add_u64(registry.ticks, delay);
+        |deadlines|::deadlines_set(@mutable registry.deadlines, slot, due);
     }
     machine compute_delay(
         now: u64,
-        dl: u64
+        deadline: u64
     ) -> u64
         reaches none
     {
-        transition time_reached(now, dl) {
+        transition time_reached(now, deadline) {
             true -> (0u64),
-            _ -> |wide|::wrapping_sub_u64(dl, now)
+            _ -> |wide|::wrapping_sub_u64(deadline, now)
         }
     }
     machine done()
