@@ -257,11 +257,11 @@ public machine bump_scrub_water_tx(
     blocks?
     terminates?
 {
-    let cur_hw: u64 = |eng|::engine_high_water_page(engine);
-    let r: |db_ops|::U64Outcome = blocks? read_scrub_water(engine, gate, clock, vol);
-    transition r {
+    let current_high_water_page: u64 = |eng|::engine_high_water_page(engine);
+    let scrub_water_read_outcome: |db_ops|::U64Outcome = blocks? read_scrub_water(engine, gate, clock, vol);
+    transition scrub_water_read_outcome {
         |db_ops|::U64Outcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
-        |db_ops|::U64Outcome::Ok { value } -> blocks? maybe_store(engine, gate, clock, vol, value, cur_hw)
+        |db_ops|::U64Outcome::Ok { value } -> blocks? maybe_store(engine, gate, clock, vol, value, current_high_water_page)
     }
 
     machine maybe_store(
@@ -269,22 +269,22 @@ public machine bump_scrub_water_tx(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        old_w: u64,
-        cur_hw: u64
+        previous_scrub_high_water_page: u64,
+        current_high_water_page: u64
     ) -> |db_ops|::UnitOutcome
         reaches none
         blocks?
         terminates?
     {
         // Include a 64-page headroom margin for pages allocated during this commit.
-        let target: u64 = cur_hw +% 64u64;
-        transition target > old_w {
-            true -> blocks? write_w(engine, gate, clock, vol, target),
+        let target: u64 = current_high_water_page +% 64u64;
+        transition target > previous_scrub_high_water_page {
+            true -> blocks? write_scrub_high_water_page(engine, gate, clock, vol, target),
             _ -> (|db_ops|::UnitOutcome::Ok)
         }
     }
 
-    machine write_w(
+    machine write_scrub_high_water_page(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
         clock: u64,
@@ -483,9 +483,9 @@ public machine rekey_copy_manifest(
         mutable dst_m: [u8; 16689];
         // Copy 17-byte chunk manifest header (mode, total_len, chunk_bytes, chunk_count).
         |db_ops|::copy_bytes(@mutable dst_m[..], 0u64, @src_m[..], 0u64, 17u64);
-        mutable cbuf: [u8; 4032];
+        mutable chunk_buffer: [u8; 4032];
         mutable scratch: [u8; 4032];
-        let r: |db_ops|::UnitOutcome = blocks? loop_rekey(
+        let chunk_rekey_outcome: |db_ops|::UnitOutcome = blocks? loop_rekey(
             engine,
             gate,
             clock,
@@ -497,13 +497,13 @@ public machine rekey_copy_manifest(
             @mutable dst_m,
             0u64,
             chunk_count,
-            @mutable cbuf,
+            @mutable chunk_buffer,
             @mutable scratch,
             charged
         );
-        |db_crypto|::zero_bytes(@mutable cbuf[..]);
+        |db_crypto|::zero_bytes(@mutable chunk_buffer[..]);
         |db_crypto|::zero_bytes(@mutable scratch[..]);
-        transition r {
+        transition chunk_rekey_outcome {
             |db_ops|::UnitOutcome::Err { error } -> (ManifestDigestOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok -> blocks? store_new_manifest(engine, gate, clock, vol, root, @dst_m[0..(17u64 + chunk_count * 32u64)], charged)
         }
@@ -521,7 +521,7 @@ public machine rekey_copy_manifest(
         dst_m: @mutable [u8; 16689],
         idx: u64,
         cc: u64,
-        cbuf: @mutable [u8; 4032],
+        chunk_buffer: @mutable [u8; 4032],
         scratch: @mutable [u8; 4032],
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
@@ -531,7 +531,7 @@ public machine rekey_copy_manifest(
         terminates?
     {
         transition idx < cc {
-            true -> blocks? step_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, cbuf, scratch, charged),
+            true -> blocks? step_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, chunk_buffer, scratch, charged),
             _ -> (|db_ops|::UnitOutcome::Ok)
         }
     }
@@ -548,7 +548,7 @@ public machine rekey_copy_manifest(
         dst_m: @mutable [u8; 16689],
         idx: u64,
         cc: u64,
-        cbuf: @mutable [u8; 4032],
+        chunk_buffer: @mutable [u8; 4032],
         scratch: @mutable [u8; 4032],
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
@@ -559,12 +559,12 @@ public machine rekey_copy_manifest(
     {
         let src_d: [u8; 32] = read_digest(src_m, 17u64 + idx * 32u64);
         let ck: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK, @src_d);
-        let gc: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ck[..], @mutable cbuf[..]);
+        let gc: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ck[..], @mutable chunk_buffer[..]);
         transition gc {
             |eng|::GetOutcome::NotFound -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt }),
             |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } ->
-                blocks? verify_and_put(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, @src_d, len, cbuf, scratch, charged)
+                blocks? verify_and_put(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, @src_d, len, chunk_buffer, scratch, charged)
         }
     }
 
@@ -582,7 +582,7 @@ public machine rekey_copy_manifest(
         cc: u64,
         src_d: @[u8; 32],
         clen: u64,
-        cbuf: @mutable [u8; 4032],
+        chunk_buffer: @mutable [u8; 4032],
         scratch: @mutable [u8; 4032],
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
@@ -592,7 +592,25 @@ public machine rekey_copy_manifest(
         terminates?
     {
         transition clen <= |db_rec|::CHUNK_BYTES {
-            true -> blocks? check_hash_and_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, src_d, clen, cbuf, scratch, charged),
+            true ->
+                blocks? check_hash_and_rekey(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    root,
+                    src_ctx,
+                    dst_ctx,
+                    src_m,
+                    dst_m,
+                    idx,
+                    cc,
+                    src_d,
+                    clen,
+                    chunk_buffer,
+                    scratch,
+                    charged
+                ),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
@@ -611,7 +629,7 @@ public machine rekey_copy_manifest(
         cc: u64,
         src_d: @[u8; 32],
         clen: u64,
-        cbuf: @mutable [u8; 4032],
+        chunk_buffer: @mutable [u8; 4032],
         scratch: @mutable [u8; 4032],
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
@@ -620,9 +638,9 @@ public machine rekey_copy_manifest(
         blocks?
         terminates?
     {
-        let got_d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @cbuf[0..clen]);
+        let got_d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @chunk_buffer[0..clen]);
         transition |db_rec|::digest_equal(@got_d, src_d) {
-            true -> blocks? crypt_and_store_chunk(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, clen, cbuf, scratch, charged),
+            true -> blocks? crypt_and_store_chunk(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, clen, chunk_buffer, scratch, charged),
             _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
@@ -640,7 +658,7 @@ public machine rekey_copy_manifest(
         idx: u64,
         cc: u64,
         clen: u64,
-        cbuf: @mutable [u8; 4032],
+        chunk_buffer: @mutable [u8; 4032],
         scratch: @mutable [u8; 4032],
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
@@ -650,16 +668,25 @@ public machine rekey_copy_manifest(
         terminates?
     {
         let base: u64 = idx * |db_rec|::CHUNK_BYTES;
-        |db_crypto|::crypt_range(@src_ctx.key, @src_ctx.nonce, base, @mutable cbuf[0..clen]);
-        |db_crypto|::crypt_range(@dst_ctx.key, @dst_ctx.nonce, base, @mutable cbuf[0..clen]);
-        let dst_d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @cbuf[0..clen]);
+        |db_crypto|::crypt_range(@src_ctx.key, @src_ctx.nonce, base, @mutable chunk_buffer[0..clen]);
+        |db_crypto|::crypt_range(@dst_ctx.key, @dst_ctx.nonce, base, @mutable chunk_buffer[0..clen]);
+        let dst_d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @chunk_buffer[0..clen]);
         write_digest(dst_m, 17u64 + idx * 32u64, @dst_d);
         let dck: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK, @dst_d);
-        let rc: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_record(engine, gate, clock, vol, @dck[..], @cbuf[0..clen], charged, @mutable scratch[..]);
+        let rc: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_record(
+            engine,
+            gate,
+            clock,
+            vol,
+            @dck[..],
+            @chunk_buffer[0..clen],
+            charged,
+            @mutable scratch[..]
+        );
         transition rc {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok ->
-                blocks? store_idx(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, @dst_d, cbuf, scratch, charged)
+                blocks? store_idx(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, @dst_d, chunk_buffer, scratch, charged)
         }
     }
 
@@ -676,7 +703,7 @@ public machine rekey_copy_manifest(
         idx: u64,
         cc: u64,
         dst_d: @[u8; 32],
-        cbuf: @mutable [u8; 4032],
+        chunk_buffer: @mutable [u8; 4032],
         scratch: @mutable [u8; 4032],
         charged: @mutable |db_ops|::Charged
     ) -> |db_ops|::UnitOutcome
@@ -691,7 +718,7 @@ public machine rekey_copy_manifest(
         transition rk {
             |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
             |db_ops|::UnitOutcome::Ok ->
-                blocks? loop_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx + 1u64, cc, cbuf, scratch, charged)
+                blocks? loop_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx + 1u64, cc, chunk_buffer, scratch, charged)
         }
     }
 
