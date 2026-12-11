@@ -1041,10 +1041,10 @@ machine engine_next_gte_impl(
     {
         transition !backing_covers(backing.length, pages) || root < 2u64 || root >= pages {
             true -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt }),
-            _ -> do_scan(backing, pages, root, start_key, read_val, out_val)
+            _ -> descend_for_key_scan(backing, pages, root, start_key, read_val, out_val)
         }
     }
-    machine do_scan(
+    machine descend_for_key_scan(
         backing: @[u8],
         pages: u64,
         root: u64,
@@ -1059,21 +1059,21 @@ machine engine_next_gte_impl(
             && start_key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        mutable leaf_buf: [u8; 4096];
-        let d: DescendOutcome = descend_to_leaf(backing, pages, root, start_key, @mutable leaf_buf);
-        transition d {
+        mutable leaf_page_buffer: [u8; 4096];
+        let leaf_descent_result: DescendOutcome = descend_to_leaf(backing, pages, root, start_key, @mutable leaf_page_buffer);
+        transition leaf_descent_result {
             DescendOutcome::Err { error } -> (ScanOutcome::Err { error: error }),
             DescendOutcome::Leaf { path, entry_count, used_bytes } ->
-                scan_leaf(backing, pages, path, @mutable leaf_buf, entry_count, used_bytes, start_key, read_val, out_val)
+                check_leaf_scan_bounds(backing, pages, path, @mutable leaf_page_buffer, entry_count, used_bytes, start_key, read_val, out_val)
         }
     }
-    machine scan_leaf(
+    machine check_leaf_scan_bounds(
         backing: @[u8],
         pages: u64,
         path: TreePath,
-        leaf_buf: @mutable [u8; 4096],
-        ec: u64,
-        ub: u64,
+        leaf_page_buffer: @mutable [u8; 4096],
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         start_key: @[u8],
         read_val: bool,
         out_val: @mutable [u8]
@@ -1081,34 +1081,34 @@ machine engine_next_gte_impl(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && start_key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        transition ec <= |leaf|::MAX_LEAF_ENTRIES && ub >= |leaf|::LEAF_HEADER_BYTES && ub <= |page|::PAGE_USABLE {
-            true -> check_leaf(backing, pages, path, leaf_buf, ec, ub, start_key, read_val, out_val),
+        transition leaf_entry_count <= |leaf|::MAX_LEAF_ENTRIES && used_leaf_byte_count >= |leaf|::LEAF_HEADER_BYTES && used_leaf_byte_count <= |page|::PAGE_USABLE {
+            true -> scan_leaf_for_key(backing, pages, path, leaf_page_buffer, leaf_entry_count, used_leaf_byte_count, start_key, read_val, out_val),
             _ -> (ScanOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine check_leaf(
+    machine scan_leaf_for_key(
         backing: @[u8],
         pages: u64,
         path: TreePath,
-        leaf_buf: @mutable [u8; 4096],
-        ec: u64,
-        ub: u64,
+        leaf_page_buffer: @mutable [u8; 4096],
+        leaf_entry_count: u64,
+        used_leaf_byte_count: u64,
         start_key: @[u8],
         read_val: bool,
         out_val: @mutable [u8]
     ) -> ScanOutcome
         requires pages >= |superblock|::MIN_PAGES
             && pages <= |superblock|::MAX_PAGES
-            && ec <= |leaf|::MAX_LEAF_ENTRIES
-            && ub >= |leaf|::LEAF_HEADER_BYTES
-            && ub <= |page|::PAGE_USABLE
+            && leaf_entry_count <= |leaf|::MAX_LEAF_ENTRIES
+            && used_leaf_byte_count >= |leaf|::LEAF_HEADER_BYTES
+            && used_leaf_byte_count <= |page|::PAGE_USABLE
             && start_key.length <= |page|::MAX_KEY_BYTES
         reaches none
     {
-        let s: |leaf|::LeafScanOutcome = |leaf|::leaf_first_gte(leaf_buf, ec, ub, start_key);
-        transition s {
-            |leaf|::LeafScanOutcome::Entry { key, entry } -> finish_entry(backing, pages, leaf_buf, key, entry, read_val, out_val),
-            |leaf|::LeafScanOutcome::Exhausted -> find_right_sibling(backing, pages, path, leaf_buf, read_val, out_val)
+        let leaf_scan_result: |leaf|::LeafScanOutcome = |leaf|::leaf_first_gte(leaf_page_buffer, leaf_entry_count, used_leaf_byte_count, start_key);
+        transition leaf_scan_result {
+            |leaf|::LeafScanOutcome::Entry { key, entry } -> finish_entry(backing, pages, leaf_page_buffer, key, entry, read_val, out_val),
+            |leaf|::LeafScanOutcome::Exhausted -> find_right_sibling(backing, pages, path, leaf_page_buffer, read_val, out_val)
         }
     }
     machine finish_entry(
