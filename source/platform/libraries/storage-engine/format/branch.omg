@@ -32,34 +32,53 @@ public data BranchRemoveOutcome [copy] {
     case Collapsed(sole_child: u64);
 }
 
-machine slot_offset(slot: u64) -> u64
-requires slot < MAX_BRANCH_KEYS
-ensures result == 32u64 + slot * 80u64 && result <= 3792u64
-reaches none {
+machine slot_offset(
+    slot: u64
+) -> u64
+    requires slot < MAX_BRANCH_KEYS
+    ensures result == 32u64 + slot * 80u64 && result <= 3792u64
+    reaches none
+{
     BRANCH_HEADER_BYTES + slot * BRANCH_SLOT_BYTES
 }
 
-public machine branch_key_count(page: @[u8; 4096]) -> u64 reaches none {
+public machine branch_key_count(
+    page: @[u8; 4096]
+) -> u64
+    reaches none
+{
     |page|::get_u64_le(page, 8u64)
 }
 
-public machine branch_child_at(page: @[u8; 4096], slot: u64) -> u64
-requires slot <= MAX_BRANCH_KEYS
-reaches none {
+public machine branch_child_at(
+    page: @[u8; 4096],
+    slot: u64
+) -> u64
+    requires slot <= MAX_BRANCH_KEYS
+    reaches none
+{
     transition slot == 0u64 {
         true -> (|page|::get_u64_le(page, 16u64)),
         _ -> read_slot_child(page, slot - 1u64)
     }
-    machine read_slot_child(page: @[u8; 4096], idx: u64) -> u64
-    requires idx < MAX_BRANCH_KEYS
-    reaches none {
+    machine read_slot_child(
+        page: @[u8; 4096],
+        idx: u64
+    ) -> u64
+        requires idx < MAX_BRANCH_KEYS
+        reaches none
+    {
         |page|::get_u64_le(page, slot_offset(idx))
     }
 }
 
-public machine branch_key_at(page: @[u8; 4096], idx: u64) -> |page|::KeyBuf
-requires idx < MAX_BRANCH_KEYS
-reaches none {
+public machine branch_key_at(
+    page: @[u8; 4096],
+    idx: u64
+) -> |page|::KeyBuf
+    requires idx < MAX_BRANCH_KEYS
+    reaches none
+{
     let off: u64 = slot_offset(idx);
     let raw_len: u64 = |page|::get_u64_le(page, off + 8u64);
     let len: u64 = |page|::min_u64(raw_len, |page|::MAX_KEY_BYTES);
@@ -67,58 +86,117 @@ reaches none {
     out.len = len;
     copy_key(@mutable out.bytes, page, off + 16u64, 0u64, len);
     out
-    machine copy_key(dst: @mutable [u8; 64], page: @[u8; 4096], src_off: u64, i: u64, len: u64)
-    requires i <= len && len <= 64u64 && src_off <= 3808u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        transition i < len { true -> step(dst, page, src_off, i, len), _ -> done() }
+    machine copy_key(
+        dst: @mutable [u8; 64],
+        page: @[u8; 4096],
+        src_off: u64,
+        i: u64,
+        len: u64
+    )
+        requires i <= len && len <= 64u64 && src_off <= 3808u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
+        transition i < len {
+            true -> step(dst, page, src_off, i, len),
+            _ -> done()
+        }
     }
-    machine step(dst: @mutable [u8; 64], page: @[u8; 4096], src_off: u64, i: u64, len: u64)
-    requires i < len && len <= 64u64 && src_off <= 3808u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+    machine step(
+        dst: @mutable [u8; 64],
+        page: @[u8; 4096],
+        src_off: u64,
+        i: u64,
+        len: u64
+    )
+        requires i < len && len <= 64u64 && src_off <= 3808u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
         dst[i] = page[src_off + i];
         copy_key(dst, page, src_off, i + 1u64, len)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine write_slot(page: @mutable [u8; 4096], idx: u64, child_page: u64, key: @|page|::KeyBuf)
-requires idx < MAX_BRANCH_KEYS && key.len <= |page|::MAX_KEY_BYTES
-reaches none {
+machine write_slot(
+    page: @mutable [u8; 4096],
+    idx: u64,
+    child_page: u64,
+    key: @|page|::KeyBuf
+)
+    requires idx < MAX_BRANCH_KEYS && key.len <= |page|::MAX_KEY_BYTES
+    reaches none
+{
     let off: u64 = slot_offset(idx);
     |page|::put_u64_le(page, off, child_page);
     |page|::put_u64_le(page, off + 8u64, key.len);
     copy_k(page, off + 16u64, @key.bytes, 0u64, key.len);
     zero_tail(page, off + 16u64, key.len);
 
-    machine copy_k(page: @mutable [u8; 4096], dst_off: u64, src: @[u8; 64], i: u64, len: u64)
-    requires i <= len && len <= 64u64 && dst_off <= 3808u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
-        transition i < len { true -> step_k(page, dst_off, src, i, len), _ -> done() }
+    machine copy_k(
+        page: @mutable [u8; 4096],
+        dst_off: u64,
+        src: @[u8; 64],
+        i: u64,
+        len: u64
+    )
+        requires i <= len && len <= 64u64 && dst_off <= 3808u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
+        transition i < len {
+            true -> step_k(page, dst_off, src, i, len),
+            _ -> done()
+        }
     }
-    machine step_k(page: @mutable [u8; 4096], dst_off: u64, src: @[u8; 64], i: u64, len: u64)
-    requires i < len && len <= 64u64 && dst_off <= 3808u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+    machine step_k(
+        page: @mutable [u8; 4096],
+        dst_off: u64,
+        src: @[u8; 64],
+        i: u64,
+        len: u64
+    )
+        requires i < len && len <= 64u64 && dst_off <= 3808u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
         page[dst_off + i] = src[i];
         copy_k(page, dst_off, src, i + 1u64, len)
     }
-    machine zero_tail(page: @mutable [u8; 4096], dst_off: u64, i: u64)
-    requires i <= 64u64 && dst_off <= 3808u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
-        transition i < 64u64 { true -> step_z(page, dst_off, i), _ -> done() }
+    machine zero_tail(
+        page: @mutable [u8; 4096],
+        dst_off: u64,
+        i: u64
+    )
+        requires i <= 64u64 && dst_off <= 3808u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+    {
+        transition i < 64u64 {
+            true -> step_z(page, dst_off, i),
+            _ -> done()
+        }
     }
-    machine step_z(page: @mutable [u8; 4096], dst_off: u64, i: u64)
-    requires i < 64u64 && dst_off <= 3808u64
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(64u64) {
+    machine step_z(
+        page: @mutable [u8; 4096],
+        dst_off: u64,
+        i: u64
+    )
+        requires i < 64u64 && dst_off <= 3808u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+    {
         page[dst_off + i] = 0u8;
         zero_tail(page, dst_off, i + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 public machine branch_init_root(
@@ -127,8 +205,9 @@ public machine branch_init_root(
     right_child: u64,
     out: @mutable [u8; 4096]
 )
-requires sep_key.len <= |page|::MAX_KEY_BYTES
-reaches none {
+    requires sep_key.len <= |page|::MAX_KEY_BYTES
+    reaches none
+{
     |page|::zero_page(out);
     |page|::put_u64_le(out, 0u64, |page|::KIND_BRANCH);
     |page|::put_u64_le(out, 8u64, 1u64);
@@ -136,38 +215,65 @@ reaches none {
     write_slot(out, 0u64, right_child, sep_key);
 }
 
-public machine branch_validate(page: @[u8; 4096], page_count: u64) -> BranchValidateOutcome reaches none {
+public machine branch_validate(
+    page: @[u8; 4096],
+    page_count: u64
+) -> BranchValidateOutcome
+    reaches none
+{
     branch_validate_checked(page, page_count, false)
 }
 
-public machine branch_validate_checked(page: @[u8; 4096], page_count: u64, digest_verified: bool) -> BranchValidateOutcome reaches none {
+public machine branch_validate_checked(
+    page: @[u8; 4096],
+    page_count: u64,
+    digest_verified: bool
+) -> BranchValidateOutcome
+    reaches none
+{
     transition digest_verified || |page|::verify_data_page(page) {
         true -> check_header(page, page_count),
         _ -> (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt })
     }
-    machine check_header(page: @[u8; 4096], page_count: u64) -> BranchValidateOutcome reaches none {
+    machine check_header(
+        page: @[u8; 4096],
+        page_count: u64
+    ) -> BranchValidateOutcome
+        reaches none
+    {
         let kind: u64 = |page|::get_u64_le(page, 0u64);
         let count: u64 = |page|::get_u64_le(page, 8u64);
         let first: u64 = |page|::get_u64_le(page, 16u64);
-        transition kind != |page|::KIND_BRANCH || count == 0u64 || count > MAX_BRANCH_KEYS
-            || first < 2u64 || first >= page_count {
+        transition kind != |page|::KIND_BRANCH || count == 0u64 || count > MAX_BRANCH_KEYS || first < 2u64 || first >= page_count {
             true -> (BranchValidateOutcome::Err { error: |error|::EngineError::Corrupt }),
             _ -> check_slots(page, 0u64, count, page_count)
         }
     }
-    machine check_slots(page: @[u8; 4096], idx: u64, count: u64, page_count: u64) -> BranchValidateOutcome
-    requires idx <= count && count <= MAX_BRANCH_KEYS
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine check_slots(
+        page: @[u8; 4096],
+        idx: u64,
+        count: u64,
+        page_count: u64
+    ) -> BranchValidateOutcome
+        requires idx <= count && count <= MAX_BRANCH_KEYS
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         transition idx < count {
             true -> check_one(page, idx, count, page_count),
             _ -> (BranchValidateOutcome::Valid { key_count: count })
         }
     }
-    machine check_one(page: @[u8; 4096], idx: u64, count: u64, page_count: u64) -> BranchValidateOutcome
-    requires idx < count && count <= MAX_BRANCH_KEYS
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine check_one(
+        page: @[u8; 4096],
+        idx: u64,
+        count: u64,
+        page_count: u64
+    ) -> BranchValidateOutcome
+        requires idx < count && count <= MAX_BRANCH_KEYS
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         let off: u64 = slot_offset(idx);
         let child: u64 = |page|::get_u64_le(page, off);
         let klen: u64 = |page|::get_u64_le(page, off + 8u64);
@@ -178,25 +284,40 @@ public machine branch_validate_checked(page: @[u8; 4096], page_count: u64, diges
     }
 }
 
-public machine branch_descend(page: @[u8; 4096], key_count: u64, key: @[u8]) -> BranchStep
-requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
-reaches none {
-    scan(page, 0u64, key_count, key)
-    machine scan(page: @[u8; 4096], idx: u64, key_count: u64, key: @[u8]) -> BranchStep
-    requires idx <= key_count && key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS
-        && key.length <= |page|::MAX_KEY_BYTES
+public machine branch_descend(
+    page: @[u8; 4096],
+    key_count: u64,
+    key: @[u8]
+) -> BranchStep
+    requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
     reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(key_count) {
+{
+    scan(page, 0u64, key_count, key)
+    machine scan(
+        page: @[u8; 4096],
+        idx: u64,
+        key_count: u64,
+        key: @[u8]
+    ) -> BranchStep
+        requires idx <= key_count && key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(key_count)
+    {
         transition idx < key_count {
             true -> cmp_slot(page, idx, key_count, key),
             _ -> (BranchStep { slot: key_count, child_page: branch_child_at(page, key_count) })
         }
     }
-    machine cmp_slot(page: @[u8; 4096], idx: u64, key_count: u64, key: @[u8]) -> BranchStep
-    requires idx < key_count && key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS
-        && key.length <= |page|::MAX_KEY_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(key_count) {
+    machine cmp_slot(
+        page: @[u8; 4096],
+        idx: u64,
+        key_count: u64,
+        key: @[u8]
+    ) -> BranchStep
+        requires idx < key_count && key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && key.length <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(key_count)
+    {
         let off: u64 = slot_offset(idx);
         let klen: u64 = |page|::min_u64(|page|::get_u64_le(page, off + 8u64), |page|::MAX_KEY_BYTES);
         // Compare separator key against lookup key:
@@ -216,22 +337,33 @@ public machine branch_replace_child(
     new_child: u64,
     out: @mutable [u8; 4096]
 )
-requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && slot <= key_count
-reaches none {
+    requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && slot <= key_count
+    reaches none
+{
     |page|::copy_page_bytes(out, 0u64, old_page, 0u64, |page|::PAGE_BYTES);
     write_child(out, slot, new_child);
 
-    machine write_child(out: @mutable [u8; 4096], slot: u64, new_child: u64)
-    requires slot <= MAX_BRANCH_KEYS
-    reaches none {
+    machine write_child(
+        out: @mutable [u8; 4096],
+        slot: u64,
+        new_child: u64
+    )
+        requires slot <= MAX_BRANCH_KEYS
+        reaches none
+    {
         transition slot == 0u64 {
             true -> (|page|::put_u64_le(out, 16u64, new_child)),
             _ -> write_slot_c(out, slot - 1u64, new_child)
         }
     }
-    machine write_slot_c(out: @mutable [u8; 4096], idx: u64, new_child: u64)
-    requires idx < MAX_BRANCH_KEYS
-    reaches none {
+    machine write_slot_c(
+        out: @mutable [u8; 4096],
+        idx: u64,
+        new_child: u64
+    )
+        requires idx < MAX_BRANCH_KEYS
+        reaches none
+    {
         |page|::put_u64_le(out, slot_offset(idx), new_child)
     }
 }
@@ -246,9 +378,9 @@ public machine branch_insert_sep(
     right_child: u64,
     out: @mutable [u8; 4096]
 ) -> BranchInsertOutcome
-requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && after_slot <= key_count
-    && sep_key.len <= |page|::MAX_KEY_BYTES
-reaches none {
+    requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && after_slot <= key_count && sep_key.len <= |page|::MAX_KEY_BYTES
+    reaches none
+{
     transition key_count >= MAX_BRANCH_KEYS {
         true -> (BranchInsertOutcome::NeedsSplit),
         _ -> do_insert(old_page, key_count, after_slot, left_child, sep_key, right_child, out)
@@ -262,9 +394,9 @@ reaches none {
         right_child: u64,
         out: @mutable [u8; 4096]
     ) -> BranchInsertOutcome
-    requires key_count >= 1u64 && key_count < MAX_BRANCH_KEYS && after_slot <= key_count
-        && sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none {
+        requires key_count >= 1u64 && key_count < MAX_BRANCH_KEYS && after_slot <= key_count && sep_key.len <= |page|::MAX_KEY_BYTES
+        reaches none
+    {
         |page|::zero_page(out);
         |page|::put_u64_le(out, 0u64, |page|::KIND_BRANCH);
         |page|::put_u64_le(out, 8u64, key_count + 1u64);
@@ -277,49 +409,92 @@ reaches none {
         copy_suffix(out, old_page, after_slot, key_count);
         BranchInsertOutcome::Done
     }
-    machine update_left(out: @mutable [u8; 4096], slot: u64, left_child: u64)
-    requires slot < MAX_BRANCH_KEYS
-    reaches none {
+    machine update_left(
+        out: @mutable [u8; 4096],
+        slot: u64,
+        left_child: u64
+    )
+        requires slot < MAX_BRANCH_KEYS
+        reaches none
+    {
         transition slot == 0u64 {
             true -> (|page|::put_u64_le(out, 16u64, left_child)),
             _ -> put_prev(out, slot - 1u64, left_child)
         }
     }
-    machine put_prev(out: @mutable [u8; 4096], idx: u64, left_child: u64)
-    requires idx < MAX_BRANCH_KEYS
-    reaches none {
+    machine put_prev(
+        out: @mutable [u8; 4096],
+        idx: u64,
+        left_child: u64
+    )
+        requires idx < MAX_BRANCH_KEYS
+        reaches none
+    {
         |page|::put_u64_le(out, slot_offset(idx), left_child)
     }
-    machine copy_prefix(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, limit: u64)
-    requires i <= limit && limit < MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
-        transition i < limit { true -> step_p(out, old_page, i, limit), _ -> done() }
+    machine copy_prefix(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        limit: u64
+    )
+        requires i <= limit && limit < MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+    {
+        transition i < limit {
+            true -> step_p(out, old_page, i, limit),
+            _ -> done()
+        }
     }
-    machine step_p(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, limit: u64)
-    requires i < limit && limit < MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
+    machine step_p(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        limit: u64
+    )
+        requires i < limit && limit < MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+    {
         let off: u64 = slot_offset(i);
         |page|::copy_page_bytes(out, off, old_page, off, BRANCH_SLOT_BYTES);
         copy_prefix(out, old_page, i + 1u64, limit)
     }
-    machine copy_suffix(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, key_count: u64)
-    requires i <= key_count && key_count < MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(key_count) {
-        transition i < key_count { true -> step_s(out, old_page, i, key_count), _ -> done() }
+    machine copy_suffix(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        key_count: u64
+    )
+        requires i <= key_count && key_count < MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(key_count)
+    {
+        transition i < key_count {
+            true -> step_s(out, old_page, i, key_count),
+            _ -> done()
+        }
     }
-    machine step_s(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, key_count: u64)
-    requires i < key_count && key_count < MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(key_count) {
+    machine step_s(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        key_count: u64
+    )
+        requires i < key_count && key_count < MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(key_count)
+    {
         let src_off: u64 = slot_offset(i);
         let dst_off: u64 = slot_offset(i + 1u64);
         |page|::copy_page_bytes(out, dst_off, old_page, src_off, BRANCH_SLOT_BYTES);
         copy_suffix(out, old_page, i + 1u64, key_count)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // Split a full (48-key) branch when inserting `(sep_key, right_child)` after `after_slot`.
@@ -333,8 +508,9 @@ public machine branch_split_insert(
     left_out: @mutable [u8; 4096],
     right_out: @mutable [u8; 4096]
 ) -> BranchSplitOutcome
-requires after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-reaches none {
+    requires after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+    reaches none
+{
     // Logical 49-separator sequence `0..49`:
     //   indices 0..24  -> left_out slots 0..24
     //   index 24       -> promoted separator (its child becomes right_out.first_child)
@@ -357,7 +533,13 @@ reaches none {
 
     BranchSplitOutcome::Split { promoted_key: promoted }
 
-    machine pick_first(old_page: @[u8; 4096], after_slot: u64, left_child: u64) -> u64 reaches none {
+    machine pick_first(
+        old_page: @[u8; 4096],
+        after_slot: u64,
+        left_child: u64
+    ) -> u64
+        reaches none
+    {
         transition after_slot == 0u64 {
             true -> (left_child),
             _ -> (|page|::get_u64_le(old_page, 16u64))
@@ -369,8 +551,9 @@ reaches none {
         sep_key: @|page|::KeyBuf,
         logical_idx: u64
     ) -> |page|::KeyBuf
-    requires after_slot <= MAX_BRANCH_KEYS && logical_idx <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none {
+        requires after_slot <= MAX_BRANCH_KEYS && logical_idx <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        reaches none
+    {
         transition {
             logical_idx < after_slot -> branch_key_at(old_page, logical_idx),
             logical_idx == after_slot -> |page|::key_from_slice(@sep_key.bytes[0..sep_key.len]),
@@ -384,8 +567,9 @@ reaches none {
         right_child: u64,
         logical_idx: u64
     ) -> u64
-    requires after_slot <= MAX_BRANCH_KEYS && logical_idx <= MAX_BRANCH_KEYS
-    reaches none {
+        requires after_slot <= MAX_BRANCH_KEYS && logical_idx <= MAX_BRANCH_KEYS
+        reaches none
+    {
         transition {
             logical_idx == after_slot -> (right_child),
             logical_idx + 1u64 == after_slot -> (left_child),
@@ -402,9 +586,10 @@ reaches none {
         right_child: u64,
         idx: u64
     )
-    requires idx <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u64) {
+        requires idx <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+    {
         transition idx < 24u64 {
             true -> step_left(out, old_page, after_slot, left_child, sep_key, right_child, idx),
             _ -> done()
@@ -419,9 +604,10 @@ reaches none {
         right_child: u64,
         idx: u64
     )
-    requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u64) {
+        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+    {
         let k: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, idx);
         let c: u64 = logical_child(old_page, after_slot, left_child, right_child, idx);
         transition k.len <= |page|::MAX_KEY_BYTES {
@@ -440,10 +626,10 @@ reaches none {
         c: u64,
         k: @|page|::KeyBuf
     )
-    requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-        && k.len <= |page|::MAX_KEY_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u64) {
+        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES && k.len <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+    {
         write_slot(out, idx, c, k);
         fill_left(out, old_page, after_slot, left_child, sep_key, right_child, idx + 1u64)
     }
@@ -456,9 +642,10 @@ reaches none {
         right_child: u64,
         idx: u64
     )
-    requires idx <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u64) {
+        requires idx <= 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+    {
         transition idx < 24u64 {
             true -> step_right(out, old_page, after_slot, left_child, sep_key, right_child, idx),
             _ -> done()
@@ -473,9 +660,10 @@ reaches none {
         right_child: u64,
         idx: u64
     )
-    requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u64) {
+        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+    {
         let logical_idx: u64 = 25u64 + idx;
         let k: |page|::KeyBuf = logical_key(old_page, after_slot, sep_key, logical_idx);
         let c: u64 = logical_child(old_page, after_slot, left_child, right_child, logical_idx);
@@ -495,14 +683,17 @@ reaches none {
         c: u64,
         k: @|page|::KeyBuf
     )
-    requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES
-        && k.len <= |page|::MAX_KEY_BYTES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(24u64) {
+        requires idx < 24u64 && after_slot <= MAX_BRANCH_KEYS && sep_key.len <= |page|::MAX_KEY_BYTES && k.len <= |page|::MAX_KEY_BYTES
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(24u64)
+    {
         write_slot(out, idx, c, k);
         fill_right(out, old_page, after_slot, left_child, sep_key, right_child, idx + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
 // Remove an empty child at `slot` (`0..=key_count`). If only one child remains,
@@ -513,15 +704,20 @@ public machine branch_remove_child(
     slot: u64,
     out: @mutable [u8; 4096]
 ) -> BranchRemoveOutcome
-requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && slot <= key_count
-reaches none {
+    requires key_count >= 1u64 && key_count <= MAX_BRANCH_KEYS && slot <= key_count
+    reaches none
+{
     transition key_count == 1u64 {
         true -> collapse_one(old_page, slot),
         _ -> shrink(old_page, key_count, slot, out)
     }
-    machine collapse_one(old_page: @[u8; 4096], slot: u64) -> BranchRemoveOutcome
-    requires slot <= 1u64
-    reaches none {
+    machine collapse_one(
+        old_page: @[u8; 4096],
+        slot: u64
+    ) -> BranchRemoveOutcome
+        requires slot <= 1u64
+        reaches none
+    {
         transition slot == 0u64 {
             true -> (BranchRemoveOutcome::Collapsed { sole_child: branch_child_at(old_page, 1u64) }),
             _ -> (BranchRemoveOutcome::Collapsed { sole_child: branch_child_at(old_page, 0u64) })
@@ -533,8 +729,9 @@ reaches none {
         slot: u64,
         out: @mutable [u8; 4096]
     ) -> BranchRemoveOutcome
-    requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS && slot <= key_count
-    reaches none {
+        requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS && slot <= key_count
+        reaches none
+    {
         |page|::zero_page(out);
         |page|::put_u64_le(out, 0u64, |page|::KIND_BRANCH);
         |page|::put_u64_le(out, 8u64, key_count - 1u64);
@@ -543,49 +740,93 @@ reaches none {
             _ -> remove_non_first(old_page, key_count, slot - 1u64, out)
         }
     }
-    machine remove_first(old_page: @[u8; 4096], key_count: u64, out: @mutable [u8; 4096]) -> BranchRemoveOutcome
-    requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS
-    reaches none {
+    machine remove_first(
+        old_page: @[u8; 4096],
+        key_count: u64,
+        out: @mutable [u8; 4096]
+    ) -> BranchRemoveOutcome
+        requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS
+        reaches none
+    {
         |page|::put_u64_le(out, 16u64, branch_child_at(old_page, 1u64));
         shift_left(out, old_page, 1u64, key_count);
         BranchRemoveOutcome::Updated
     }
-    machine remove_non_first(old_page: @[u8; 4096], key_count: u64, drop_sep: u64, out: @mutable [u8; 4096]) -> BranchRemoveOutcome
-    requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS && drop_sep < key_count
-    reaches none {
+    machine remove_non_first(
+        old_page: @[u8; 4096],
+        key_count: u64,
+        drop_sep: u64,
+        out: @mutable [u8; 4096]
+    ) -> BranchRemoveOutcome
+        requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS && drop_sep < key_count
+        reaches none
+    {
         |page|::put_u64_le(out, 16u64, |page|::get_u64_le(old_page, 16u64));
         copy_same(out, old_page, 0u64, drop_sep);
         shift_left(out, old_page, drop_sep + 1u64, key_count);
         BranchRemoveOutcome::Updated
     }
-    machine copy_same(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, limit: u64)
-    requires i <= limit && limit < MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
-        transition i < limit { true -> step_same(out, old_page, i, limit), _ -> done() }
+    machine copy_same(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        limit: u64
+    )
+        requires i <= limit && limit < MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+    {
+        transition i < limit {
+            true -> step_same(out, old_page, i, limit),
+            _ -> done()
+        }
     }
-    machine step_same(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, limit: u64)
-    requires i < limit && limit < MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
+    machine step_same(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        limit: u64
+    )
+        requires i < limit && limit < MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+    {
         let off: u64 = slot_offset(i);
         |page|::copy_page_bytes(out, off, old_page, off, BRANCH_SLOT_BYTES);
         copy_same(out, old_page, i + 1u64, limit)
     }
-    machine shift_left(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, limit: u64)
-    requires i >= 1u64 && i <= limit && limit <= MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
-        transition i < limit { true -> step_shift(out, old_page, i, limit), _ -> done() }
+    machine shift_left(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        limit: u64
+    )
+        requires i >= 1u64 && i <= limit && limit <= MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+    {
+        transition i < limit {
+            true -> step_shift(out, old_page, i, limit),
+            _ -> done()
+        }
     }
-    machine step_shift(out: @mutable [u8; 4096], old_page: @[u8; 4096], i: u64, limit: u64)
-    requires i >= 1u64 && i < limit && limit <= MAX_BRANCH_KEYS
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(limit) {
+    machine step_shift(
+        out: @mutable [u8; 4096],
+        old_page: @[u8; 4096],
+        i: u64,
+        limit: u64
+    )
+        requires i >= 1u64 && i < limit && limit <= MAX_BRANCH_KEYS
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+    {
         let src_off: u64 = slot_offset(i);
         let dst_off: u64 = slot_offset(i - 1u64);
         |page|::copy_page_bytes(out, dst_off, old_page, src_off, BRANCH_SLOT_BYTES);
         shift_left(out, old_page, i + 1u64, limit)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
