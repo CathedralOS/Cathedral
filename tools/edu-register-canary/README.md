@@ -104,8 +104,16 @@ The canary parses the entire package for each query and compares all 128
 selected rows and link paths with the independent ACPICA evaluations. Inserting
 `Name (TST0, One)` at the start of the DSDT payload and repairing the length
 and checksum moves the package six bytes. The same full-table command covers
-all rows in the relocated capture. Guest integration still needs to discover
-the DSDT and execute the PCI root method in its live namespace.
+all rows in the relocated capture.
+
+For a complete DSDT the native canary also resolves the root `_PIC` and PCI
+root `_PRT` declarations and checks their method flags. It loads the original
+`Name (PICF, Zero)` and `_PIC` declarations into one owned AML Program. It
+invokes `_PIC(1)`, then `_PIC(0)`, and reads back the named integer after
+each call. As a negative control, changing the Store source from Arg0 to Zero
+and repairing the table checksum fails the canary at the first call.
+The EFI witness reads the DSDT in the guest. Executing the live PCI root
+`_PRT` and routing its returned package are still open.
 
 ### Reproduce the first row
 

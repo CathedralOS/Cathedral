@@ -1,0 +1,72 @@
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {aml}/object_metadata.omg;
+use {aml}/static_declarations.omg as declarations;
+
+public machine checked(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    path: |model|::Path,
+    arity: u8
+) -> bool {
+    let found: |model|::Envelope = |declarations|::find_method(input, start, end, path, 512);
+    transition found.outcome == |model|::Outcome::Success && found.body < found.end && found.end <= end && end <= input.length {
+        true -> {
+            let flags: |object_metadata|::MethodFacts = |object_metadata|::method_flags(input[found.body]);
+            flags.argument_count == arity && !flags.serialized && flags.sync_level == 0 && found.end - found.body > 1
+        },
+        false -> false
+    }
+}
+
+public machine check(
+) -> bool {
+    mutable path: |model|::Path = |names|::root();
+    path.count = 1;
+    path.segments[0] = 0x54534554;
+    // Method TEST has one argument and returns it. A byte-for-byte copy
+    // inside a Buffer is data. Only the trailing declaration is addressable.
+    let terms: [u8; 27] = [
+        8,
+        66,
+        85,
+        70,
+        48,
+        0x11,
+        12,
+        0x0a,
+        9,
+        0x14,
+        8,
+        84,
+        69,
+        83,
+        84,
+        1,
+        0xa4,
+        0x68,
+        0x14,
+        8,
+        84,
+        69,
+        83,
+        84,
+        1,
+        0xa4,
+        0x68
+    ];
+    let span: |model|::Envelope = |declarations|::find_method(@terms[..], 0, 27, path, 24);
+    let name: |model|::Envelope = |declarations|::find_name(@terms[..], 0, 27, path, 24);
+    let conflict: [u8; 15] = [8, 84, 69, 83, 84, 0, 0x14, 8, 84, 69, 83, 84, 1, 0xa4, 0x68];
+    let duplicate: |model|::Envelope = |declarations|::find_method(@conflict[..], 0, 15, path, 24);
+    let incomplete: [u8; 6] = [0x14, 5, 84, 69, 83, 84];
+    let missing_flags: |model|::Envelope = |declarations|::find_method(@incomplete[..], 0, 6, path, 24);
+    span.outcome == |model|::Outcome::Success && span.body == 24 && span.end == 27 && checked(@terms[..], 0, 27, path, 1) && !checked(
+        @terms[..],
+        0,
+        27,
+        path,
+        0
+    ) && name.outcome == |model|::Outcome::MissingObject && duplicate.outcome == |model|::Outcome::NameCollision && missing_flags.outcome == |model|::Outcome::Truncated
+}

@@ -429,7 +429,10 @@ reads OVMF's ACPI 2.0 RSDP, follows its XSDT to the unique FADT and reads
 the complete DSDT through the FADT address. Each physical read is bounded by
 the live EFI descriptor map. The three table checksums passed in four boots,
 and changing the final byte of the DSDT copy failed its checksum each time.
-Evaluating the live AML routing methods remains open.
+The host AML Program executes the captured root `_PIC` with both interrupt models
+and observes the corresponding namespace writes on the original and relocated DSDTs.
+Method lookup also checks the PCI root `_PRT` declaration. Executing that method
+and consuming its returned package in the guest remain open.
 
 ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md) cover GAS,
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and
