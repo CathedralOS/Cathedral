@@ -26,77 +26,97 @@ public data LayoutCursor [copy] {
 }
 
 public machine cursor_from_rect(
-    r: LayoutRect,
-    pad: u32,
+    rectangle: LayoutRect,
+    padding: u32,
     gap: u32
 ) -> LayoutCursor {
-    let p_sat: i32 in |numeric_policy|::Saturating = clamp_coord(pad) as + |numeric_policy|::Saturating;
-    let px: i32 = ((r.x as + |numeric_policy|::Saturating) + p_sat) as - |numeric_policy|::Saturating;
-    let py: i32 = ((r.y as + |numeric_policy|::Saturating) + p_sat) as - |numeric_policy|::Saturating;
-    let pad2: u32 = min_u32(pad, 16384u32) * 2u32;
-    let pw: u32 = sub_sat_u32(r.w, pad2);
-    let ph: u32 = sub_sat_u32(r.h, pad2);
+    let saturating_padding: i32 in |numeric_policy|::Saturating = clamp_coord(padding) as + |numeric_policy|::Saturating;
+    let inner_x: i32 = ((rectangle.x as + |numeric_policy|::Saturating) + saturating_padding) as - |numeric_policy|::Saturating;
+    let inner_y: i32 = ((rectangle.y as + |numeric_policy|::Saturating) + saturating_padding) as - |numeric_policy|::Saturating;
+    let total_padding: u32 = min_u32(padding, 16384u32) * 2u32;
+    let inner_width: u32 = sub_sat_u32(rectangle.w, total_padding);
+    let inner_height: u32 = sub_sat_u32(rectangle.h, total_padding);
     LayoutCursor {
-        bounds: LayoutRect { x: px, y: py, w: pw, h: ph },
-        cursor_x: px,
-        cursor_y: py,
+        bounds: LayoutRect { x: inner_x, y: inner_y, w: inner_width, h: inner_height },
+        cursor_x: inner_x,
+        cursor_y: inner_y,
         gap: min_u32(gap, 16384u32)
     }
 }
 
 // Allocate the next vertical slot inside a column cursor.
 public machine take_column(
-    cur: @mutable LayoutCursor,
+    cursor: @mutable LayoutCursor,
     height: u32
 ) -> LayoutRect {
-    let out: LayoutRect = LayoutRect { x: cur.bounds.x, y: cur.cursor_y, w: cur.bounds.w, h: height };
-    let step: i32 in |numeric_policy|::Saturating = (clamp_coord(height) as + |numeric_policy|::Saturating) + (clamp_coord(cur.gap) as + |numeric_policy|::Saturating);
-    cur.cursor_y = ((cur.cursor_y as + |numeric_policy|::Saturating) + step) as - |numeric_policy|::Saturating;
-    out
+    let slot: LayoutRect = LayoutRect {
+        x: cursor.bounds.x,
+        y: cursor.cursor_y,
+        w: cursor.bounds.w,
+        h: height
+    };
+    let step: i32 in |numeric_policy|::Saturating = (clamp_coord(height) as + |numeric_policy|::Saturating) + (clamp_coord(cursor.gap) as + |numeric_policy|::Saturating);
+    cursor.cursor_y = ((cursor.cursor_y as + |numeric_policy|::Saturating) + step) as - |numeric_policy|::Saturating;
+    slot
 }
 
 // Allocate the next horizontal slot inside a row cursor.
 public machine take_row(
-    cur: @mutable LayoutCursor,
+    cursor: @mutable LayoutCursor,
     width: u32
 ) -> LayoutRect {
-    let out: LayoutRect = LayoutRect { x: cur.cursor_x, y: cur.bounds.y, w: width, h: cur.bounds.h };
-    let step: i32 in |numeric_policy|::Saturating = (clamp_coord(width) as + |numeric_policy|::Saturating) + (clamp_coord(cur.gap) as + |numeric_policy|::Saturating);
-    cur.cursor_x = ((cur.cursor_x as + |numeric_policy|::Saturating) + step) as - |numeric_policy|::Saturating;
-    out
+    let slot: LayoutRect = LayoutRect {
+        x: cursor.cursor_x,
+        y: cursor.bounds.y,
+        w: width,
+        h: cursor.bounds.h
+    };
+    let step: i32 in |numeric_policy|::Saturating = (clamp_coord(width) as + |numeric_policy|::Saturating) + (clamp_coord(cursor.gap) as + |numeric_policy|::Saturating);
+    cursor.cursor_x = ((cursor.cursor_x as + |numeric_policy|::Saturating) + step) as - |numeric_policy|::Saturating;
+    slot
 }
 
-// Split a rect horizontally at `left_w` with `divider_w` gap (right pane gets remainder).
+// Split a rect horizontally at `left_width` with `divider_width` gap (right pane gets remainder).
 public machine split_left(
-    r: LayoutRect,
-    left_w: u32
+    rectangle: LayoutRect,
+    left_width: u32
 ) -> LayoutRect {
-    let lw: u32 = min_u32(left_w, r.w);
-    LayoutRect { x: r.x, y: r.y, w: lw, h: r.h }
+    let left_pane_width: u32 = min_u32(left_width, rectangle.w);
+    LayoutRect {
+        x: rectangle.x,
+        y: rectangle.y,
+        w: left_pane_width,
+        h: rectangle.h
+    }
 }
 
 public machine split_right(
-    r: LayoutRect,
-    left_w: u32,
-    divider_w: u32
+    rectangle: LayoutRect,
+    left_width: u32,
+    divider_width: u32
 ) -> LayoutRect {
-    let sum_sat: u32 in |numeric_policy|::Saturating = (left_w as + |numeric_policy|::Saturating) + (divider_w as + |numeric_policy|::Saturating);
-    let off: u32 = min_u32(sum_sat as - |numeric_policy|::Saturating, r.w);
-    let rx: i32 = ((r.x as + |numeric_policy|::Saturating) + (clamp_coord(off) as + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
-    LayoutRect { x: rx, y: r.y, w: r.w - off, h: r.h }
+    let saturating_right_offset: u32 in |numeric_policy|::Saturating = (left_width as + |numeric_policy|::Saturating) + (divider_width as + |numeric_policy|::Saturating);
+    let right_offset: u32 = min_u32(saturating_right_offset as - |numeric_policy|::Saturating, rectangle.w);
+    let rectangle_x: i32 = ((rectangle.x as + |numeric_policy|::Saturating) + (clamp_coord(right_offset) as + |numeric_policy|::Saturating)) as - |numeric_policy|::Saturating;
+    LayoutRect {
+        x: rectangle_x,
+        y: rectangle.y,
+        w: rectangle.w - right_offset,
+        h: rectangle.h
+    }
 }
 
 // Local pointer hit-test (zero display-frame barrier).
 public machine hit_test(
-    r: LayoutRect,
-    px: i32,
-    py: i32
+    rectangle: LayoutRect,
+    pointer_x: i32,
+    pointer_y: i32
 ) -> bool {
-    let rx: i64 = r.x as i64;
-    let ry: i64 = r.y as i64;
-    let px64: i64 = px as i64;
-    let py64: i64 = py as i64;
-    (px64 >= rx) && (py64 >= ry) && ((px64 - rx) < (r.w as i64)) && ((py64 - ry) < (r.h as i64))
+    let rectangle_x: i64 = rectangle.x as i64;
+    let rectangle_y: i64 = rectangle.y as i64;
+    let pointer_x_wide: i64 = pointer_x as i64;
+    let pointer_y_wide: i64 = pointer_y as i64;
+    (pointer_x_wide >= rectangle_x) && (pointer_y_wide >= rectangle_y) && ((pointer_x_wide - rectangle_x) < (rectangle.w as i64)) && ((pointer_y_wide - rectangle_y) < (rectangle.h as i64))
 }
 
 // Convenience emitters straight into the platform MARKII CommandBuffer.
