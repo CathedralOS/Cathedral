@@ -285,39 +285,43 @@ machine add_sat(
 machine mix_stream_frames(
     gate: @|kernel|::Gate,
     handle: u64,
-    cap_frames: u64,
-    start_pos: u64,
-    take: u64,
+    ring_frame_capacity: u64,
+    start_frame_position: u64,
+    frame_count: u64,
     gain_q16: u64,
-    dst: @mutable [i32; 2048]
+    mix_samples: @mutable [i32; 2048]
 )
-    requires cap_frames >= 2048u64 && cap_frames <= 8192u64 && take <= |afmt|::PERIOD_FRAMES
+    requires ring_frame_capacity >= 2048u64 && ring_frame_capacity <= 8192u64 && frame_count <= |afmt|::PERIOD_FRAMES
     reaches none
     blocks?
 {
     let reader: |rmem|::Reader = |rmem|::Reader { handle: handle };
-    let cap_words: u64 = cap_frames / 2u64; // 1024..4096 words
-    let total_words: u64 = take / 2u64; // 0..512 words
-    let start_word_in_ring: u64 = ((start_pos % cap_frames) / 2u64) % cap_words;
-    blocks? step_words(gate, @reader, cap_words, start_word_in_ring, total_words, gain_q16, dst, 0u64);
+    let ring_word_capacity: u64 = ring_frame_capacity / 2u64; // 1024..4096 words
+    let word_count_to_mix: u64 = frame_count / 2u64; // 0..512 words
+    let start_word_in_ring: u64 = ((start_frame_position % ring_frame_capacity) / 2u64) % ring_word_capacity;
+    blocks? step_words(gate, @reader, ring_word_capacity, start_word_in_ring, word_count_to_mix, gain_q16, mix_samples, 0u64);
 
     machine step_words(
         gate: @|kernel|::Gate,
         reader: @|rmem|::Reader,
-        cap_words: u64,
-        ring_off: u64,
-        total_words: u64,
+        ring_word_capacity: u64,
+        ring_word_offset: u64,
+        word_count_to_mix: u64,
         gain_q16: u64,
-        dst: @mutable [i32; 2048],
-        done_words: u64
+        mix_samples: @mutable [i32; 2048],
+        mixed_word_count: u64
     )
-        requires cap_words >= 1024u64 && cap_words <= 4096u64 && ring_off < cap_words && total_words <= 512u64 && done_words <= total_words
+        requires ring_word_capacity >= 1024u64
+            && ring_word_capacity <= 4096u64
+            && ring_word_offset < ring_word_capacity
+            && word_count_to_mix <= 512u64
+            && mixed_word_count <= word_count_to_mix
         reaches none
         blocks?
-        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+        terminates by mixed_word_count -> |nat|::Nat::IncreasingTo(word_count_to_mix)
     {
-        transition done_words < total_words {
-            true -> blocks? read_batch(gate, reader, cap_words, ring_off, total_words, gain_q16, dst, done_words),
+        transition mixed_word_count < word_count_to_mix {
+            true -> blocks? read_batch(gate, reader, ring_word_capacity, ring_word_offset, word_count_to_mix, gain_q16, mix_samples, mixed_word_count),
             _ -> done()
         }
     }
@@ -325,24 +329,39 @@ machine mix_stream_frames(
     machine read_batch(
         gate: @|kernel|::Gate,
         reader: @|rmem|::Reader,
-        cap_words: u64,
-        ring_off: u64,
-        total_words: u64,
+        ring_word_capacity: u64,
+        ring_word_offset: u64,
+        word_count_to_mix: u64,
         gain_q16: u64,
-        dst: @mutable [i32; 2048],
-        done_words: u64
+        mix_samples: @mutable [i32; 2048],
+        mixed_word_count: u64
     )
-        requires cap_words >= 1024u64 && cap_words <= 4096u64 && ring_off < cap_words && total_words <= 512u64 && done_words < total_words
+        requires ring_word_capacity >= 1024u64
+            && ring_word_capacity <= 4096u64
+            && ring_word_offset < ring_word_capacity
+            && word_count_to_mix <= 512u64
+            && mixed_word_count < word_count_to_mix
         reaches none
         blocks?
-        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+        terminates by mixed_word_count -> |nat|::Nat::IncreasingTo(word_count_to_mix)
     {
-        let rem: u64 = total_words - done_words;
-        let to_end: u64 = cap_words - ring_off;
-        let n0: u64 = min_u64(rem, to_end);
-        let n: u64 = min_u64(n0, 8u64);
-        transition n >= 1u64 && n <= 8u64 && n <= rem && n <= to_end {
-            true -> blocks? do_read(gate, reader, cap_words, ring_off, total_words, gain_q16, dst, done_words, n),
+        let remaining_word_count: u64 = word_count_to_mix - mixed_word_count;
+        let words_before_wrap: u64 = ring_word_capacity - ring_word_offset;
+        let contiguous_word_count: u64 = min_u64(remaining_word_count, words_before_wrap);
+        let batch_word_count: u64 = min_u64(contiguous_word_count, 8u64);
+        transition batch_word_count >= 1u64 && batch_word_count <= 8u64 && batch_word_count <= remaining_word_count && batch_word_count <= words_before_wrap {
+            true ->
+                blocks? do_read(
+                    gate,
+                    reader,
+                    ring_word_capacity,
+                    ring_word_offset,
+                    word_count_to_mix,
+                    gain_q16,
+                    mix_samples,
+                    mixed_word_count,
+                    batch_word_count
+                ),
             _ -> done()
         }
     }
@@ -363,31 +382,43 @@ machine mix_stream_frames(
     machine do_read(
         gate: @|kernel|::Gate,
         reader: @|rmem|::Reader,
-        cap_words: u64,
-        ring_off: u64,
-        total_words: u64,
+        ring_word_capacity: u64,
+        ring_word_offset: u64,
+        word_count_to_mix: u64,
         gain_q16: u64,
-        dst: @mutable [i32; 2048],
-        done_words: u64,
-        n: u64
+        mix_samples: @mutable [i32; 2048],
+        mixed_word_count: u64,
+        batch_word_count: u64
     )
-        requires cap_words >= 1024u64
-            && cap_words <= 4096u64
-            && ring_off < cap_words
-            && total_words <= 512u64
-            && done_words < total_words
-            && n >= 1u64
-            && n <= 8u64
-            && n <= total_words - done_words
-            && n <= cap_words - ring_off
+        requires ring_word_capacity >= 1024u64
+            && ring_word_capacity <= 4096u64
+            && ring_word_offset < ring_word_capacity
+            && word_count_to_mix <= 512u64
+            && mixed_word_count < word_count_to_mix
+            && batch_word_count >= 1u64
+            && batch_word_count <= 8u64
+            && batch_word_count <= word_count_to_mix - mixed_word_count
+            && batch_word_count <= ring_word_capacity - ring_word_offset
         reaches none
         blocks?
-        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+        terminates by mixed_word_count -> |nat|::Nat::IncreasingTo(word_count_to_mix)
     {
         mutable words: [u64; 8];
-        let rc: u64 = blocks? |rmem|::read(gate, reader, |aring|::RING_DATA_WORD_OFFSET + ring_off, @mutable words, n);
-        transition rc == 0u64 {
-            true -> blocks? accum_and_next(gate, reader, cap_words, ring_off, total_words, gain_q16, dst, done_words, n, @words),
+        let ring_read_status: u64 = blocks? |rmem|::read(gate, reader, |aring|::RING_DATA_WORD_OFFSET + ring_word_offset, @mutable words, batch_word_count);
+        transition ring_read_status == 0u64 {
+            true ->
+                blocks? accum_and_next(
+                    gate,
+                    reader,
+                    ring_word_capacity,
+                    ring_word_offset,
+                    word_count_to_mix,
+                    gain_q16,
+                    mix_samples,
+                    mixed_word_count,
+                    batch_word_count,
+                    @words
+                ),
             _ -> done()
         }
     }
@@ -395,31 +426,40 @@ machine mix_stream_frames(
     machine accum_and_next(
         gate: @|kernel|::Gate,
         reader: @|rmem|::Reader,
-        cap_words: u64,
-        ring_off: u64,
-        total_words: u64,
+        ring_word_capacity: u64,
+        ring_word_offset: u64,
+        word_count_to_mix: u64,
         gain_q16: u64,
-        dst: @mutable [i32; 2048],
-        done_words: u64,
-        n: u64,
+        mix_samples: @mutable [i32; 2048],
+        mixed_word_count: u64,
+        batch_word_count: u64,
         words: @[u64; 8]
     )
-        requires cap_words >= 1024u64
-            && cap_words <= 4096u64
-            && ring_off < cap_words
-            && total_words <= 512u64
-            && done_words < total_words
-            && n >= 1u64
-            && n <= 8u64
-            && n <= total_words - done_words
-            && n <= cap_words - ring_off
+        requires ring_word_capacity >= 1024u64
+            && ring_word_capacity <= 4096u64
+            && ring_word_offset < ring_word_capacity
+            && word_count_to_mix <= 512u64
+            && mixed_word_count < word_count_to_mix
+            && batch_word_count >= 1u64
+            && batch_word_count <= 8u64
+            && batch_word_count <= word_count_to_mix - mixed_word_count
+            && batch_word_count <= ring_word_capacity - ring_word_offset
         reaches none
         blocks?
-        terminates by done_words -> |nat|::Nat::IncreasingTo(total_words)
+        terminates by mixed_word_count -> |nat|::Nat::IncreasingTo(word_count_to_mix)
     {
-        accum_words(words, n, done_words, gain_q16, dst, 0u64);
-        let next_off: u64 = wrap_off(ring_off + n, cap_words);
-        blocks? step_words(gate, reader, cap_words, next_off, total_words, gain_q16, dst, done_words + n)
+        accum_words(words, batch_word_count, mixed_word_count, gain_q16, mix_samples, 0u64);
+        let next_ring_word_offset: u64 = wrap_off(ring_word_offset + batch_word_count, ring_word_capacity);
+        blocks? step_words(
+            gate,
+            reader,
+            ring_word_capacity,
+            next_ring_word_offset,
+            word_count_to_mix,
+            gain_q16,
+            mix_samples,
+            mixed_word_count + batch_word_count
+        )
     }
 
     machine wrap_off(
@@ -438,47 +478,47 @@ machine mix_stream_frames(
 
     machine accum_words(
         words: @[u64; 8],
-        n: u64,
-        base_word: u64,
+        batch_word_count: u64,
+        first_mix_word_index: u64,
         gain_q16: u64,
-        dst: @mutable [i32; 2048],
-        k: u64
+        mix_samples: @mutable [i32; 2048],
+        batch_word_index: u64
     )
-        requires base_word <= 512u64 && n <= 8u64 && k <= n
+        requires first_mix_word_index <= 512u64 && batch_word_count <= 8u64 && batch_word_index <= batch_word_count
         reaches none
-        terminates by k -> |nat|::Nat::IncreasingTo(n)
+        terminates by batch_word_index -> |nat|::Nat::IncreasingTo(batch_word_count)
     {
-        transition k < n {
-            true -> accum_one(words, n, base_word, gain_q16, dst, k),
+        transition batch_word_index < batch_word_count {
+            true -> accum_one(words, batch_word_count, first_mix_word_index, gain_q16, mix_samples, batch_word_index),
             _ -> done()
         }
     }
 
     machine accum_one(
         words: @[u64; 8],
-        n: u64,
-        base_word: u64,
+        batch_word_count: u64,
+        first_mix_word_index: u64,
         gain_q16: u64,
-        dst: @mutable [i32; 2048],
-        k: u64
+        mix_samples: @mutable [i32; 2048],
+        batch_word_index: u64
     )
-        requires base_word <= 512u64 && n <= 8u64 && k < n
+        requires first_mix_word_index <= 512u64 && batch_word_count <= 8u64 && batch_word_index < batch_word_count
         reaches none
-        terminates by k -> |nat|::Nat::IncreasingTo(n)
+        terminates by batch_word_index -> |nat|::Nat::IncreasingTo(batch_word_count)
     {
-        let w: u64 = words[k];
-        let s0: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w), gain_q16);
-        let s1: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w >> 16u64), gain_q16);
-        let s2: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w >> 32u64), gain_q16);
-        let s3: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(w >> 48u64), gain_q16);
-        let wi: u64 = base_word + k;
-        maybe_put4(dst, wi, s0, s1, s2, s3);
-        accum_words(words, n, base_word, gain_q16, dst, k + 1u64)
+        let packed_sample_word: u64 = words[batch_word_index];
+        let s0: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(packed_sample_word), gain_q16);
+        let s1: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(packed_sample_word >> 16u64), gain_q16);
+        let s2: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(packed_sample_word >> 32u64), gain_q16);
+        let s3: i32 = |afmt|::apply_gain_i16(|afmt|::decode_i16(packed_sample_word >> 48u64), gain_q16);
+        let mix_word_index: u64 = first_mix_word_index + batch_word_index;
+        maybe_put4(mix_samples, mix_word_index, s0, s1, s2, s3);
+        accum_words(words, batch_word_count, first_mix_word_index, gain_q16, mix_samples, batch_word_index + 1u64)
     }
 
     machine maybe_put4(
-        dst: @mutable [i32; 2048],
-        wi: u64,
+        mix_samples: @mutable [i32; 2048],
+        mix_word_index: u64,
         s0: i32,
         s1: i32,
         s2: i32,
@@ -486,26 +526,26 @@ machine mix_stream_frames(
     )
         reaches none
     {
-        transition wi < 512u64 {
-            true -> put4(dst, wi, s0, s1, s2, s3),
+        transition mix_word_index < 512u64 {
+            true -> put4(mix_samples, mix_word_index, s0, s1, s2, s3),
             _ -> done()
         }
         machine put4(
-            dst: @mutable [i32; 2048],
-            wi: u64,
+            mix_samples: @mutable [i32; 2048],
+            mix_word_index: u64,
             s0: i32,
             s1: i32,
             s2: i32,
             s3: i32
         )
-            requires wi < 512u64
+            requires mix_word_index < 512u64
             reaches none
         {
-            let base_s: u64 = wi * 4u64;
-            dst[base_s] = add_sat(dst[base_s], s0);
-            dst[base_s + 1u64] = add_sat(dst[base_s + 1u64], s1);
-            dst[base_s + 2u64] = add_sat(dst[base_s + 2u64], s2);
-            dst[base_s + 3u64] = add_sat(dst[base_s + 3u64], s3);
+            let base_s: u64 = mix_word_index * 4u64;
+            mix_samples[base_s] = add_sat(mix_samples[base_s], s0);
+            mix_samples[base_s + 1u64] = add_sat(mix_samples[base_s + 1u64], s1);
+            mix_samples[base_s + 2u64] = add_sat(mix_samples[base_s + 2u64], s2);
+            mix_samples[base_s + 3u64] = add_sat(mix_samples[base_s + 3u64], s3);
         }
     }
 
