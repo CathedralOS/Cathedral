@@ -123,8 +123,8 @@ public machine interactive(
     {
         let msg: [u8; 37] = "Cathedral desktop: bootstrap attempt\n";
         |diagnostic|::write_line(gate, @msg[..]);
-        let res: AttemptResult = blocks? admit_once(gate, clock, admitted, probe, number);
-        transition res {
+        let admission_result: AttemptResult = blocks? admit_once(gate, clock, admitted, probe, number);
+        transition admission_result {
             AttemptResult::Ok -> blocks? configure_and_input(gate, clock, admitted, probe, baseline, number),
             AttemptResult::Failed { stage, code } -> blocks? handle_failure(gate, clock, admitted, probe, baseline, number, stage, code)
         }
@@ -144,10 +144,10 @@ public machine interactive(
         terminates?
     {
         let playback: bool = admitted.audio_setup != 0u64;
-        let cfg: u64 = blocks? root_configure(gate, clock, @mutable admitted.root_peer, admitted.width, admitted.height, playback);
-        transition cfg == 0u64 {
+        let configuration_status: u64 = blocks? root_configure(gate, clock, @mutable admitted.root_peer, admitted.width, admitted.height, playback);
+        transition configuration_status == 0u64 {
             true -> blocks? try_input(gate, clock, admitted, probe, baseline, number),
-            _ -> blocks? abort_admitted(gate, clock, admitted, probe, baseline, number, |protocol|::STAGE_ROOT, cfg)
+            _ -> blocks? abort_admitted(gate, clock, admitted, probe, baseline, number, |protocol|::STAGE_ROOT, configuration_status)
         }
     }
 
@@ -631,8 +631,15 @@ machine display_start(
         terminates?
     {
         attempt.has_display_control = true;
-        let req: [u64; 8] = [|disp|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let reply: |control|::CallResult = blocks? |control|::call_until(gate, @mutable attempt.display_control, clock, @req, |disp|::REQUEST_BYTES, deadline);
+        let request_words: [u64; 8] = [|disp|::INFO, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::CallResult = blocks? |control|::call_until(
+            gate,
+            @mutable attempt.display_control,
+            clock,
+            @request_words,
+            |disp|::REQUEST_BYTES,
+            deadline
+        );
         transition reply {
             |control|::CallResult::Ok { frame } -> blocks? validate_info(gate, clock, attempt, probe, send, recv, frame),
             |control|::CallResult::Failed { code } -> (DisplayStart::Failed { code: code })
@@ -748,7 +755,7 @@ machine display_start(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [
+        let request_words: [u64; 8] = [
             |disp_comp|::MATRIX_BEGIN,
             1u64,
             0u64,
@@ -758,7 +765,7 @@ machine display_start(
             0u64,
             0u64
         ];
-        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @req);
+        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @request_words);
         transition s == 0u64 {
             true -> blocks? check_denied_device(gate, clock, attempt, send, recv, w, h),
             _ -> (DisplayStart::Failed { code: s })
@@ -778,8 +785,8 @@ machine display_start(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [|disp_ptr|::DEVICE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @req);
+        let request_words: [u64; 8] = [|disp_ptr|::DEVICE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s: u64 = blocks? display_expect_denied(gate, clock, @mutable attempt.display_control, @request_words);
         transition s == 0u64 {
             true -> announce_display(gate, send, recv, w, h),
             _ -> (DisplayStart::Failed { code: s })
@@ -1476,8 +1483,8 @@ machine input_start(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [|inp|::HEALTH as u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let reply: |control|::CallResult = blocks? |control|::call_until(gate, control_peer, clock, @req, 1u64, deadline);
+        let request_words: [u64; 8] = [|inp|::HEALTH as u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let reply: |control|::CallResult = blocks? |control|::call_until(gate, control_peer, clock, @request_words, 1u64, deadline);
         let ignored: u64 = blocks? |conn|::close(gate, control_peer);
         transition reply {
             |control|::CallResult::Ok { frame } -> check_idle_reply(gate, frame),
