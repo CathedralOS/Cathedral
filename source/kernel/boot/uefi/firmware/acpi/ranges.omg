@@ -1,0 +1,95 @@
+// Evaluate an inert physical interval against a revision-1 EFI memory map.
+// Descriptor order is unrestricted. Adjacent ACPI rows may cover one table.
+use {uefi_memory}/memory_map.omg;
+use {omega}/language/core/math/nat.omg;
+use {uefi_raw}/scalars.omg;
+
+public machine readable(
+    map: @[u8; 65536],
+    size: u64,
+    stride: u64,
+    version: u32,
+    base: u64,
+    length: u64
+) -> bool {
+    transition {
+        version != |memory_map|::EFI_MEMORY_DESCRIPTOR_VERSION || size > 65536 || stride < 40 || stride > size || (stride & 7) != 0 -> false,
+        size % stride != 0 || base == 0 || length == 0 || base > 0xffffffffffffffff - length -> false,
+        _ -> covered(map, size, stride, base, base + length)
+    }
+}
+
+machine covered(
+    map: @[u8; 65536],
+    size: u64,
+    stride: u64,
+    cursor: u64,
+    end: u64
+) -> bool
+    requires size <= 65536 && stride >= 40 && stride <= size && cursor <= end
+    terminates by (cursor, end) -> |nat|::Nat::BoundedDistance
+{
+    transition cursor == end {
+        true -> true,
+        false -> {
+            let next: u64 = scan(map, size, stride, cursor, end, 0, false, size / stride);
+            transition next > cursor && next <= end {
+                true -> covered(map, size, stride, next, end),
+                false -> false
+            }
+        }
+    }
+}
+
+// Stop at every descriptor boundary so overlapping rows cannot confer access.
+// Zero is an invalid next address. 'limit' is the earliest boundary seen so far.
+machine scan(
+    map: @[u8; 65536],
+    size: u64,
+    stride: u64,
+    cursor: u64,
+    limit: u64,
+    offset: u64,
+    found: bool,
+    remaining: u64
+) -> u64
+    requires size <= 65536 && stride >= 40 && stride <= size && offset <= size
+    terminates by remaining
+{
+    transition {
+        offset == size ->
+            match found {
+                true -> limit,
+                false -> 0u64
+            },
+        remaining == 0 || stride > size - offset || offset > 65496 -> 0u64,
+        _ -> {
+            let row: |memory_map|::EfiMemoryDescriptor = |memory_map|::read_descriptor(map, offset);
+            let start: u64 = row.physical_start;
+            transition {
+                (start & 4095) != 0 || row.number_of_pages == 0 || row.number_of_pages > 0xfffffffffffff -> 0u64,
+                start > 0xffffffffffffffff - row.number_of_pages * 4096 -> 0u64,
+                start > cursor -> scan(map, size, stride, cursor, min(limit, start), offset + stride, found, remaining - 1),
+                _ -> {
+                    let stop: u64 = start + row.number_of_pages * 4096;
+                    transition {
+                        stop <= cursor -> scan(map, size, stride, cursor, limit, offset + stride, found, remaining - 1),
+                        found || (row.kind != |scalars|::MEMORY_TYPE_ACPI_RECLAIM.raw && row.kind != |scalars|::MEMORY_TYPE_ACPI_NON_VOLATILE.raw) -> 0u64,
+                        (row.attribute & (|scalars|::MEMORY_ATTRIBUTE_READ_PROTECT.raw | |scalars|::MEMORY_ATTRIBUTE_RUNTIME.raw)) != 0 -> 0u64,
+                        _ -> scan(map, size, stride, cursor, min(limit, stop), offset + stride, true, remaining - 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine min(
+    a: u64,
+    b: u64
+) -> u64 {
+    match a < b {
+        true -> a,
+        false -> b
+    }
+}

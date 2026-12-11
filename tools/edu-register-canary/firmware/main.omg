@@ -1,3 +1,5 @@
+use guest_tables.omg;
+use {system}/targets/uefi_x86_64/handoff.omg as boot;
 use {system}/targets/uefi_x86_64/session.omg;
 use {system}/targets/uefi_x86_64/entry.omg as firmware;
 use {omega}/language/core/hardware/assembly.omg;
@@ -18,7 +20,8 @@ public machine efi_main(
     system_table: @|firmware|::EfiSystemTable in |session|::FirmwareArrival
 ) -> |firmware|::EfiReturn in |session|::EfiReturn::PreExitReturn
     requires address::Bound == 18446744073709551616
-    reaches |assembly|::PortIo + |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    invokes |table_views|::EfiSystemTableExtents
+    reaches |boot|::UefiBootServices + |assembly|::PortIo + |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Trap
@@ -26,7 +29,9 @@ public machine efi_main(
 {
     mutable prefix: [u8; 4096];
     let read: bool = |rsdp|::snapshot(@session, system_table, @mutable prefix[0..36]);
-    probe(read, @mutable prefix);
+    let root: |headers|::RsdpResult = |parser|::parse_rsdp(@prefix, 36);
+    let chain: bool = read && root.error == 0 && root.value.xsdt_address != 0 && |guest_tables|::check(@session, system_table, root.value.xsdt_address);
+    probe(chain, @mutable prefix);
     |firmware|::return_to_firmware(session, 0u64)
 }
 
