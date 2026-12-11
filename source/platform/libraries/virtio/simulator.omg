@@ -23,9 +23,9 @@ public machine device_acknowledge(
     machine set(
         value: DeviceSession
     ) -> SessionResult {
-        mutable out: DeviceSession = value;
-        out.status = 1;
-        SessionResult { ok: true, session: out }
+        mutable updated_session: DeviceSession = value;
+        updated_session.status = 1;
+        SessionResult { ok: true, session: updated_session }
     }
 }
 public machine device_driver(
@@ -38,9 +38,9 @@ public machine device_driver(
     machine set(
         value: DeviceSession
     ) -> SessionResult {
-        mutable out: DeviceSession = value;
-        out.status = 3;
-        SessionResult { ok: true, session: out }
+        mutable updated_session: DeviceSession = value;
+        updated_session.status = 3;
+        SessionResult { ok: true, session: updated_session }
     }
 }
 public machine device_negotiate(
@@ -59,28 +59,28 @@ public machine device_negotiate(
         required: |features|::Features,
         network: bool
     ) -> SessionResult {
-        let selected: |features|::NegotiatedFeatures = |features|::negotiate_features(value.offered, supported, required, network, true);
-        mutable out: DeviceSession = value;
-        transition selected.ok {
-            true -> accept(out, selected.value),
-            _ -> reject(out)
+        let feature_negotiation: |features|::NegotiatedFeatures = |features|::negotiate_features(value.offered, supported, required, network, true);
+        mutable updated_session: DeviceSession = value;
+        transition feature_negotiation.ok {
+            true -> accept(updated_session, feature_negotiation.value),
+            _ -> reject(updated_session)
         }
     }
     machine accept(
         value: DeviceSession,
         accepted: |features|::Features
     ) -> SessionResult {
-        mutable out: DeviceSession = value;
-        out.status = 11;
-        out.accepted = accepted;
-        SessionResult { ok: true, session: out }
+        mutable updated_session: DeviceSession = value;
+        updated_session.status = 11;
+        updated_session.accepted = accepted;
+        SessionResult { ok: true, session: updated_session }
     }
     machine reject(
         value: DeviceSession
     ) -> SessionResult {
-        mutable out: DeviceSession = value;
-        out.status = 131;
-        SessionResult { ok: false, session: out }
+        mutable updated_session: DeviceSession = value;
+        updated_session.status = 131;
+        SessionResult { ok: false, session: updated_session }
     }
 }
 public machine device_ready(
@@ -93,9 +93,9 @@ public machine device_ready(
     machine set(
         value: DeviceSession
     ) -> SessionResult {
-        mutable out: DeviceSession = value;
-        out.status = 15;
-        SessionResult { ok: true, session: out }
+        mutable updated_session: DeviceSession = value;
+        updated_session.status = 15;
+        SessionResult { ok: true, session: updated_session }
     }
 }
 public machine device_reset(
@@ -320,9 +320,9 @@ public machine queue_submit(
         split_event: u16,
         split_flags: u16
     ) -> QueueStep {
-        let safe_id: u16 = id & 7;
-        transition !busy_at(value, safe_id) {
-            true -> prepare(value, safe_id, bytes, writable, event, split_event, split_flags),
+        let bounded_buffer_id: u16 = id & 7;
+        transition !busy_at(value, bounded_buffer_id) {
+            true -> prepare(value, bounded_buffer_id, bytes, writable, event, split_event, split_flags),
             _ -> (QueueStep { ok: false, queue: value, completion: Completion { id: 0, bytes: 0 }, notification: false })
         }
     }
@@ -337,10 +337,10 @@ public machine queue_submit(
     ) -> QueueStep {
         let next: |packed|::CursorResult = |packed|::advance(value.size, value.producer, 1);
         let sequence: u16 = |split|::index_add(value.produced, 1);
-        let event_idx: bool = |features|::feature_has(value.negotiated, 29);
+        let event_index_negotiated: bool = |features|::feature_has(value.negotiated, 29);
         transition value.packed {
-            true -> packed_notice(value, id, bytes, writable, event, next.value, sequence, event_idx),
-            _ -> split_notice(value, id, bytes, writable, split_event, split_flags, next.value, sequence, event_idx)
+            true -> packed_notice(value, id, bytes, writable, event, next.value, sequence, event_index_negotiated),
+            _ -> split_notice(value, id, bytes, writable, split_event, split_flags, next.value, sequence, event_index_negotiated)
         }
     }
     machine packed_notice(
@@ -351,11 +351,11 @@ public machine queue_submit(
         event: |packed|::EventSuppress,
         next: |packed|::Cursor,
         sequence: u16,
-        event_idx: bool
+        event_index_negotiated: bool
     ) -> QueueStep {
-        let notice: |packed|::NotifyResult = |packed|::notify(event, value.size, event_idx, value.producer, next);
-        transition notice.ok {
-            true -> select_flags(value, id, bytes, writable, next, sequence, notice.notify),
+        let notification_decision: |packed|::NotifyResult = |packed|::notify(event, value.size, event_index_negotiated, value.producer, next);
+        transition notification_decision.ok {
+            true -> select_flags(value, id, bytes, writable, next, sequence, notification_decision.notify),
             _ -> (QueueStep { ok: false, queue: value, completion: Completion { id: 0, bytes: 0 }, notification: false })
         }
     }
@@ -368,12 +368,12 @@ public machine queue_submit(
         flags: u16,
         next: |packed|::Cursor,
         sequence: u16,
-        event_idx: bool
+        event_index_negotiated: bool
     ) -> QueueStep {
-        let notice: bool = |split|::split_notify(event_idx, event, flags, sequence, value.produced);
+        let notification_decision: bool = |split|::split_notify(event_index_negotiated, event, flags, sequence, value.produced);
         transition writable {
-            true -> commit(value, id, bytes, writable, next, sequence, notice, 2),
-            _ -> commit(value, id, bytes, writable, next, sequence, notice, 0)
+            true -> commit(value, id, bytes, writable, next, sequence, notification_decision, 2),
+            _ -> commit(value, id, bytes, writable, next, sequence, notification_decision, 0)
         }
     }
     machine select_flags(
@@ -383,11 +383,11 @@ public machine queue_submit(
         writable: bool,
         next: |packed|::Cursor,
         sequence: u16,
-        notice: bool
+        notification_decision: bool
     ) -> QueueStep {
         transition writable {
-            true -> packed_flags(value, id, bytes, writable, next, sequence, notice, 2),
-            _ -> packed_flags(value, id, bytes, writable, next, sequence, notice, 0)
+            true -> packed_flags(value, id, bytes, writable, next, sequence, notification_decision, 2),
+            _ -> packed_flags(value, id, bytes, writable, next, sequence, notification_decision, 0)
         }
     }
     machine packed_flags(
@@ -397,12 +397,12 @@ public machine queue_submit(
         writable: bool,
         next: |packed|::Cursor,
         sequence: u16,
-        notice: bool,
+        notification_decision: bool,
         base: u16
     ) -> QueueStep {
         let flags: |packed|::FlagsResult = |packed|::available_flags(base, value.producer.wrap);
         transition flags.ok {
-            true -> commit(value, id, bytes, writable, next, sequence, notice, flags.value),
+            true -> commit(value, id, bytes, writable, next, sequence, notification_decision, flags.value),
             _ -> (QueueStep { ok: false, queue: value, completion: Completion { id: 0, bytes: 0 }, notification: false })
         }
     }
@@ -413,54 +413,54 @@ public machine queue_submit(
         writable: bool,
         next: |packed|::Cursor,
         sequence: u16,
-        notice: bool,
+        notification_decision: bool,
         flags: u16
     ) -> QueueStep {
-        let safe_id: u16 = id & 7;
+        let bounded_buffer_id: u16 = id & 7;
         let slot: u16 = value.producer.offset & 7;
-        mutable out: QueueSimulation = value;
-        out = custody_set(out, safe_id, true, bytes, writable);
-        out = available_set(out, slot, id);
-        out.producer = next;
-        out.produced = sequence;
-        out.queued = increment_count(value.queued);
-        out.inflight = increment_count(value.inflight);
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue = custody_set(updated_queue, bounded_buffer_id, true, bytes, writable);
+        updated_queue = available_set(updated_queue, slot, id);
+        updated_queue.producer = next;
+        updated_queue.produced = sequence;
+        updated_queue.queued = increment_count(value.queued);
+        updated_queue.inflight = increment_count(value.inflight);
         let buffer: SimBuffer = SimBuffer { id: id, bytes: bytes, writable: writable, flags: flags };
         transition value.packed {
-            true -> packed_store(out, slot, buffer, notice),
-            _ -> split_store(out, safe_id, buffer, notice)
+            true -> packed_store(updated_queue, slot, buffer, notification_decision),
+            _ -> split_store(updated_queue, bounded_buffer_id, buffer, notification_decision)
         }
     }
     machine packed_store(
         value: QueueSimulation,
         slot: u16,
         buffer: SimBuffer,
-        notice: bool
+        notification_decision: bool
     ) -> QueueStep {
         let index: u16 = slot & 7;
-        mutable out: QueueSimulation = value;
-        out = buffer_set(out, index, buffer);
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue = buffer_set(updated_queue, index, buffer);
         QueueStep {
             ok: true,
-            queue: out,
+            queue: updated_queue,
             completion: Completion { id: 0, bytes: 0 },
-            notification: notice
+            notification: notification_decision
         }
     }
     machine split_store(
         value: QueueSimulation,
         id: u16,
         buffer: SimBuffer,
-        notice: bool
+        notification_decision: bool
     ) -> QueueStep {
         let index: u16 = id & 7;
-        mutable out: QueueSimulation = value;
-        out = buffer_set(out, index, buffer);
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue = buffer_set(updated_queue, index, buffer);
         QueueStep {
             ok: true,
-            queue: out,
+            queue: updated_queue,
             completion: Completion { id: 0, bytes: 0 },
-            notification: notice
+            notification: notification_decision
         }
     }
 }
@@ -552,16 +552,16 @@ public machine queue_process(
     ) -> QueueStep {
         let slot: u16 = value.consumer.offset & 7;
         let flags: |packed|::FlagsResult = |packed|::used_flags(base, value.consumer.wrap);
-        mutable out: QueueSimulation = value;
+        mutable updated_queue: QueueSimulation = value;
         let completion: Completion = Completion { id: id, bytes: written };
-        out = completion_set(out, slot, completion);
-        out.consumer = next;
-        out.consumed = sequence;
-        out.queued = decrement_count(value.queued);
-        out.completed = increment_count(value.completed);
+        updated_queue = completion_set(updated_queue, slot, completion);
+        updated_queue.consumer = next;
+        updated_queue.consumed = sequence;
+        updated_queue.queued = decrement_count(value.queued);
+        updated_queue.completed = increment_count(value.completed);
         transition value.packed {
-            true -> mark(out, slot, flags.value, completion),
-            _ -> (QueueStep { ok: true, queue: out, completion: completion, notification: false })
+            true -> mark(updated_queue, slot, flags.value, completion),
+            _ -> (QueueStep { ok: true, queue: updated_queue, completion: completion, notification: false })
         }
     }
     machine mark(
@@ -573,10 +573,10 @@ public machine queue_process(
         let index: u16 = slot & 7;
         mutable buffer: SimBuffer = buffer_at(value, index);
         buffer.flags = flags;
-        let out: QueueSimulation = buffer_set(value, index, buffer);
+        let updated_queue: QueueSimulation = buffer_set(value, index, buffer);
         QueueStep {
             ok: true,
-            queue: out,
+            queue: updated_queue,
             completion: completion,
             notification: false
         }
@@ -616,15 +616,15 @@ public machine queue_reap(
     ) -> QueueStep {
         let id: u16 = completion.id & 7;
         let next: |packed|::CursorResult = |packed|::advance(value.size, value.reaper, 1);
-        mutable out: QueueSimulation = value;
-        out = busy_clear(out, id);
-        out.reaper = next.value;
-        out.reaped = |split|::index_add(value.reaped, 1);
-        out.inflight = decrement_count(value.inflight);
-        out.completed = decrement_count(value.completed);
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue = busy_clear(updated_queue, id);
+        updated_queue.reaper = next.value;
+        updated_queue.reaped = |split|::index_add(value.reaped, 1);
+        updated_queue.inflight = decrement_count(value.inflight);
+        updated_queue.completed = decrement_count(value.completed);
         QueueStep {
             ok: true,
-            queue: out,
+            queue: updated_queue,
             completion: completion,
             notification: false
         }
@@ -753,11 +753,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[0] = busy;
-        out.lengths[0] = length;
-        out.writable[0] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[0] = busy;
+        updated_queue.lengths[0] = length;
+        updated_queue.writable[0] = writable;
+        updated_queue
     }
     machine slot1(
         value: QueueSimulation,
@@ -765,11 +765,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[1] = busy;
-        out.lengths[1] = length;
-        out.writable[1] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[1] = busy;
+        updated_queue.lengths[1] = length;
+        updated_queue.writable[1] = writable;
+        updated_queue
     }
     machine slot2(
         value: QueueSimulation,
@@ -777,11 +777,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[2] = busy;
-        out.lengths[2] = length;
-        out.writable[2] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[2] = busy;
+        updated_queue.lengths[2] = length;
+        updated_queue.writable[2] = writable;
+        updated_queue
     }
     machine slot3(
         value: QueueSimulation,
@@ -789,11 +789,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[3] = busy;
-        out.lengths[3] = length;
-        out.writable[3] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[3] = busy;
+        updated_queue.lengths[3] = length;
+        updated_queue.writable[3] = writable;
+        updated_queue
     }
     machine slot4(
         value: QueueSimulation,
@@ -801,11 +801,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[4] = busy;
-        out.lengths[4] = length;
-        out.writable[4] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[4] = busy;
+        updated_queue.lengths[4] = length;
+        updated_queue.writable[4] = writable;
+        updated_queue
     }
     machine slot5(
         value: QueueSimulation,
@@ -813,11 +813,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[5] = busy;
-        out.lengths[5] = length;
-        out.writable[5] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[5] = busy;
+        updated_queue.lengths[5] = length;
+        updated_queue.writable[5] = writable;
+        updated_queue
     }
     machine slot6(
         value: QueueSimulation,
@@ -825,11 +825,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[6] = busy;
-        out.lengths[6] = length;
-        out.writable[6] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[6] = busy;
+        updated_queue.lengths[6] = length;
+        updated_queue.writable[6] = writable;
+        updated_queue
     }
     machine slot7(
         value: QueueSimulation,
@@ -837,11 +837,11 @@ machine custody_set(
         length: u32,
         writable: bool
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[7] = busy;
-        out.lengths[7] = length;
-        out.writable[7] = writable;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[7] = busy;
+        updated_queue.lengths[7] = length;
+        updated_queue.writable[7] = writable;
+        updated_queue
     }
 }
 machine available_set(
@@ -864,65 +864,65 @@ machine available_set(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[0] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[0] = item;
+        updated_queue
     }
     machine slot1(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[1] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[1] = item;
+        updated_queue
     }
     machine slot2(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[2] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[2] = item;
+        updated_queue
     }
     machine slot3(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[3] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[3] = item;
+        updated_queue
     }
     machine slot4(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[4] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[4] = item;
+        updated_queue
     }
     machine slot5(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[5] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[5] = item;
+        updated_queue
     }
     machine slot6(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[6] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[6] = item;
+        updated_queue
     }
     machine slot7(
         value: QueueSimulation,
         item: u16
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.available[7] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.available[7] = item;
+        updated_queue
     }
 }
 machine buffer_set(
@@ -945,65 +945,65 @@ machine buffer_set(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[0] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[0] = item;
+        updated_queue
     }
     machine slot1(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[1] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[1] = item;
+        updated_queue
     }
     machine slot2(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[2] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[2] = item;
+        updated_queue
     }
     machine slot3(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[3] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[3] = item;
+        updated_queue
     }
     machine slot4(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[4] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[4] = item;
+        updated_queue
     }
     machine slot5(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[5] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[5] = item;
+        updated_queue
     }
     machine slot6(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[6] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[6] = item;
+        updated_queue
     }
     machine slot7(
         value: QueueSimulation,
         item: SimBuffer
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.descriptors[7] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.descriptors[7] = item;
+        updated_queue
     }
 }
 machine completion_set(
@@ -1026,65 +1026,65 @@ machine completion_set(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[0] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[0] = item;
+        updated_queue
     }
     machine slot1(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[1] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[1] = item;
+        updated_queue
     }
     machine slot2(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[2] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[2] = item;
+        updated_queue
     }
     machine slot3(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[3] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[3] = item;
+        updated_queue
     }
     machine slot4(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[4] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[4] = item;
+        updated_queue
     }
     machine slot5(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[5] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[5] = item;
+        updated_queue
     }
     machine slot6(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[6] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[6] = item;
+        updated_queue
     }
     machine slot7(
         value: QueueSimulation,
         item: Completion
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.used[7] = item;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.used[7] = item;
+        updated_queue
     }
 }
 machine busy_clear(
@@ -1105,57 +1105,57 @@ machine busy_clear(
     machine slot0(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[0] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[0] = false;
+        updated_queue
     }
     machine slot1(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[1] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[1] = false;
+        updated_queue
     }
     machine slot2(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[2] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[2] = false;
+        updated_queue
     }
     machine slot3(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[3] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[3] = false;
+        updated_queue
     }
     machine slot4(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[4] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[4] = false;
+        updated_queue
     }
     machine slot5(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[5] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[5] = false;
+        updated_queue
     }
     machine slot6(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[6] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[6] = false;
+        updated_queue
     }
     machine slot7(
         value: QueueSimulation
     ) -> QueueSimulation {
-        mutable out: QueueSimulation = value;
-        out.busy[7] = false;
-        out
+        mutable updated_queue: QueueSimulation = value;
+        updated_queue.busy[7] = false;
+        updated_queue
     }
 }
