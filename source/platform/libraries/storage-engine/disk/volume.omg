@@ -739,76 +739,77 @@ public machine vol_discard_unallocated_dirty(
 {
     transition vol.dirty_mask == 0u64 {
         true -> done(),
-        _ -> loop_chk(vol, bitmap, 0u64)
+        _ -> scan_remaining_dirty_slots(vol, bitmap, 0u64)
     }
-    machine loop_chk(
+    machine scan_remaining_dirty_slots(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
-        slot: u64
+        cache_slot_index: u64
     )
-        requires slot <= 32u64
+        requires cache_slot_index <= 32u64
         reaches none
-        terminates by slot -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by cache_slot_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        transition slot < 32u64 {
-            true -> step_chk(vol, bitmap, slot),
+        transition cache_slot_index < 32u64 {
+            true -> inspect_dirty_slot(vol, bitmap, cache_slot_index),
             _ -> done()
         }
     }
-    machine step_chk(
+    machine inspect_dirty_slot(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
-        slot: u64
+        cache_slot_index: u64
     )
-        requires slot < 32u64
+        requires cache_slot_index < 32u64
         reaches none
-        terminates by slot -> |nat|::Nat::IncreasingTo(32u64)
+        terminates by cache_slot_index -> |nat|::Nat::IncreasingTo(32u64)
     {
-        let bit: u64 = 1u64 << slot;
-        let tag: u64 = vol.tags[slot];
-        maybe_drop(vol, bitmap, slot, bit, tag);
-        loop_chk(vol, bitmap, slot + 1u64)
+        let slot_dirty_bit: u64 = 1u64 << cache_slot_index;
+        let cached_page_tag: u64 = vol.tags[cache_slot_index];
+        discard_dirty_slot_if_unallocated(vol, bitmap, cache_slot_index, slot_dirty_bit, cached_page_tag);
+        scan_remaining_dirty_slots(vol, bitmap, cache_slot_index + 1u64)
     }
-    machine maybe_drop(
+    machine discard_dirty_slot_if_unallocated(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
-        slot: u64,
-        bit: u64,
-        tag: u64
+        cache_slot_index: u64,
+        slot_dirty_bit: u64,
+        cached_page_tag: u64
     )
-        requires slot < 32u64
+        requires cache_slot_index < 32u64
         reaches none
     {
         transition {
-            (vol.dirty_mask & bit) == 0u64 -> done(),
-            tag >= 3u64 && tag - 1u64 < |eng_sb|::MAX_PAGES -> check_bit(vol, bitmap, slot, bit, tag - 1u64),
-            _ -> drop_slot(vol, slot, bit)
+            (vol.dirty_mask & slot_dirty_bit) == 0u64 -> done(),
+            cached_page_tag >= 3u64 && cached_page_tag - 1u64 < |eng_sb|::MAX_PAGES ->
+                check_dirty_page_allocation(vol, bitmap, cache_slot_index, slot_dirty_bit, cached_page_tag - 1u64),
+            _ -> clear_unallocated_dirty_slot(vol, cache_slot_index, slot_dirty_bit)
         }
     }
-    machine check_bit(
+    machine check_dirty_page_allocation(
         vol: @mutable DiskVolume,
         bitmap: @[u8; 2048],
-        slot: u64,
-        bit: u64,
+        cache_slot_index: u64,
+        slot_dirty_bit: u64,
         page_index: u64
     )
-        requires slot < 32u64 && page_index < |eng_sb|::MAX_PAGES
+        requires cache_slot_index < 32u64 && page_index < |eng_sb|::MAX_PAGES
         reaches none
     {
         transition |eng_sb|::bitmap_is_allocated(bitmap, page_index) {
             true -> done(),
-            _ -> drop_slot(vol, slot, bit)
+            _ -> clear_unallocated_dirty_slot(vol, cache_slot_index, slot_dirty_bit)
         }
     }
-    machine drop_slot(
+    machine clear_unallocated_dirty_slot(
         vol: @mutable DiskVolume,
-        slot: u64,
-        bit: u64
+        cache_slot_index: u64,
+        slot_dirty_bit: u64
     )
-        requires slot < 32u64
+        requires cache_slot_index < 32u64
         reaches none
     {
-        _ = clear_slot(vol, slot);
+        _ = clear_slot(vol, cache_slot_index);
     }
     machine done()
         reaches none

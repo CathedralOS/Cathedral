@@ -1512,25 +1512,25 @@ machine write_cow_tree_page(
 
 machine record_freed(
     step: @mutable UpStep,
-    p: u64
+    freed_page_index: u64
 )
     reaches none
 {
-    let idx: u64 = step.freed_count;
-    transition idx < 5u64 && p >= 2u64 {
-        true -> push(step, idx, p),
+    let freed_slot_index: u64 = step.freed_count;
+    transition freed_slot_index < 5u64 && freed_page_index >= 2u64 {
+        true -> append_freed_page(step, freed_slot_index, freed_page_index),
         _ -> done()
     }
-    machine push(
+    machine append_freed_page(
         step: @mutable UpStep,
-        idx: u64,
-        p: u64
+        freed_slot_index: u64,
+        freed_page_index: u64
     )
-        requires idx < 5u64
+        requires freed_slot_index < 5u64
         reaches none
     {
-        step.freed[idx] = p;
-        step.freed_count = idx + 1u64;
+        step.freed[freed_slot_index] = freed_page_index;
+        step.freed_count = freed_slot_index + 1u64;
     }
     machine done()
         reaches none
@@ -1545,36 +1545,36 @@ machine flush_freed(
 )
     reaches none
 {
-    let limit: u64 = |page|::min_u64(step.freed_count, 5u64);
-    loop_f(engine, step, 0u64, limit);
+    let freed_page_count: u64 = |page|::min_u64(step.freed_count, 5u64);
+    release_remaining_freed_pages(engine, step, 0u64, freed_page_count);
     |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
-    machine loop_f(
+    machine release_remaining_freed_pages(
         engine: @mutable Engine,
         step: @UpStep,
-        idx: u64,
-        limit: u64
+        freed_slot_index: u64,
+        freed_page_count: u64
     )
-        requires idx <= limit && limit <= 5u64
+        requires freed_slot_index <= freed_page_count && freed_page_count <= 5u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+        terminates by freed_slot_index -> |nat|::Nat::IncreasingTo(freed_page_count)
     {
-        transition idx < limit {
-            true -> step_f(engine, step, idx, limit),
+        transition freed_slot_index < freed_page_count {
+            true -> release_freed_page(engine, step, freed_slot_index, freed_page_count),
             _ -> done()
         }
     }
-    machine step_f(
+    machine release_freed_page(
         engine: @mutable Engine,
         step: @UpStep,
-        idx: u64,
-        limit: u64
+        freed_slot_index: u64,
+        freed_page_count: u64
     )
-        requires idx < limit && limit <= 5u64
+        requires freed_slot_index < freed_page_count && freed_page_count <= 5u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(limit)
+        terminates by freed_slot_index -> |nat|::Nat::IncreasingTo(freed_page_count)
     {
-        free_page_staged(engine, step.freed[idx]);
-        loop_f(engine, step, idx + 1u64, limit)
+        free_page_staged(engine, step.freed[freed_slot_index]);
+        release_remaining_freed_pages(engine, step, freed_slot_index + 1u64, freed_page_count)
     }
     machine done()
         reaches none
@@ -1587,14 +1587,14 @@ machine maybe_free_ov(
     gate: @|kernel|::Gate,
     clock: u64,
     vol: @mutable |volume|::DiskVolume,
-    old_ov: u64
+    old_overflow_page: u64
 )
     reaches none
     blocks?
     terminates?
 {
-    transition old_ov != 0u64 {
-        true -> blocks? free_overflow_chain(engine, gate, clock, vol, old_ov),
+    transition old_overflow_page != 0u64 {
+        true -> blocks? free_overflow_chain(engine, gate, clock, vol, old_overflow_page),
         _ -> done()
     }
     machine done()
@@ -1609,73 +1609,89 @@ machine free_overflow_chain(
     gate: @|kernel|::Gate,
     clock: u64,
     vol: @mutable |volume|::DiskVolume,
-    first_page: u64
+    first_overflow_page: u64
 )
     reaches none
     blocks?
     terminates?
 {
-    let pages: u64 = engine.staged.page_count;
-    transition pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES {
-        true -> blocks? start_free(engine, gate, clock, vol, pages, first_page),
+    let volume_page_count: u64 = engine.staged.page_count;
+    transition volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES {
+        true -> blocks? begin_overflow_reclamation(engine, gate, clock, vol, volume_page_count, first_overflow_page),
         _ -> done()
     }
-    machine start_free(
+    machine begin_overflow_reclamation(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        first_page: u64
+        volume_page_count: u64,
+        first_overflow_page: u64
     )
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
-        mutable buf: [u8; 4096];
-        blocks? walk_free(engine, gate, clock, vol, pages, first_page, 0u64, @mutable buf)
+        mutable overflow_page_buffer: [u8; 4096];
+        blocks? reclaim_remaining_overflow_pages(engine, gate, clock, vol, volume_page_count, first_overflow_page, 0u64, @mutable overflow_page_buffer)
     }
-    machine walk_free(
+    machine reclaim_remaining_overflow_pages(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
-        hops: u64,
-        buf: @mutable [u8; 4096]
+        volume_page_count: u64,
+        overflow_page_index: u64,
+        visited_page_count: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     )
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && hops <= |page|::MAX_OVERFLOW_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && visited_page_count <= |page|::MAX_OVERFLOW_PAGES
         reaches none
         blocks?
         terminates?
     {
-        transition cur < 2u64 || cur >= pages || hops >= |page|::MAX_OVERFLOW_PAGES {
+        transition overflow_page_index < 2u64 || overflow_page_index >= volume_page_count || visited_page_count >= |page|::MAX_OVERFLOW_PAGES {
             true -> done(),
-            _ -> blocks? step_free(engine, gate, clock, vol, pages, cur, hops, buf)
+            _ -> blocks? reclaim_overflow_page(engine, gate, clock, vol, volume_page_count, overflow_page_index, visited_page_count, overflow_page_buffer)
         }
     }
-    machine step_free(
+    machine reclaim_overflow_page(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
-        hops: u64,
-        buf: @mutable [u8; 4096]
+        volume_page_count: u64,
+        overflow_page_index: u64,
+        visited_page_count: u64,
+        overflow_page_buffer: @mutable [u8; 4096]
     )
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && cur >= 2u64 && cur < pages && hops < |page|::MAX_OVERFLOW_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && overflow_page_index >= 2u64
+            && overflow_page_index < volume_page_count
+            && visited_page_count < |page|::MAX_OVERFLOW_PAGES
         reaches none
         blocks?
         terminates?
     {
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, cur, buf);
-        let v: |overflow|::OverflowValidateOutcome = |overflow|::overflow_validate(buf, pages);
-        free_page_staged(engine, cur);
-        transition v {
-            |overflow|::OverflowValidateOutcome::Valid { meta } -> blocks? walk_free(engine, gate, clock, vol, pages, meta.next_page, hops + 1u64, buf),
+        _ = blocks? |volume|::vol_read_page(gate, clock, vol, overflow_page_index, overflow_page_buffer);
+        let overflow_validation_result: |overflow|::OverflowValidateOutcome = |overflow|::overflow_validate(overflow_page_buffer, volume_page_count);
+        free_page_staged(engine, overflow_page_index);
+        transition overflow_validation_result {
+            |overflow|::OverflowValidateOutcome::Valid { meta as overflow_metadata } ->
+                blocks? reclaim_remaining_overflow_pages(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    volume_page_count,
+                    overflow_metadata.next_page,
+                    visited_page_count + 1u64,
+                    overflow_page_buffer
+                ),
             |overflow|::OverflowValidateOutcome::Err { error } -> done()
         }
     }
