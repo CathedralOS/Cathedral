@@ -160,7 +160,7 @@ reaches none {
 }
 
 // Apply mode-specific probe/trace entry overrides (matching retired `run.py` / `test_guest.py`).
-// override_kind: 0 = none, 1 = matrix-desktop-test probes, 2 = desktop-omega-ui trace.
+// override_kind: 0 = none, 1 = matrix-desktop-test probes, 2 = desktop-omega-ui trace, 3 = desktop-storage-latency.
 machine set_dir_with_overrides(dst: @mutable DirStr, raw: @[u8], ov: u8) -> bool
 reaches none {
     match ov {
@@ -174,6 +174,13 @@ reaches none {
         2 -> match |u|::bytes_eq(raw, "distribution/applications/omega-ui/native") {
             true -> set_dir(dst, "distribution/applications/omega-ui/native-trace"),
             false -> set_dir(dst, raw)
+        },
+        3 -> match |u|::bytes_eq(raw, "platform/services/storage/native") {
+            true -> set_dir(dst, "platform/services/storage/native-trace"),
+            false -> match |u|::bytes_eq(raw, "distribution/matrix/native") {
+                true -> set_dir(dst, "distribution/matrix/probes/trace-storage"),
+                false -> set_dir(dst, raw)
+            }
         },
         _ -> set_dir(dst, raw)
     }
@@ -1028,7 +1035,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                     true -> 1,
                     false -> match |u|::bytes_eq(mode, "desktop-omega-ui") {
                         true -> 2,
-                        false -> 0
+                        false -> match |u|::bytes_eq(mode, "desktop-storage-latency") { true -> 3, false -> 0 }
                     }
                 };
                 let ok_parse: bool = parse_entries_tsv(|u|::oslice(@entries_raw), ov, @mutable plan);
@@ -1289,6 +1296,12 @@ reaches none {
         2,
         @mutable plan
     ) && |u|::bytes_eq(dslice(@plan.realms[0].val), "distribution/applications/omega-ui/native-trace");
+    let ok_storage: bool = parse_entries_tsv(
+        "init\tdistribution/desktop/shell/native\nlaunch\t0\tplatform/services/storage/native\nrealm\t0\tMatrix\tpkg\tdistribution/matrix/native\tMATRIX\nmeta\t-\t0\t1\n",
+        3,
+        @mutable plan
+    ) && |u|::bytes_eq(dslice(@plan.launch_dirs[0]), "platform/services/storage/native-trace")
+        && |u|::bytes_eq(dslice(@plan.realms[0].val), "distribution/matrix/probes/trace-storage");
     // Negative twin: unknown record tag must fail.
     let ok2: bool = !parse_entries_tsv("bogus\tx\n", 0, @mutable plan);
     // CTHIMP03 service-import patching positive/negative tests.
@@ -1313,5 +1326,5 @@ reaches none {
         |u|::oslice(@env_out),
         "CATHEDRAL_INIT_ELF=/p/init.elf\nCATHEDRAL_LAUNCH_0_ELF=/a/l0.elf\nCATHEDRAL_LAUNCH_2_ELF=/p/l2.elf\nCATHEDRAL_LAUNCH_3_ELF=/p/l3.elf\n"
     );
-    ok1 && ok_ui && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw
+    ok1 && ok_ui && ok_storage && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw
 }
