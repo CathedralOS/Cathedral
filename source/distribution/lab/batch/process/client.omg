@@ -312,15 +312,15 @@ machine call_inline(
 }
 
 machine payload_byte(
-    words: @[u64; 8],
-    i: u64
+    reply_words: @[u64; 8],
+    payload_byte_index: u64
 ) -> u8
-    requires i < 32u64
+    requires payload_byte_index < 32u64
     reaches none
 {
-    let wi: u64 = 4u64 + (i / 8u64);
-    let shift: u64 = (i & 7u64) * 8u64;
-    ((words[wi] >> shift) & 0xffu64) as u8
+    let payload_word_index: u64 = 4u64 + (payload_byte_index / 8u64);
+    let bit_shift: u64 = (payload_byte_index & 7u64) * 8u64;
+    ((reply_words[payload_word_index] >> bit_shift) & 0xffu64) as u8
 }
 
 machine publish_small(
@@ -379,8 +379,8 @@ machine publish_small(
 machine read_expect(
     gate: @|kernel|::Gate,
     client: @mutable Client,
-    id: u64,
-    expected_rev: u64,
+    object_id: u64,
+    expected_revision: u64,
     expected_bytes: @[u8]
 ) -> bool
     requires expected_bytes.length <= 32u64
@@ -388,61 +388,61 @@ machine read_expect(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [
+    let request_words: [u64; 8] = [
         |wire|::READ,
-        id,
-        expected_rev,
+        object_id,
+        expected_revision,
         0u64,
         expected_bytes.length,
         0u64,
         0u64,
         0u64
     ];
-    let r: ExchangeResult = blocks? call_inline(gate, client, @req, 0u64);
-    transition r {
-        ExchangeResult::Ok { words } -> check_reply(@words, id, expected_rev, expected_bytes),
+    let read_result: ExchangeResult = blocks? call_inline(gate, client, @request_words, 0u64);
+    transition read_result {
+        ExchangeResult::Ok { words } -> check_reply(@words, object_id, expected_revision, expected_bytes),
         ExchangeResult::Failed { code } -> (false)
     }
     machine check_reply(
         words: @[u64; 8],
-        id: u64,
-        expected_rev: u64,
+        object_id: u64,
+        expected_revision: u64,
         expected_bytes: @[u8]
     ) -> bool
         requires expected_bytes.length <= 32u64
         reaches none
     {
-        transition words[0u64] == 0u64 && words[1u64] == id && words[2u64] == expected_rev && words[3u64] == expected_bytes.length {
-            true -> cmp_bytes(words, expected_bytes, 0u64, expected_bytes.length),
+        transition words[0u64] == 0u64 && words[1u64] == object_id && words[2u64] == expected_revision && words[3u64] == expected_bytes.length {
+            true -> compare_payload_bytes(words, expected_bytes, 0u64, expected_bytes.length),
             _ -> (false)
         }
     }
-    machine cmp_bytes(
+    machine compare_payload_bytes(
         words: @[u64; 8],
         expected_bytes: @[u8],
-        i: u64,
-        n: u64
+        payload_byte_index: u64,
+        expected_byte_count: u64
     ) -> bool
-        requires i <= n && n == expected_bytes.length && n <= 32u64
+        requires payload_byte_index <= expected_byte_count && expected_byte_count == expected_bytes.length && expected_byte_count <= 32u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by payload_byte_index -> |nat|::Nat::IncreasingTo(expected_byte_count)
     {
-        transition i < n {
-            true -> step(words, expected_bytes, i, n),
+        transition payload_byte_index < expected_byte_count {
+            true -> compare_payload_byte(words, expected_bytes, payload_byte_index, expected_byte_count),
             _ -> (true)
         }
-        machine step(
+        machine compare_payload_byte(
             words: @[u64; 8],
             expected_bytes: @[u8],
-            i: u64,
-            n: u64
+            payload_byte_index: u64,
+            expected_byte_count: u64
         ) -> bool
-            requires i < n && n == expected_bytes.length && n <= 32u64
+            requires payload_byte_index < expected_byte_count && expected_byte_count == expected_bytes.length && expected_byte_count <= 32u64
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(n)
+            terminates by payload_byte_index -> |nat|::Nat::IncreasingTo(expected_byte_count)
         {
-            transition payload_byte(words, i) == expected_bytes[i] {
-                true -> cmp_bytes(words, expected_bytes, i + 1u64, n),
+            transition payload_byte(words, payload_byte_index) == expected_bytes[payload_byte_index] {
+                true -> compare_payload_bytes(words, expected_bytes, payload_byte_index + 1u64, expected_byte_count),
                 _ -> (false)
             }
         }
