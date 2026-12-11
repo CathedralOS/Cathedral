@@ -151,20 +151,21 @@ public machine clockless_peer(
         reaches none
         blocks?
     {
-        let sig: u64 = |kernel|::Kernel::notify_signal(gate, bell.signal);
-        let timed_wait: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bell.wait, 0u64, 1u64);
+        let signal_status: u64 = |kernel|::Kernel::notify_signal(gate, bell.signal);
+        let timed_wait_status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bell.wait, 0u64, 1u64);
         mutable set: |waiting|::Set;
         |waiting|::reset(@mutable set, 0u64);
         |waiting|::add(@mutable set, |waiting|::NOTIFICATION, bell.wait);
-        let ev_wait: u64 = blocks? |waiting|::wait(gate, @set);
-        let untimed: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bell.wait, 0u64, 0u64);
-        let d0: u64 = |kernel|::Kernel::notify_drop(gate, bell.wait);
-        let d1: u64 = |kernel|::Kernel::notify_drop(gate, bell.signal);
-        let d2: u64 = |kernel|::Kernel::notify_drop(gate, bell.control);
+        let event_wait_status: u64 = blocks? |waiting|::wait(gate, @set);
+        let untimed_wait_status: u64 = blocks? |kernel|::Kernel::notify_wait(gate, bell.wait, 0u64, 0u64);
+        let wait_handle_drop_status: u64 = |kernel|::Kernel::notify_drop(gate, bell.wait);
+        let signal_handle_drop_status: u64 = |kernel|::Kernel::notify_drop(gate, bell.signal);
+        let control_handle_drop_status: u64 = |kernel|::Kernel::notify_drop(gate, bell.control);
         mutable budget: [u64; 8];
-        let b_status: u64 = |kernel|::Kernel::notification_budget(gate, @mutable budget);
-        transition sig == 0u64 && timed_wait == |kernel|::DENIED && ev_wait == |kernel|::DENIED && untimed == |kernel|::NOTIFY_SIGNALED && d0 == 0u64
-                && d1 == 0u64 && d2 == 0u64 && b_status == 0u64 && budget[1] == 0u64 {
+        let notification_budget_status: u64 = |kernel|::Kernel::notification_budget(gate, @mutable budget);
+        transition signal_status == 0u64 && timed_wait_status == |kernel|::DENIED && event_wait_status == |kernel|::DENIED && untimed_wait_status == |kernel|::NOTIFY_SIGNALED
+                && wait_handle_drop_status == 0u64 && signal_handle_drop_status == 0u64 && control_handle_drop_status == 0u64 && notification_budget_status == 0u64
+                && budget[1] == 0u64 {
             true -> (0u64),
             _ -> (3u64)
         }
@@ -232,9 +233,9 @@ public machine completed(
         reaches none
         blocks?
     {
-        let r1: |task|::Exit = blocks? |helpers|::wait_until(gate, child, deadline);
-        let r2: |task|::Exit = blocks? |helpers|::wait_until(gate, child, deadline);
-        transition is_returned(r1, |helpers|::MAX_U64) && is_bad_handle(r2) {
+        let first_wait_result: |task|::Exit = blocks? |helpers|::wait_until(gate, child, deadline);
+        let second_wait_result: |task|::Exit = blocks? |helpers|::wait_until(gate, child, deadline);
+        transition is_returned(first_wait_result, |helpers|::MAX_U64) && is_bad_handle(second_wait_result) {
             true -> blocks? second_child(gate, launch),
             _ -> (4u64)
         }
@@ -288,15 +289,16 @@ public machine completed(
     machine check_completed(
         gate: @|kernel|::Gate,
         child: u64,
-        past: u64
+        past_deadline: u64
     ) -> u64
         reaches none
         blocks?
     {
-        let res: |task|::Exit = blocks? |helpers|::wait_until(gate, child, past);
-        let stale: u64 = blocks? |kernel|::Kernel::task_cancel(gate, child);
-        let ep: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
-        transition is_returned(res, 42u64) && stale == |kernel|::BAD_HANDLE && ep < |kernel|::ERROR_BASE && |gates|::post(gate, ep) {
+        let completed_exit: |task|::Exit = blocks? |helpers|::wait_until(gate, child, past_deadline);
+        let stale_cancel_status: u64 = blocks? |kernel|::Kernel::task_cancel(gate, child);
+        let completion_endpoint: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        transition is_returned(completed_exit, 42u64) && stale_cancel_status == |kernel|::BAD_HANDLE && completion_endpoint < |kernel|::ERROR_BASE
+                && |gates|::post(gate, completion_endpoint) {
             true -> (0u64),
             _ -> (8u64)
         }

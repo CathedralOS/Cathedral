@@ -139,12 +139,12 @@ public machine failed_spawn(
         reaches none
         blocks?
     {
-        mutable rec: [u64; 7];
-        rec[0] = 0u64;
-        rec[1] = 2u64;
-        rec[2] = recv;
-        rec[3] = reply;
-        blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec)
+        mutable startup_record_words: [u64; 7];
+        startup_record_words[0] = 0u64;
+        startup_record_words[1] = 2u64;
+        startup_record_words[2] = recv;
+        startup_record_words[3] = reply;
+        blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @startup_record_words)
     }
 
     machine spawn_tree_two(
@@ -180,16 +180,16 @@ public machine failed_spawn(
         terminates by round -> |nat|::Nat::IncreasingTo(9u64)
     {
         // Endpoint ownership test: failed ELF/frame starts must keep all passed endpoints.
-        mutable msg: [u64; 8];
-        msg[0] = MSG_STILL_0;
-        msg[1] = MSG_STILL_1;
-        let s1: u64 = |kernel|::Kernel::send(gate, ch1.sender, @msg, 10u64);
-        mutable buf1: [u64; 8];
-        let r1: u64 = blocks? |kernel|::Kernel::receive(gate, ch1.receiver, @mutable buf1);
-        let s2: u64 = |kernel|::Kernel::send(gate, ch2.sender, @msg, 10u64);
-        mutable buf2: [u64; 8];
-        let r2: u64 = blocks? |kernel|::Kernel::receive(gate, ch2.receiver, @mutable buf2);
-        transition s1 == 10u64 && r1 == 10u64 && s2 == 10u64 && r2 == 10u64 {
+        mutable message_words: [u64; 8];
+        message_words[0] = MSG_STILL_0;
+        message_words[1] = MSG_STILL_1;
+        let first_send_result: u64 = |kernel|::Kernel::send(gate, ch1.sender, @message_words, 10u64);
+        mutable first_receive_words: [u64; 8];
+        let first_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, ch1.receiver, @mutable first_receive_words);
+        let second_send_result: u64 = |kernel|::Kernel::send(gate, ch2.sender, @message_words, 10u64);
+        mutable second_receive_words: [u64; 8];
+        let second_receive_result: u64 = blocks? |kernel|::Kernel::receive(gate, ch2.receiver, @mutable second_receive_words);
+        transition first_send_result == 10u64 && first_receive_result == 10u64 && second_send_result == 10u64 && second_receive_result == 10u64 {
             true -> blocks? loop_rounds(gate, expected, launch, loan, ch1, ch2, round + 1u64),
             _ -> (5u64)
         }
@@ -202,10 +202,13 @@ public machine failed_spawn(
     ) -> u64
         reaches none
     {
-        let c1: u64 = |ipc|::close(gate, ch1);
-        let c2: u64 = |ipc|::close(gate, ch2);
-        let ep: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
-        transition c1 == 0u64 && c2 == 0u64 && ep < |kernel|::ERROR_BASE && |gates|::post(gate, ep) {
+        let first_close_status: u64 = |ipc|::close(gate, ch1);
+        let second_close_status: u64 = |ipc|::close(gate, ch2);
+        let completion_endpoint: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
+        transition first_close_status == 0u64 && second_close_status == 0u64 && completion_endpoint < |kernel|::ERROR_BASE && |gates|::post(
+                gate,
+                completion_endpoint
+            ) {
             true -> (0u64),
             _ -> (6u64)
         }
