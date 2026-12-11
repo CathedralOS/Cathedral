@@ -5,11 +5,38 @@ use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 
 const FINAL_WAIT_LEN: u64 = 57u64;
-const FINAL_WAIT: [u64; 8] = [0x6172646568746143u64, 0x3a34364d5241206cu64, 0x77206c616e696620u64, 0x746f6c7320746961u64, 0x766e6920646e6120u64, 0x6961742064696c61u64, 0x646573736170206cu64, 0x000000000000000au64];
+const FINAL_WAIT: [u64; 8] = [
+    0x6172646568746143u64,
+    0x3a34364d5241206cu64,
+    0x77206c616e696620u64,
+    0x746f6c7320746961u64,
+    0x766e6920646e6120u64,
+    0x6961742064696c61u64,
+    0x646573736170206cu64,
+    0x000000000000000au64
+];
 const NOTIFY_32_LEN: u64 = 52u64;
-const NOTIFY_32: [u64; 8] = [0x6172646568746143u64, 0x3a34364d5241206cu64, 0x69746f6e20323320u64, 0x6e6f697461636966u64, 0x7420646e756f7220u64, 0x7361702073706972u64, 0x000000000a646573u64, 0x0000000000000000u64];
+const NOTIFY_32: [u64; 8] = [
+    0x6172646568746143u64,
+    0x3a34364d5241206cu64,
+    0x69746f6e20323320u64,
+    0x6e6f697461636966u64,
+    0x7420646e756f7220u64,
+    0x7361702073706972u64,
+    0x000000000a646573u64,
+    0x0000000000000000u64
+];
 const MAILBOX_32_LEN: u64 = 62u64;
-const MAILBOX_32: [u64; 8] = [0x6172646568746143u64, 0x3a34364d5241206cu64, 0x7261687320323320u64, 0x626c69616d206465u64, 0x6f6c79617020786fu64, 0x646e756f72206461u64, 0x7020737069727420u64, 0x00000a6465737361u64];
+const MAILBOX_32: [u64; 8] = [
+    0x6172646568746143u64,
+    0x3a34364d5241206cu64,
+    0x7261687320323320u64,
+    0x626c69616d206465u64,
+    0x6f6c79617020786fu64,
+    0x646e756f72206461u64,
+    0x7020737069727420u64,
+    0x00000a6465737361u64
+];
 
 // Labels: "wait installed" (14), "signal installed" (16), "request" (7), "reply" (5).
 const WAIT_INST_0: u64 = 0x736e692074696177u64;
@@ -26,21 +53,33 @@ data Mailbox [copy] {
     received: u64;
 }
 
-machine word_fill(byte_val: u64) -> u64
-requires byte_val <= 255u64
-reaches none {
+machine word_fill(
+    byte_val: u64
+) -> u64
+    requires byte_val <= 255u64
+    reaches none
+{
     byte_val * 0x0101010101010101u64
 }
 
-machine alloc_shared_writer(gate: @|kernel|::Gate) -> u64
-reaches none blocks? {
+machine alloc_shared_writer(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
     let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
     transition handle > 0u64 && handle < |kernel|::ERROR_BASE {
         true -> blocks? share_it(gate, handle),
         _ -> 0u64
     }
-    machine share_it(gate: @|kernel|::Gate, handle: u64) -> u64
-    reaches none blocks? {
+    machine share_it(
+        gate: @|kernel|::Gate,
+        handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         let status: u64 = blocks? |kernel|::Kernel::memory_share(gate, handle);
         transition status == 0u64 {
             true -> handle,
@@ -49,18 +88,30 @@ reaches none blocks? {
     }
 }
 
-machine mailbox_send_fill(gate: @|kernel|::Gate, box: @mutable Mailbox, byte_val: u64) -> bool
-requires byte_val <= 255u64
-reaches none blocks? {
+machine mailbox_send_fill(
+    gate: @|kernel|::Gate,
+    box: @mutable Mailbox,
+    byte_val: u64
+) -> bool
+    requires byte_val <= 255u64
+    reaches none
+    blocks?
+{
     mutable ack_buf: [u64; 8];
     let ack_st: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 1u64, @mutable ack_buf, 1u64);
     transition ack_st == 0u64 && ack_buf[0] == box.sent && box.sent < 1000000u64 {
         true -> blocks? write_payload(gate, box, byte_val),
         _ -> false
     }
-    machine write_payload(gate: @|kernel|::Gate, box: @mutable Mailbox, byte_val: u64) -> bool
-    requires byte_val <= 255u64 && box.sent < 1000000u64
-    reaches none blocks? {
+    machine write_payload(
+        gate: @|kernel|::Gate,
+        box: @mutable Mailbox,
+        byte_val: u64
+    ) -> bool
+        requires byte_val <= 255u64 && box.sent < 1000000u64
+        reaches none
+        blocks?
+    {
         let w: u64 = word_fill(byte_val);
         let chunk: [u64; 8] = [w, w, w, w, w, w, w, w];
         let s0: u64 = blocks? |kernel|::Kernel::shared_write(gate, box.writer, 3u64, @chunk, 8u64);
@@ -76,7 +127,10 @@ reaches none blocks? {
             true -> commit(box, next_seq),
             _ -> false
         }
-        machine commit(box: @mutable Mailbox, next_seq: u64) -> bool {
+        machine commit(
+            box: @mutable Mailbox,
+            next_seq: u64
+        ) -> bool {
             box.sent = next_seq;
             true
         }
@@ -84,27 +138,47 @@ reaches none blocks? {
 }
 
 // Returns 0 = not ready, 1 = received and matched expected fill, 2 = error.
-machine mailbox_try_receive_fill(gate: @|kernel|::Gate, box: @mutable Mailbox, expected_byte: u64) -> u64
-requires expected_byte <= 255u64
-reaches none blocks? {
+machine mailbox_try_receive_fill(
+    gate: @|kernel|::Gate,
+    box: @mutable Mailbox,
+    expected_byte: u64
+) -> u64
+    requires expected_byte <= 255u64
+    reaches none
+    blocks?
+{
     mutable seq_buf: [u64; 8];
     let st: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 0u64, @mutable seq_buf, 1u64);
     transition st == 0u64 && box.received < 1000000u64 {
         true -> blocks? check_seq(gate, box, expected_byte, seq_buf[0]),
         _ -> 2u64
     }
-    machine check_seq(gate: @|kernel|::Gate, box: @mutable Mailbox, expected_byte: u64, seq: u64) -> u64
-    requires expected_byte <= 255u64 && box.received < 1000000u64
-    reaches none blocks? {
+    machine check_seq(
+        gate: @|kernel|::Gate,
+        box: @mutable Mailbox,
+        expected_byte: u64,
+        seq: u64
+    ) -> u64
+        requires expected_byte <= 255u64 && box.received < 1000000u64
+        reaches none
+        blocks?
+    {
         transition {
             seq == box.received -> 0u64,
             seq == box.received + 1u64 -> blocks? read_payload(gate, box, expected_byte, seq),
             _ -> 2u64
         }
     }
-    machine read_payload(gate: @|kernel|::Gate, box: @mutable Mailbox, expected_byte: u64, seq: u64) -> u64
-    requires expected_byte <= 255u64
-    reaches none blocks? {
+    machine read_payload(
+        gate: @|kernel|::Gate,
+        box: @mutable Mailbox,
+        expected_byte: u64,
+        seq: u64
+    ) -> u64
+        requires expected_byte <= 255u64
+        reaches none
+        blocks?
+    {
         mutable len_buf: [u64; 8];
         let sl: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 2u64, @mutable len_buf, 1u64);
         mutable c0: [u64; 8];
@@ -118,21 +192,27 @@ reaches none blocks? {
         mutable seq2: [u64; 8];
         let s2: u64 = blocks? |kernel|::Kernel::shared_read(gate, box.reader, 0u64, @mutable seq2, 1u64);
         let w: u64 = word_fill(expected_byte);
-        let ok: bool = sl == 0u64 && len_buf[0] == 256u64 &&
-            r0 == 0u64 && r1 == 0u64 && r2 == 0u64 && r3 == 0u64 &&
-            s2 == 0u64 && seq2[0] == seq &&
-            chunk_eq(@c0, w) && chunk_eq(@c1, w) && chunk_eq(@c2, w) && chunk_eq(@c3, w);
+        let ok: bool = sl == 0u64 && len_buf[0] == 256u64 && r0 == 0u64 && r1 == 0u64 && r2 == 0u64 && r3 == 0u64 && s2 == 0u64 && seq2[0] == seq
+            && chunk_eq(@c0, w) && chunk_eq(@c1, w) && chunk_eq(@c2, w) && chunk_eq(@c3, w);
         transition ok {
             true -> blocks? ack(gate, box, seq),
             _ -> 2u64
         }
     }
-    machine chunk_eq(c: @[u64; 8], w: u64) -> bool {
-        c[0] == w && c[1] == w && c[2] == w && c[3] == w &&
-        c[4] == w && c[5] == w && c[6] == w && c[7] == w
+    machine chunk_eq(
+        c: @[u64; 8],
+        w: u64
+    ) -> bool {
+        c[0] == w && c[1] == w && c[2] == w && c[3] == w && c[4] == w && c[5] == w && c[6] == w && c[7] == w
     }
-    machine ack(gate: @|kernel|::Gate, box: @mutable Mailbox, seq: u64) -> u64
-    reaches none blocks? {
+    machine ack(
+        gate: @|kernel|::Gate,
+        box: @mutable Mailbox,
+        seq: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
         box.received = seq;
         let ack_word: [u64; 8] = [seq, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
         let sa: u64 = blocks? |kernel|::Kernel::shared_write(gate, box.writer, 1u64, @ack_word, 1u64);
@@ -143,8 +223,15 @@ reaches none blocks? {
     }
 }
 
-public machine server(gate: @|kernel|::Gate, input: u64, output: u64) -> bool
-reaches none blocks? terminates? {
+public machine server(
+    gate: @|kernel|::Gate,
+    input: u64,
+    output: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     mutable rx_pkt: [u64; 10];
     let got_r: u64 = blocks? |kernel|::Kernel::shared_receive(gate, input, @mutable rx_pkt);
     let reader: u64 = rx_pkt[1];
@@ -157,8 +244,17 @@ reaches none blocks? terminates? {
         _ -> false
     }
 
-    machine setup_bells(gate: @|kernel|::Gate, input: u64, output: u64, writer: u64, reader: u64) -> bool
-    reaches none blocks? terminates? {
+    machine setup_bells(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        writer: u64,
+        reader: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable w_pkt: [u64; 10];
         let gw: u64 = blocks? |kernel|::Kernel::notify_receive(gate, input, @mutable w_pkt);
         let wait_h: u64 = w_pkt[1];
@@ -173,15 +269,23 @@ reaches none blocks? terminates? {
         msg2[0] = SIG_INST_0;
         msg2[1] = SIG_INST_1;
         let sm2: u64 = |kernel|::Kernel::send(gate, output, @msg2, 16u64);
-        transition gw < |kernel|::ERROR_BASE && wait_h != 0u64 && sm1 == 14u64 &&
-            gs < |kernel|::ERROR_BASE && sig_h != 0u64 && sm2 == 16u64 {
+        transition gw < |kernel|::ERROR_BASE && wait_h != 0u64 && sm1 == 14u64 && gs < |kernel|::ERROR_BASE && sig_h != 0u64 && sm2 == 16u64 {
             true -> blocks? run_rounds(gate, writer, reader, wait_h, sig_h),
             _ -> false
         }
     }
 
-    machine run_rounds(gate: @|kernel|::Gate, writer: u64, reader: u64, wait_h: u64, sig_h: u64) -> bool
-    reaches none blocks? terminates? {
+    machine run_rounds(
+        gate: @|kernel|::Gate,
+        writer: u64,
+        reader: u64,
+        wait_h: u64,
+        sig_h: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable box: Mailbox = Mailbox { writer: writer, reader: reader, sent: 0u64, received: 0u64 };
         let ok: bool = blocks? loop_rounds(gate, @mutable box, wait_h, sig_h, 0u64);
         let dw: u64 = |kernel|::Kernel::notify_drop(gate, wait_h);
@@ -191,18 +295,36 @@ reaches none blocks? terminates? {
         ok && dw == 0u64 && ds == 0u64 && rw == 0u64 && rr == 0u64
     }
 
-    machine loop_rounds(gate: @|kernel|::Gate, box: @mutable Mailbox, wait_h: u64, sig_h: u64, round: u64) -> bool
-    requires round <= 32u64
-    reaches none blocks? terminates? {
+    machine loop_rounds(
+        gate: @|kernel|::Gate,
+        box: @mutable Mailbox,
+        wait_h: u64,
+        sig_h: u64,
+        round: u64
+    ) -> bool
+        requires round <= 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition round < 32u64 {
             true -> blocks? one_round(gate, box, wait_h, sig_h, round),
             _ -> true
         }
     }
 
-    machine one_round(gate: @|kernel|::Gate, box: @mutable Mailbox, wait_h: u64, sig_h: u64, round: u64) -> bool
-    requires round < 32u64
-    reaches none blocks? terminates? {
+    machine one_round(
+        gate: @|kernel|::Gate,
+        box: @mutable Mailbox,
+        wait_h: u64,
+        sig_h: u64,
+        round: u64
+    ) -> bool
+        requires round < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let got: bool = blocks? poll_receive(gate, box, wait_h, round);
         let sent: bool = blocks? mailbox_send_fill(gate, box, round);
         let sig: u64 = |kernel|::Kernel::notify_signal(gate, sig_h);
@@ -212,18 +334,34 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine poll_receive(gate: @|kernel|::Gate, box: @mutable Mailbox, wait_h: u64, round: u64) -> bool
-    requires round < 32u64
-    reaches none blocks? terminates? {
+    machine poll_receive(
+        gate: @|kernel|::Gate,
+        box: @mutable Mailbox,
+        wait_h: u64,
+        round: u64
+    ) -> bool
+        requires round < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let res: u64 = blocks? mailbox_try_receive_fill(gate, box, round);
         transition res {
             1u64 -> true,
             0u64 -> blocks? wait_and_retry(gate, box, wait_h, round),
             _ -> false
         }
-        machine wait_and_retry(gate: @|kernel|::Gate, box: @mutable Mailbox, wait_h: u64, round: u64) -> bool
-        requires round < 32u64
-        reaches none blocks? terminates? {
+        machine wait_and_retry(
+            gate: @|kernel|::Gate,
+            box: @mutable Mailbox,
+            wait_h: u64,
+            round: u64
+        ) -> bool
+            requires round < 32u64
+            reaches none
+            blocks?
+            terminates?
+        {
             let st: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait_h, 0u64, 0u64);
             transition st == |kernel|::NOTIFY_SIGNALED {
                 true -> blocks? poll_receive(gate, box, wait_h, round),
@@ -233,8 +371,15 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine client(gate: @|kernel|::Gate, input: u64, output: u64) -> bool
-reaches none blocks? terminates? {
+public machine client(
+    gate: @|kernel|::Gate,
+    input: u64,
+    output: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
     let writer: u64 = blocks? alloc_shared_writer(gate);
     mutable tx_pkt: [u64; 10];
     tx_pkt[1] = writer;
@@ -243,14 +388,23 @@ reaches none blocks? terminates? {
     let got_r: u64 = blocks? |kernel|::Kernel::shared_receive(gate, input, @mutable rx_pkt);
     let reader: u64 = rx_pkt[1];
     let clock: u64 = |kernel|::Kernel::clock(gate);
-    transition writer != 0u64 && sent_w < |kernel|::ERROR_BASE &&
-        got_r < |kernel|::ERROR_BASE && reader != 0u64 && clock < |kernel|::ERROR_BASE {
+    transition writer != 0u64 && sent_w < |kernel|::ERROR_BASE && got_r < |kernel|::ERROR_BASE && reader != 0u64 && clock < |kernel|::ERROR_BASE {
         true -> blocks? create_bells(gate, input, output, clock, writer, reader),
         _ -> false
     }
 
-    machine create_bells(gate: @|kernel|::Gate, input: u64, output: u64, clock: u64, writer: u64, reader: u64) -> bool
-    reaches none blocks? terminates? {
+    machine create_bells(
+        gate: @|kernel|::Gate,
+        input: u64,
+        output: u64,
+        clock: u64,
+        writer: u64,
+        reader: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable req: [u64; 8];
         let cr1: u64 = |kernel|::Kernel::notify_create(gate, @mutable req);
         mutable rep: [u64; 8];
@@ -269,18 +423,29 @@ reaches none blocks? terminates? {
         let d2: u64 = |kernel|::Kernel::notify_send(gate, output, @p2);
         mutable ack2: [u64; 8];
         let a2: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable ack2);
-        transition cr1 == 0u64 && cr2 == 0u64 && d1 == 7u64 && a1 < |kernel|::ERROR_BASE &&
-            d2 == 5u64 && a2 < |kernel|::ERROR_BASE {
+        transition cr1 == 0u64 && cr2 == 0u64 && d1 == 7u64 && a1 < |kernel|::ERROR_BASE && d2 == 5u64 && a2 < |kernel|::ERROR_BASE {
             true -> blocks? test_mixed_wait(gate, input, clock, writer, reader, req[0], req[1], req[2], rep[0], rep[1], rep[2]),
             _ -> false
         }
     }
 
     machine test_mixed_wait(
-        gate: @|kernel|::Gate, input: u64, clock: u64, writer: u64, reader: u64,
-        req_w: u64, req_s: u64, req_c: u64, rep_w: u64, rep_s: u64, rep_c: u64
+        gate: @|kernel|::Gate,
+        input: u64,
+        clock: u64,
+        writer: u64,
+        reader: u64,
+        req_w: u64,
+        req_s: u64,
+        req_c: u64,
+        rep_w: u64,
+        rep_s: u64,
+        rep_c: u64
     ) -> bool
-    reaches none blocks? terminates? {
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable records: [u64; 96];
         fill_ipc_interests(@mutable records, input, 0u64);
         records[94] = 2u64;
@@ -297,25 +462,35 @@ reaches none blocks? terminates? {
         let now3: u64 = read_now(gate, clock);
         let drained: u64 = blocks? |kernel|::Kernel::notify_wait(gate, rep_w, now3, 1u64);
         let wrote: u64 = |kernel|::Kernel::write(gate, @FINAL_WAIT, FINAL_WAIT_LEN);
-        transition sig_ok == 0u64 && w1 == 47u64 && w2 == |kernel|::BAD_HANDLE &&
-            drained == |kernel|::NOTIFY_SIGNALED && wrote == FINAL_WAIT_LEN {
+        transition sig_ok == 0u64 && w1 == 47u64 && w2 == |kernel|::BAD_HANDLE && drained == |kernel|::NOTIFY_SIGNALED && wrote == FINAL_WAIT_LEN {
             true -> blocks? run_client_rounds(gate, input, clock, writer, reader, req_w, req_s, req_c, rep_w, rep_s, rep_c),
             _ -> false
         }
     }
 
-    machine fill_ipc_interests(records: @mutable [u64; 96], input: u64, slot: u64)
-    requires slot <= 48u64
-    terminates by 48u64 - slot -> |nat|::Nat::Descending
-    reaches none {
+    machine fill_ipc_interests(
+        records: @mutable [u64; 96],
+        input: u64,
+        slot: u64
+    )
+        requires slot <= 48u64
+        terminates by 48u64 - slot -> |nat|::Nat::Descending
+        reaches none
+    {
         transition slot < 48u64 {
             true -> step(records, input, slot),
-            _ -> {}
+            _ -> {
+            }
         }
-        machine step(records: @mutable [u64; 96], input: u64, slot: u64)
-        requires slot < 48u64
-        terminates by 48u64 - slot -> |nat|::Nat::Descending
-        reaches none {
+        machine step(
+            records: @mutable [u64; 96],
+            input: u64,
+            slot: u64
+        )
+            requires slot < 48u64
+            terminates by 48u64 - slot -> |nat|::Nat::Descending
+            reaches none
+        {
             let idx: u64 = slot * 2u64;
             records[idx] = 0u64;
             records[idx + 1u64] = input;
@@ -323,8 +498,12 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine read_now(gate: @|kernel|::Gate, clock: u64) -> u64
-    reaches none {
+    machine read_now(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> u64
+        reaches none
+    {
         match |time|::read(gate, clock) {
             |time|::Tick::Read { value } -> value,
             _ -> 0u64
@@ -332,10 +511,22 @@ reaches none blocks? terminates? {
     }
 
     machine run_client_rounds(
-        gate: @|kernel|::Gate, input: u64, clock: u64, writer: u64, reader: u64,
-        req_w: u64, req_s: u64, req_c: u64, rep_w: u64, rep_s: u64, rep_c: u64
+        gate: @|kernel|::Gate,
+        input: u64,
+        clock: u64,
+        writer: u64,
+        reader: u64,
+        req_w: u64,
+        req_s: u64,
+        req_c: u64,
+        rep_w: u64,
+        rep_s: u64,
+        rep_c: u64
     ) -> bool
-    reaches none blocks? terminates? {
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable box: Mailbox = Mailbox { writer: writer, reader: reader, sent: 0u64, received: 0u64 };
         let ok: bool = blocks? client_loop(gate, input, clock, @mutable box, req_s, rep_w, 0u64);
         let d0: u64 = |kernel|::Kernel::notify_drop(gate, req_w);
@@ -348,22 +539,44 @@ reaches none blocks? terminates? {
         let rr: u64 = blocks? |kernel|::Kernel::memory_release(gate, reader);
         let w1: u64 = |kernel|::Kernel::write(gate, @NOTIFY_32, NOTIFY_32_LEN);
         let w2: u64 = |kernel|::Kernel::write(gate, @MAILBOX_32, MAILBOX_32_LEN);
-        ok && d0 == 0u64 && d1 == 0u64 && d2 == 0u64 && d3 == 0u64 && d4 == 0u64 && d5 == 0u64 &&
-            rw == 0u64 && rr == 0u64 && w1 == NOTIFY_32_LEN && w2 == MAILBOX_32_LEN
+        ok && d0 == 0u64 && d1 == 0u64 && d2 == 0u64 && d3 == 0u64 && d4 == 0u64 && d5 == 0u64 && rw == 0u64 && rr == 0u64 && w1 == NOTIFY_32_LEN
+            && w2 == MAILBOX_32_LEN
     }
 
-    machine client_loop(gate: @|kernel|::Gate, input: u64, clock: u64, box: @mutable Mailbox, req_s: u64, rep_w: u64, round: u64) -> bool
-    requires round <= 32u64
-    reaches none blocks? terminates? {
+    machine client_loop(
+        gate: @|kernel|::Gate,
+        input: u64,
+        clock: u64,
+        box: @mutable Mailbox,
+        req_s: u64,
+        rep_w: u64,
+        round: u64
+    ) -> bool
+        requires round <= 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition round < 32u64 {
             true -> blocks? one_client_round(gate, input, clock, box, req_s, rep_w, round),
             _ -> true
         }
     }
 
-    machine one_client_round(gate: @|kernel|::Gate, input: u64, clock: u64, box: @mutable Mailbox, req_s: u64, rep_w: u64, round: u64) -> bool
-    requires round < 32u64
-    reaches none blocks? terminates? {
+    machine one_client_round(
+        gate: @|kernel|::Gate,
+        input: u64,
+        clock: u64,
+        box: @mutable Mailbox,
+        req_s: u64,
+        rep_w: u64,
+        round: u64
+    ) -> bool
+        requires round < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let sent: bool = blocks? mailbox_send_fill(gate, box, round);
         let sig: u64 = |kernel|::Kernel::notify_signal(gate, req_s);
         transition sent && sig == 0u64 {
@@ -372,9 +585,20 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine await_reply(gate: @|kernel|::Gate, input: u64, clock: u64, box: @mutable Mailbox, req_s: u64, rep_w: u64, round: u64) -> bool
-    requires round < 32u64
-    reaches none blocks? terminates? {
+    machine await_reply(
+        gate: @|kernel|::Gate,
+        input: u64,
+        clock: u64,
+        box: @mutable Mailbox,
+        req_s: u64,
+        rep_w: u64,
+        round: u64
+    ) -> bool
+        requires round < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let res: u64 = blocks? mailbox_try_receive_fill(gate, box, round);
         transition res {
             1u64 -> blocks? client_loop(gate, input, clock, box, req_s, rep_w, round + 1u64),
@@ -383,9 +607,20 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine wait_reply(gate: @|kernel|::Gate, input: u64, clock: u64, box: @mutable Mailbox, req_s: u64, rep_w: u64, round: u64) -> bool
-    requires round < 32u64
-    reaches none blocks? terminates? {
+    machine wait_reply(
+        gate: @|kernel|::Gate,
+        input: u64,
+        clock: u64,
+        box: @mutable Mailbox,
+        req_s: u64,
+        rep_w: u64,
+        round: u64
+    ) -> bool
+        requires round < 32u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable recs: [u64; 96];
         recs[0] = 2u64;
         recs[1] = rep_w;
