@@ -112,7 +112,7 @@ public machine start(
         clock: u64,
         provider: @mutable Provider,
         child: u64,
-        ch: |ipc|::Channel,
+        control_channel: |ipc|::Channel,
         deadline: u64
     ) -> u64
         reaches none
@@ -120,10 +120,10 @@ public machine start(
         terminates?
     {
         |control|::reset_peer(@mutable provider.peer);
-        let st: u64 = blocks? |conn|::connect(gate, @mutable provider.peer, ch.sender, ch.receiver, deadline);
-        transition st == 0u64 {
+        let connection_status: u64 = blocks? |conn|::connect(gate, @mutable provider.peer, control_channel.sender, control_channel.receiver, deadline);
+        transition connection_status == 0u64 {
             true -> blocks? wait_health(gate, clock, provider, child, deadline),
-            _ -> blocks? fail_child(gate, child, st)
+            _ -> blocks? fail_child(gate, child, connection_status)
         }
     }
 
@@ -138,7 +138,7 @@ public machine start(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [
+        let request_words: [u64; 8] = [
             |protocol|::STORAGE_HEALTH_WORD,
             0u64,
             0u64,
@@ -148,8 +148,15 @@ public machine start(
             0u64,
             0u64
         ];
-        let rep: |control|::CallResult = blocks? |control|::call_until(gate, @mutable provider.peer, clock, @req, |protocol|::STORAGE_HEALTH_BYTES, deadline);
-        transition rep {
+        let provider_reply: |control|::CallResult = blocks? |control|::call_until(
+            gate,
+            @mutable provider.peer,
+            clock,
+            @request_words,
+            |protocol|::STORAGE_HEALTH_BYTES,
+            deadline
+        );
+        transition provider_reply {
             |control|::CallResult::Ok { frame } -> blocks? check_ready(gate, provider, child, frame),
             |control|::CallResult::Failed { code } -> blocks? fail_child(gate, child, code)
         }
@@ -250,9 +257,9 @@ public machine retire_child(
     reaches none
     blocks?
 {
-    mutable record: [u64; 8];
-    let st: u64 = |kernel|::Kernel::task_try_wait(gate, child, @mutable record);
-    transition st == |kernel|::WOULD_BLOCK || st == |kernel|::TIMED_OUT {
+    mutable task_exit_words: [u64; 8];
+    let task_wait_status: u64 = |kernel|::Kernel::task_try_wait(gate, child, @mutable task_exit_words);
+    transition task_wait_status == |kernel|::WOULD_BLOCK || task_wait_status == |kernel|::TIMED_OUT {
         true -> blocks? cancel_and_wait(gate, child),
         _ -> done()
     }
@@ -263,8 +270,8 @@ public machine retire_child(
         reaches none
         blocks?
     {
-        let c: u64 = blocks? |task|::cancel(gate, child);
-        let w: |task|::Exit = blocks? |task|::wait(gate, child);
+        let cancel_status: u64 = blocks? |task|::cancel(gate, child);
+        let child_exit: |task|::Exit = blocks? |task|::wait(gate, child);
     }
     machine done()
         reaches none
@@ -317,8 +324,8 @@ public machine poll_health(
         blocks?
         terminates?
     {
-        let rep: |conn|::Reply = blocks? |conn|::poll(gate, @mutable provider.peer, now);
-        transition rep {
+        let provider_reply: |conn|::Reply = blocks? |conn|::poll(gate, @mutable provider.peer, now);
+        transition provider_reply {
             |conn|::Reply::Complete { frame, notification } -> blocks? check_ready(gate, frame, notification),
             |conn|::Reply::Object { frame, object } -> blocks? drop_obj(gate, object),
             |conn|::Reply::Endpoint { frame, endpoint } -> close_ep(gate, endpoint),
@@ -403,9 +410,9 @@ public machine gate_arm(
     terminates?
 {
     let w0: u64 = 0xf2u64 | ((phase & 255u64) << 8u64) | ((|store|::PUBLISH & 255u64) << 16u64);
-    let req: [u64; 8] = [w0, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let rep: |control|::CallResult = blocks? command(gate, clock, provider, @req, 4u64);
-    transition rep {
+    let request_words: [u64; 8] = [w0, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let provider_reply: |control|::CallResult = blocks? command(gate, clock, provider, @request_words, 4u64);
+    transition provider_reply {
         |control|::CallResult::Ok { frame } -> (frame.bytes == |protocol|::STORAGE_ARMED_BYTES && frame.payload[0] == |protocol|::STORAGE_ARMED_WORD),
         |control|::CallResult::Failed { code } -> (false)
     }
@@ -436,9 +443,9 @@ public machine gate_blocked(
         blocks?
         terminates?
     {
-        let req: [u64; 8] = [0xf6u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-        let rep: |control|::CallResult = blocks? command(gate, clock, provider, @req, 1u64);
-        transition rep {
+        let request_words: [u64; 8] = [0xf6u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let provider_reply: |control|::CallResult = blocks? command(gate, clock, provider, @request_words, 1u64);
+        transition provider_reply {
             |control|::CallResult::Ok { frame } -> blocks? check_frame(gate, clock, provider, deadline, frame),
             |control|::CallResult::Failed { code } -> (false)
         }
@@ -507,9 +514,9 @@ public machine gate_release(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [0xf3u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let rep: |control|::CallResult = blocks? command(gate, clock, provider, @req, 1u64);
-    transition rep {
+    let request_words: [u64; 8] = [0xf3u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let provider_reply: |control|::CallResult = blocks? command(gate, clock, provider, @request_words, 1u64);
+    transition provider_reply {
         |control|::CallResult::Ok { frame } -> (frame.bytes == |protocol|::STORAGE_RELEASED_BYTES && frame.payload[0] == |protocol|::STORAGE_RELEASED_WORD),
         |control|::CallResult::Failed { code } -> (false)
     }
@@ -524,7 +531,7 @@ public machine gate_expect_ready(
     blocks?
     terminates?
 {
-    let req: [u64; 8] = [
+    let request_words: [u64; 8] = [
         |protocol|::STORAGE_HEALTH_WORD,
         0u64,
         0u64,
@@ -534,8 +541,8 @@ public machine gate_expect_ready(
         0u64,
         0u64
     ];
-    let rep: |control|::CallResult = blocks? command(gate, clock, provider, @req, |protocol|::STORAGE_HEALTH_BYTES);
-    transition rep {
+    let provider_reply: |control|::CallResult = blocks? command(gate, clock, provider, @request_words, |protocol|::STORAGE_HEALTH_BYTES);
+    transition provider_reply {
         |control|::CallResult::Ok { frame } -> (frame.bytes == |protocol|::STORAGE_READY_BYTES && frame.payload[0] == |protocol|::STORAGE_READY_WORD),
         |control|::CallResult::Failed { code } -> (false)
     }
@@ -551,9 +558,9 @@ public machine arm_database_startup(
     terminates?
 {
     // Returns 0 = not fresh, 1 = fresh and armed, 2 = failed.
-    let req: [u64; 8] = [0xf4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    let rep: |control|::CallResult = blocks? command(gate, clock, provider, @req, 1u64);
-    transition rep {
+    let request_words: [u64; 8] = [0xf4u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let provider_reply: |control|::CallResult = blocks? command(gate, clock, provider, @request_words, 1u64);
+    transition provider_reply {
         |control|::CallResult::Ok { frame } -> blocks? check_fresh(gate, clock, provider, frame),
         |control|::CallResult::Failed { code } -> (2u64)
     }
