@@ -1,0 +1,217 @@
+// Phase 4 of the launch-established Matrix bootstrap lab:
+// One-shot immutable typed buffer handoff (`OFFER_KIND_ONESHOT_IMMUTABLE`)
+// without rings, ring headers, notifications, or reply channels:
+//   1. Valid sealed immutable object passes checked typed validation (ST_OK)
+//   2. Corrupted sealed immutable object rejected on checksum mismatch (ST_INVALID)
+//   3. Mutable shared page rejected as non-sealed by object_read (DENIED -> ST_INVALID)
+use {boot_contract}/bootstrap.omg as proto;
+use {runtime}/kernel.omg;
+use common.omg as cmn;
+
+public machine run_oneshot_client(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable env: [u64; 8];
+    let est: u64 = |kernel|::Kernel::environment(gate, @mutable env);
+    let ep: u64 = env[1u64];
+    transition est == 0u64 && env[0u64] == 1u64 && ep != 0u64 {
+        true -> blocks? check_three(gate, ep),
+        _ -> (50u64)
+    }
+
+    machine check_three(
+        gate: @|kernel|::Gate,
+        ep: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // 1. Valid sealed immutable payload.
+        mutable p1: [u64; 10];
+        let s1: u64 = blocks? |kernel|::Kernel::object_receive(gate, ep, @mutable p1);
+        let ok1: bool = blocks? validate_sealed_obj(gate, s1 == 0u64, p1[1u64], true);
+
+        // 2. Corrupted sealed immutable payload (bad checksum).
+        mutable p2: [u64; 10];
+        let s2: u64 = blocks? |kernel|::Kernel::object_receive(gate, ep, @mutable p2);
+        let ok2: bool = blocks? validate_sealed_obj(gate, s2 == 0u64, p2[1u64], false);
+
+        // 3. Mutable shared page (NOT sealed) -> object_read must return DENIED!
+        mutable p3: [u64; 10];
+        let s3: u64 = blocks? |kernel|::Kernel::shared_receive(gate, ep, @mutable p3);
+        let ok3: bool = blocks? reject_mutable_obj(gate, s3 == 0u64, p3[1u64]);
+
+        _ = |kernel|::Kernel::close(gate, ep);
+        transition ok1 && ok2 && ok3 {
+            true -> (0u64),
+            _ -> (51u64)
+        }
+    }
+
+    machine validate_sealed_obj(
+        gate: @|kernel|::Gate,
+        recv_ok: bool,
+        handle: u64,
+        expect_valid: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition recv_ok && handle != 0u64 {
+            true -> blocks? do_val(gate, handle, expect_valid),
+            _ -> (false)
+        }
+        machine do_val(
+            gate: @|kernel|::Gate,
+            handle: u64,
+            expect_valid: bool
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable words: [u64; 8];
+            let rd: u64 = blocks? |kernel|::Kernel::object_read(gate, handle, 0u64, @mutable words, 8u64);
+            let valid: bool = rd == 0u64 && |proto|::validate_oneshot(@words, |proto|::CONTRACT_ONESHOT_DATA);
+            let payload_ok: bool = words[3u64] == 7u64 && words[4u64] == 0x1010u64 && words[5u64] == 0x2020u64 && words[6u64] == 0x3030u64;
+            _ = blocks? |kernel|::Kernel::memory_release(gate, handle);
+            match expect_valid {
+                true -> (valid && payload_ok),
+                _ -> (rd == 0u64 && !valid)
+            }
+        }
+    }
+
+    machine reject_mutable_obj(
+        gate: @|kernel|::Gate,
+        recv_ok: bool,
+        handle: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition recv_ok && handle != 0u64 {
+            true -> blocks? do_rej(gate, handle),
+            _ -> (false)
+        }
+        machine do_rej(
+            gate: @|kernel|::Gate,
+            handle: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable words: [u64; 8];
+            let rd: u64 = blocks? |kernel|::Kernel::object_read(gate, handle, 0u64, @mutable words, 8u64);
+            _ = blocks? |kernel|::Kernel::memory_release(gate, handle);
+            rd == |kernel|::DENIED
+        }
+    }
+}
+
+public machine phase4_oneshot_immutable(
+    gate: @|kernel|::Gate,
+    exec_handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let launch: u64 = |cmn|::reserve_child(gate, exec_handle, 0u64, 4u64, 2u64);
+    let ch: |cmn|::Pair = |cmn|::make_channel_pair(gate);
+    transition |cmn|::is_ok(launch) && ch.ok {
+        true -> blocks? run_p4(gate, launch, ch.a, ch.b),
+        _ -> (false)
+    }
+
+    machine run_p4(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        parent_ep: u64,
+        child_ep: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let child: u64 = blocks? |cmn|::spawn_role_one_init(gate, launch, |cmn|::ROLE_ONESHOT_CLIENT, child_ep);
+        transition |cmn|::is_ok(child) {
+            true -> blocks? send_three(gate, launch, child, parent_ep),
+            _ -> abort_p4(gate, launch, parent_ep, child_ep)
+        }
+    }
+
+    machine send_three(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        parent_ep: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // 1. Valid sealed immutable object.
+        let valid_rec: [u64; 8] = |proto|::pack_oneshot(|proto|::CONTRACT_ONESHOT_DATA, 7u64, 0x1010u64, 0x2020u64, 0x3030u64);
+        mutable buf: [u64; 2048];
+        buf[0u64] = valid_rec[0u64];
+        buf[1u64] = valid_rec[1u64];
+        buf[2u64] = valid_rec[2u64];
+        buf[3u64] = valid_rec[3u64];
+        buf[4u64] = valid_rec[4u64];
+        buf[5u64] = valid_rec[5u64];
+        buf[6u64] = valid_rec[6u64];
+        buf[7u64] = valid_rec[7u64];
+        let o1: u64 = blocks? |kernel|::Kernel::object_create(gate, @buf, 64u64);
+        let s1: bool = |cmn|::is_ok(o1) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, o1));
+        _ = blocks? |kernel|::Kernel::memory_release(gate, o1);
+
+        // 2. Corrupted sealed immutable object (flip checksum).
+        buf[7u64] = valid_rec[7u64] ^ 0xFFu64;
+        let o2: u64 = blocks? |kernel|::Kernel::object_create(gate, @buf, 64u64);
+        let s2: bool = |cmn|::is_ok(o2) && (blocks? |cmn|::send_obj_cap(gate, parent_ep, o2));
+        _ = blocks? |kernel|::Kernel::memory_release(gate, o2);
+
+        // 3. Mutable shared page (NOT sealed!).
+        let m3: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+        let sh3: bool = |cmn|::is_ok(m3) && (blocks? |kernel|::Kernel::memory_share(gate, m3)) == 0u64;
+        let w3: bool = sh3 && (blocks? |kernel|::Kernel::shared_write(gate, m3, 0u64, @valid_rec, 8u64)) == 0u64;
+        let s3: bool = w3 && (blocks? |cmn|::send_shared_cap(gate, parent_ep, m3));
+        _ = blocks? |kernel|::Kernel::memory_release(gate, m3);
+
+        let ex: bool = blocks? |cmn|::wait_child_zero(gate, child);
+        _ = |kernel|::Kernel::close(gate, parent_ep);
+        let rel: bool = |kernel|::Kernel::task_release(gate, launch) == 0u64;
+        transition {
+            !s1 -> fail_p4(gate, "p4: fail s1\n"),
+            !s2 -> fail_p4(gate, "p4: fail s2\n"),
+            !s3 -> fail_p4(gate, "p4: fail s3\n"),
+            !ex -> fail_p4(gate, "p4: fail ex\n"),
+            !rel -> fail_p4(gate, "p4: fail rel\n"),
+            _ -> (true)
+        }
+    }
+
+    machine fail_p4(
+        gate: @|kernel|::Gate,
+        s: @[u8]
+    ) -> bool
+        reaches none
+    {
+        |cmn|::log_bytes(gate, s);
+        false
+    }
+
+    machine abort_p4(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        p_ep: u64,
+        c_ep: u64
+    ) -> bool
+        reaches none
+    {
+        _ = |kernel|::Kernel::close(gate, p_ep);
+        _ = |kernel|::Kernel::close(gate, c_ep);
+        _ = |kernel|::Kernel::task_release(gate, launch);
+        false
+    }
+}

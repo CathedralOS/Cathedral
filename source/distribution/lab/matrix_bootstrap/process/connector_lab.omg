@@ -1,0 +1,633 @@
+// Phases 1 & 2 of the launch-established Matrix bootstrap lab:
+//   - Phase 1: absence-of-broker refusal (DENIED), zero-private-pages child
+//     retrieving its launch-established connector with zero startup endpoints
+//     and zero broker main args, hardware-enforced c2m/m2c write/read isolation,
+//     and first-allocator acquisition provisioned by the parent/provider.
+//   - Phase 2: declared-import manifest/owner ceiling enforcement (ignoring
+//     friendly names), repeated singleton lookup preserving monotonic req_id,
+//     permanent close/no-revival, and acquired SubsystemClient surviving broker
+//     closure with zero broker lookups.
+use {omega}/language/core/math/nat.omg as omega_nat;
+use {boot_contract}/bootstrap.omg as proto;
+use {boot_lib}/connector.omg as conn;
+use {boot_lib}/offers.omg;
+use {runtime}/kernel.omg;
+use common.omg as cmn;
+
+// --- Child: ROLE_NO_BROKER --------------------------------------------------
+
+public machine run_no_broker(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable env: [u64; 8];
+    let est: u64 = |kernel|::Kernel::environment(gate, @mutable env);
+    mutable mc: |conn|::MatrixClient = |conn|::client_empty();
+    let res: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, @mutable mc);
+    let denied_ok: bool = match res {
+        |conn|::LookupOutcome::Unavailable { code } -> (code == |kernel|::DENIED),
+        _ -> (false)
+    };
+    transition est == 0u64 && env[0u64] == 0u64 && denied_ok {
+        true -> (0u64),
+        _ -> (10u64)
+    }
+}
+
+// --- Child: ROLE_ZERO_PRIV --------------------------------------------------
+
+public machine run_zero_priv(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    // 1. Confirm zero startup endpoints and zero direct allocation authority.
+    mutable env: [u64; 8];
+    let est: u64 = |kernel|::Kernel::environment(gate, @mutable env);
+    let alloc_res: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    let no_alloc: bool = alloc_res == |kernel|::DENIED || alloc_res == |kernel|::NO_MEMORY;
+
+    // 2. Retrieve launch-established Matrix connector with zero main-arg handle.
+    mutable mc: |conn|::MatrixClient = |conn|::client_empty();
+    let lk: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, @mutable mc);
+    let lk_ok: bool = match lk {
+        |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } ->
+            (handles.version == |proto|::PROTOCOL_VERSION && handles.writer != 0u64 && handles.reader != 0u64 && handles.wait != 0u64 && handles.signal != 0u64
+                && handles.grant_tx != 0u64 && handles.grant_rx != 0u64 && handles.flags == 0xCAFEu64 && next_req_id == 1u64 && lookup_count == 1u64),
+        _ -> (false)
+    };
+
+    // 3. Prove unidirectional write/read isolation: child cannot write to m2c reader.
+    let bad_w: [u64; 8] = [0xBADu64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let w_reader_st: u64 = blocks? |kernel|::Kernel::shared_write(gate, mc.handles.reader, 0u64, @bad_w, 1u64);
+    let iso_ok: bool = w_reader_st == |kernel|::DENIED;
+
+    transition est == 0u64 && env[0u64] == 0u64 && no_alloc && lk_ok && iso_ok {
+        true -> blocks? acquire_allocator(gate, @mutable mc),
+        _ -> blocks? fail_close(gate, @mutable mc, 20u64)
+    }
+
+    machine acquire_allocator(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let sr: |conn|::SendOutcome = blocks? |conn|::client_send(gate, mc, |proto|::OP_ACQUIRE, |proto|::CONTRACT_ALLOCATOR, 0u64, 0u64, 0u64, 0u64);
+        let send_ok: bool = match sr {
+            |conn|::SendOutcome::Ok { req_id } -> (req_id == 1u64),
+            _ -> (false)
+        };
+        let rr: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+        let resp_ok: bool = match rr {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w0 == 1u64 && w1 == |proto|::ST_OK && w2 == |proto|::OFFER_KIND_ALLOCATOR),
+            _ -> (false)
+        };
+        transition send_ok && resp_ok {
+            true -> blocks? accept_and_use(gate, mc),
+            _ -> blocks? fail_close(gate, mc, 21u64)
+        }
+    }
+
+    machine accept_and_use(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let acc: |conn|::AcceptDuplexOutcome = blocks? |conn|::accept_duplex_offer(gate, mc.handles.grant_rx, |proto|::CONTRACT_ALLOCATOR, true, false);
+        transition acc {
+            |conn|::AcceptDuplexOutcome::Ok { sub } -> blocks? use_alloc(gate, mc, sub),
+            _ -> blocks? fail_close(gate, mc, 22u64)
+        }
+    }
+
+    machine use_alloc(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient,
+        sub0: |conn|::SubsystemClient
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable sub: |conn|::SubsystemClient = sub0;
+        // Read sealed allocator backing descriptor supplied by provider (zero child allocation!).
+        mutable desc: [u64; 8];
+        let rd_st: u64 = blocks? |kernel|::Kernel::object_read(gate, sub.backing_mem, 0u64, @mutable desc, 4u64);
+        let desc_ok: bool = rd_st == 0u64 && desc[0u64] == 0xA110C001u64 && desc[1u64] == 4096u64;
+        // Call the acquired allocator service directly.
+        let call_res: |conn|::CallOutcome = blocks? |conn|::subsystem_call(gate, @mutable sub, 1u64, 4096u64, 0u64);
+        let call_ok: bool = match call_res {
+            |conn|::CallOutcome::Ok { w0, w1, w2, w3 } -> (w0 == 0xA110u64 && w1 == 4096u64),
+            _ -> (false)
+        };
+        blocks? |conn|::subsystem_close(gate, @mutable sub);
+        blocks? |conn|::client_close(gate, mc);
+        transition desc_ok && call_ok {
+            true -> (0u64),
+            _ -> (23u64)
+        }
+    }
+
+    machine fail_close(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        blocks? |conn|::client_close(gate, mc);
+        code
+    }
+}
+
+// --- Child: ROLE_CLIENT_CEILINGS --------------------------------------------
+
+public machine run_client_ceilings(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable mc: |conn|::MatrixClient = |conn|::client_empty();
+    let l1: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, @mutable mc);
+    let h1: |conn|::ConnectorHandles = match l1 {
+        |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } -> (handles),
+        _ -> |conn|::empty_handles()
+    };
+    let ok1: bool = match l1 {
+        |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } -> (handles.writer != 0u64 && next_req_id == 1u64 && lookup_count == 1u64),
+        _ -> (false)
+    };
+    // Repeat lookup 4 more times: identical handles, monotonic lookup_count, no state reset.
+    let ok_rep: bool = blocks? repeat_lookups(gate, @mutable mc, h1, 2u64);
+    transition ok1 && ok_rep {
+        true -> blocks? test_acquisitions(gate, @mutable mc),
+        _ -> blocks? fail_c(gate, @mutable mc, 30u64)
+    }
+
+    machine same_handles(
+        a: |conn|::ConnectorHandles,
+        b: |conn|::ConnectorHandles
+    ) -> bool
+        reaches none
+    {
+        a.version == b.version && a.writer == b.writer && a.reader == b.reader && a.wait == b.wait && a.signal == b.signal && a.grant_tx == b.grant_tx
+            && a.grant_rx == b.grant_rx && a.flags == b.flags
+    }
+
+    machine repeat_lookups(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient,
+        expect_h: |conn|::ConnectorHandles,
+        expect_n: u64
+    ) -> bool
+        requires expect_n >= 2u64 && expect_n <= 6u64
+        reaches none
+        blocks?
+        terminates by expect_n -> |omega_nat|::Nat::IncreasingTo(6u64)
+    {
+        transition expect_n <= 5u64 {
+            true -> blocks? step_l(gate, mc, expect_h, expect_n),
+            _ -> (true)
+        }
+
+        machine step_l(
+            gate: @|kernel|::Gate,
+            mc: @mutable |conn|::MatrixClient,
+            expect_h: |conn|::ConnectorHandles,
+            expect_n: u64
+        ) -> bool
+            requires expect_n >= 2u64 && expect_n <= 5u64
+            reaches none
+            blocks?
+            terminates by expect_n -> |omega_nat|::Nat::IncreasingTo(6u64)
+        {
+            let res: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, mc);
+            let ok: bool = match res {
+                |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } ->
+                    (same_handles(handles, expect_h) && next_req_id == 1u64 && lookup_count == expect_n),
+                _ -> (false)
+            };
+            transition ok {
+                true -> blocks? repeat_lookups(gate, mc, expect_h, expect_n + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+
+    machine req_and_status(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient,
+        contract_id: u64,
+        friendly_hint: u64,
+        expect_rid: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let sr: |conn|::SendOutcome = blocks? |conn|::client_send(gate, mc, |proto|::OP_ACQUIRE, contract_id, friendly_hint, 0u64, 0u64, 0u64);
+        let sok: bool = match sr {
+            |conn|::SendOutcome::Ok { req_id } -> (req_id == expect_rid),
+            _ -> (false)
+        };
+        transition sok {
+            true -> blocks? recv_st(gate, mc, expect_rid),
+            _ -> (|proto|::ST_INVALID)
+        }
+        machine recv_st(
+            gate: @|kernel|::Gate,
+            mc: @mutable |conn|::MatrixClient,
+            expect_rid: u64
+        ) -> u64
+            reaches none
+            blocks?
+        {
+            let rr: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+            match rr {
+                |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } ->
+                    (
+                        match w0 == expect_rid {
+                            true -> (w1),
+                            _ -> (|proto|::ST_INVALID)
+                        }
+                    ),
+                _ -> (|proto|::ST_INVALID)
+            }
+        }
+    }
+
+    machine test_acquisitions(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // req 1: CONTRACT_RENDERING (in manifest AND owner mask) -> ST_OK + service offer.
+        let st1: u64 = blocks? req_and_status(gate, mc, |proto|::CONTRACT_RENDERING, 0u64, 1u64);
+        let acc: |conn|::AcceptDuplexOutcome = match st1 == |proto|::ST_OK {
+            true -> blocks? |conn|::accept_duplex_offer(gate, mc.handles.grant_rx, |proto|::CONTRACT_RENDERING, false, false),
+            _ -> (|conn|::AcceptDuplexOutcome::Err { status: |proto|::ST_INVALID })
+        };
+        transition acc {
+            |conn|::AcceptDuplexOutcome::Ok { sub } -> blocks? test_denials_and_survival(gate, mc, sub),
+            _ -> blocks? fail_c(gate, mc, 31u64)
+        }
+    }
+
+    machine test_denials_and_survival(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient,
+        sub0: |conn|::SubsystemClient
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        mutable sub: |conn|::SubsystemClient = sub0;
+        // req 2: CONTRACT_STORAGE (in manifest, withheld by owner) -> ST_DENIED.
+        let st2: u64 = blocks? req_and_status(gate, mc, |proto|::CONTRACT_STORAGE, 0u64, 2u64);
+        // req 3: CONTRACT_ALLOCATOR (undeclared in manifest) -> ST_DENIED.
+        let st3: u64 = blocks? req_and_status(gate, mc, |proto|::CONTRACT_ALLOCATOR, 0u64, 3u64);
+        // req 4: friendly-name hijack ("renderin" with CONTRACT_STORAGE) -> ST_DENIED.
+        let st4: u64 = blocks? req_and_status(gate, mc, |proto|::CONTRACT_STORAGE, |cmn|::FRIENDLY_RENDERING_TAG, 4u64);
+        // Lookup again -> next_req_id must now be 5 (coordinated singleton state preserved!).
+        let lk5: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, mc);
+        let lk5_ok: bool = match lk5 {
+            |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } -> (next_req_id == 5u64 && lookup_count == 6u64),
+            _ -> (false)
+        };
+        // Routine subsystem call BEFORE closing Matrix connector.
+        let c1: |conn|::CallOutcome = blocks? |conn|::subsystem_call(gate, @mutable sub, 1u64, 42u64, 0u64);
+        let c1_ok: bool = match c1 {
+            |conn|::CallOutcome::Ok { w0, w1, w2, w3 } -> (w0 == 101u64 && w1 == 84u64),
+            _ -> (false)
+        };
+        // Notify broker we are closing, then permanently close Matrix connector.
+        _ = blocks? |conn|::client_send(gate, mc, |proto|::OP_CLOSE, 0u64, 0u64, 0u64, 0u64, 0u64);
+        blocks? |conn|::client_close(gate, mc);
+        // Confirm connector never revives after close.
+        let lk_closed: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, mc);
+        let closed_ok: bool = match lk_closed {
+            |conn|::LookupOutcome::Closed -> (true),
+            _ -> (false)
+        };
+        let send_after: |conn|::SendOutcome = blocks? |conn|::client_send(gate, mc, |proto|::OP_PING, 0u64, 0u64, 0u64, 0u64, 0u64);
+        let send_closed_ok: bool = match send_after {
+            |conn|::SendOutcome::Err { status } -> (status == |proto|::ST_CLOSED),
+            _ -> (false)
+        };
+        // Routine subsystem call AFTER Matrix connector closed on BOTH sides!
+        let c2: |conn|::CallOutcome = blocks? |conn|::subsystem_call(gate, @mutable sub, 2u64, 99u64, 0u64);
+        let c2_ok: bool = match c2 {
+            |conn|::CallOutcome::Ok { w0, w1, w2, w3 } -> (w0 == 202u64 && w1 == 198u64),
+            _ -> (false)
+        };
+        blocks? |conn|::subsystem_close(gate, @mutable sub);
+        transition st2 == |proto|::ST_DENIED && st3 == |proto|::ST_DENIED && st4 == |proto|::ST_DENIED && lk5_ok && c1_ok && closed_ok && send_closed_ok
+                && c2_ok {
+            true -> (0u64),
+            _ -> (32u64)
+        }
+    }
+
+    machine fail_c(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        blocks? |conn|::client_close(gate, mc);
+        code
+    }
+}
+
+// --- Coordinator: Phase 1 ---------------------------------------------------
+
+public machine phase1_launch_and_zero_priv(
+    gate: @|kernel|::Gate,
+    exec_handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    // 1A. Child launched WITHOUT Matrix connector must observe DENIED.
+    let l_nb: u64 = |cmn|::reserve_child(gate, exec_handle, 1u64, 1u64, 1u64);
+    let c_nb: u64 = match |cmn|::is_ok(l_nb) {
+        true -> blocks? |cmn|::spawn_role_no_init(gate, l_nb, |cmn|::ROLE_NO_BROKER),
+        _ -> (|kernel|::BAD_HANDLE)
+    };
+    let ok_nb: bool = |cmn|::is_ok(c_nb) && (blocks? |cmn|::wait_child_zero(gate, c_nb));
+    let rel_nb: bool = |cmn|::is_ok(l_nb) && |kernel|::Kernel::task_release(gate, l_nb) == 0u64;
+
+    // 1B. Child reserved with private_pages=0, launch-established connector installed.
+    let l_zp: u64 = |cmn|::reserve_child(gate, exec_handle, 0u64, 4u64, 4u64);
+    transition {
+        !ok_nb -> fail_msg(gate, "p1: fail no-broker child\n"),
+        !rel_nb -> fail_msg(gate, "p1: fail no-broker release\n"),
+        !|cmn|::is_ok(l_zp) -> fail_msg(gate, "p1: fail zp reserve\n"),
+        _ -> blocks? run_zp_parent(gate, l_zp)
+    }
+
+    machine fail_msg(
+        gate: @|kernel|::Gate,
+        s: @[u8]
+    ) -> bool
+        reaches none
+    {
+        |cmn|::log_bytes(gate, s);
+        false
+    }
+
+    machine run_zp_parent(
+        gate: @|kernel|::Gate,
+        launch: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable inst: |cmn|::InstalledChild = blocks? |cmn|::install_connector_on_launch(gate, launch, 0xCAFEu64, true);
+        // Verify parent lost write authority to c2m: old_c2m is BAD_HANDLE and parent_read rejects write.
+        let dummy: [u64; 8] = [1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let old_st: u64 = blocks? |kernel|::Kernel::shared_write(gate, inst.old_c2m, 0u64, @dummy, 1u64);
+        let pr_w_st: u64 = blocks? |kernel|::Kernel::shared_write(gate, inst.link.reader, 0u64, @dummy, 1u64);
+        let iso_parent: bool = inst.ok && old_st == |kernel|::BAD_HANDLE && pr_w_st == |kernel|::DENIED;
+        transition {
+            !inst.ok -> blocks? abort_msg(gate, launch, @mutable inst.link, "p1: fail install_connector\n"),
+            old_st != |kernel|::BAD_HANDLE -> blocks? abort_msg(gate, launch, @mutable inst.link, "p1: fail old_c2m not BAD_HANDLE\n"),
+            pr_w_st != |kernel|::DENIED -> blocks? abort_msg(gate, launch, @mutable inst.link, "p1: fail parent_read not DENIED\n"),
+            _ -> blocks? spawn_zp(gate, launch, @mutable inst.link)
+        }
+    }
+
+    machine spawn_zp(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        link: @mutable |conn|::BrokerLink
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let child: u64 = blocks? |cmn|::spawn_role_no_init(gate, launch, |cmn|::ROLE_ZERO_PRIV);
+        transition |cmn|::is_ok(child) {
+            true -> blocks? serve_zp(gate, launch, child, link),
+            _ -> blocks? abort_msg(gate, launch, link, "p1: fail spawn zp\n")
+        }
+    }
+
+    machine serve_zp(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        link: @mutable |conn|::BrokerLink
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let req: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, link, 200u64);
+        let req_ok: bool = match req {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w0 == 1u64 && w1 == |proto|::OP_ACQUIRE && w2 == |proto|::CONTRACT_ALLOCATOR),
+            _ -> (false)
+        };
+        // Provision duplex allocator service channels + 1-page sealed descriptor object (parent-funded!).
+        let req_ch: |cmn|::Pair = |cmn|::make_channel_pair(gate);
+        let rep_ch: |cmn|::Pair = |cmn|::make_channel_pair(gate);
+        mutable desc_words: [u64; 2048];
+        desc_words[0u64] = 0xA110C001u64;
+        desc_words[1u64] = 4096u64;
+        let backing: u64 = blocks? |kernel|::Kernel::object_create(gate, @desc_words, 64u64);
+        let send_tx: bool = req_ok && req_ch.ok && rep_ch.ok && |cmn|::is_ok(backing) && (blocks? |cmn|::send_ep_cap(gate, link.grant_tx, req_ch.a));
+        let rep_ok: bool = send_tx && (blocks? |conn|::broker_link_send(gate, link, 1u64, |proto|::ST_OK, |proto|::OFFER_KIND_ALLOCATOR, 0u64, 0u64, 0u64, 0u64));
+        let send_rx: bool = rep_ok && (blocks? |cmn|::send_ep_cap(gate, link.grant_tx, rep_ch.b));
+        let send_obj: bool = send_rx && (blocks? |cmn|::send_obj_cap(gate, link.grant_tx, backing));
+        _ = blocks? |kernel|::Kernel::memory_release(gate, backing);
+
+        // Serve one direct call on the allocator service (recv on req_ch.b, reply on rep_ch.a).
+        let m: |cmn|::Msg = match send_obj {
+            true -> blocks? |cmn|::recv_msg(gate, req_ch.b),
+            _ -> (|cmn|::Msg { ok: false, w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
+        };
+        let ans_ok: bool = m.ok && m.w0 == 1u64 && m.w1 == 4096u64 && |cmn|::send_msg(gate, rep_ch.a, 0xA110u64, 4096u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        _ = |kernel|::Kernel::close(gate, req_ch.b);
+        _ = |kernel|::Kernel::close(gate, rep_ch.a);
+        let exited: bool = blocks? |cmn|::wait_child_zero(gate, child);
+        blocks? |conn|::broker_link_close(gate, link);
+        let rel: bool = |kernel|::Kernel::task_release(gate, launch) == 0u64;
+        transition {
+            !req_ok -> fail_msg(gate, "p1: fail req_ok\n"),
+            !send_tx -> fail_msg(gate, "p1: fail send_tx\n"),
+            !rep_ok -> fail_msg(gate, "p1: fail rep_ok\n"),
+            !send_rx -> fail_msg(gate, "p1: fail send_rx\n"),
+            !send_obj -> fail_msg(gate, "p1: fail send_obj\n"),
+            !ans_ok -> fail_msg(gate, "p1: fail ans_ok\n"),
+            !exited -> fail_msg(gate, "p1: fail exited\n"),
+            !rel -> fail_msg(gate, "p1: fail rel\n"),
+            _ -> (true)
+        }
+    }
+
+    machine abort_msg(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        link: @mutable |conn|::BrokerLink,
+        s: @[u8]
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        |cmn|::log_bytes(gate, s);
+        blocks? |conn|::broker_link_close(gate, link);
+        _ = |kernel|::Kernel::task_release(gate, launch);
+        false
+    }
+}
+
+// --- Coordinator: Phase 2 ---------------------------------------------------
+
+public machine phase2_ceilings_singleton_and_survival(
+    gate: @|kernel|::Gate,
+    exec_handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let launch: u64 = |cmn|::reserve_child(gate, exec_handle, 2u64, 4u64, 4u64);
+    transition |cmn|::is_ok(launch) {
+        true -> blocks? start_p2(gate, launch),
+        _ -> (false)
+    }
+
+    machine start_p2(
+        gate: @|kernel|::Gate,
+        launch: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable inst: |cmn|::InstalledChild = blocks? |cmn|::install_connector_on_launch(gate, launch, 0x2002u64, true);
+        let child: u64 = match inst.ok {
+            true -> blocks? |cmn|::spawn_role_no_init(gate, launch, |cmn|::ROLE_CLIENT_CEILINGS),
+            _ -> (|kernel|::BAD_HANDLE)
+        };
+        transition |cmn|::is_ok(child) {
+            true -> blocks? serve_p2(gate, launch, child, @mutable inst.link),
+            _ -> blocks? abort_p2(gate, launch, @mutable inst.link)
+        }
+    }
+
+    machine serve_p2(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        child: u64,
+        link: @mutable |conn|::BrokerLink
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let manifest_mask: u64 = |proto|::CONTRACT_RENDERING | |proto|::CONTRACT_STORAGE;
+        let owner_mask: u64 = |proto|::CONTRACT_RENDERING;
+        // Req 1: CONTRACT_RENDERING -> ST_OK, send duplex service channel pair.
+        let r1: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, link, 200u64);
+        let req_ch: |cmn|::Pair = |cmn|::make_channel_pair(gate);
+        let rep_ch: |cmn|::Pair = |cmn|::make_channel_pair(gate);
+        let ok1: bool = match r1 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } ->
+                (w0 == 1u64 && w1 == |proto|::OP_ACQUIRE && |offers|::resolve_import(manifest_mask, owner_mask, w2) == |proto|::ST_OK && req_ch.ok
+                    && rep_ch.ok && (blocks? |cmn|::send_ep_cap(gate, link.grant_tx, req_ch.a)) && (blocks? |conn|::broker_link_send(
+                    gate,
+                    link,
+                    1u64,
+                    |proto|::ST_OK,
+                    |proto|::OFFER_KIND_DUPLEX_SERVICE,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64
+                )) && (blocks? |cmn|::send_ep_cap(gate, link.grant_tx, rep_ch.b))),
+            _ -> (false)
+        };
+        // Req 2..4: denied by owner/manifest/friendly-name-ignored rules.
+        let ok2: bool = ok1 && (blocks? handle_denied(gate, link, manifest_mask, owner_mask, 2u64));
+        let ok3: bool = ok2 && (blocks? handle_denied(gate, link, manifest_mask, owner_mask, 3u64));
+        let ok4: bool = ok3 && (blocks? handle_denied(gate, link, manifest_mask, owner_mask, 4u64));
+        // Direct subsystem call #1 BEFORE broker link closes.
+        let m1: |cmn|::Msg = match ok4 {
+            true -> blocks? |cmn|::recv_msg(gate, req_ch.b),
+            _ -> (|cmn|::Msg { ok: false, w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
+        };
+        let call1_ok: bool = m1.ok && m1.w0 == 1u64 && m1.w1 == 42u64 && |cmn|::send_msg(gate, rep_ch.a, 101u64, 84u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        // Receive OP_CLOSE from child and close parent's BrokerLink completely!
+        let r_cls: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, link, 200u64);
+        let cls_ok: bool = match r_cls {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w1 == |proto|::OP_CLOSE),
+            _ -> (false)
+        };
+        blocks? |conn|::broker_link_close(gate, link);
+        // Direct subsystem call #2 AFTER broker connector is completely closed!
+        let m2: |cmn|::Msg = match call1_ok && cls_ok {
+            true -> blocks? |cmn|::recv_msg(gate, req_ch.b),
+            _ -> (|cmn|::Msg { ok: false, w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
+        };
+        let call2_ok: bool = m2.ok && m2.w0 == 2u64 && m2.w1 == 99u64 && |cmn|::send_msg(gate, rep_ch.a, 202u64, 198u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
+        _ = |kernel|::Kernel::close(gate, req_ch.b);
+        _ = |kernel|::Kernel::close(gate, rep_ch.a);
+        let exited: bool = blocks? |cmn|::wait_child_zero(gate, child);
+        let rel: bool = |kernel|::Kernel::task_release(gate, launch) == 0u64;
+        ok4 && call1_ok && cls_ok && call2_ok && exited && rel
+    }
+
+    machine handle_denied(
+        gate: @|kernel|::Gate,
+        link: @mutable |conn|::BrokerLink,
+        manifest_mask: u64,
+        owner_mask: u64,
+        expect_rid: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let r: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, link, 200u64);
+        match r {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> blocks? reply_den(gate, link, manifest_mask, owner_mask, expect_rid, w0, w1, w2),
+            _ -> (false)
+        }
+        machine reply_den(
+            gate: @|kernel|::Gate,
+            link: @mutable |conn|::BrokerLink,
+            manifest_mask: u64,
+            owner_mask: u64,
+            expect_rid: u64,
+            rid: u64,
+            op: u64,
+            cid: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            let st: u64 = |offers|::resolve_import(manifest_mask, owner_mask, cid);
+            let sent: bool = blocks? |conn|::broker_link_send(gate, link, rid, st, 0u64, 0u64, 0u64, 0u64, 0u64);
+            rid == expect_rid && op == |proto|::OP_ACQUIRE && st == |proto|::ST_DENIED && sent
+        }
+    }
+
+    machine abort_p2(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        link: @mutable |conn|::BrokerLink
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        blocks? |conn|::broker_link_close(gate, link);
+        _ = |kernel|::Kernel::task_release(gate, launch);
+        false
+    }
+}

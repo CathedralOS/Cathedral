@@ -1,0 +1,571 @@
+// Phase 3 of the launch-established Matrix bootstrap lab:
+// Bounded zero-heap OfferQueue exercised live across two concurrent children
+// (CHILD_OFFER_A and CHILD_OFFER_B):
+//   - Offer-before-wait staging and acceptance
+//   - Foreign recipient refusal (ST_FOREIGN)
+//   - Replay and stale-incarnation refusal (ST_STALE) + wrong-rights (ST_DENIED)
+//   - Bounded 8-slot overflow backpressure (ST_QUEUE_FULL)
+//   - Cancel-unaccepted (ST_CANCELLED) vs cancel-after-accept settlement
+//     (AlreadyAccepted -> sender does NOT reclaim accepted backing)
+//   - Partial acceptance cleanup (dropped piece 1 without publishing half-installed client)
+use {omega}/language/core/math/nat.omg;
+use {boot_contract}/bootstrap.omg as proto;
+use {boot_lib}/connector.omg as conn;
+use {boot_lib}/offers.omg;
+use {runtime}/kernel.omg;
+use common.omg as cmn;
+
+// --- Child A: offer-before-wait, replay refusal, cancelled-offer refusal,
+//              and verifying accepted backing survives sender timeout/cancel ---
+
+public machine run_offer_child_a(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable mc: |conn|::MatrixClient = |conn|::client_empty();
+    let lk: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, @mutable mc);
+    let ok_lk: bool = match lk {
+        |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } -> (handles.writer != 0u64),
+        _ -> (false)
+    };
+    transition ok_lk {
+        true -> blocks? step_a(gate, @mutable mc),
+        _ -> (40u64)
+    }
+
+    machine step_a(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // 1. Accept Offer #1 staged BEFORE Child A waited/requested!
+        _ = blocks? |conn|::client_send(
+            gate,
+            mc,
+            |proto|::OP_OFFER_ACK,
+            1u64,
+            |proto|::CONTRACT_RENDERING,
+            |proto|::RIGHT_READ | |proto|::RIGHT_WRITE,
+            0u64,
+            0u64
+        );
+        let r1: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+        let ok1: bool = match r1 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w1 == |proto|::ST_OK && w2 == 0x1111u64 && w3 == 0x2222u64),
+            _ -> (false)
+        };
+        // Receive the accepted sealed backing object over grant_rx.
+        mutable obj_pkt: [u64; 10];
+        let ost: u64 = blocks? |kernel|::Kernel::object_receive(gate, mc.handles.grant_rx, @mutable obj_pkt);
+        let backing: u64 = obj_pkt[1u64];
+
+        // 2. Replay Offer #1 -> must return ST_STALE!
+        _ = blocks? |conn|::client_send(
+            gate,
+            mc,
+            |proto|::OP_OFFER_ACK,
+            1u64,
+            |proto|::CONTRACT_RENDERING,
+            |proto|::RIGHT_READ | |proto|::RIGHT_WRITE,
+            0u64,
+            0u64
+        );
+        let r2: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+        let ok2: bool = match r2 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w1 == |proto|::ST_STALE),
+            _ -> (false)
+        };
+
+        // 3. Attempt to accept Offer #2 after broker cancelled it -> ST_CANCELLED!
+        _ = blocks? |conn|::client_send(gate, mc, |proto|::OP_OFFER_ACK, 2u64, |proto|::CONTRACT_RENDERING, |proto|::RIGHT_READ, 0u64, 0u64);
+        let r3: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+        let ok3: bool = match r3 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w1 == |proto|::ST_CANCELLED),
+            _ -> (false)
+        };
+
+        // 4. After broker attempted cancel-after-accept on Offer #1, accepted
+        //    backing MUST still be readable and intact!
+        mutable words: [u64; 8];
+        let rd_ok: bool = ost == 0u64 && backing != 0u64 && (blocks? |kernel|::Kernel::object_read(gate, backing, 0u64, @mutable words, 4u64)) == 0u64
+            && words[0u64] == 0xACED0001u64 && words[1u64] == 0x5E771E00u64;
+        let _rel: u64 = match backing != 0u64 {
+            true -> blocks? |kernel|::Kernel::memory_release(gate, backing),
+            _ -> (0u64)
+        };
+        blocks? |conn|::client_close(gate, mc);
+        transition {
+            !ok1 -> fail_a(gate, "p3-a: fail ok1\n"),
+            !ok2 -> fail_a(gate, "p3-a: fail ok2\n"),
+            !ok3 -> fail_a(gate, "p3-a: fail ok3\n"),
+            ost != 0u64 -> fail_a(gate, "p3-a: fail ost\n"),
+            backing == 0u64 -> fail_a(gate, "p3-a: fail backing0\n"),
+            !rd_ok -> fail_a(gate, "p3-a: fail rd_ok\n"),
+            _ -> (0u64)
+        }
+    }
+
+    machine fail_a(
+        gate: @|kernel|::Gate,
+        s: @[u8]
+    ) -> u64
+        reaches none
+    {
+        |cmn|::log_bytes(gate, s);
+        41u64
+    }
+}
+
+// --- Child B: foreign refusal + partial-acceptance cleanup ------------------
+
+public machine run_offer_child_b(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable mc: |conn|::MatrixClient = |conn|::client_empty();
+    let lk: |conn|::LookupOutcome = blocks? |conn|::client_lookup(gate, @mutable mc);
+    let ok_lk: bool = match lk {
+        |conn|::LookupOutcome::Ok { handles, next_req_id, lookup_count } -> (handles.writer != 0u64),
+        _ -> (false)
+    };
+    transition ok_lk {
+        true -> blocks? step_b(gate, @mutable mc),
+        _ -> (45u64)
+    }
+
+    machine step_b(
+        gate: @|kernel|::Gate,
+        mc: @mutable |conn|::MatrixClient
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // 1. Try to accept Offer #2 owned by Child A -> ST_FOREIGN!
+        _ = blocks? |conn|::client_send(gate, mc, |proto|::OP_OFFER_ACK, 2u64, |proto|::CONTRACT_RENDERING, |proto|::RIGHT_READ, 0u64, 0u64);
+        let r1: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+        let ok1: bool = match r1 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w1 == |proto|::ST_FOREIGN),
+            _ -> (false)
+        };
+
+        // 2. Partial acceptance: broker sends piece 1 (endpoint) on grant_rx but omits
+        //    piece 2 (backing object). accept_duplex_offer must drop piece 1 and NOT
+        //    publish a half-installed SubsystemClient!
+        _ = blocks? |conn|::client_send(gate, mc, |proto|::OP_ACQUIRE, |proto|::CONTRACT_RENDERING, 0u64, 0u64, 0u64, 0u64);
+        let r2: |conn|::FrameOutcome = blocks? |conn|::client_recv(gate, mc, 200u64);
+        let ok2: bool = match r2 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> (w1 == |proto|::ST_PARTIAL),
+            _ -> (false)
+        };
+        let acc: |conn|::AcceptDuplexOutcome = blocks? |conn|::accept_duplex_offer(gate, mc.handles.grant_rx, |proto|::CONTRACT_RENDERING, true, true);
+        let ok_part: bool = match acc {
+            |conn|::AcceptDuplexOutcome::PartialFail { dropped_ep } -> (dropped_ep),
+            _ -> (false)
+        };
+        blocks? |conn|::client_close(gate, mc);
+        transition ok1 && ok2 && ok_part {
+            true -> (0u64),
+            _ -> (46u64)
+        }
+    }
+}
+
+// --- Coordinator: Phase 3 ---------------------------------------------------
+
+public machine phase3_resource_offers(
+    gate: @|kernel|::Gate,
+    exec_handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let la: u64 = |cmn|::reserve_child(gate, exec_handle, 1u64, 4u64, 4u64);
+    let lb: u64 = |cmn|::reserve_child(gate, exec_handle, 1u64, 4u64, 4u64);
+    transition {
+        !|cmn|::is_ok(la) -> fail3(gate, "p3: fail reserve la\n"),
+        !|cmn|::is_ok(lb) -> fail3(gate, "p3: fail reserve lb\n"),
+        _ -> blocks? run_p3(gate, la, lb)
+    }
+
+    machine fail3(
+        gate: @|kernel|::Gate,
+        s: @[u8]
+    ) -> bool
+        reaches none
+    {
+        |cmn|::log_bytes(gate, s);
+        false
+    }
+
+    machine run_p3(
+        gate: @|kernel|::Gate,
+        la: u64,
+        lb: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable ia: |cmn|::InstalledChild = blocks? |cmn|::install_connector_on_launch(gate, la, 0x300Au64, true);
+        mutable ib: |cmn|::InstalledChild = blocks? |cmn|::install_connector_on_launch(gate, lb, 0x300Bu64, true);
+
+        // Stage Offer #1 and Offer #2 for Child A BEFORE spawning (offer-before-wait!).
+        mutable q: |offers|::OfferQueue = |offers|::queue_new();
+        let p1: |offers|::PublishOutcome = |offers|::queue_publish(
+            @mutable q,
+            1u64,
+            10u64,
+            1u64,
+            |proto|::CONTRACT_RENDERING,
+            |proto|::OFFER_KIND_DUPLEX_SERVICE,
+            |proto|::RIGHT_READ | |proto|::RIGHT_WRITE,
+            0x1111u64,
+            0x2222u64
+        );
+        let p2: |offers|::PublishOutcome = |offers|::queue_publish(
+            @mutable q,
+            1u64,
+            10u64,
+            3u64,
+            |proto|::CONTRACT_RENDERING,
+            |proto|::OFFER_KIND_DUPLEX_SERVICE,
+            |proto|::RIGHT_READ,
+            0x3333u64,
+            0x4444u64
+        );
+        let staged_ok: bool = match p1 {
+            |offers|::PublishOutcome::Ok { offer_id, slot } -> (offer_id == 1u64),
+            _ -> (false)
+        } && match p2 {
+            |offers|::PublishOutcome::Ok { offer_id, slot } -> (offer_id == 2u64),
+            _ -> (false)
+        };
+
+        // Verify stale incarnation (inc=9 != 10) and insufficient rights are refused immediately.
+        let stale_ok: bool = match |offers|::queue_accept(@mutable q, 2u64, 1u64, 9u64, 3u64, |proto|::CONTRACT_RENDERING, |proto|::RIGHT_READ) {
+            |offers|::AcceptOutcome::Err { status } -> (status == |proto|::ST_STALE),
+            _ -> (false)
+        };
+        let rights_ok: bool = match |offers|::queue_accept(@mutable q, 1u64, 1u64, 10u64, 1u64, |proto|::CONTRACT_RENDERING, |proto|::RIGHT_READ) {
+            |offers|::AcceptOutcome::Err { status } -> (status == |proto|::ST_DENIED),
+            _ -> (false)
+        };
+
+        let ca: u64 = match ia.ok && ib.ok && staged_ok && stale_ok && rights_ok {
+            true -> blocks? |cmn|::spawn_role_no_init(gate, la, |cmn|::ROLE_OFFER_CHILD_A),
+            _ -> (|kernel|::BAD_HANDLE)
+        };
+        let cb: u64 = match |cmn|::is_ok(ca) {
+            true -> blocks? |cmn|::spawn_role_no_init(gate, lb, |cmn|::ROLE_OFFER_CHILD_B),
+            _ -> (|kernel|::BAD_HANDLE)
+        };
+        transition |cmn|::is_ok(ca) && |cmn|::is_ok(cb) {
+            true -> blocks? drive_p3(gate, la, lb, ca, cb, @mutable ia.link, @mutable ib.link, @mutable q),
+            _ -> blocks? abort_p3_msg(gate, la, lb, @mutable ia.link, @mutable ib.link, "p3: fail spawn/setup\n")
+        }
+    }
+
+    machine drive_p3(
+        gate: @|kernel|::Gate,
+        la: u64,
+        lb: u64,
+        ca: u64,
+        cb: u64,
+        la_link: @mutable |conn|::BrokerLink,
+        lb_link: @mutable |conn|::BrokerLink,
+        q: @mutable |offers|::OfferQueue
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        // Step 1: Child B tries to accept Offer #2 (owned by Child A) -> ST_FOREIGN!
+        let rb1: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, lb_link, 200u64);
+        let b_for_ok: bool = match rb1 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> blocks? check_foreign(gate, lb_link, q, w0, w2, w3, w4),
+            _ -> (false)
+        };
+
+        // Step 2: Child A accepts staged Offer #1 (offer-before-wait!).
+        let ra1: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, la_link, 200u64);
+        let a_acc_ok: bool = match ra1 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> blocks? accept_offer1(gate, la_link, q, w0, w2, w3, w4),
+            _ -> (false)
+        };
+
+        // Step 3: Cancel-after-accept on Offer #1 -> AlreadyAccepted (must NOT reclaim!).
+        let caa_ok: bool = match |offers|::queue_cancel(q, 1u64) {
+            |offers|::CancelOutcome::AlreadyAccepted -> (true),
+            _ -> (false)
+        };
+        // Step 4: Cancel-unaccepted on Offer #2 -> Cancelled!
+        let cu_ok: bool = match |offers|::queue_cancel(q, 2u64) {
+            |offers|::CancelOutcome::Cancelled -> (true),
+            _ -> (false)
+        };
+
+        // Step 5: Child A replays Offer #1 -> ST_STALE!
+        let ra2: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, la_link, 200u64);
+        let replay_ok: bool = match ra2 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> blocks? reply_offer_err(gate, la_link, q, 1u64, 10u64, w0, w2, w3, w4, |proto|::ST_STALE),
+            _ -> (false)
+        };
+
+        // Step 6: Child A tries to accept cancelled Offer #2 -> ST_CANCELLED!
+        let ra3: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, la_link, 200u64);
+        let canc_ok: bool = match ra3 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } ->
+                blocks? reply_offer_err(gate, la_link, q, 1u64, 10u64, w0, w2, w3, w4, |proto|::ST_CANCELLED),
+            _ -> (false)
+        };
+
+        // Step 7: Bounded 8-slot overflow backpressure (ST_QUEUE_FULL).
+        _ = |offers|::queue_release(q, 1u64);
+        _ = |offers|::queue_release(q, 2u64);
+        let ovf_ok: bool = verify_queue_overflow(q);
+
+        // Step 8: Partial acceptance cleanup on Child B (send piece 1 endpoint only, omit piece 2).
+        let rb2: |conn|::FrameOutcome = blocks? |conn|::broker_link_recv(gate, lb_link, 200u64);
+        let part_ep: |cmn|::Pair = |cmn|::make_channel_pair(gate);
+        let part_sent: bool = match rb2 {
+            |conn|::FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } ->
+                (part_ep.ok && (blocks? |cmn|::send_ep_cap(gate, lb_link.grant_tx, part_ep.b)) && (blocks? |conn|::broker_link_send(
+                    gate,
+                    lb_link,
+                    w0,
+                    |proto|::ST_PARTIAL,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64,
+                    0u64
+                ))),
+            _ -> (false)
+        };
+
+        let ex_a: bool = blocks? |cmn|::wait_child_zero(gate, ca);
+        let ex_b: bool = blocks? |cmn|::wait_child_zero(gate, cb);
+        // Verify Child B actually dropped piece 1: sending on peer returns PEER_CLOSED.
+        let probe_w: [u64; 8] = [1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let peer_closed: bool = |kernel|::Kernel::send(gate, part_ep.a, @probe_w, 8u64) == |kernel|::PEER_CLOSED;
+        _ = |kernel|::Kernel::close(gate, part_ep.a);
+
+        blocks? |conn|::broker_link_close(gate, la_link);
+        blocks? |conn|::broker_link_close(gate, lb_link);
+        let rel_a: bool = |kernel|::Kernel::task_release(gate, la) == 0u64;
+        let rel_b: bool = |kernel|::Kernel::task_release(gate, lb) == 0u64;
+        transition {
+            !b_for_ok -> fail3(gate, "p3: fail b_for_ok\n"),
+            !a_acc_ok -> fail3(gate, "p3: fail a_acc_ok\n"),
+            !caa_ok -> fail3(gate, "p3: fail caa_ok\n"),
+            !cu_ok -> fail3(gate, "p3: fail cu_ok\n"),
+            !replay_ok -> fail3(gate, "p3: fail replay_ok\n"),
+            !canc_ok -> fail3(gate, "p3: fail canc_ok\n"),
+            !ovf_ok -> fail3(gate, "p3: fail ovf_ok\n"),
+            !part_sent -> fail3(gate, "p3: fail part_sent\n"),
+            !ex_a -> fail3(gate, "p3: fail ex_a\n"),
+            !ex_b -> fail3(gate, "p3: fail ex_b\n"),
+            !peer_closed -> fail3(gate, "p3: fail peer_closed\n"),
+            !rel_a -> fail3(gate, "p3: fail rel_a\n"),
+            !rel_b -> fail3(gate, "p3: fail rel_b\n"),
+            _ -> (true)
+        }
+    }
+
+    machine check_foreign(
+        gate: @|kernel|::Gate,
+        link: @mutable |conn|::BrokerLink,
+        q: @mutable |offers|::OfferQueue,
+        rid: u64,
+        oid: u64,
+        cid: u64,
+        rights: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let res: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, 2u64, 20u64, rid, cid, rights);
+        let st: u64 = match res {
+            |offers|::AcceptOutcome::Err { status } -> (status),
+            _ -> (|proto|::ST_OK)
+        };
+        let sent: bool = blocks? |conn|::broker_link_send(gate, link, rid, st, 0u64, 0u64, 0u64, 0u64, 0u64);
+        st == |proto|::ST_FOREIGN && sent
+    }
+
+    machine accept_offer1(
+        gate: @|kernel|::Gate,
+        link: @mutable |conn|::BrokerLink,
+        q: @mutable |offers|::OfferQueue,
+        rid: u64,
+        oid: u64,
+        cid: u64,
+        rights: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let res: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, 1u64, 10u64, rid, cid, rights);
+        transition res {
+            |offers|::AcceptOutcome::Ok { offer_kind, payload_w0, payload_w1 } -> blocks? deliver_accepted(gate, link, rid, payload_w0, payload_w1),
+            _ -> (false)
+        }
+        machine deliver_accepted(
+            gate: @|kernel|::Gate,
+            link: @mutable |conn|::BrokerLink,
+            rid: u64,
+            pw0: u64,
+            pw1: u64
+        ) -> bool
+            reaches none
+            blocks?
+        {
+            mutable backing_words: [u64; 2048];
+            backing_words[0u64] = 0xACED0001u64;
+            backing_words[1u64] = 0x5E771E00u64;
+            let obj: u64 = blocks? |kernel|::Kernel::object_create(gate, @backing_words, 64u64);
+            let sent_obj: bool = |cmn|::is_ok(obj) && (blocks? |cmn|::send_obj_cap(gate, link.grant_tx, obj));
+            _ = blocks? |kernel|::Kernel::memory_release(gate, obj);
+            let sent_rep: bool = sent_obj && (blocks? |conn|::broker_link_send(gate, link, rid, |proto|::ST_OK, pw0, pw1, 0u64, 0u64, 0u64));
+            sent_rep
+        }
+    }
+
+    machine reply_offer_err(
+        gate: @|kernel|::Gate,
+        link: @mutable |conn|::BrokerLink,
+        q: @mutable |offers|::OfferQueue,
+        cslot: u64,
+        cinc: u64,
+        rid: u64,
+        oid: u64,
+        cid: u64,
+        rights: u64,
+        expect_st: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let res: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, cslot, cinc, rid, cid, rights);
+        let st: u64 = match res {
+            |offers|::AcceptOutcome::Err { status } -> (status),
+            _ -> (|proto|::ST_OK)
+        };
+        let sent: bool = blocks? |conn|::broker_link_send(gate, link, rid, st, 0u64, 0u64, 0u64, 0u64, 0u64);
+        st == expect_st && sent
+    }
+
+    machine verify_queue_overflow(
+        q: @mutable |offers|::OfferQueue
+    ) -> bool
+        reaches none
+    {
+        mutable ids: [u64; 8];
+        let filled: bool = fill_8(q, @mutable ids, 0u64);
+        let full_cnt: bool = |offers|::queue_active_count(q) == 8u64;
+        let ninth_full: bool = match |offers|::queue_publish(q, 1u64, 10u64, 99u64, |proto|::CONTRACT_RENDERING, 1u64, 1u64, 0u64, 0u64) {
+            |offers|::PublishOutcome::Err { status } -> (status == |proto|::ST_QUEUE_FULL),
+            _ -> (false)
+        };
+        drain_8(q, @ids, 0u64);
+        let drained: bool = |offers|::queue_active_count(q) == 0u64;
+        filled && full_cnt && ninth_full && drained
+
+        machine fill_8(
+            q: @mutable |offers|::OfferQueue,
+            ids: @mutable [u64; 8],
+            i: u64
+        ) -> bool
+            requires i <= 8u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        {
+            transition i < 8u64 {
+                true -> step_f(q, ids, i),
+                _ -> (true)
+            }
+            machine step_f(
+                q: @mutable |offers|::OfferQueue,
+                ids: @mutable [u64; 8],
+                i: u64
+            ) -> bool
+                requires i < 8u64
+                reaches none
+                terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+            {
+                transition |offers|::queue_publish(q, 1u64, 10u64, 50u64 + i, |proto|::CONTRACT_RENDERING, 1u64, 1u64, i, 0u64) {
+                    |offers|::PublishOutcome::Ok { offer_id, slot } -> store_and_next(q, ids, i, offer_id),
+                    _ -> (false)
+                }
+            }
+            machine store_and_next(
+                q: @mutable |offers|::OfferQueue,
+                ids: @mutable [u64; 8],
+                i: u64,
+                oid: u64
+            ) -> bool
+                requires i < 8u64
+                reaches none
+                terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+            {
+                ids[i] = oid;
+                fill_8(q, ids, i + 1u64)
+            }
+        }
+
+        machine drain_8(
+            q: @mutable |offers|::OfferQueue,
+            ids: @[u64; 8],
+            i: u64
+        )
+            requires i <= 8u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+        {
+            transition i < 8u64 {
+                true -> step_d(q, ids, i),
+                _ -> done()
+            }
+            machine step_d(
+                q: @mutable |offers|::OfferQueue,
+                ids: @[u64; 8],
+                i: u64
+            )
+                requires i < 8u64
+                reaches none
+                terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+            {
+                _ = |offers|::queue_cancel(q, ids[i]);
+                _ = |offers|::queue_release(q, ids[i]);
+                drain_8(q, ids, i + 1u64)
+            }
+            machine done()
+                reaches none
+            {
+            }
+        }
+    }
+
+    machine abort_p3_msg(
+        gate: @|kernel|::Gate,
+        la: u64,
+        lb: u64,
+        la_link: @mutable |conn|::BrokerLink,
+        lb_link: @mutable |conn|::BrokerLink,
+        s: @[u8]
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        |cmn|::log_bytes(gate, s);
+        blocks? |conn|::broker_link_close(gate, la_link);
+        blocks? |conn|::broker_link_close(gate, lb_link);
+        _ = |kernel|::Kernel::task_release(gate, la);
+        _ = |kernel|::Kernel::task_release(gate, lb);
+        false
+    }
+}

@@ -5,6 +5,11 @@ use {cathedral_kernel_contracts}/user.omg;
 use {cathedral_core_scheduler}/names.omg;
 use {cathedral_core_scheduler}/shares.omg as shares;
 use {cathedral_core_scheduler}/scheduler.omg as sch;
+use {cathedral_core_notifications}/table.omg as ntable;
+use {cathedral_core_notifications}/grants.omg as ngrants;
+use {cathedral_core_ipc}/table.omg as itable;
+use {cathedral_core_ipc}/channels.omg as ichan;
+use {cathedral_core_ipc}/lifecycle.omg as ilife;
 use {cathedral_core_user_tasks}/funding.omg;
 use {cathedral_core_user_tasks}/pool.omg;
 use {cathedral_core_user_tasks}/supervision.omg as sup;
@@ -672,9 +677,43 @@ public machine session_admission_op(
         machine zero_res(s: @mutable |sess|::Session, caller: u64, child: u64, index: u64) -> |sess|::ValueOutcome
         requires index < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
         reaches none {
+            drop_staged_connector(s, child, index);
             transition |resources|::resources_assign(@mutable s.ipc, @mutable s.regions, caller, child, 0u64, 0u64, 0u64) {
                 |resources|::ResourceStatus::Err { code } -> (|sess|::ValueOutcome::Err { code: code }),
                 |resources|::ResourceStatus::Ok -> commit_rel(s, caller, child, index)
+            }
+        }
+        machine drop_staged_connector(s: @mutable |sess|::Session, child: u64, index: u64)
+        requires index < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
+        reaches none {
+            let mc: |sess|::MatrixConnector = s.launches[index].matrix_connector;
+            transition mc.installed {
+                true -> do_drop_staged(s, child, index, mc),
+                _ -> done()
+            }
+            machine do_drop_staged(s: @mutable |sess|::Session, child: u64, index: u64, mc: |sess|::MatrixConnector)
+            requires index < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
+            reaches none {
+                drop_child_read(s, child, mc.writer);
+                drop_child_read(s, child, mc.reader);
+                |ilife|::ipc_close_task(@mutable s.ipc, child);
+                s.launches[index].matrix_connector = |sess|::empty_matrix_connector();
+            }
+            machine drop_child_read(s: @mutable |sess|::Session, child: u64, handle: u64) reaches none {
+                transition |regions|::regions_read_slot(@s.regions, child, handle) {
+                    |regions|::RegionIndexOutcome::Ok { index as rslot } -> drop_rslot(s, rslot),
+                    _ -> done()
+                }
+            }
+            machine drop_rslot(s: @mutable |sess|::Session, rslot: u64) reaches none {
+                transition |regions|::regions_drop_read(@mutable s.regions, rslot) {
+                    |regions|::DropReadOutcome::Some { object } -> queue_reclaim(s, object),
+                    |regions|::DropReadOutcome::None -> done()
+                }
+            }
+            machine queue_reclaim(s: @mutable |sess|::Session, obj: u64) reaches none {
+                |ret|::retirement_hold(@mutable s.regions, obj);
+                |ret|::retirement_unref_later(@mutable s.retirement, obj);
             }
         }
         machine commit_rel(s: @mutable |sess|::Session, caller: u64, child: u64, index: u64) -> |sess|::ValueOutcome
@@ -690,6 +729,7 @@ public machine session_admission_op(
             maybe_unref_code(s, hc, cc);
             s.launches[index].has_code = false;
             s.launches[index].code = |pool|::Code::Admitted;
+            s.launches[index].matrix_connector = |sess|::empty_matrix_connector();
             clear_images(s, index, 0u64);
             s.launches[index].model = |sup|::supervisor_vacant(child);
             |sess|::ValueOutcome::Ok { value: 0u64 }
@@ -742,3 +782,140 @@ public machine session_admission_op(
         machine done() reaches none {}
     }
 }
+
+// Install a launch-established Matrix connector on an idle reserved child.
+// spec = [c2m_handle, m2c_handle, wait_notify, signal_notify, grant_tx, grant_rx, flags, reserved(0)].
+// Returns the parent's read-only handle on `c2m_handle` after revoking parent write.
+public machine session_matrix_install(
+    s: @mutable |sess|::Session,
+    caller: u64,
+    launch: u64,
+    spec: [u64; 8]
+) -> |sess|::ValueOutcome reaches none {
+    transition {
+        spec[7] != 0u64 -> (|sess|::ValueOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> find_l(s, caller, launch, spec)
+    }
+
+    machine find_l(s: @mutable |sess|::Session, caller: u64, launch: u64, spec: [u64; 8]) -> |sess|::ValueOutcome reaches none {
+        transition find_launch_by_grant(s, caller, launch) {
+            FindLaunchOutcome::None -> (|sess|::ValueOutcome::Err { code: |user|::BAD_HANDLE }),
+            FindLaunchOutcome::Some { index } -> check_idx(s, caller, index, spec)
+        }
+    }
+
+    machine check_idx(s: @mutable |sess|::Session, caller: u64, idx: u64, spec: [u64; 8]) -> |sess|::ValueOutcome reaches none {
+        transition idx < |sess|::MAX_LAUNCHES {
+            true -> check_launch(s, caller, idx, spec),
+            _ -> (|sess|::ValueOutcome::Err { code: |user|::BAD_HANDLE })
+        }
+    }
+
+    machine check_launch(s: @mutable |sess|::Session, caller: u64, idx: u64, spec: [u64; 8]) -> |sess|::ValueOutcome
+    requires idx < |sess|::MAX_LAUNCHES
+    reaches none {
+        let child: u64 = s.launches[idx].model.child;
+        transition {
+            !|sup|::supervisor_idle(@s.launches[idx].model) -> (|sess|::ValueOutcome::Err { code: |user|::BUSY }),
+            s.launches[idx].matrix_connector.installed -> (|sess|::ValueOutcome::Err { code: |user|::BUSY }),
+            child < 1u64 || child >= |sess|::MAX_TASKS -> (|sess|::ValueOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> precheck_notifs(s, caller, idx, child, spec)
+        }
+    }
+
+    machine precheck_notifs(s: @mutable |sess|::Session, caller: u64, idx: u64, child: u64, spec: [u64; 8]) -> |sess|::ValueOutcome
+    requires idx < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
+    reaches none {
+        transition |ngrants|::notifications_can_install_pair(@s.ipc.notifications, caller, child, spec[2], spec[3]) {
+            |ntable|::StatusOutcome::Err { code } -> (|sess|::ValueOutcome::Err { code: code }),
+            |ntable|::StatusOutcome::Ok -> precheck_ipc(s, caller, idx, child, spec)
+        }
+    }
+
+    machine precheck_ipc(s: @mutable |sess|::Session, caller: u64, idx: u64, child: u64, spec: [u64; 8]) -> |sess|::ValueOutcome
+    requires idx < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
+    reaches none {
+        transition |ichan|::ipc_can_move_pair_to_launch(@s.ipc, caller, child, spec[4], spec[5]) {
+            |itable|::StatusOutcome::Err { code } -> (|sess|::ValueOutcome::Err { code: code }),
+            |itable|::StatusOutcome::Ok -> commit_mem(s, caller, idx, child, spec)
+        }
+    }
+
+    machine commit_mem(s: @mutable |sess|::Session, caller: u64, idx: u64, child: u64, spec: [u64; 8]) -> |sess|::ValueOutcome
+    requires idx < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
+    reaches none {
+        transition |regions|::regions_install_connector_pair(@mutable s.regions, caller, child, spec[0], spec[1]) {
+            |regions|::ConnectorMemOutcome::Err { code } -> (|sess|::ValueOutcome::Err { code: code }),
+            |regions|::ConnectorMemOutcome::Ok { parent_read, child_write, child_read } ->
+                commit_notifs(s, caller, idx, child, spec, parent_read, child_write, child_read)
+        }
+    }
+
+    machine commit_notifs(
+        s: @mutable |sess|::Session,
+        caller: u64,
+        idx: u64,
+        child: u64,
+        spec: [u64; 8],
+        parent_read: u64,
+        child_write: u64,
+        child_read: u64
+    ) -> |sess|::ValueOutcome
+    requires idx < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
+    reaches none {
+        transition |ngrants|::notifications_install_pair(@mutable s.ipc.notifications, caller, child, spec[2], spec[3]) {
+            |ngrants|::InstallPairOutcome::Err { code } -> (|sess|::ValueOutcome::Err { code: code }),
+            |ngrants|::InstallPairOutcome::Ok { wait, signal } ->
+                commit_ipc(s, caller, idx, child, spec, parent_read, child_write, child_read, wait, signal)
+        }
+    }
+
+    machine commit_ipc(
+        s: @mutable |sess|::Session,
+        caller: u64,
+        idx: u64,
+        child: u64,
+        spec: [u64; 8],
+        parent_read: u64,
+        child_write: u64,
+        child_read: u64,
+        c_wait: u64,
+        c_signal: u64
+    ) -> |sess|::ValueOutcome
+    requires idx < |sess|::MAX_LAUNCHES && child >= 1u64 && child < |sess|::MAX_TASKS
+    reaches none {
+        transition |ichan|::ipc_move_pair_to_launch(@mutable s.ipc, caller, child, spec[4], spec[5]) {
+            |ichan|::MovePairOutcome::Err { code } -> (|sess|::ValueOutcome::Err { code: code }),
+            |ichan|::MovePairOutcome::Ok { first, second } ->
+                finish(s, idx, parent_read, child_write, child_read, c_wait, c_signal, first, second, spec[6])
+        }
+    }
+
+    machine finish(
+        s: @mutable |sess|::Session,
+        idx: u64,
+        parent_read: u64,
+        child_write: u64,
+        child_read: u64,
+        c_wait: u64,
+        c_signal: u64,
+        g_tx: u64,
+        g_rx: u64,
+        flags: u64
+    ) -> |sess|::ValueOutcome
+    requires idx < |sess|::MAX_LAUNCHES
+    reaches none {
+        s.launches[idx].matrix_connector = |sess|::MatrixConnector {
+            installed: true,
+            writer: child_write,
+            reader: child_read,
+            wait: c_wait,
+            signal: c_signal,
+            grant_tx: g_tx,
+            grant_rx: g_rx,
+            flags: flags,
+        };
+        |sess|::ValueOutcome::Ok { value: parent_read }
+    }
+}
+

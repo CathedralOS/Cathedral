@@ -1,0 +1,149 @@
+// Versioned Matrix bootstrap protocol, declared-import contract IDs,
+// resource-offer status codes, ring layout, and one-shot immutable payload
+// validation shared between Matrix brokers and launched children.
+//
+// Authority:
+//   - wiki/spec/execution/components_and_matrices.md#scoped-application-bootstrap
+//   - wiki/spec/communication/ipc.md#matrix-access-and-connection-setup
+//   - wiki/spec/communication/ipc.md#resource-offers-and-acceptance
+
+public const PROTOCOL_VERSION: u64 = 1u64;
+public const RING_MAGIC: u64 = 0x4D41545249584231u64; // "MATRIXB1"
+public const ONESHOT_MAGIC: u64 = 0x434154484F533131u64; // "CATHOS11"
+
+// Ring geometry inside one 4 KiB shared_mutable page (512 u64 words).
+// Header occupies words [0..8): [0]=magic, [1]=version, [2]=write_seq, [3]=flags.
+// Message slots occupy words [8..72): 8 slots x 8 words.
+public const RING_HEADER_WORDS: u64 = 8u64;
+public const RING_SLOTS: u64 = 8u64;
+public const RING_SLOT_WORDS: u64 = 8u64;
+public const RING_HDR_MAGIC: u64 = 0u64;
+public const RING_HDR_VERSION: u64 = 1u64;
+public const RING_HDR_SEQ: u64 = 2u64;
+public const RING_HDR_FLAGS: u64 = 3u64;
+
+// Matrix bootstrap operations.
+public const OP_ACQUIRE: u64 = 1u64;
+public const OP_OFFER_ACK: u64 = 2u64;
+public const OP_OFFER_CANCEL: u64 = 3u64;
+public const OP_ONESHOT_SUBMIT: u64 = 4u64;
+public const OP_PING: u64 = 5u64;
+public const OP_CLOSE: u64 = 6u64;
+
+// Status codes returned in bootstrap responses and offer operations.
+public const ST_OK: u64 = 0u64;
+public const ST_DENIED: u64 = 1u64;
+public const ST_NOT_FOUND: u64 = 2u64;
+public const ST_QUEUE_FULL: u64 = 3u64;
+public const ST_FOREIGN: u64 = 4u64;
+public const ST_STALE: u64 = 5u64;
+public const ST_CANCELLED: u64 = 6u64;
+public const ST_PARTIAL: u64 = 7u64;
+public const ST_INVALID: u64 = 8u64;
+public const ST_CLOSED: u64 = 9u64;
+
+// Declared service contract IDs (bitmaskable for manifest and owner ceilings).
+public const CONTRACT_ALLOCATOR: u64 = 1u64;
+public const CONTRACT_RENDERING: u64 = 2u64;
+public const CONTRACT_STORAGE: u64 = 4u64;
+public const CONTRACT_ONESHOT_DATA: u64 = 8u64;
+
+// Resource offer kinds.
+public const OFFER_KIND_DUPLEX_SERVICE: u64 = 1u64;
+public const OFFER_KIND_ALLOCATOR: u64 = 2u64;
+public const OFFER_KIND_ONESHOT_IMMUTABLE: u64 = 3u64;
+
+// Offer rights bitmask.
+public const RIGHT_READ: u64 = 1u64;
+public const RIGHT_WRITE: u64 = 2u64;
+public const RIGHT_SIGNAL: u64 = 4u64;
+public const RIGHT_WAIT: u64 = 8u64;
+public const RIGHT_SEALED: u64 = 16u64;
+
+// Bounded per-broker offer queue capacity.
+public const MAX_OFFERS: u64 = 8u64;
+
+// Pure deterministic checksum over 7 payload words (word 7 holds checksum).
+public machine frame_checksum(
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64
+) -> u64
+    reaches none
+{
+    let a: u64 = (w0 +% 0x9E3779B97F4A7C15u64) ^ ((w1 *% 0xBF58476D1CE4E5B9u64) ^ (w1 >> 27u64));
+    let b: u64 = (w2 *% 0x94D049BB133111EBu64) ^ ((w3 +% 0x517CC1B727220A95u64) ^ (w3 >> 31u64));
+    let c: u64 = (w4 *% 0x2545F4914F6CDD1Du64) ^ ((w5 +% 0xD1B54A32D192ED03u64) ^ (w5 >> 19u64));
+    (a +% b +% c +% (w6 *% 0x9E3779B97F4A7C15u64)) ^ RING_MAGIC
+}
+
+public machine frame_valid(
+    words: @[u64; 8]
+) -> bool
+    reaches none
+{
+    words[7u64] == frame_checksum(words[0u64], words[1u64], words[2u64], words[3u64], words[4u64], words[5u64], words[6u64])
+}
+
+public machine pack_frame(
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64
+) -> [u64; 8]
+    reaches none
+{
+    let chk: u64 = frame_checksum(w0, w1, w2, w3, w4, w5, w6);
+    [w0, w1, w2, w3, w4, w5, w6, chk]
+}
+
+// One-shot immutable typed payload:
+// [0]=ONESHOT_MAGIC, [1]=PROTOCOL_VERSION, [2]=contract_id, [3]=seq,
+// [4]=payload0, [5]=payload1, [6]=payload2, [7]=checksum.
+public machine pack_oneshot(
+    contract_id: u64,
+    seq: u64,
+    p0: u64,
+    p1: u64,
+    p2: u64
+) -> [u64; 8]
+    reaches none
+{
+    let chk: u64 = frame_checksum(ONESHOT_MAGIC, PROTOCOL_VERSION, contract_id, seq, p0, p1, p2);
+    [
+        ONESHOT_MAGIC,
+        PROTOCOL_VERSION,
+        contract_id,
+        seq,
+        p0,
+        p1,
+        p2,
+        chk
+    ]
+}
+
+public machine validate_oneshot(
+    words: @[u64; 8],
+    expect_contract: u64
+) -> bool
+    reaches none
+{
+    words[0u64] == ONESHOT_MAGIC && words[1u64] == PROTOCOL_VERSION && words[2u64] == expect_contract && words[3u64] > 0u64 && frame_valid(words)
+}
+
+// Compute the word offset of ring slot `seq % RING_SLOTS`.
+public machine slot_word_offset(
+    seq: u64
+) -> u64
+    ensures result >= RING_HEADER_WORDS && result <= 64u64
+    reaches none
+{
+    RING_HEADER_WORDS + (seq % RING_SLOTS) * RING_SLOT_WORDS
+}

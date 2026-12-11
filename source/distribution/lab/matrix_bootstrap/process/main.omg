@@ -1,0 +1,222 @@
+// Entry point for the 5-phase live multi-process launch-established Matrix
+// bootstrap, declared import ceilings, bounded resource offers, one-shot
+// immutable handoff, and pre-spawn idle launch release lab.
+use {boot_lib}/connector.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/notification/main.omg as notif;
+use common.omg as cmn;
+use connector_lab.omg as clab;
+use offers_lab.omg as olab;
+use oneshot_lab.omg as oslab;
+
+public machine run(
+    gate: @|kernel|::Gate,
+    first: u64,
+    second: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition second {
+        0u64 -> blocks? run_coordinator(gate),
+        1u64 -> blocks? |clab|::run_no_broker(gate),
+        2u64 -> blocks? |clab|::run_zero_priv(gate),
+        3u64 -> blocks? |clab|::run_client_ceilings(gate),
+        4u64 -> blocks? |olab|::run_offer_child_a(gate),
+        5u64 -> blocks? |olab|::run_offer_child_b(gate),
+        6u64 -> blocks? |oslab|::run_oneshot_client(gate),
+        _ -> (99u64)
+    }
+}
+
+machine phase5_prespawn_release(
+    gate: @|kernel|::Gate,
+    exec_handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let launch: u64 = |cmn|::reserve_child(gate, exec_handle, 0u64, 4u64, 4u64);
+    transition |cmn|::is_ok(launch) {
+        true -> blocks? install_then_release(gate, launch),
+        _ -> (false)
+    }
+
+    machine install_then_release(
+        gate: @|kernel|::Gate,
+        launch: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable inst: |cmn|::InstalledChild = blocks? |cmn|::install_connector_on_launch(gate, launch, 0x5005u64, true);
+        // Verify second TASK_MATRIX_INSTALL on the same launch returns BUSY.
+        let dummy_spec: [u64; 8] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let dup_busy: bool = |kernel|::Kernel::matrix_install(gate, launch, @dummy_spec) == |kernel|::BUSY;
+        // Close parent's BrokerLink and release the idle launch WITHOUT spawning!
+        blocks? |conn|::broker_link_close(gate, @mutable inst.link);
+        let rel_ok: bool = |kernel|::Kernel::task_release(gate, launch) == 0u64;
+        inst.ok && dup_busy && rel_ok
+    }
+}
+
+machine run_coordinator(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+{
+    let tpl_launch: u64 = |kernel|::Kernel::launch_at(gate, 0u64);
+    let exec_handle: u64 = |kernel|::Kernel::task_executable(gate, tpl_launch);
+    transition |cmn|::is_ok(tpl_launch) && |cmn|::is_ok(exec_handle) {
+        true -> blocks? run_all_phases(gate, exec_handle),
+        _ -> (1u64)
+    }
+
+    machine run_all_phases(
+        gate: @|kernel|::Gate,
+        exec_handle: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        // Capture clean baseline before Phase 1.
+        let base_res: |cmn|::BudgetSnap = |cmn|::read_budget(gate);
+        let base_phys: |cmn|::PhysSnap = |cmn|::read_phys(gate);
+        let base_nb: |notif|::Budget = |notif|::budget(gate);
+        let base_pool: u64 = |kernel|::Kernel::pool_available(gate);
+
+        let p1: bool = blocks? |clab|::phase1_launch_and_zero_priv(gate, exec_handle);
+        transition p1 {
+            true -> blocks? after_p1(gate, exec_handle, base_res, base_phys, base_nb, base_pool),
+            _ -> log_fail(gate, "FAIL: matrix-bootstrap phase 1\n", 11u64)
+        }
+    }
+
+    machine after_p1(
+        gate: @|kernel|::Gate,
+        exec_handle: u64,
+        base_res: |cmn|::BudgetSnap,
+        base_phys: |cmn|::PhysSnap,
+        base_nb: |notif|::Budget,
+        base_pool: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        |cmn|::log_bytes(gate, "matrix-bootstrap phase 1: ok\n");
+        let p2: bool = blocks? |clab|::phase2_ceilings_singleton_and_survival(gate, exec_handle);
+        transition p2 {
+            true -> blocks? after_p2(gate, exec_handle, base_res, base_phys, base_nb, base_pool),
+            _ -> log_fail(gate, "FAIL: matrix-bootstrap phase 2\n", 12u64)
+        }
+    }
+
+    machine after_p2(
+        gate: @|kernel|::Gate,
+        exec_handle: u64,
+        base_res: |cmn|::BudgetSnap,
+        base_phys: |cmn|::PhysSnap,
+        base_nb: |notif|::Budget,
+        base_pool: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        |cmn|::log_bytes(gate, "matrix-bootstrap phase 2: ok\n");
+        let p3: bool = blocks? |olab|::phase3_resource_offers(gate, exec_handle);
+        transition p3 {
+            true -> blocks? after_p3(gate, exec_handle, base_res, base_phys, base_nb, base_pool),
+            _ -> log_fail(gate, "FAIL: matrix-bootstrap phase 3\n", 13u64)
+        }
+    }
+
+    machine after_p3(
+        gate: @|kernel|::Gate,
+        exec_handle: u64,
+        base_res: |cmn|::BudgetSnap,
+        base_phys: |cmn|::PhysSnap,
+        base_nb: |notif|::Budget,
+        base_pool: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        |cmn|::log_bytes(gate, "matrix-bootstrap phase 3: ok\n");
+        let p4: bool = blocks? |oslab|::phase4_oneshot_immutable(gate, exec_handle);
+        transition p4 {
+            true -> blocks? after_p4(gate, exec_handle, base_res, base_phys, base_nb, base_pool),
+            _ -> log_fail(gate, "FAIL: matrix-bootstrap phase 4\n", 14u64)
+        }
+    }
+
+    machine after_p4(
+        gate: @|kernel|::Gate,
+        exec_handle: u64,
+        base_res: |cmn|::BudgetSnap,
+        base_phys: |cmn|::PhysSnap,
+        base_nb: |notif|::Budget,
+        base_pool: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        |cmn|::log_bytes(gate, "matrix-bootstrap phase 4: ok\n");
+        let p5: bool = blocks? phase5_prespawn_release(gate, exec_handle);
+        // Allow deferred boot-stack retirement to finish reclaiming all frames.
+        blocks? |cmn|::sleep_ticks(gate, 3u64);
+        let end_res: |cmn|::BudgetSnap = |cmn|::read_budget(gate);
+        let end_phys: |cmn|::PhysSnap = |cmn|::read_phys(gate);
+        let end_nb: |notif|::Budget = |notif|::budget(gate);
+        let end_pool: u64 = |kernel|::Kernel::pool_available(gate);
+        let res_ok: bool = |cmn|::budget_eq(base_res, end_res);
+        let phys_ok: bool = |cmn|::phys_eq(base_phys, end_phys);
+        let nb_ok: bool = |cmn|::nbudget_eq(base_nb, end_nb);
+        let pool_ok: bool = base_pool == end_pool;
+        transition p5 && res_ok && phys_ok && nb_ok && pool_ok {
+            true -> log_pass(gate),
+            _ -> diagnose_p5(gate, p5, res_ok, phys_ok, nb_ok, pool_ok)
+        }
+    }
+
+    machine diagnose_p5(
+        gate: @|kernel|::Gate,
+        p5: bool,
+        res_ok: bool,
+        phys_ok: bool,
+        nb_ok: bool,
+        pool_ok: bool
+    ) -> u64
+        reaches none
+    {
+        transition {
+            !p5 -> log_fail(gate, "FAIL: matrix-bootstrap phase 5 prespawn\n", 15u64),
+            !res_ok -> log_fail(gate, "FAIL: matrix-bootstrap phase 5 resource budget\n", 16u64),
+            !phys_ok -> log_fail(gate, "FAIL: matrix-bootstrap phase 5 physical budget\n", 17u64),
+            !nb_ok -> log_fail(gate, "FAIL: matrix-bootstrap phase 5 notification budget\n", 18u64),
+            _ -> log_fail(gate, "FAIL: matrix-bootstrap phase 5 pool\n", 19u64)
+        }
+    }
+
+    machine log_pass(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        |cmn|::log_bytes(gate, "matrix-bootstrap phase 5: ok\n");
+        |cmn|::log_bytes(gate, "Cathedral launch-established Matrix bootstrap: verified\n");
+        0u64
+    }
+
+    machine log_fail(
+        gate: @|kernel|::Gate,
+        msg: @[u8],
+        code: u64
+    ) -> u64
+        reaches none
+    {
+        |cmn|::log_bytes(gate, msg);
+        code
+    }
+}

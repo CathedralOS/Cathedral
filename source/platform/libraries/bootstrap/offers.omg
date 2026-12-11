@@ -1,0 +1,455 @@
+// Bounded zero-heap resource offer queue and declared-import ceiling resolver.
+//
+// Enforces:
+//   - Fixed capacity (MAX_OFFERS = 8) with ST_QUEUE_FULL overflow backpressure
+//   - Offer-before-wait staging bound to (recipient_slot, recipient_incarnation)
+//   - Foreign, stale/incarnation-mismatched, replay, and wrong-rights refusals
+//   - Cancel-vs-accept settlement (accepted backing is never reclaimed by sender)
+//   - Declared import resolution by (manifest_mask & owner_mask) only; friendly
+//     names cannot widen or redirect authority.
+use {omega}/language/core/math/nat.omg;
+use {boot_contract}/bootstrap.omg as proto;
+
+public data OfferEntry [copy] {
+    active: bool;
+    accepted: bool;
+    cancelled: bool;
+    offer_id: u64;
+    recipient_slot: u64;
+    recipient_incarnation: u64;
+    req_id: u64;
+    contract_id: u64;
+    offer_kind: u64;
+    required_rights: u64;
+    payload_w0: u64;
+    payload_w1: u64;
+}
+
+public data OfferQueue [copy] {
+    next_offer_id: u64;
+    entries: [OfferEntry; 8];
+}
+
+public data PublishOutcome [copy] {
+    case Ok(offer_id: u64, slot: u64);
+    case Err(status: u64);
+}
+
+public data AcceptOutcome [copy] {
+    case Ok(offer_kind: u64, payload_w0: u64, payload_w1: u64);
+    case Err(status: u64);
+}
+
+public data CancelOutcome [copy] {
+    case Cancelled;
+    case AlreadyAccepted;
+    case Err(status: u64);
+}
+
+public machine empty_offer(
+) -> OfferEntry
+    reaches none
+{
+    OfferEntry {
+        active: false,
+        accepted: false,
+        cancelled: false,
+        offer_id: 0u64,
+        recipient_slot: 0u64,
+        recipient_incarnation: 0u64,
+        req_id: 0u64,
+        contract_id: 0u64,
+        offer_kind: 0u64,
+        required_rights: 0u64,
+        payload_w0: 0u64,
+        payload_w1: 0u64
+    }
+}
+
+public machine queue_new(
+) -> OfferQueue
+    reaches none
+{
+    let z: OfferEntry = empty_offer();
+    OfferQueue { next_offer_id: 1u64, entries: [z, z, z, z, z, z, z, z] }
+}
+
+// Resolve a service acquisition strictly against declared manifest and owner
+// ceilings. Friendly names are ignored and cannot widen or redirect authority.
+public machine resolve_import(
+    manifest_mask: u64,
+    owner_mask: u64,
+    contract_id: u64
+) -> u64
+    reaches none
+{
+    let is_single_known: bool = contract_id == |proto|::CONTRACT_ALLOCATOR || contract_id == |proto|::CONTRACT_RENDERING || contract_id == |proto|::CONTRACT_STORAGE
+        || contract_id == |proto|::CONTRACT_ONESHOT_DATA;
+    let allowed: u64 = manifest_mask & owner_mask;
+    transition {
+        !is_single_known -> (|proto|::ST_NOT_FOUND),
+        (allowed & contract_id) != contract_id -> (|proto|::ST_DENIED),
+        _ -> (|proto|::ST_OK)
+    }
+}
+
+public machine queue_active_count(
+    q: @OfferQueue
+) -> u64
+    reaches none
+{
+    scan(q, 0u64, 0u64)
+
+    machine scan(
+        q: @OfferQueue,
+        i: u64,
+        acc: u64
+    ) -> u64
+        requires i <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> step(q, i, acc),
+            _ -> (acc)
+        }
+    }
+
+    machine step(
+        q: @OfferQueue,
+        i: u64,
+        acc: u64
+    ) -> u64
+        requires i < 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        let next_acc: u64 = match q.entries[i].active {
+            true -> (acc +% 1u64),
+            _ -> (acc)
+        };
+        scan(q, i + 1u64, next_acc)
+    }
+}
+
+// Stage a new offer in the bounded queue (offer-before-wait safe).
+public machine queue_publish(
+    q: @mutable OfferQueue,
+    recipient_slot: u64,
+    recipient_incarnation: u64,
+    req_id: u64,
+    contract_id: u64,
+    offer_kind: u64,
+    required_rights: u64,
+    payload_w0: u64,
+    payload_w1: u64
+) -> PublishOutcome
+    reaches none
+{
+    transition recipient_incarnation == 0u64 || contract_id == 0u64 || offer_kind == 0u64 {
+        true -> (PublishOutcome::Err { status: |proto|::ST_INVALID }),
+        _ -> find_free(q, recipient_slot, recipient_incarnation, req_id, contract_id, offer_kind, required_rights, payload_w0, payload_w1, 0u64)
+    }
+
+    machine find_free(
+        q: @mutable OfferQueue,
+        rslot: u64,
+        rinc: u64,
+        req_id: u64,
+        cid: u64,
+        kind: u64,
+        rights: u64,
+        w0: u64,
+        w1: u64,
+        i: u64
+    ) -> PublishOutcome
+        requires i <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> probe(q, rslot, rinc, req_id, cid, kind, rights, w0, w1, i),
+            _ -> (PublishOutcome::Err { status: |proto|::ST_QUEUE_FULL })
+        }
+    }
+
+    machine probe(
+        q: @mutable OfferQueue,
+        rslot: u64,
+        rinc: u64,
+        req_id: u64,
+        cid: u64,
+        kind: u64,
+        rights: u64,
+        w0: u64,
+        w1: u64,
+        i: u64
+    ) -> PublishOutcome
+        requires i < 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition !q.entries[i].active {
+            true -> store(q, rslot, rinc, req_id, cid, kind, rights, w0, w1, i),
+            _ -> find_free(q, rslot, rinc, req_id, cid, kind, rights, w0, w1, i + 1u64)
+        }
+    }
+
+    machine store(
+        q: @mutable OfferQueue,
+        rslot: u64,
+        rinc: u64,
+        req_id: u64,
+        cid: u64,
+        kind: u64,
+        rights: u64,
+        w0: u64,
+        w1: u64,
+        i: u64
+    ) -> PublishOutcome
+        requires i < 8u64
+        reaches none
+    {
+        let oid: u64 = q.next_offer_id;
+        q.next_offer_id = oid +% 1u64;
+        q.entries[i] = OfferEntry {
+            active: true,
+            accepted: false,
+            cancelled: false,
+            offer_id: oid,
+            recipient_slot: rslot,
+            recipient_incarnation: rinc,
+            req_id: req_id,
+            contract_id: cid,
+            offer_kind: kind,
+            required_rights: rights,
+            payload_w0: w0,
+            payload_w1: w1
+        };
+        PublishOutcome::Ok { offer_id: oid, slot: i }
+    }
+}
+
+// Accept a staged offer, verifying recipient slot/incarnation, request binding,
+// contract, rights, and single-use non-replayability.
+public machine queue_accept(
+    q: @mutable OfferQueue,
+    offer_id: u64,
+    caller_slot: u64,
+    caller_incarnation: u64,
+    req_id: u64,
+    contract_id: u64,
+    actual_rights: u64
+) -> AcceptOutcome
+    reaches none
+{
+    transition offer_id == 0u64 {
+        true -> (AcceptOutcome::Err { status: |proto|::ST_NOT_FOUND }),
+        _ -> scan(q, offer_id, caller_slot, caller_incarnation, req_id, contract_id, actual_rights, 0u64)
+    }
+
+    machine scan(
+        q: @mutable OfferQueue,
+        oid: u64,
+        cslot: u64,
+        cinc: u64,
+        req_id: u64,
+        cid: u64,
+        rights: u64,
+        i: u64
+    ) -> AcceptOutcome
+        requires i <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> check(q, oid, cslot, cinc, req_id, cid, rights, i),
+            _ -> (AcceptOutcome::Err { status: |proto|::ST_NOT_FOUND })
+        }
+    }
+
+    machine check(
+        q: @mutable OfferQueue,
+        oid: u64,
+        cslot: u64,
+        cinc: u64,
+        req_id: u64,
+        cid: u64,
+        rights: u64,
+        i: u64
+    ) -> AcceptOutcome
+        requires i < 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        let e: OfferEntry = q.entries[i];
+        transition e.offer_id == oid {
+            true -> verify(q, e, cslot, cinc, req_id, cid, rights, i),
+            _ -> scan(q, oid, cslot, cinc, req_id, cid, rights, i + 1u64)
+        }
+    }
+
+    machine verify(
+        q: @mutable OfferQueue,
+        e: OfferEntry,
+        cslot: u64,
+        cinc: u64,
+        req_id: u64,
+        cid: u64,
+        rights: u64,
+        i: u64
+    ) -> AcceptOutcome
+        requires i < 8u64
+        reaches none
+    {
+        transition {
+            e.cancelled -> (AcceptOutcome::Err { status: |proto|::ST_CANCELLED }),
+            e.accepted || !e.active -> (AcceptOutcome::Err { status: |proto|::ST_STALE }),
+            e.recipient_slot != cslot -> (AcceptOutcome::Err { status: |proto|::ST_FOREIGN }),
+            e.recipient_incarnation != cinc -> (AcceptOutcome::Err { status: |proto|::ST_STALE }),
+            e.req_id != req_id || e.contract_id != cid -> (AcceptOutcome::Err { status: |proto|::ST_DENIED }),
+            (rights & e.required_rights) != e.required_rights -> (AcceptOutcome::Err { status: |proto|::ST_DENIED }),
+            _ -> commit(q, e, i)
+        }
+    }
+
+    machine commit(
+        q: @mutable OfferQueue,
+        e: OfferEntry,
+        i: u64
+    ) -> AcceptOutcome
+        requires i < 8u64
+        reaches none
+    {
+        q.entries[i].accepted = true;
+        AcceptOutcome::Ok {
+            offer_kind: e.offer_kind,
+            payload_w0: e.payload_w0,
+            payload_w1: e.payload_w1
+        }
+    }
+}
+
+// Cancel an offer. If already accepted, settlement preserves recipient ownership
+// and returns AlreadyAccepted so the sender never reclaims accepted backing.
+public machine queue_cancel(
+    q: @mutable OfferQueue,
+    offer_id: u64
+) -> CancelOutcome
+    reaches none
+{
+    transition offer_id == 0u64 {
+        true -> (CancelOutcome::Err { status: |proto|::ST_NOT_FOUND }),
+        _ -> scan(q, offer_id, 0u64)
+    }
+
+    machine scan(
+        q: @mutable OfferQueue,
+        oid: u64,
+        i: u64
+    ) -> CancelOutcome
+        requires i <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> check(q, oid, i),
+            _ -> (CancelOutcome::Err { status: |proto|::ST_NOT_FOUND })
+        }
+    }
+
+    machine check(
+        q: @mutable OfferQueue,
+        oid: u64,
+        i: u64
+    ) -> CancelOutcome
+        requires i < 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        let e: OfferEntry = q.entries[i];
+        transition e.offer_id == oid {
+            true -> apply(q, e, i),
+            _ -> scan(q, oid, i + 1u64)
+        }
+    }
+
+    machine apply(
+        q: @mutable OfferQueue,
+        e: OfferEntry,
+        i: u64
+    ) -> CancelOutcome
+        requires i < 8u64
+        reaches none
+    {
+        transition {
+            e.accepted -> (CancelOutcome::AlreadyAccepted),
+            e.cancelled || !e.active -> (CancelOutcome::Err { status: |proto|::ST_STALE }),
+            _ -> do_cancel(q, i)
+        }
+    }
+
+    machine do_cancel(
+        q: @mutable OfferQueue,
+        i: u64
+    ) -> CancelOutcome
+        requires i < 8u64
+        reaches none
+    {
+        q.entries[i].cancelled = true;
+        q.entries[i].active = false;
+        CancelOutcome::Cancelled
+    }
+}
+
+// Reclaim a completed (accepted) offer slot after acknowledgement/close so
+// bounded queue capacity returns cleanly without permitting replay.
+public machine queue_release(
+    q: @mutable OfferQueue,
+    offer_id: u64
+) -> bool
+    reaches none
+{
+    scan(q, offer_id, 0u64)
+
+    machine scan(
+        q: @mutable OfferQueue,
+        oid: u64,
+        i: u64
+    ) -> bool
+        requires i <= 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition i < 8u64 {
+            true -> check(q, oid, i),
+            _ -> (false)
+        }
+    }
+
+    machine check(
+        q: @mutable OfferQueue,
+        oid: u64,
+        i: u64
+    ) -> bool
+        requires i < 8u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+    {
+        transition q.entries[i].offer_id == oid {
+            true -> clear_slot(q, i),
+            _ -> scan(q, oid, i + 1u64)
+        }
+    }
+
+    machine clear_slot(
+        q: @mutable OfferQueue,
+        i: u64
+    ) -> bool
+        requires i < 8u64
+        reaches none
+    {
+        q.entries[i] = empty_offer();
+        true
+    }
+}

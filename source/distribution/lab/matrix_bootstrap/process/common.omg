@@ -1,0 +1,683 @@
+// Common helpers, budget snapshots, dynamic child/connector staging, and
+// serial logging for the launch-established Matrix bootstrap lab.
+use {omega}/language/core/math/nat.omg;
+use {boot_lib}/connector.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/time.omg;
+
+public const ROLE_COORDINATOR: u64 = 0u64;
+public const ROLE_NO_BROKER: u64 = 1u64;
+public const ROLE_ZERO_PRIV: u64 = 2u64;
+public const ROLE_CLIENT_CEILINGS: u64 = 3u64;
+public const ROLE_OFFER_CHILD_A: u64 = 4u64;
+public const ROLE_OFFER_CHILD_B: u64 = 5u64;
+public const ROLE_ONESHOT_CLIENT: u64 = 6u64;
+
+public const FRIENDLY_RENDERING_TAG: u64 = 0x72656E646572696Eu64; // "renderin"
+
+public data BudgetSnap [copy] {
+    priv_lim: u64;
+    shared_lim: u64;
+    chan_lim: u64;
+    priv_use: u64;
+    shared_use: u64;
+    chan_use: u64;
+    ok: bool;
+}
+
+public data PhysSnap [copy] {
+    limit: u64;
+    used: u64;
+    ok: bool;
+}
+
+public data Msg [copy] {
+    ok: bool;
+    w0: u64;
+    w1: u64;
+    w2: u64;
+    w3: u64;
+    w4: u64;
+    w5: u64;
+    w6: u64;
+    w7: u64;
+}
+
+public data Pair [copy] {
+    ok: bool;
+    a: u64;
+    b: u64;
+}
+
+public data InstalledChild [copy] {
+    ok: bool;
+    launch: u64;
+    child: u64;
+    old_c2m: u64;
+    link: |conn|::BrokerLink;
+}
+
+public machine is_ok(
+    v: u64
+) -> bool
+    reaches none
+{
+    v < |kernel|::ERROR_BASE
+}
+
+public machine now_ticks(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    transition |time|::read(gate, clk) {
+        |time|::Tick::Read { value } -> (value),
+        _ -> (0u64)
+    }
+}
+
+public machine sleep_ticks(
+    gate: @|kernel|::Gate,
+    ticks: u64
+)
+    requires ticks <= 1000000u64
+    reaches none
+    blocks?
+{
+    let dl: u64 = |time|::after(now_ticks(gate), ticks);
+    let _st: u64 = blocks? |time|::park_until(gate, dl);
+}
+
+public machine log_bytes(
+    gate: @|kernel|::Gate,
+    s: @[u8]
+)
+    reaches none
+{
+    step(gate, s, 0u64);
+
+    machine step(
+        gate: @|kernel|::Gate,
+        s: @[u8],
+        off: u64
+    )
+        requires off <= s.length
+        reaches none
+        terminates by off -> |nat|::Nat::IncreasingTo(s.length)
+    {
+        transition off < s.length {
+            true -> chunk(gate, s, off),
+            _ -> done()
+        }
+    }
+
+    machine chunk(
+        gate: @|kernel|::Gate,
+        s: @[u8],
+        off: u64
+    )
+        requires off < s.length
+        reaches none
+        terminates by off -> |nat|::Nat::IncreasingTo(s.length)
+    {
+        let rem: u64 = s.length - off;
+        transition rem >= 1u64 {
+            true -> emit_chunk(gate, s, off, rem),
+            _ -> done()
+        }
+    }
+
+    machine emit_chunk(
+        gate: @|kernel|::Gate,
+        s: @[u8],
+        off: u64,
+        rem: u64
+    )
+        requires off < s.length && rem == s.length - off && rem >= 1u64
+        reaches none
+        terminates by off -> |nat|::Nat::IncreasingTo(s.length)
+    {
+        let take: u64 = clamp256(rem);
+        mutable buf: [u8; 256];
+        copy_in(s, @mutable buf, off, 0u64, take);
+        _ = |kernel|::Kernel::write_bytes(gate, @buf, take);
+        step(gate, s, off + take)
+    }
+
+    machine clamp256(
+        v: u64
+    ) -> u64
+        requires v >= 1u64
+        ensures result >= 1u64 && result <= 256u64 && result <= v
+        reaches none
+    {
+        transition v <= 256u64 {
+            true -> (v),
+            _ -> (256u64)
+        }
+    }
+
+    machine copy_in(
+        s: @[u8],
+        dst: @mutable [u8; 256],
+        off: u64,
+        i: u64,
+        n: u64
+    )
+        requires n <= 256u64 && off <= s.length && n <= s.length - off && i <= n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> put(s, dst, off, i, n),
+            _ -> done()
+        }
+    }
+
+    machine put(
+        s: @[u8],
+        dst: @mutable [u8; 256],
+        off: u64,
+        i: u64,
+        n: u64
+    )
+        requires n <= 256u64 && off <= s.length && n <= s.length - off && i < n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[i] = s[off + i];
+        copy_in(s, dst, off, i + 1u64, n)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine read_budget(
+    gate: @|kernel|::Gate
+) -> BudgetSnap
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::resource_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true ->
+            (BudgetSnap {
+                priv_lim: rec[0u64],
+                shared_lim: rec[1u64],
+                chan_lim: rec[2u64],
+                priv_use: rec[3u64],
+                shared_use: rec[4u64],
+                chan_use: rec[5u64],
+                ok: true
+            }),
+        _ -> (BudgetSnap { priv_lim: 0u64, shared_lim: 0u64, chan_lim: 0u64, priv_use: 0u64, shared_use: 0u64, chan_use: 0u64, ok: false })
+    }
+}
+
+public machine read_phys(
+    gate: @|kernel|::Gate
+) -> PhysSnap
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::physical_budget(gate, @mutable rec);
+    transition st == 0u64 {
+        true -> (PhysSnap { limit: rec[0u64], used: rec[1u64], ok: true }),
+        _ -> (PhysSnap { limit: 0u64, used: 0u64, ok: false })
+    }
+}
+
+public machine budget_eq(
+    a: BudgetSnap,
+    b: BudgetSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.priv_lim == b.priv_lim && a.shared_lim == b.shared_lim && a.chan_lim == b.chan_lim && a.priv_use == b.priv_use && a.shared_use == b.shared_use
+        && a.chan_use == b.chan_use
+}
+
+public machine phys_eq(
+    a: PhysSnap,
+    b: PhysSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.limit == b.limit && a.used == b.used
+}
+
+public machine nbudget_eq(
+    a: |notif|::Budget,
+    b: |notif|::Budget
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.limit == b.limit && a.charged == b.charged && a.max_handles == b.max_handles && a.handles == b.handles
+}
+
+public machine make_channel_pair(
+    gate: @|kernel|::Gate
+) -> Pair
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::channel(gate, @mutable rec);
+    transition st == 0u64 {
+        true -> (Pair { ok: true, a: rec[0u64], b: rec[1u64] }),
+        _ -> (Pair { ok: false, a: 0u64, b: 0u64 })
+    }
+}
+
+public machine send_msg(
+    gate: @|kernel|::Gate,
+    ep: u64,
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64,
+    w7: u64
+) -> bool
+    reaches none
+{
+    let words: [u64; 8] = [w0, w1, w2, w3, w4, w5, w6, w7];
+    let st: u64 = |kernel|::Kernel::send(gate, ep, @words, 64u64);
+    st == 64u64
+}
+
+public machine recv_msg(
+    gate: @|kernel|::Gate,
+    ep: u64
+) -> Msg
+    reaches none
+    blocks?
+{
+    mutable words: [u64; 8];
+    let st: u64 = blocks? |kernel|::Kernel::receive(gate, ep, @mutable words);
+    transition is_ok(st) {
+        true ->
+            (Msg {
+                ok: true,
+                w0: words[0u64],
+                w1: words[1u64],
+                w2: words[2u64],
+                w3: words[3u64],
+                w4: words[4u64],
+                w5: words[5u64],
+                w6: words[6u64],
+                w7: words[7u64]
+            }),
+        _ -> (Msg { ok: false, w0: st, w1: 0u64, w2: 0u64, w3: 0u64, w4: 0u64, w5: 0u64, w6: 0u64, w7: 0u64 })
+    }
+}
+
+public machine send_ep_cap(
+    gate: @|kernel|::Gate,
+    channel_ep: u64,
+    moved_ep: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let pkt: [u64; 10] = [0u64, moved_ep, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    blocks? retry(gate, channel_ep, @pkt, 4096u64)
+
+    machine retry(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, ep, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let st: u64 = |kernel|::Kernel::endpoint_send(gate, ep, pkt);
+        transition {
+            st == 0u64 -> (true),
+            st == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine wait_next(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        _ = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? retry(gate, ep, pkt, rem)
+    }
+}
+
+public machine send_obj_cap(
+    gate: @|kernel|::Gate,
+    channel_ep: u64,
+    obj_handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let pkt: [u64; 10] = [
+        0u64,
+        obj_handle,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    blocks? retry(gate, channel_ep, @pkt, 4096u64)
+
+    machine retry(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, ep, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let st: u64 = |kernel|::Kernel::object_send(gate, ep, pkt);
+        transition {
+            st == 0u64 -> (true),
+            st == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine wait_next(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        _ = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? retry(gate, ep, pkt, rem)
+    }
+}
+
+public machine send_shared_cap(
+    gate: @|kernel|::Gate,
+    channel_ep: u64,
+    sh_handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let pkt: [u64; 10] = [
+        0u64,
+        sh_handle,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    blocks? retry(gate, channel_ep, @pkt, 4096u64)
+
+    machine retry(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, ep, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let st: u64 = |kernel|::Kernel::shared_send(gate, ep, pkt);
+        transition {
+            st == 0u64 -> (true),
+            st == |kernel|::WOULD_BLOCK -> blocks? wait_next(gate, ep, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine wait_next(
+        gate: @|kernel|::Gate,
+        ep: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        _ = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? retry(gate, ep, pkt, rem)
+    }
+}
+
+// Reserve one dynamic child from the template executable.
+public machine reserve_child(
+    gate: @|kernel|::Gate,
+    exec_handle: u64,
+    priv_pages: u64,
+    shared_pages: u64,
+    channels: u64
+) -> u64
+    reaches none
+{
+    let req: [u64; 6] = [
+        priv_pages,
+        shared_pages,
+        channels,
+        0u64,
+        |kernel|::ADMISSION_ALLOWANCE_FRAMES,
+        |kernel|::ADMISSION_ALLOWANCE_FRAMES
+    ];
+    |kernel|::Kernel::task_reserve(gate, exec_handle, @req)
+}
+
+// Spawn a reserved child with zero startup endpoints and role argument only.
+public machine spawn_role_no_init(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    role: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let rec: [u64; 7] = [role, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec)
+}
+
+// Spawn a reserved child with 1 initial endpoint and role argument.
+public machine spawn_role_one_init(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    role: u64,
+    ep: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let rec: [u64; 7] = [role, 1u64, ep, 0u64, 0u64, 0u64, 0u64];
+    blocks? |kernel|::Kernel::task_spawn_with(gate, launch, @rec)
+}
+
+// Wait for child exit and verify `Returned(0)` (`EXIT_RETURNED == 0`).
+public machine wait_child_zero(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable out: [u64; 8];
+    let st: u64 = blocks? |kernel|::Kernel::task_wait(gate, child, @mutable out);
+    st == 0u64 && out[0u64] == 0u64 && out[1u64] == 0u64
+}
+
+// Allocate unidirectional c2m/m2c rings, notification pair, and optional grant
+// channels, then install them as a launch-established Matrix connector on an
+// idle reserved child launch (before spawn!).
+public machine install_connector_on_launch(
+    gate: @|kernel|::Gate,
+    launch: u64,
+    flags: u64,
+    with_grant_pair: bool
+) -> InstalledChild
+    reaches none
+    blocks?
+{
+    let empty_link: |conn|::BrokerLink = |conn|::BrokerLink {
+        active: false,
+        writer: 0u64,
+        reader: 0u64,
+        wait: 0u64,
+        signal: 0u64,
+        grant_tx: 0u64,
+        grant_rx: 0u64,
+        tx_seq: 0u64,
+        rx_seq: 0u64
+    };
+    let c2m: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    let m2c: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    let ok_sh1: bool = is_ok(c2m) && (blocks? |kernel|::Kernel::memory_share(gate, c2m)) == 0u64;
+    let ok_unmap: bool = ok_sh1 && (blocks? |kernel|::Kernel::memory_unmap_object(gate, c2m)) == 0u64;
+    let ok_sh2: bool = is_ok(m2c) && (blocks? |kernel|::Kernel::memory_share(gate, m2c)) == 0u64;
+    let ok_init: bool = ok_sh2 && (blocks? |conn|::ring_init(gate, m2c, flags));
+
+    mutable n_c2m: [u64; 8];
+    mutable n_m2c: [u64; 8];
+    let ok_n1: bool = |kernel|::Kernel::notify_create(gate, @mutable n_c2m) == 0u64;
+    let ok_n2: bool = |kernel|::Kernel::notify_create(gate, @mutable n_m2c) == 0u64;
+
+    let gp1: Pair = match with_grant_pair {
+        true -> make_channel_pair(gate),
+        _ -> (Pair { ok: true, a: 0u64, b: 0u64 })
+    };
+    let gp2: Pair = match with_grant_pair {
+        true -> make_channel_pair(gate),
+        _ -> (Pair { ok: true, a: 0u64, b: 0u64 })
+    };
+
+    transition ok_unmap && ok_init && ok_n1 && ok_n2 && gp1.ok && gp2.ok {
+        true -> do_install(gate, launch, c2m, m2c, n_c2m, n_m2c, gp1, gp2, flags, empty_link),
+        _ -> (InstalledChild { ok: false, launch: launch, child: 0u64, old_c2m: c2m, link: empty_link })
+    }
+
+    machine do_install(
+        gate: @|kernel|::Gate,
+        launch: u64,
+        c2m: u64,
+        m2c: u64,
+        n_c2m: [u64; 8],
+        n_m2c: [u64; 8],
+        gp1: Pair,
+        gp2: Pair,
+        flags: u64,
+        empty_link: |conn|::BrokerLink
+    ) -> InstalledChild
+        reaches none
+    {
+        // n_c2m[0]=wait (parent waits), n_c2m[1]=signal (child signals)
+        // n_m2c[0]=wait (child waits),  n_m2c[1]=signal (parent signals)
+        // gp1: a=child_grant_tx (sender), b=parent_grant_rx (receiver)
+        // gp2: a=parent_grant_tx (sender), b=child_grant_rx (receiver)
+        let spec: [u64; 8] = [c2m, m2c, n_m2c[0u64], n_c2m[1u64], gp1.a, gp2.b, flags, 0u64];
+        let parent_read: u64 = |kernel|::Kernel::matrix_install(gate, launch, @spec);
+        // Drop parent's copies of child-only notification rights and control handles.
+        _ = |kernel|::Kernel::notify_drop(gate, n_m2c[0u64]);
+        _ = |kernel|::Kernel::notify_drop(gate, n_c2m[1u64]);
+        _ = |kernel|::Kernel::notify_drop(gate, n_c2m[2u64]);
+        _ = |kernel|::Kernel::notify_drop(gate, n_m2c[2u64]);
+        transition is_ok(parent_read) {
+            true ->
+                (InstalledChild {
+                    ok: true,
+                    launch: launch,
+                    child: 0u64,
+                    old_c2m: c2m,
+                    link: |conn|::BrokerLink {
+                        active: true,
+                        writer: m2c,
+                        reader: parent_read,
+                        wait: n_c2m[0u64],
+                        signal: n_m2c[1u64],
+                        grant_tx: gp2.a,
+                        grant_rx: gp1.b,
+                        tx_seq: 0u64,
+                        rx_seq: 0u64
+                    }
+                }),
+            _ -> (InstalledChild { ok: false, launch: launch, child: 0u64, old_c2m: c2m, link: empty_link })
+        }
+    }
+}

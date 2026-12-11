@@ -145,6 +145,8 @@ cathedral_kernel_gate:
     .quad cathedral_memory_map_shared
     .quad cathedral_channels_probe
     .quad cathedral_legacy_spawn_tree
+    .quad cathedral_matrix_install
+    .quad cathedral_matrix_connector
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -2698,6 +2700,27 @@ cathedral_channels_probe:
 .Lcp_f8:
     mov eax, 8
     ret
+
+cathedral_matrix_install:
+    mov r8, rdi
+    mov rdi, rsi
+    stage_buffer
+    mov eax, 93                      // TASK_MATRIX_INSTALL
+    mov rdi, r8
+    mov rsi, rsp
+    xor edx, edx
+    int 0x80
+    finish_buffer 0
+
+cathedral_matrix_connector:
+    stage_buffer
+    mov eax, 94                      // TASK_MATRIX_CONNECTOR
+    mov rdi, rsp
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    finish_buffer 1
+
 
 
 

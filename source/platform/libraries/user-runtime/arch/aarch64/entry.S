@@ -133,6 +133,8 @@ cathedral_kernel_gate:
     .quad cathedral_memory_map_shared
     .quad cathedral_channels_probe
     .quad cathedral_legacy_spawn_tree
+    .quad cathedral_matrix_install
+    .quad cathedral_matrix_connector
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 
@@ -1075,6 +1077,25 @@ cathedral_cpu_read:
 cathedral_task_spawn_with:
 cathedral_supervision_probe:
 cathedral_spin_forever:
+cathedral_matrix_install:
+    mov x10, x0
+    stage_buffer x1
+    mov x0, x10
+    mov x1, sp
+    mov x2, xzr
+    mov x8, #93                      // TASK_MATRIX_INSTALL
+    svc #0
+    finish_buffer 0
+
+cathedral_matrix_connector:
+    stage_buffer x0
+    mov x0, sp
+    mov x1, xzr
+    mov x2, xzr
+    mov x8, #94                      // TASK_MATRIX_CONNECTOR
+    svc #0
+    finish_buffer 1
+
 cathedral_channels_probe:
 cathedral_legacy_spawn_tree:
     mov x0, #-22
