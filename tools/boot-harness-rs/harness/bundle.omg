@@ -738,7 +738,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         && (blocks? |u|::copy_file(disk_p, |u|::pslice(@exp_p)))
                 },
                 false -> match (blocks? run_format_guarded(repo, |u|::pslice(@tp.volume_cli), disk_p)) {
-                    true -> match |u|::bytes_eq(mode, "update-test") || |u|::bytes_eq(mode, "notes-test") || |u|::bytes_eq(mode, "notes-recovery-test") || |u|::bytes_eq(mode, "desktop-settings") || |u|::bytes_eq(mode, "desktop-hierarchy") || |u|::bytes_eq(mode, "desktop-startup") || |u|::bytes_eq(mode, "desktop-lifecycle") || |u|::bytes_eq(mode, "desktop-launcher-recovery") || |u|::bytes_eq(mode, "desktop-management") || |u|::bytes_eq(mode, "desktop-colors") {
+                    true -> match |u|::bytes_eq(mode, "update-test") || |u|::bytes_eq(mode, "notes-test") || |u|::bytes_eq(mode, "notes-recovery-test") || |u|::bytes_eq(mode, "desktop-settings") || |u|::bytes_eq(mode, "desktop-hierarchy") || |u|::bytes_eq(mode, "desktop-startup") || |u|::bytes_eq(mode, "desktop-lifecycle") || |u|::bytes_eq(mode, "desktop-launcher-recovery") || |u|::bytes_eq(mode, "desktop-management") || |u|::bytes_eq(mode, "desktop-colors") || |u|::bytes_eq(mode, "desktop-provider-startup") {
                         true -> {
                             mutable exp_u: |u|::PathBuf;
                             |u|::p_join(out_dir, "expected.raw", @mutable exp_u)
@@ -1112,6 +1112,161 @@ reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
     }
 }
 
+// Rewrite selected `CATHEDRAL_*_ELF=` lines inside a staged `bundle.env` buffer.
+// Any override equal to `""` or `"-"` leaves the original line unchanged.
+public machine rewrite_bundle_env(
+    src: @[u8],
+    init_elf: @[u8],
+    l0_elf: @[u8],
+    l1_elf: @[u8],
+    l3_elf: @[u8],
+    dst: @mutable |u|::OutBuf
+) -> bool
+reaches none {
+    dst.len = 0;
+    walk(src, 0, src.length, init_elf, l0_elf, l1_elf, l3_elf, dst)
+
+    machine walk(
+        s: @[u8], pos: u64, fuel: u64,
+        init_e: @[u8], l0_e: @[u8], l1_e: @[u8], l3_e: @[u8],
+        out: @mutable |u|::OutBuf
+    ) -> bool
+    requires pos <= s.length
+    terminates by fuel {
+        transition fuel > 0 && pos < s.length {
+            true -> {
+                let nl: u64 = |u|::find_byte(s, pos, 10);
+                transition nl >= pos && nl <= s.length {
+                    true -> {
+                        let line: @[u8] = @s[pos..nl];
+                        let ok: bool = emit_line(line, init_e, l0_e, l1_e, l3_e, out);
+                        let next: u64 = match nl < s.length { true -> nl + 1, false -> s.length };
+                        transition ok && next <= s.length {
+                            true -> walk(s, next, fuel - 1, init_e, l0_e, l1_e, l3_e, out),
+                            false -> false
+                        }
+                    },
+                    false -> false
+                }
+            },
+            false -> { pos == s.length }
+        }
+    }
+
+    machine emit_line(
+        line: @[u8], init_e: @[u8], l0_e: @[u8], l1_e: @[u8], l3_e: @[u8],
+        out: @mutable |u|::OutBuf
+    ) -> bool
+    reaches none {
+        let use_init: bool = init_e.length > 0 && !|u|::bytes_eq(init_e, "-") && |u|::starts_with(line, "CATHEDRAL_INIT_ELF=");
+        let use_l0: bool = l0_e.length > 0 && !|u|::bytes_eq(l0_e, "-") && |u|::starts_with(line, "CATHEDRAL_LAUNCH_0_ELF=");
+        let use_l1: bool = l1_e.length > 0 && !|u|::bytes_eq(l1_e, "-") && |u|::starts_with(line, "CATHEDRAL_LAUNCH_1_ELF=");
+        let use_l3: bool = l3_e.length > 0 && !|u|::bytes_eq(l3_e, "-") && |u|::starts_with(line, "CATHEDRAL_LAUNCH_3_ELF=");
+        match use_init {
+            true -> |u|::o_append(out, "CATHEDRAL_INIT_ELF=") && |u|::o_append(out, init_e) && |u|::o_append(out, "\n"),
+            false -> match use_l0 {
+                true -> |u|::o_append(out, "CATHEDRAL_LAUNCH_0_ELF=") && |u|::o_append(out, l0_e) && |u|::o_append(out, "\n"),
+                false -> match use_l1 {
+                    true -> |u|::o_append(out, "CATHEDRAL_LAUNCH_1_ELF=") && |u|::o_append(out, l1_e) && |u|::o_append(out, "\n"),
+                    false -> match use_l3 {
+                        true -> |u|::o_append(out, "CATHEDRAL_LAUNCH_3_ELF=") && |u|::o_append(out, l3_e) && |u|::o_append(out, "\n"),
+                        false -> |u|::o_append(out, line) && |u|::o_append(out, "\n")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Build any non-`"-"` probe ELFs (`source/<rel>`) and repack `out_dir/esp/EFI/CATHEDRAL/BUNDLE.BIN`
+// from the saved stock `bundle.env`, leaving `guest.raw` untouched.
+public machine repack_bundle_with_probes(
+    repo: @[u8],
+    compiler: @[u8],
+    target: @[u8],
+    lib_root: @[u8],
+    llvm_dir: @[u8],
+    out_dir: @[u8],
+    init_rel: @[u8],
+    l0_rel: @[u8],
+    l1_rel: @[u8],
+    l3_rel: @[u8]
+) -> bool
+blocks? terminates?
+reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable tp: ToolPaths;
+    mutable orig_p: |u|::PathBuf;
+    mutable base_p: |u|::PathBuf;
+    mutable case_p: |u|::PathBuf;
+    mutable bnd_p: |u|::PathBuf;
+    mutable init_p: |u|::PathBuf;
+    mutable l0_p: |u|::PathBuf;
+    mutable l1_p: |u|::PathBuf;
+    mutable l3_p: |u|::PathBuf;
+    let ok_prep: bool = (blocks? ensure_staging_tools(repo, compiler, target, lib_root, llvm_dir, @mutable tp))
+        && |u|::p_join(out_dir, "bundle.env", @mutable base_p)
+        && |u|::p_join(out_dir, "bundle.orig.env", @mutable orig_p)
+        && |u|::p_join(out_dir, "bundle.case.env", @mutable case_p)
+        && |u|::p_join(out_dir, "esp/EFI/CATHEDRAL/BUNDLE.BIN", @mutable bnd_p)
+        && (blocks? ensure_orig(|u|::pslice(@base_p), |u|::pslice(@orig_p)))
+        && (blocks? build_opt(repo, compiler, init_rel, @tp, @mutable init_p))
+        && (blocks? build_opt(repo, compiler, l0_rel, @tp, @mutable l0_p))
+        && (blocks? build_opt(repo, compiler, l1_rel, @tp, @mutable l1_p))
+        && (blocks? build_opt(repo, compiler, l3_rel, @tp, @mutable l3_p));
+    transition ok_prep {
+        true -> {
+            mutable raw_env: |u|::OutBuf;
+            mutable new_env: |u|::OutBuf;
+            let ok_w: bool = (blocks? |u|::read_file_out(|u|::pslice(@orig_p), @mutable raw_env))
+                && rewrite_bundle_env(
+                    |u|::oslice(@raw_env),
+                    |u|::pslice(@init_p),
+                    |u|::pslice(@l0_p),
+                    |u|::pslice(@l1_p),
+                    |u|::pslice(@l3_p),
+                    @mutable new_env
+                )
+                && (blocks? |u|::write_file(|u|::pslice(@case_p), |u|::oslice(@new_env)));
+            transition ok_w {
+                true -> blocks? run_b2(repo, |u|::pslice(@tp.bundle_v2), |u|::pslice(@case_p), |u|::pslice(@bnd_p)),
+                false -> false
+            }
+        },
+        false -> false
+    }
+
+    machine ensure_orig(base_p: @[u8], orig_p: @[u8]) -> bool
+    blocks? terminates?
+    reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match blocks? |u|::is_regular_file(orig_p) {
+            true -> true,
+            false -> blocks? |u|::copy_file(base_p, orig_p)
+        }
+    }
+
+    machine build_opt(repo: @[u8], compiler: @[u8], rel: @[u8], tp: @ToolPaths, dst: @mutable |u|::PathBuf) -> bool
+    blocks? terminates?
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        match rel.length == 0 || |u|::bytes_eq(rel, "-") {
+            true -> |u|::p_set(dst, "-"),
+            false -> (blocks? build_one_user(repo, compiler, rel, tp)) && user_elf_path(repo, rel, dst)
+        }
+    }
+
+    machine run_b2<'a>(repo: @[u8], exe: @[u8], env_p: @'a [u8], bnd_p: @'a [u8]) -> bool
+    blocks? terminates?
+    reaches |launch_auth|::ProgramLaunch {
+        let env: [@'a [u8]; 0] = [];
+        let av: [@'a [u8]; 2] = [env_p, bnd_p];
+        blocks? |u|::spawn_inherit(exe, @av[..], repo, @env[..]) == 0
+    }
+}
+
 public machine self_test() -> bool
 reaches none {
     mutable plan: EntryPlan;
@@ -1153,5 +1308,14 @@ reaches none {
     let ok_p2: bool = |u|::patch_cthimp03_record(@mutable rec2, true) && rec2[56] == 2 && rec2[64] == 2;
     mutable rec_bad: [u8; 144];
     let ok_p3: bool = !|u|::patch_cthimp03_record(@mutable rec_bad, false);
-    ok1 && ok_ui && ok2 && ok_p1 && ok_p2 && ok_p3
+    mutable env_out: |u|::OutBuf;
+    let ok_rw: bool = rewrite_bundle_env(
+        "CATHEDRAL_INIT_ELF=/a/init.elf\nCATHEDRAL_LAUNCH_0_ELF=/a/l0.elf\nCATHEDRAL_LAUNCH_3_ELF=/a/l3.elf\n",
+        "/p/init.elf", "-", "-", "/p/l3.elf",
+        @mutable env_out
+    ) && |u|::bytes_eq(
+        |u|::oslice(@env_out),
+        "CATHEDRAL_INIT_ELF=/p/init.elf\nCATHEDRAL_LAUNCH_0_ELF=/a/l0.elf\nCATHEDRAL_LAUNCH_3_ELF=/p/l3.elf\n"
+    );
+    ok1 && ok_ui && ok2 && ok_p1 && ok_p2 && ok_p3 && ok_rw
 }
