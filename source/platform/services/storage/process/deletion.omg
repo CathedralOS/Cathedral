@@ -121,21 +121,21 @@ machine read_u64_key(
     blocks?
     terminates?
 {
-    mutable buf: [u8; 8];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, key, @mutable buf[..]);
-    transition g {
+    mutable value_bytes: [u8; 8];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, key, @mutable value_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 0u64 }),
         |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> parse_u64(@buf, len)
+        |eng|::GetOutcome::Found { len } -> parse_u64(@value_bytes, len)
     }
     machine parse_u64(
-        buf: @[u8; 8],
-        len: u64
+        value_bytes: @[u8; 8],
+        record_byte_count: u64
     ) -> |db_ops|::U64Outcome
         reaches none
     {
-        transition len == 8u64 {
-            true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@buf[..], 0u64) }),
+        transition record_byte_count == 8u64 {
+            true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@value_bytes[..], 0u64) }),
             _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
@@ -155,31 +155,31 @@ machine lookup_delete_outcome(
     blocks?
     terminates?
 {
-    let dk: [u8; 26] = |db_rec|::delete_outcome_key(root, scope0, scope1, request_id);
-    mutable buf: [u8; 72];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @dk[..], @mutable buf[..]);
-    transition g {
+    let deletion_outcome_key: [u8; 26] = |db_rec|::delete_outcome_key(root, scope0, scope1, request_id);
+    mutable outcome_bytes: [u8; 72];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @deletion_outcome_key[..], @mutable outcome_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (DeleteOutcomeLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (DeleteOutcomeLookup::Err { error: |db_ops|::map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> decode_found(@buf, len)
+        |eng|::GetOutcome::Found { len } -> decode_found(@outcome_bytes, len)
     }
     machine decode_found(
-        buf: @[u8; 72],
-        len: u64
+        outcome_bytes: @[u8; 72],
+        record_byte_count: u64
     ) -> DeleteOutcomeLookup
         reaches none
     {
-        transition len <= 72u64 {
-            true -> wrap_dec(|db_rec|::decode_delete_outcome(@buf[0..len])),
+        transition record_byte_count <= 72u64 {
+            true -> wrap_dec(|db_rec|::decode_delete_outcome(@outcome_bytes[0..record_byte_count])),
             _ -> (DeleteOutcomeLookup::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
     machine wrap_dec(
-        d: |db_rec|::DeleteOutcomeDecode
+        decode_outcome: |db_rec|::DeleteOutcomeDecode
     ) -> DeleteOutcomeLookup
         reaches none
     {
-        transition d {
+        transition decode_outcome {
             |db_rec|::DeleteOutcomeDecode::Valid { record } -> (DeleteOutcomeLookup::Found { record: record }),
             |db_rec|::DeleteOutcomeDecode::Err { error } -> (DeleteOutcomeLookup::Err { error: error })
         }
@@ -198,31 +198,31 @@ machine lookup_audit_slot(
     blocks?
     terminates?
 {
-    let ak: [u8; 3] = |db_rec|::delete_audit_key(root, slot);
-    mutable buf: [u8; 56];
-    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ak[..], @mutable buf[..]);
-    transition g {
+    let audit_record_key: [u8; 3] = |db_rec|::delete_audit_key(root, slot);
+    mutable audit_record_bytes: [u8; 56];
+    let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @audit_record_key[..], @mutable audit_record_bytes[..]);
+    transition record_read_outcome {
         |eng|::GetOutcome::NotFound -> (AuditLookup::NotFound),
         |eng|::GetOutcome::Err { error } -> (AuditLookup::Err { error: |db_ops|::map_engine_err(error) }),
-        |eng|::GetOutcome::Found { len } -> decode_found(@buf, len)
+        |eng|::GetOutcome::Found { len } -> decode_found(@audit_record_bytes, len)
     }
     machine decode_found(
-        buf: @[u8; 56],
-        len: u64
+        audit_record_bytes: @[u8; 56],
+        record_byte_count: u64
     ) -> AuditLookup
         reaches none
     {
-        transition len <= 56u64 {
-            true -> wrap_dec(|db_rec|::decode_delete_audit(@buf[0..len])),
+        transition record_byte_count <= 56u64 {
+            true -> wrap_dec(|db_rec|::decode_delete_audit(@audit_record_bytes[0..record_byte_count])),
             _ -> (AuditLookup::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
     machine wrap_dec(
-        d: |db_rec|::DeleteAuditDecode
+        decode_outcome: |db_rec|::DeleteAuditDecode
     ) -> AuditLookup
         reaches none
     {
-        transition d {
+        transition decode_outcome {
             |db_rec|::DeleteAuditDecode::Valid { record } -> (AuditLookup::Found { record: record }),
             |db_rec|::DeleteAuditDecode::Err { error } -> (AuditLookup::Err { error: error })
         }
@@ -399,13 +399,13 @@ machine has_active_pin(
         blocks?
         terminates?
     {
-        let pk: [u8; 3] = |db_rec|::pin_key(root, slot);
-        mutable buf: [u8; 64];
-        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @pk[..], @mutable buf[..]);
-        transition g {
+        let pin_record_key: [u8; 3] = |db_rec|::pin_key(root, slot);
+        mutable pin_record_bytes: [u8; 64];
+        let record_read_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @pin_record_key[..], @mutable pin_record_bytes[..]);
+        transition record_read_outcome {
             |eng|::GetOutcome::NotFound -> blocks? scan_pin(engine, gate, clock, vol, root, target_id, slot + 1u8),
             |eng|::GetOutcome::Err { error } -> (|db_ops|::BoolOutcome::Err { error: |db_ops|::map_engine_err(error) }),
-            |eng|::GetOutcome::Found { len } -> blocks? decode_slot(engine, gate, clock, vol, root, target_id, slot, @buf, len)
+            |eng|::GetOutcome::Found { len } -> blocks? decode_slot(engine, gate, clock, vol, root, target_id, slot, @pin_record_bytes, len)
         }
     }
 
@@ -417,16 +417,16 @@ machine has_active_pin(
         root: u8,
         target_id: u64,
         slot: u8,
-        buf: @[u8; 64],
-        len: u64
+        pin_record_bytes: @[u8; 64],
+        record_byte_count: u64
     ) -> |db_ops|::BoolOutcome
         requires slot < |db_rec|::PIN_SLOTS
         reaches none
         blocks?
         terminates?
     {
-        transition len <= 64u64 {
-            true -> blocks? inspect_pin(engine, gate, clock, vol, root, target_id, slot, |db_rec|::decode_pin(@buf[0..len])),
+        transition record_byte_count <= 64u64 {
+            true -> blocks? inspect_pin(engine, gate, clock, vol, root, target_id, slot, |db_rec|::decode_pin(@pin_record_bytes[0..record_byte_count])),
             _ -> (|db_ops|::BoolOutcome::Err { error: |db_err|::StoreError::Corrupt })
         }
     }
