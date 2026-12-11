@@ -1469,14 +1469,21 @@ machine write_entry_meta_mode(
         blocks?
         terminates?
     {
-        let dk: [u8; 42] = |records|::name_key(root, parent, @value.name);
-        mutable existing_buf: [u8; 8];
-        let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @dk[..], @mutable existing_buf[..]);
-        transition g {
+        let directory_entry_key: [u8; 42] = |records|::name_key(root, parent, @value.name);
+        mutable existing_child_id_bytes: [u8; 8];
+        let lookup_outcome: |eng|::GetOutcome = blocks? |eng|::engine_get(
+            engine,
+            gate,
+            clock,
+            vol,
+            @directory_entry_key[..],
+            @mutable existing_child_id_bytes[..]
+        );
+        transition lookup_outcome {
             |eng|::GetOutcome::NotFound -> blocks? maybe_clear_then_write(engine, gate, clock, vol, root, id, parent, value, encoded, replace_existing, charged),
             |eng|::GetOutcome::Err { error } -> (UnitOutcome::Err { error: map_engine_err(error) }),
             |eng|::GetOutcome::Found { len } ->
-                blocks? check_same_owner(engine, gate, clock, vol, root, id, parent, value, encoded, @existing_buf, len, replace_existing, charged)
+                blocks? check_same_owner(engine, gate, clock, vol, root, id, parent, value, encoded, @existing_child_id_bytes, len, replace_existing, charged)
         }
     }
     machine check_same_owner(
@@ -1489,7 +1496,7 @@ machine write_entry_meta_mode(
         parent: u64,
         value: @|metadata|::Metadata,
         encoded: @[u8; 64],
-        existing_buf: @[u8; 8],
+        existing_child_id_bytes: @[u8; 8],
         len: u64,
         replace_existing: bool,
         charged: @mutable Charged
@@ -1500,7 +1507,7 @@ machine write_entry_meta_mode(
     {
         mutable expected_id: [u8; 8];
         put_u64_be_slice(@mutable expected_id[..], 0u64, id);
-        transition len == 8u64 && slices_equal(@existing_buf[..], @expected_id[..]) {
+        transition len == 8u64 && slices_equal(@existing_child_id_bytes[..], @expected_id[..]) {
             true -> blocks? maybe_clear_then_write(engine, gate, clock, vol, root, id, parent, value, encoded, replace_existing, charged),
             _ -> (UnitOutcome::Err { error: |error|::StoreError::Conflict })
         }
