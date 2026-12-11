@@ -3303,34 +3303,47 @@ public machine engine_remove(
         blocks?
         terminates?
     {
-        let root: u64 = engine.staged.root_page;
-        transition root >= 2u64 && root < pages {
-            true -> blocks? descend_and_rm(engine, gate, clock, vol, pages, root, key),
+        let root_page_index: u64 = engine.staged.root_page;
+        transition root_page_index >= 2u64 && root_page_index < pages {
+            true -> blocks? descend_for_removal(engine, gate, clock, vol, pages, root_page_index, key),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
 
-    machine descend_and_rm(
+    machine descend_for_removal(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
-        root: u64,
+        root_page_index: u64,
         key: @[u8]
     ) -> RemoveOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
+        requires pages >= |superblock|::MIN_PAGES
+            && pages <= |superblock|::MAX_PAGES
+            && root_page_index >= 2u64
+            && root_page_index < pages
+            && key.length <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
     {
-        mutable old_leaf: [u8; 4096];
+        mutable source_leaf_bytes: [u8; 4096];
         mutable path: TreePath;
-        let d: DescendOutcome = blocks? descend_to_leaf(gate, clock, vol, pages, root, key, @mutable old_leaf, @mutable path);
-        transition d {
+        let leaf_descent_outcome: DescendOutcome = blocks? descend_to_leaf(
+            gate,
+            clock,
+            vol,
+            pages,
+            root_page_index,
+            key,
+            @mutable source_leaf_bytes,
+            @mutable path
+        );
+        transition leaf_descent_outcome {
             DescendOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
             DescendOutcome::Leaf { entry_count, used_bytes } ->
-                blocks? validate_leaf_for_removal(engine, gate, clock, vol, pages, @path, @old_leaf, entry_count, used_bytes, key)
+                blocks? validate_leaf_for_removal(engine, gate, clock, vol, pages, @path, @source_leaf_bytes, entry_count, used_bytes, key)
         }
     }
 
@@ -3396,9 +3409,9 @@ public machine engine_remove(
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        new_leaf: @[u8; 4096],
+        updated_leaf_bytes: @[u8; 4096],
         empty: bool,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
@@ -3406,8 +3419,8 @@ public machine engine_remove(
         terminates?
     {
         transition empty {
-            true -> blocks? prune_empty_leaf(engine, gate, clock, vol, pages, path, old_ov),
-            _ -> blocks? replace_nonempty_leaf(engine, gate, clock, vol, pages, path, new_leaf, old_ov)
+            true -> blocks? prune_empty_leaf(engine, gate, clock, vol, pages, path, old_overflow_page),
+            _ -> blocks? replace_nonempty_leaf(engine, gate, clock, vol, pages, path, updated_leaf_bytes, old_overflow_page)
         }
     }
 
@@ -3418,63 +3431,72 @@ public machine engine_remove(
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        new_leaf: @[u8; 4096],
-        old_ov: u64
+        updated_leaf_bytes: @[u8; 4096],
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
-        let a: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, path.leaf_page, true, new_leaf);
-        transition a {
+        let leaf_page_write_outcome: |superblock|::AllocOutcome = blocks? write_cow_tree_page(
+            engine,
+            gate,
+            clock,
+            vol,
+            path.leaf_page,
+            true,
+            updated_leaf_bytes
+        );
+        transition leaf_page_write_outcome {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> blocks? after_rm_leaf(engine, gate, clock, vol, pages, path, page_index, old_ov)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                blocks? finish_replacement_leaf_write(engine, gate, clock, vol, pages, path, page_index, old_overflow_page)
         }
     }
 
-    machine after_rm_leaf(
+    machine finish_replacement_leaf_write(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        new_p: u64,
-        old_ov: u64
+        replacement_leaf_page_index: u64,
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
         blocks?
         terminates?
     {
-        transition new_p == path.leaf_page {
-            true -> blocks? finish_in_place(engine, gate, clock, vol, old_ov),
-            _ -> blocks? propagate_rm_leaf(engine, gate, clock, vol, pages, path, new_p, old_ov)
+        transition replacement_leaf_page_index == path.leaf_page {
+            true -> blocks? finish_in_place(engine, gate, clock, vol, old_overflow_page),
+            _ -> blocks? propagate_leaf_replacement(engine, gate, clock, vol, pages, path, replacement_leaf_page_index, old_overflow_page)
         }
         machine finish_in_place(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
             clock: u64,
             vol: @mutable |volume|::DiskVolume,
-            old_ov: u64
+            old_overflow_page: u64
         ) -> RemoveOutcome
             reaches none
             blocks?
             terminates?
         {
-            blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
-            dec_count_only(engine)
+            blocks? release_removed_overflow(engine, gate, clock, vol, old_overflow_page);
+            decrement_record_count(engine)
         }
-        machine propagate_rm_leaf(
+        machine propagate_leaf_replacement(
             engine: @mutable Engine,
             gate: @|kernel|::Gate,
             clock: u64,
             vol: @mutable |volume|::DiskVolume,
             pages: u64,
             path: @TreePath,
-            new_p: u64,
-            old_ov: u64
+            replacement_leaf_page_index: u64,
+            old_overflow_page: u64
         ) -> RemoveOutcome
             requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
             reaches none
@@ -3484,12 +3506,12 @@ public machine engine_remove(
             mutable step: UpStep;
             step.is_split = false;
             step.done_in_place = false;
-            step.left_page = new_p;
+            step.left_page = replacement_leaf_page_index;
             step.right_page = 0u64;
             step.freed_count = 0u64;
             record_freed(@mutable step, path.leaf_page);
-            let res: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, path.depth, @mutable step, old_ov);
-            finish_tx_rm(engine, res)
+            let update_outcome: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, path.depth, @mutable step, old_overflow_page);
+            finish_removal_update(engine, update_outcome)
         }
     }
 
@@ -3500,7 +3522,7 @@ public machine engine_remove(
         vol: @mutable |volume|::DiskVolume,
         pages: u64,
         path: @TreePath,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
@@ -3508,8 +3530,8 @@ public machine engine_remove(
         terminates?
     {
         transition {
-            path.depth == 0u64 -> blocks? clear_tree(engine, gate, clock, vol, path.leaf_page, old_ov),
-            path.depth <= MAX_TREE_DEPTH -> blocks? prune_parent(engine, gate, clock, vol, pages, path, path.depth - 1u64, old_ov),
+            path.depth == 0u64 -> blocks? clear_tree(engine, gate, clock, vol, path.leaf_page, old_overflow_page),
+            path.depth <= MAX_TREE_DEPTH -> blocks? prune_parent(engine, gate, clock, vol, pages, path, path.depth - 1u64, old_overflow_page),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -3520,7 +3542,7 @@ public machine engine_remove(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         leaf_page: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         reaches none
         blocks?
@@ -3528,7 +3550,7 @@ public machine engine_remove(
     {
         free_page_staged(engine, leaf_page);
         |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
-        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
+        blocks? release_removed_overflow(engine, gate, clock, vol, old_overflow_page);
         engine.staged.root_page = 0u64;
         engine.staged.record_count = 0u64;
         RemoveOutcome::Removed
@@ -3542,7 +3564,7 @@ public machine engine_remove(
         pages: u64,
         path: @TreePath,
         parent_path_index: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && parent_path_index < MAX_TREE_DEPTH
         reaches none
@@ -3552,7 +3574,8 @@ public machine engine_remove(
         let parent_page_index: u64 = path.branch_pages[parent_path_index];
         let removed_child_slot: u64 = path.child_slots[parent_path_index];
         transition parent_page_index >= 2u64 && parent_page_index < pages {
-            true -> blocks? load_prune_parent(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, removed_child_slot, old_ov),
+            true ->
+                blocks? load_prune_parent(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, removed_child_slot, old_overflow_page),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -3567,7 +3590,7 @@ public machine engine_remove(
         parent_path_index: u64,
         parent_page_index: u64,
         removed_child_slot: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES
             && pages <= |superblock|::MAX_PAGES
@@ -3597,7 +3620,7 @@ public machine engine_remove(
                     removed_child_slot,
                     key_count,
                     @original_parent_bytes,
-                    old_ov
+                    old_overflow_page
                 )
         }
     }
@@ -3614,7 +3637,7 @@ public machine engine_remove(
         removed_child_slot: u64,
         parent_key_count: u64,
         original_parent_bytes: @[u8; 4096],
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && parent_path_index < MAX_TREE_DEPTH
         reaches none
@@ -3635,7 +3658,7 @@ public machine engine_remove(
                     removed_child_slot,
                     parent_key_count,
                     original_parent_bytes,
-                    old_ov
+                    old_overflow_page
                 ),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
@@ -3653,7 +3676,7 @@ public machine engine_remove(
         removed_child_slot: u64,
         parent_key_count: u64,
         original_parent_bytes: @[u8; 4096],
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES
             && pages <= |superblock|::MAX_PAGES
@@ -3674,9 +3697,20 @@ public machine engine_remove(
         );
         transition child_removal_outcome {
             |branch|::BranchRemoveOutcome::Collapsed { sole_child } ->
-                blocks? propagate_pruned(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, sole_child, old_ov),
+                blocks? propagate_pruned(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, sole_child, old_overflow_page),
             |branch|::BranchRemoveOutcome::Updated ->
-                blocks? commit_pruned_branch(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, @pruned_parent_bytes, old_ov)
+                blocks? commit_pruned_branch(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    pages,
+                    path,
+                    parent_path_index,
+                    parent_page_index,
+                    @pruned_parent_bytes,
+                    old_overflow_page
+                )
         }
     }
 
@@ -3690,7 +3724,7 @@ public machine engine_remove(
         parent_path_index: u64,
         parent_page_index: u64,
         pruned_parent_bytes: @[u8; 4096],
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
@@ -3701,7 +3735,7 @@ public machine engine_remove(
         transition page_allocation {
             |superblock|::AllocOutcome::Full -> (RemoveOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } ->
-                blocks? after_pruned_branch(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, page_index, old_ov)
+                blocks? after_pruned_branch(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, page_index, old_overflow_page)
         }
     }
 
@@ -3715,7 +3749,7 @@ public machine engine_remove(
         parent_path_index: u64,
         parent_page_index: u64,
         replacement_parent_page_index: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
@@ -3723,8 +3757,20 @@ public machine engine_remove(
         terminates?
     {
         transition replacement_parent_page_index == parent_page_index {
-            true -> blocks? finish_in_place_prune(engine, gate, clock, vol, path.leaf_page, old_ov),
-            _ -> blocks? propagate_pruned(engine, gate, clock, vol, pages, path, parent_path_index, parent_page_index, replacement_parent_page_index, old_ov)
+            true -> blocks? finish_in_place_prune(engine, gate, clock, vol, path.leaf_page, old_overflow_page),
+            _ ->
+                blocks? propagate_pruned(
+                    engine,
+                    gate,
+                    clock,
+                    vol,
+                    pages,
+                    path,
+                    parent_path_index,
+                    parent_page_index,
+                    replacement_parent_page_index,
+                    old_overflow_page
+                )
         }
     }
 
@@ -3734,7 +3780,7 @@ public machine engine_remove(
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
         leaf_page: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         reaches none
         blocks?
@@ -3742,8 +3788,8 @@ public machine engine_remove(
     {
         free_page_staged(engine, leaf_page);
         |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
-        blocks? maybe_free_ov(engine, gate, clock, vol, old_ov);
-        dec_count_only(engine)
+        blocks? release_removed_overflow(engine, gate, clock, vol, old_overflow_page);
+        decrement_record_count(engine)
     }
 
     machine propagate_pruned(
@@ -3756,7 +3802,7 @@ public machine engine_remove(
         parent_path_index: u64,
         parent_page_index: u64,
         next_child: u64,
-        old_ov: u64
+        old_overflow_page: u64
     ) -> RemoveOutcome
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
@@ -3771,32 +3817,32 @@ public machine engine_remove(
         step.freed_count = 0u64;
         record_freed(@mutable step, path.leaf_page);
         record_freed(@mutable step, parent_page_index);
-        let update_outcome: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, parent_path_index, @mutable step, old_ov);
-        finish_tx_rm(engine, update_outcome)
+        let update_outcome: TxOutcome = blocks? finish_tree_update(engine, gate, clock, vol, pages, path, parent_path_index, @mutable step, old_overflow_page);
+        finish_removal_update(engine, update_outcome)
     }
 
-    machine finish_tx_rm(
+    machine finish_removal_update(
         engine: @mutable Engine,
-        res: TxOutcome
+        update_outcome: TxOutcome
     ) -> RemoveOutcome
         reaches none
     {
-        transition res {
+        transition update_outcome {
             TxOutcome::Err { error } -> (RemoveOutcome::Err { error: error }),
-            TxOutcome::Ok -> dec_count_only(engine)
+            TxOutcome::Ok -> decrement_record_count(engine)
         }
     }
 
-    machine dec_count_only(
+    machine decrement_record_count(
         engine: @mutable Engine
     ) -> RemoveOutcome
         reaches none
     {
         transition engine.staged.record_count >= 1u64 {
-            true -> do_dec(engine),
+            true -> decrement_record_count(engine),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt })
         }
-        machine do_dec(
+        machine decrement_record_count(
             engine: @mutable Engine
         ) -> RemoveOutcome
             requires engine.staged.record_count >= 1u64
