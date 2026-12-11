@@ -10760,9 +10760,22 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store
   equivalents, retire RUN by catalogue image from the matrix.
-- [ ] **Choose the next kernel/device milestone deliberately.** A second
-  userspace MMIO/IRQ device proof is the candidate. DMA needs a separate buffer
-  ownership/isolation design.
+- [x] **Choose the next kernel/device milestone.** Extend the existing
+  [UART driver lifecycle witness](source/distribution/lab/devices/process/supervisor.omg)
+  with a second userspace driver for the QEMU EDU PCI function. Its liveness
+  register and software-raised interrupt exercise 32-bit MMIO and interrupt
+  delivery independently of the scheduler timer, installed disk and guest RAM
+  transfers. QEMU 10.0.13 on q35 enumerated PCI ID `1234:11e8` with a 1 MiB
+  memory BAR in a host QMP check. [EDU device contract](https://www.qemu.org/docs/master/specs/edu.html).
+- [ ] **Qualify a second userspace device in the guest.** In a dedicated EDU
+  profile, resolve the assigned BAR and INTx route from platform discovery.
+  Keep PCI configuration with the platform and bus mastering disabled. Mediate
+  aligned 32-bit operations on identification, liveness, IRQ status, raise and
+  acknowledge registers individually. DMA control shares the first BAR page,
+  so mapping that whole page into the driver would exceed the grant.
+  The live witness must verify the inverted liveness value, interrupt wake and
+  acknowledge, cancellation of a blocked waiter on driver retirement, and
+  fresh authority on relaunch. Keep DMA buffer isolation as a separate design.
 
 An intermittent ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a
