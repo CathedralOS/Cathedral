@@ -1,0 +1,85 @@
+// Intel I/O APIC register selector and fixed physical-delivery redirection entries.
+// The caller supplies its allocated IDT vector and an enumerated xAPIC destination.
+public data Route [copy] {
+    case Unavailable;
+    case Fixed(low_select: u8, high_select: u8, masked_low: u32, enabled_low: u32, destination_high: u32);
+}
+
+const MASK: u32 = 0x10000;
+const REMOTE_IRR: u32 = 0x4000;
+const DELIVERY_PENDING: u32 = 0x1000;
+
+public machine mask_entry(
+    low: u32
+) -> u32
+    reaches none
+{
+    low | MASK
+}
+
+// Re-read the old entry after masking before replacing its vector or destination.
+public machine masked_and_idle(
+    low: u32
+) -> bool
+    reaches none
+{
+    (low & (MASK | REMOTE_IRR | DELIVERY_PENDING)) == MASK
+}
+
+public machine fixed_route(
+    gsi_base: u32,
+    gsi: u32,
+    version: u32,
+    vector: u8,
+    destination: u8,
+    active_low: bool,
+    level: bool
+) -> Route
+    reaches none
+{
+    transition gsi >= gsi_base && version != 0xffffffff && (version & 255) != 0 && vector >= 32 && destination != 255 {
+        true -> {
+            let pin: u32 = gsi - gsi_base;
+            let last: u32 = (version >> 16) & 255;
+            // IOREGSEL is eight bits. Both halves of the entry must exist.
+            transition pin <= last && pin <= 119 {
+                true -> encode(pin, vector, destination, active_low, level),
+                false -> Route::Unavailable
+            }
+        },
+        false -> Route::Unavailable
+    }
+}
+
+machine encode(
+    pin: u32,
+    vector: u8,
+    destination: u8,
+    active_low: bool,
+    level: bool
+) -> Route
+    requires pin <= 119
+    reaches none
+{
+    let select: u32 = 16 + 2 * pin;
+    let polarity: u32 = match active_low {
+        true -> 0x2000,
+        false -> 0
+    };
+    let trigger: u32 = match level {
+        true -> 0x8000,
+        false -> 0
+    };
+    let enabled: u32 = (vector as u32) | polarity | trigger;
+    transition select <= 254 {
+        true ->
+            Route::Fixed {
+                low_select: select as u8,
+                high_select: (select + 1) as u8,
+                masked_low: enabled | MASK,
+                enabled_low: enabled,
+                destination_high: (destination as u32) << 24
+            },
+        false -> Route::Unavailable
+    }
+}
