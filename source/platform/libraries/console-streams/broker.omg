@@ -31,8 +31,12 @@ public data StreamWrite [copy] {
     case Discarded;
 }
 
-public machine broker_create(granted_contracts: u64, requested_attach_mask: u64) -> ConsoleBroker
-reaches none {
+public machine broker_create(
+    granted_contracts: u64,
+    requested_attach_mask: u64
+) -> ConsoleBroker
+    reaches none
+{
     mutable b: ConsoleBroker;
     b.granted_contracts = granted_contracts;
     let permitted: bool = (granted_contracts & |imp|::CONSOLE_STREAMS) != 0u64;
@@ -45,36 +49,62 @@ reaches none {
     let has_out: bool = (mask & |wire|::ATTACH_STDOUT) != 0u64;
     let has_err: bool = (mask & |wire|::ATTACH_STDERR) != 0u64;
     match has_in {
-        true -> { b.stdin_ch = |ch|::channel_new(); },
-        false -> {}
+        true -> {
+            b.stdin_ch = |ch|::channel_new();
+        },
+        false -> {
+        }
     };
     match has_out {
-        true -> { b.stdout_ch = |ch|::channel_new(); },
-        false -> {}
+        true -> {
+            b.stdout_ch = |ch|::channel_new();
+        },
+        false -> {
+        }
     };
     match has_err {
-        true -> { b.stderr_ch = |ch|::channel_new(); },
-        false -> {}
+        true -> {
+            b.stderr_ch = |ch|::channel_new();
+        },
+        false -> {
+        }
     };
-    let c0: u64 = match has_in { true -> 1u64, false -> 0u64 };
-    let c1: u64 = match has_out { true -> 1u64, false -> 0u64 };
-    let c2: u64 = match has_err { true -> 1u64, false -> 0u64 };
+    let c0: u64 = match has_in {
+        true -> 1u64,
+        false -> 0u64
+    };
+    let c1: u64 = match has_out {
+        true -> 1u64,
+        false -> 0u64
+    };
+    let c2: u64 = match has_err {
+        true -> 1u64,
+        false -> 0u64
+    };
     b.allocated_channels = c0 + c1 + c2;
     b
 }
 
 // Serve one `ACQUIRE` request over the child's bootstrap Matrix connection.
 // Enforces contract grant, per-part attachment, and single-take semantics.
-public machine broker_acquire(b: @mutable ConsoleBroker, words: [u64; 8]) -> |svc|::SelectOutcome
-reaches none {
+public machine broker_acquire(
+    b: @mutable ConsoleBroker,
+    words: [u64; 8]
+) -> |svc|::SelectOutcome
+    reaches none
+{
     let sel: |svc|::SelectOutcome = |svc|::select(b.granted_contracts, words);
     transition sel {
         |svc|::SelectOutcome::Right { index } -> check_console_right(b, index),
         |svc|::SelectOutcome::Denied { code } -> |svc|::SelectOutcome::Denied { code: code }
     }
 
-    machine check_console_right(b: @mutable ConsoleBroker, index: u64) -> |svc|::SelectOutcome
-    reaches none {
+    machine check_console_right(
+        b: @mutable ConsoleBroker,
+        index: u64
+    ) -> |svc|::SelectOutcome
+        reaches none
+    {
         let bit: u64 = match index {
             |wire|::RIGHT_STDIN -> |wire|::ATTACH_STDIN,
             |wire|::RIGHT_STDOUT -> |wire|::ATTACH_STDOUT,
@@ -83,52 +113,68 @@ reaches none {
         };
         transition bit == 0u64 {
             true -> |svc|::SelectOutcome::Right { index: index },
-            false -> match (b.attached_mask & bit) == 0u64 {
-                true -> |svc|::SelectOutcome::Denied { code: |svc|::UNAVAILABLE },
-                false -> match (b.taken_mask & bit) != 0u64 {
-                    true -> |svc|::SelectOutcome::Denied { code: |svc|::TAKEN },
-                    false -> {
-                        b.taken_mask = b.taken_mask | bit;
-                        |svc|::SelectOutcome::Right { index: index }
-                    }
+            false ->
+                match (b.attached_mask & bit) == 0u64 {
+                    true -> |svc|::SelectOutcome::Denied { code: |svc|::UNAVAILABLE },
+                    false ->
+                        match (b.taken_mask & bit) != 0u64 {
+                            true -> |svc|::SelectOutcome::Denied { code: |svc|::TAKEN },
+                            false -> {
+                                b.taken_mask = b.taken_mask | bit;
+                                |svc|::SelectOutcome::Right { index: index }
+                            }
+                        }
                 }
-            }
         }
     }
 }
 
 // Write bytes into a channel as 48-byte `OP_DATA` frames.
-public machine write_bytes_to_channel(channel: @mutable |ch|::StreamChannel, src: @[u8]) -> StreamWrite
-reaches none {
+public machine write_bytes_to_channel(
+    channel: @mutable |ch|::StreamChannel,
+    src: @[u8]
+) -> StreamWrite
+    reaches none
+{
     transition !channel.allocated || channel.writer_closed || channel.reader_closed {
         true -> StreamWrite::Closed,
         false -> walk(channel, src, 0u64, src.length)
     }
 
-    machine next_chunk(rem: u64) -> u64
-    requires rem > 0u64
-    ensures result > 0u64 && result <= rem && result <= |wire|::MAX_CHUNK
-    reaches none {
+    machine next_chunk(
+        rem: u64
+    ) -> u64
+        requires rem > 0u64
+        ensures result > 0u64 && result <= rem && result <= |wire|::MAX_CHUNK
+        reaches none
+    {
         transition rem <= |wire|::MAX_CHUNK {
             true -> rem,
             false -> |wire|::MAX_CHUNK
         }
     }
 
-    machine walk(channel: @mutable |ch|::StreamChannel, src: @[u8], off: u64, rem: u64) -> StreamWrite
-    requires off <= src.length && rem == src.length - off
-    terminates by rem
-    reaches none {
+    machine walk(
+        channel: @mutable |ch|::StreamChannel,
+        src: @[u8],
+        off: u64,
+        rem: u64
+    ) -> StreamWrite
+        requires off <= src.length && rem == src.length - off
+        terminates by rem
+        reaches none
+    {
         transition rem > 0u64 {
             true -> {
                 let chunk: u64 = next_chunk(rem);
                 let frame: [u64; 8] = |wire|::encode_data_window(src, off, chunk);
                 match |ch|::channel_send(channel, frame) {
                     |ch|::ChannelSend::Ok -> walk(channel, src, off + chunk, rem - chunk),
-                    |ch|::ChannelSend::Full -> match off > 0u64 {
-                        true -> StreamWrite::Ok { count: off },
-                        false -> StreamWrite::Full
-                    },
+                    |ch|::ChannelSend::Full ->
+                        match off > 0u64 {
+                            true -> StreamWrite::Ok { count: off },
+                            false -> StreamWrite::Full
+                        },
                     |ch|::ChannelSend::Closed -> StreamWrite::Closed
                 }
             },
@@ -138,43 +184,59 @@ reaches none {
 }
 
 // Drain up to `dst.length` bytes (in whole frames that fit) from a channel.
-public machine read_bytes_from_channel(channel: @mutable |ch|::StreamChannel, dst: @mutable [u8]) -> StreamRead
-reaches none {
+public machine read_bytes_from_channel(
+    channel: @mutable |ch|::StreamChannel,
+    dst: @mutable [u8]
+) -> StreamRead
+    reaches none
+{
     transition !channel.allocated || channel.reader_closed {
         true -> StreamRead::Eof,
         false -> pull(channel, dst, 0u64, |ch|::RING_CAP + 1u64)
     }
 
-    machine pull(channel: @mutable |ch|::StreamChannel, dst: @mutable [u8], off: u64, fuel: u64) -> StreamRead
-    requires off <= dst.length
-    terminates by fuel
-    reaches none {
+    machine pull(
+        channel: @mutable |ch|::StreamChannel,
+        dst: @mutable [u8],
+        off: u64,
+        fuel: u64
+    ) -> StreamRead
+        requires off <= dst.length
+        terminates by fuel
+        reaches none
+    {
         transition fuel > 0u64 && dst.length - off >= |wire|::MAX_CHUNK {
-            true -> match |ch|::channel_recv(channel) {
-                |ch|::ChannelRecv::Message { words } -> {
-                    let dec: |wire|::DecodedFrame = |wire|::decode_frame(words);
-                    match dec.kind {
-                        |wire|::FrameKind::Data { length } -> match length <= |wire|::MAX_CHUNK && length <= dst.length - off {
-                            true -> {
-                                copy_frame(@dec.bytes, dst, off, 0u64, length);
-                                pull(channel, dst, off + length, fuel - 1u64)
-                            },
-                            false -> finish(off, true)
-                        },
-                        |wire|::FrameKind::Eof -> finish(off, true),
-                        |wire|::FrameKind::Closed -> finish(off, true),
-                        |wire|::FrameKind::Invalid -> finish(off, true)
-                    }
+            true ->
+                match |ch|::channel_recv(channel) {
+                    |ch|::ChannelRecv::Message { words } -> {
+                        let dec: |wire|::DecodedFrame = |wire|::decode_frame(words);
+                        match dec.kind {
+                            |wire|::FrameKind::Data { length } ->
+                                match length <= |wire|::MAX_CHUNK && length <= dst.length - off {
+                                    true -> {
+                                        copy_frame(@dec.bytes, dst, off, 0u64, length);
+                                        pull(channel, dst, off + length, fuel - 1u64)
+                                    },
+                                    false -> finish(off, true)
+                                },
+                            |wire|::FrameKind::Eof -> finish(off, true),
+                            |wire|::FrameKind::Closed -> finish(off, true),
+                            |wire|::FrameKind::Invalid -> finish(off, true)
+                        }
+                    },
+                    |ch|::ChannelRecv::Empty -> finish(off, false),
+                    |ch|::ChannelRecv::Closed -> finish(off, true)
                 },
-                |ch|::ChannelRecv::Empty -> finish(off, false),
-                |ch|::ChannelRecv::Closed -> finish(off, true)
-            },
             false -> finish(off, false)
         }
     }
 
-    machine finish(off: u64, eof: bool) -> StreamRead
-    reaches none {
+    machine finish(
+        off: u64,
+        eof: bool
+    ) -> StreamRead
+        reaches none
+    {
         transition {
             off > 0u64 -> StreamRead::Data { count: off },
             eof -> StreamRead::Eof,
@@ -182,47 +244,76 @@ reaches none {
         }
     }
 
-    machine copy_frame(src: @[u8; 48], dst: @mutable [u8], dst_i: u64, src_i: u64, rem: u64)
-    terminates by rem
-    reaches none {
+    machine copy_frame(
+        src: @[u8; 48],
+        dst: @mutable [u8],
+        dst_i: u64,
+        src_i: u64,
+        rem: u64
+    )
+        terminates by rem
+        reaches none
+    {
         transition rem > 0u64 && src_i < |wire|::MAX_CHUNK && dst_i < dst.length {
             true -> {
                 dst[dst_i] = src[src_i];
                 copy_frame(src, dst, dst_i + 1u64, src_i + 1u64, rem - 1u64)
             },
-            false -> {}
+            false -> {
+            }
         }
     }
 }
 
 // --- Parent-side stream operations ---
 
-public machine broker_write_stdin(b: @mutable ConsoleBroker, data: @[u8]) -> StreamWrite
-reaches none {
+public machine broker_write_stdin(
+    b: @mutable ConsoleBroker,
+    data: @[u8]
+) -> StreamWrite
+    reaches none
+{
     write_bytes_to_channel(@mutable b.stdin_ch, data)
 }
 
-public machine broker_close_stdin(b: @mutable ConsoleBroker)
-reaches none {
+public machine broker_close_stdin(
+    b: @mutable ConsoleBroker
+)
+    reaches none
+{
     |ch|::channel_close_writer(@mutable b.stdin_ch);
 }
 
-public machine broker_read_stdout(b: @mutable ConsoleBroker, dst: @mutable [u8]) -> StreamRead
-reaches none {
+public machine broker_read_stdout(
+    b: @mutable ConsoleBroker,
+    dst: @mutable [u8]
+) -> StreamRead
+    reaches none
+{
     read_bytes_from_channel(@mutable b.stdout_ch, dst)
 }
 
-public machine broker_read_stderr(b: @mutable ConsoleBroker, dst: @mutable [u8]) -> StreamRead
-reaches none {
+public machine broker_read_stderr(
+    b: @mutable ConsoleBroker,
+    dst: @mutable [u8]
+) -> StreamRead
+    reaches none
+{
     read_bytes_from_channel(@mutable b.stderr_ch, dst)
 }
 
-public machine broker_close_stdout_reader(b: @mutable ConsoleBroker)
-reaches none {
+public machine broker_close_stdout_reader(
+    b: @mutable ConsoleBroker
+)
+    reaches none
+{
     |ch|::channel_close_reader(@mutable b.stdout_ch);
 }
 
-public machine broker_close_stderr_reader(b: @mutable ConsoleBroker)
-reaches none {
+public machine broker_close_stderr_reader(
+    b: @mutable ConsoleBroker
+)
+    reaches none
+{
     |ch|::channel_close_reader(@mutable b.stderr_ch);
 }
