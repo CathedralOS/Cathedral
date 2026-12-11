@@ -5,38 +5,62 @@ use kernel.omg;
 use ipc/main.omg as ipc_main;
 use task/main.omg as task_main;
 use server/main.omg as server_main;
-use time.omg;
 
-// Publication moved the broker ends. Establish control and start the handshake
-// deadline now, after loading, for either admission path.
-public machine finish(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, launch: u64, ticket: u64, clock: u64, window: u64, objects: bool) -> u64 requires window <= 9223372036854775807u64 reaches none {
+// Publication activated the installed Matrix connector. Establish control and
+// bind the pre-installed listener immediately with no opening handshake.
+public machine finish(
+    gate: @|kernel|::Gate,
+    child: @mutable |main|::Admitted,
+    launch: u64,
+    ticket: u64,
+    clock: u64,
+    window: u64,
+    objects: bool
+) -> u64
+    requires window <= 9223372036854775807u64
+    reaches none
+{
     child.task = ticket;
     child.live = true;
-    child.handoff[0] = 0u64;
-    child.handoff[1] = 0u64;
     let control: |task_main|::Control = |task_main|::control(gate, launch);
     transition control {
-        |task_main|::Control::Ready { channel } -> timed(gate, child, channel, clock, window, objects),
+        |task_main|::Control::Ready { channel } -> listen(child, channel, objects),
         |task_main|::Control::Failed { code } -> (code)
     }
-    machine timed(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, control: |ipc_main|::Channel, clock: u64, window: u64, objects: bool) -> u64 requires window <= 9223372036854775807u64 reaches none {
+    machine listen(
+        child: @mutable |main|::Admitted,
+        control: |ipc_main|::Channel,
+        objects: bool
+    ) -> u64 {
         child.control = control;
-        let tick: |time|::Tick = |time|::read(gate, clock);
-        transition tick {
-            |time|::Tick::Read { value } -> listen(child, |time|::after(value, window), objects),
-            |time|::Tick::Failed { code } -> (code)
-        }
-    }
-    machine listen(child: @mutable |main|::Admitted, deadline: u64, objects: bool) -> u64 {
-        let status: u64 = |server_main|::begin(@mutable child.listener, child.transport.sender, child.transport.receiver, deadline, objects);
+        let status: u64 = |server_main|::begin_installed(
+            @mutable child.listener,
+            child.transport.sender,
+            child.transport.receiver,
+            child.conn_m2c.handle,
+            child.conn_parent_read.handle,
+            child.conn_c2m_bell.wait,
+            child.conn_c2m_bell.control,
+            child.conn_m2c_bell.signal,
+            objects,
+            false
+        );
         transition status == 0u64 {
             true -> handed(child),
             _ -> (status)
         }
     }
-    machine handed(child: @mutable |main|::Admitted) -> u64 {
+    machine handed(
+        child: @mutable |main|::Admitted
+    ) -> u64 {
         child.transport.sender = 0u64;
         child.transport.receiver = 0u64;
+        child.conn_m2c.handle = 0u64;
+        child.conn_parent_read.handle = 0u64;
+        child.conn_c2m_bell.wait = 0u64;
+        child.conn_c2m_bell.signal = 0u64;
+        child.conn_c2m_bell.control = 0u64;
+        child.conn_m2c_bell.signal = 0u64;
         0u64
     }
 }

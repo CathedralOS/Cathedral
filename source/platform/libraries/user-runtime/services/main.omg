@@ -1,5 +1,7 @@
-// Open the installed broker -> acquire interaction -> keep using that same
-// request stream. No global discovery, connection reset or implicit grant.
+// Retrieve the launch-established Matrix connector via Kernel::matrix_connector
+// -> acquire interaction -> keep using that same request stream.
+// Repeated lookups return the same logical connection; closure is permanent.
+// No startup-endpoint fallback, global discovery, or implicit grant.
 use kernel.omg;
 use {protocol}/services.omg;
 use main.omg;
@@ -7,33 +9,148 @@ use connection/main.omg as connection_main;
 use connection/call.omg;
 use services/acquire.omg;
 
-public data Services { broker: |connection_main|::Peer; wake: u64; }
+const MATRIX_CONNECTOR_VERSION: u64 = 1u64;
+
+public data Services {
+    broker: |connection_main|::Peer;
+    wake: u64;
+    opened: bool;
+    closed: bool;
+}
 public data Reply {
     case Received(words: [u64; 8]);
     case Failed(code: u64);
 }
-public machine open(gate: @|kernel|::Gate, binding: @mutable Services, environment: @|main|::Environment, deadline: u64) -> u64 reaches none blocks? terminates? {
-    transition environment.count == 2u64 {
-        true -> blocks? |connection_main|::connect(gate, @mutable binding.broker,
-            environment.endpoints[0], environment.endpoints[1], deadline),
-        _ -> (|kernel|::INVALID_ARGUMENT)
+
+public machine has_connector(
+    gate: @|kernel|::Gate
+) -> bool
+    reaches none
+{
+    mutable rec: [u64; 8];
+    let st: u64 = |kernel|::Kernel::matrix_connector(gate, @mutable rec);
+    st == 0u64 && rec[0] == MATRIX_CONNECTOR_VERSION && rec[1] != 0u64 && rec[2] != 0u64 && rec[3] != 0u64 && rec[4] != 0u64 && rec[5] != 0u64
+        && rec[6] != 0u64
+}
+
+machine open_connector(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    pipeline: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        binding.closed -> (|kernel|::PEER_CLOSED),
+        binding.opened -> (0u64),
+        _ -> blocks? lookup(gate, binding, pipeline)
     }
+    machine lookup(
+        gate: @|kernel|::Gate,
+        binding: @mutable Services,
+        pipeline: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable rec: [u64; 8];
+        let st: u64 = |kernel|::Kernel::matrix_connector(gate, @mutable rec);
+        transition st == 0u64 && rec[0] == MATRIX_CONNECTOR_VERSION {
+            true -> blocks? bind(gate, binding, rec, pipeline),
+            _ -> fail_lookup(st)
+        }
+    }
+    machine fail_lookup(
+        st: u64
+    ) -> u64
+        reaches none
+    {
+        transition st == 0u64 {
+            true -> (|kernel|::INVALID_ARGUMENT),
+            _ -> (st)
+        }
+    }
+    machine bind(
+        gate: @|kernel|::Gate,
+        binding: @mutable Services,
+        rec: [u64; 8],
+        pipeline: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let st: u64 = blocks? |connection_main|::connect_installed(gate, @mutable binding.broker, rec[5], rec[6], rec[1], rec[2], rec[3], rec[4], pipeline);
+        transition st == 0u64 {
+            true -> mark_opened(binding),
+            _ -> (st)
+        }
+    }
+    machine mark_opened(
+        binding: @mutable Services
+    ) -> u64
+        reaches none
+    {
+        binding.opened = true;
+        0u64
+    }
+}
+
+public machine open(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    environment: @|main|::Environment,
+    deadline: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? open_connector(gate, binding, false)
 }
 // The matrix asks for independent poll/visual work at connection setup. Other
 // app service clients keep the ordinary one-request open above.
-public machine open_pipeline(gate: @|kernel|::Gate, binding: @mutable Services, environment: @|main|::Environment, deadline: u64) -> u64 reaches none blocks? terminates? {
-    transition environment.count == 2u64 {
-        true -> blocks? |connection_main|::connect_pipeline(gate, @mutable binding.broker,
-            environment.endpoints[0], environment.endpoints[1], deadline),
-        _ -> (|kernel|::INVALID_ARGUMENT)
-    }
+public machine open_pipeline(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    environment: @|main|::Environment,
+    deadline: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    blocks? open_connector(gate, binding, true)
 }
-public machine interaction(gate: @|kernel|::Gate, binding: @mutable Services, clock: u64, minimum: u64, maximum: u64) -> u64 reaches none blocks? terminates? {
+public machine interaction(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    clock: u64,
+    minimum: u64,
+    maximum: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition minimum > 0u64 && minimum <= 1u64 && maximum >= 1u64 {
         true -> blocks? selected(gate, binding, clock, minimum, maximum),
         _ -> (|services|::INCOMPATIBLE)
     }
-    machine selected(gate: @|kernel|::Gate, binding: @mutable Services, clock: u64, minimum: u64, maximum: u64) -> u64 reaches none blocks? terminates? {
+    machine selected(
+        gate: @|kernel|::Gate,
+        binding: @mutable Services,
+        clock: u64,
+        minimum: u64,
+        maximum: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition {
             binding.broker.fault != 0u64 -> (binding.broker.fault),
             binding.wake != 0u64 -> (0u64),
@@ -43,7 +160,16 @@ public machine interaction(gate: @|kernel|::Gate, binding: @mutable Services, cl
 }
 // Plain broker operations, including refusals, retain correlation. Unexpected
 // attachments retire this connection and release the received right.
-public machine exchange(gate: @|kernel|::Gate, binding: @mutable Services, clock: u64, words: @[u64; 8]) -> Reply reaches none blocks? terminates? {
+public machine exchange(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    clock: u64,
+    words: @[u64; 8]
+) -> Reply
+    reaches none
+    blocks?
+    terminates?
+{
     let result: |call|::CallReply = blocks? |call|::exchange(gate, @mutable binding.broker, clock, words);
     transition result {
         |call|::CallReply::Received { frame, notification } -> blocks? received(gate, binding, frame, notification),
@@ -52,32 +178,74 @@ public machine exchange(gate: @|kernel|::Gate, binding: @mutable Services, clock
         |call|::CallReply::Failed { code } -> (Reply::Failed { code: code })
     }
 }
-public machine unexpected_endpoint(gate: @|kernel|::Gate, binding: @mutable Services, endpoint: u64) -> Reply reaches none blocks? terminates? {
+public machine unexpected_endpoint(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    endpoint: u64
+) -> Reply
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
     blocks? close(gate, binding);
     Reply::Failed { code: |kernel|::IO_ERROR }
 }
 // Finish a plain service reply after either the blocking helper or an app-owned
 // multiplexed wait. Attachment validation and release stay at this boundary.
-public machine received(gate: @|kernel|::Gate, binding: @mutable Services, frame: |connection_main|::Frame, notification: u64) -> Reply reaches none blocks? terminates? {
+public machine received(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    frame: |connection_main|::Frame,
+    notification: u64
+) -> Reply
+    reaches none
+    blocks?
+    terminates?
+{
     transition frame.bytes == 64u64 && notification == 0u64 {
         true -> (Reply::Received { words: frame.payload }),
         _ -> blocks? malformed(gate, binding, notification)
     }
 }
-machine malformed(gate: @|kernel|::Gate, binding: @mutable Services, notification: u64) -> Reply reaches none blocks? terminates? {
+machine malformed(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    notification: u64
+) -> Reply
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
     blocks? close(gate, binding);
     Reply::Failed { code: |kernel|::IO_ERROR }
 }
-public machine close(gate: @|kernel|::Gate, binding: @mutable Services) reaches none blocks? terminates? {
+public machine close(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    binding.closed = true;
+    binding.opened = false;
     let wake: u64 = binding.wake;
     binding.wake = 0u64;
     let ignored: u64 = |kernel|::Kernel::notify_drop(gate, wake);
     let closed: u64 = blocks? |connection_main|::close(gate, @mutable binding.broker);
 }
 
-public machine unexpected_object(gate: @|kernel|::Gate, binding: @mutable Services, object: u64) -> Reply reaches none blocks? terminates? {
+public machine unexpected_object(
+    gate: @|kernel|::Gate,
+    binding: @mutable Services,
+    object: u64
+) -> Reply
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
     blocks? close(gate, binding);
     Reply::Failed { code: |kernel|::IO_ERROR }

@@ -74,12 +74,66 @@ public machine begin(
         0u64
     }
 }
+// Bind a server listener directly to launch-established Matrix connector
+// handles installed via Kernel::matrix_install; listener starts ready with no
+// opening IPC handshake.
+public machine begin_installed(
+    listener: @mutable Server,
+    sender: u64,
+    receiver: u64,
+    writer: u64,
+    reader: u64,
+    wait: u64,
+    control: u64,
+    signal: u64,
+    objects: bool,
+    pipeline: bool
+) -> u64 {
+    transition listener.peer.sender == 0u64 && listener.peer.receiver == 0u64 && listener.incarnation < 0xffffffffffffffffu64 && sender != 0u64
+            && receiver != 0u64 && writer != 0u64 && reader != 0u64 && wait != 0u64 && control != 0u64 && signal != 0u64 {
+        true -> installed(listener, sender, receiver, writer, reader, wait, control, signal, objects, pipeline),
+        _ -> (|kernel|::INVALID_ARGUMENT)
+    }
+    machine installed(
+        listener: @mutable Server,
+        sender: u64,
+        receiver: u64,
+        writer: u64,
+        reader: u64,
+        wait: u64,
+        control: u64,
+        signal: u64,
+        objects: bool,
+        pipeline: bool
+    ) -> u64
+        requires listener.incarnation < 0xffffffffffffffffu64
+    {
+        let peer: |main|::Peer;
+        listener.peer = peer;
+        listener.peer.sender = sender;
+        listener.peer.receiver = receiver;
+        listener.peer.writer.handle = writer;
+        listener.peer.reader.handle = reader;
+        listener.peer.bell.wait = wait;
+        listener.peer.bell.control = control;
+        listener.peer.signal = signal;
+        listener.peer.pipeline = pipeline;
+        listener.incarnation = listener.incarnation + 1u64;
+        listener.last = 0u64;
+        listener.pending = 0u64;
+        listener.ready = true;
+        listener.objects = objects;
+        listener.shared_readers = false;
+        0u64
+    }
+}
 // Opt in before polling the fresh listener. Ordinary clients still negotiate
-// one request; only the explicit pipeline hello enables two-request clients.
+// one request; only the explicit pipeline hello (or pre-installed pipeline flag)
+// enables two-request clients.
 public machine enable_pipeline(
     listener: @mutable Server
 ) -> u64 {
-    transition !listener.ready && listener.last == 0u64 && listener.pending == 0u64 && listener.peer.sender != 0u64 {
+    transition listener.last == 0u64 && listener.pending == 0u64 && listener.peer.sender != 0u64 {
         true -> enabled(listener),
         _ -> (|kernel|::BUSY)
     }

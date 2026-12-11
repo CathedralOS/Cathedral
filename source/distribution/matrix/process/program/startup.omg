@@ -1,15 +1,16 @@
 use {runtime}/server/main.omg as server_main;
+use {runtime}/services/main.omg as services_main;
 use {runtime}/time.omg;
 // Learn what this instance is from its environment. Supplied provider links
 // make it the storage root. Four endpoints make the display root, with an
 // optional fifth for playback channel setup. Its owner
 // control opens first, because the supervisor connects it right after
 // spawning this task; then the display connection; then the source listener,
-// whose driver connects once the owner has bound the extent. Two endpoints
-// are a parent matrix's broker pair: owner control opens first here too,
-// since the parent connects it right after admission and only then serves
-// the broker; then the parent's interaction, its storage pair and the first
-// snapshot of the view it grants.
+// whose driver connects once the owner has bound the extent. A launch-
+// established Matrix connector (with zero startup endpoints) makes a nested
+// matrix: owner control opens first here too, since the parent connects it
+// right after admission and only then serves the broker; then the parent's
+// interaction, its storage pair and the first snapshot of the view it grants.
 use {shared}/state.omg as shared_state;
 use {runtime}/kernel.omg;
 use {runtime}/main.omg;
@@ -68,12 +69,41 @@ machine shaped(
         true -> environment.endpoints[4],
         _ -> 0u64
     };
-    transition environment.count {
-        0u64 -> blocks? headless(gate, context, now),
-        5u64 -> blocks? control(gate, context, environment, now),
-        4u64 -> blocks? control(gate, context, environment, now),
-        2u64 -> blocks? nested(gate, context, environment, now),
-        _ -> (|kernel|::INVALID_ARGUMENT)
+    transition |services_main|::has_connector(gate) {
+        true -> blocks? nested_env(gate, context, environment, now),
+        _ -> blocks? root_env(gate, context, environment, now)
+    }
+    machine nested_env(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        environment: |main|::Environment,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition environment.count == 0u64 {
+            true -> blocks? nested(gate, context, environment, now),
+            _ -> (|kernel|::INVALID_ARGUMENT)
+        }
+    }
+    machine root_env(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        environment: |main|::Environment,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition environment.count {
+            0u64 -> blocks? headless(gate, context, now),
+            5u64 -> blocks? control(gate, context, environment, now),
+            4u64 -> blocks? control(gate, context, environment, now),
+            _ -> (|kernel|::INVALID_ARGUMENT)
+        }
     }
 }
 machine headless(

@@ -6,6 +6,7 @@
 use kernel.omg;
 use admission/publication.omg;
 use ipc/main.omg;
+use memory/main.omg as memory_main;
 use notification/main.omg as notification_main;
 use server/main.omg as server_main;
 use task/main.omg as task_main;
@@ -36,9 +37,14 @@ public data Admitted {
     capture_offers: [u64; 2];
     // Interaction bell: wait handle is offered once; signal/control stay here.
     bell: |notification_main|::Bell;
-    // Staging endpoints before transfer to the listener and child.
+    // Staging endpoints and launch-established Matrix connector resources.
     transport: |main|::Channel;
     handoff: [u64; 2];
+    conn_c2m: |memory_main|::Writer;
+    conn_m2c: |memory_main|::Writer;
+    conn_parent_read: |memory_main|::Reader;
+    conn_c2m_bell: |notification_main|::Bell;
+    conn_m2c_bell: |notification_main|::Bell;
 }
 
 public machine interaction_ready(
@@ -120,8 +126,61 @@ machine allocate(
     child.granted = granted;
     let status: u64 = bundle(gate, child, granted);
     transition status == 0u64 {
-        true -> (0u64),
+        true -> blocks? allocate_connector_pages(gate, child),
         _ -> blocks? failed(gate, child, status)
+    }
+}
+machine allocate_connector_pages(
+    gate: @|kernel|::Gate,
+    child: @mutable Admitted
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let c2m: |memory_main|::Allocation = blocks? |memory_main|::allocate(gate, 1u64);
+    transition c2m {
+        |memory_main|::Allocation::Ready { writer } -> blocks? unmap_c2m(gate, child, writer),
+        |memory_main|::Allocation::Failed { code } -> blocks? failed(gate, child, code)
+    }
+    machine unmap_c2m(
+        gate: @|kernel|::Gate,
+        child: @mutable Admitted,
+        writer: |memory_main|::Writer
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        child.conn_c2m = writer;
+        let unmapped: u64 = blocks? |kernel|::Kernel::memory_unmap_object(gate, child.conn_c2m.handle);
+        transition unmapped == 0u64 {
+            true -> blocks? alloc_m2c(gate, child),
+            _ -> blocks? failed(gate, child, unmapped)
+        }
+    }
+    machine alloc_m2c(
+        gate: @|kernel|::Gate,
+        child: @mutable Admitted
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let m2c: |memory_main|::Allocation = blocks? |memory_main|::allocate(gate, 1u64);
+        transition m2c {
+            |memory_main|::Allocation::Ready { writer } -> save_m2c(child, writer),
+            |memory_main|::Allocation::Failed { code } -> blocks? failed(gate, child, code)
+        }
+    }
+    machine save_m2c(
+        child: @mutable Admitted,
+        writer: |memory_main|::Writer
+    ) -> u64
+        reaches none
+    {
+        child.conn_m2c = writer;
+        0u64
     }
 }
 // Requests flow child -> provider on the first channel, replies back on the second.
@@ -326,6 +385,34 @@ machine bundle(
     {
         let created: |notification_main|::Creation = |notification_main|::create(gate);
         transition created {
+            |notification_main|::Creation::Ready { bell } -> conn_c2m(gate, child, bell),
+            |notification_main|::Creation::Failed { code } -> (code)
+        }
+    }
+    machine conn_c2m(
+        gate: @|kernel|::Gate,
+        child: @mutable Admitted,
+        prev: |notification_main|::Bell
+    ) -> u64
+        reaches none
+    {
+        child.bell = prev;
+        let created: |notification_main|::Creation = |notification_main|::create(gate);
+        transition created {
+            |notification_main|::Creation::Ready { bell } -> conn_m2c(gate, child, bell),
+            |notification_main|::Creation::Failed { code } -> (code)
+        }
+    }
+    machine conn_m2c(
+        gate: @|kernel|::Gate,
+        child: @mutable Admitted,
+        prev: |notification_main|::Bell
+    ) -> u64
+        reaches none
+    {
+        child.conn_c2m_bell = prev;
+        let created: |notification_main|::Creation = |notification_main|::create(gate);
+        transition created {
             |notification_main|::Creation::Ready { bell } -> installed(child, bell),
             |notification_main|::Creation::Failed { code } -> (code)
         }
@@ -334,7 +421,52 @@ machine bundle(
         child: @mutable Admitted,
         bell: |notification_main|::Bell
     ) -> u64 {
-        child.bell = bell;
+        child.conn_m2c_bell = bell;
+        0u64
+    }
+}
+// Install launch-established Matrix connector on an idle reserved child launch
+// before spawning. Moves handoff endpoints, revokes parent write on conn_c2m
+// returning conn_parent_read, and drops parent copies of child-only bell rights.
+public machine install_connector(
+    gate: @|kernel|::Gate,
+    child: @mutable Admitted,
+    launch: u64
+) -> u64
+    reaches none
+{
+    let spec: [u64; 8] = [
+        child.conn_c2m.handle,
+        child.conn_m2c.handle,
+        child.conn_m2c_bell.wait,
+        child.conn_c2m_bell.signal,
+        child.handoff[0],
+        child.handoff[1],
+        1u64,
+        0u64
+    ];
+    let parent_read: u64 = |kernel|::Kernel::matrix_install(gate, launch, @spec);
+    transition parent_read != 0u64 && parent_read < |kernel|::ERROR_BASE {
+        true -> committed(gate, child, parent_read),
+        _ -> (parent_read)
+    }
+    machine committed(
+        gate: @|kernel|::Gate,
+        child: @mutable Admitted,
+        parent_read: u64
+    ) -> u64
+        reaches none
+    {
+        child.conn_c2m.handle = 0u64;
+        child.conn_parent_read = |memory_main|::Reader { handle: parent_read };
+        child.handoff[0] = 0u64;
+        child.handoff[1] = 0u64;
+        let child_wait: u64 = child.conn_m2c_bell.wait;
+        let child_sig: u64 = child.conn_c2m_bell.signal;
+        child.conn_m2c_bell.wait = 0u64;
+        child.conn_c2m_bell.signal = 0u64;
+        let ignored1: u64 = |kernel|::Kernel::notify_drop(gate, child_wait);
+        let ignored2: u64 = |kernel|::Kernel::notify_drop(gate, child_sig);
         0u64
     }
 }
@@ -354,13 +486,33 @@ machine spawn(
     blocks?
     terminates?
 {
-    mutable endpoints: [u64; 5];
-    endpoints[0] = child.handoff[0];
-    endpoints[1] = child.handoff[1];
-    let ticket: u64 = blocks? |task_main|::spawn(gate, launch, argument, @endpoints, 2u64, loans, loan_count);
-    transition ticket < |kernel|::ERROR_BASE {
-        true -> blocks? published(gate, child, launch, ticket, clock, window, objects),
-        _ -> blocks? failed(gate, child, ticket)
+    let installed: u64 = install_connector(gate, child, launch);
+    transition installed == 0u64 {
+        true -> blocks? launch_task(gate, child, launch, argument, loans, loan_count, clock, window, objects),
+        _ -> blocks? failed(gate, child, installed)
+    }
+    machine launch_task(
+        gate: @|kernel|::Gate,
+        child: @mutable Admitted,
+        launch: u64,
+        argument: u64,
+        loans: @[u64; 14],
+        loan_count: u64,
+        clock: u64,
+        window: u64,
+        objects: bool
+    ) -> u64
+        requires loan_count <= 14u64 && window <= 9223372036854775807u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable endpoints: [u64; 5];
+        let ticket: u64 = blocks? |task_main|::spawn(gate, launch, argument, @endpoints, 0u64, loans, loan_count);
+        transition ticket < |kernel|::ERROR_BASE {
+            true -> blocks? published(gate, child, launch, ticket, clock, window, objects),
+            _ -> blocks? failed(gate, child, ticket)
+        }
     }
 }
 machine published(
@@ -501,6 +653,11 @@ machine release_bundle(
     close_endpoint(gate, child.capture_offers[0]);
     close_endpoint(gate, child.capture_offers[1]);
     let bell: u64 = |notification_main|::close(gate, @mutable child.bell);
+    close_bell(gate, @mutable child.conn_c2m_bell);
+    close_bell(gate, @mutable child.conn_m2c_bell);
+    blocks? release_writer(gate, @mutable child.conn_c2m);
+    blocks? release_writer(gate, @mutable child.conn_m2c);
+    blocks? release_reader(gate, @mutable child.conn_parent_read);
     child.control.sender = 0u64;
     child.control.receiver = 0u64;
     child.transport.sender = 0u64;
@@ -523,6 +680,67 @@ machine release_bundle(
     child.launch = 0u64;
     child.granted = 0u64;
     child.live = false;
+}
+machine close_bell(
+    gate: @|kernel|::Gate,
+    bell: @mutable |notification_main|::Bell
+)
+    reaches none
+{
+    transition bell.wait != 0u64 || bell.signal != 0u64 || bell.control != 0u64 {
+        true -> close(gate, bell),
+        _ -> done()
+    }
+    machine close(
+        gate: @|kernel|::Gate,
+        bell: @mutable |notification_main|::Bell
+    )
+        reaches none
+    {
+        let ignored: u64 = |notification_main|::close(gate, bell);
+    }
+}
+machine release_writer(
+    gate: @|kernel|::Gate,
+    writer: @mutable |memory_main|::Writer
+)
+    reaches none
+    blocks?
+{
+    transition writer.handle != 0u64 {
+        true -> blocks? release(gate, writer),
+        _ -> done()
+    }
+    machine release(
+        gate: @|kernel|::Gate,
+        writer: @mutable |memory_main|::Writer
+    )
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |memory_main|::release_writer(gate, writer);
+    }
+}
+machine release_reader(
+    gate: @|kernel|::Gate,
+    reader: @mutable |memory_main|::Reader
+)
+    reaches none
+    blocks?
+{
+    transition reader.handle != 0u64 {
+        true -> blocks? release(gate, reader),
+        _ -> done()
+    }
+    machine release(
+        gate: @|kernel|::Gate,
+        reader: @mutable |memory_main|::Reader
+    )
+        reaches none
+        blocks?
+    {
+        let ignored: u64 = blocks? |memory_main|::release_reader(gate, reader);
+    }
 }
 machine close_endpoint(
     gate: @|kernel|::Gate,

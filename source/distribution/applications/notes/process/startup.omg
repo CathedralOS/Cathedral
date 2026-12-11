@@ -9,7 +9,14 @@ use {runtime}/server/owner.omg;
 use probes/diagnostic.omg;
 use probes/state.omg as probe_state;
 
-public machine open(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
+public machine open(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     context.clock = |kernel|::Kernel::clock(gate);
     let startup: |runtime_main|::Startup = |runtime_main|::start(gate);
     transition startup {
@@ -18,33 +25,73 @@ public machine open(gate: @|kernel|::Gate, context: @mutable |main|::Context) ->
         |runtime_main|::Startup::InvalidEnvironment -> (|kernel|::INVALID_ARGUMENT)
     }
 }
-machine check_startup_fault(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {
-    context.probe.env_count = environment.count;
-    transition |probe_state|::is_startup_fault(context.probe.mode) && environment.count > 0u64 {
+machine check_startup_fault(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    environment: |runtime_main|::Environment
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    context.probe.env_count = match |services_main|::has_connector(gate) {
+        true -> 1u64,
+        _ -> environment.count
+    };
+    transition |probe_state|::is_startup_fault(context.probe.mode) && context.probe.env_count > 0u64 {
         true -> inject_startup_fault(gate),
         _ -> blocks? timed(gate, context, environment)
     }
-    machine inject_startup_fault(gate: @|kernel|::Gate) -> u64 reaches none {
+    machine inject_startup_fault(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
         let msg: [u8; 33] = "deliberate Notes startup failure\n";
         |diagnostic|::write_line(gate, @msg[..]);
         1u64
     }
 }
-machine timed(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {
+machine timed(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    environment: |runtime_main|::Environment
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? owner(gate, context, environment, value),
         |time|::Tick::Failed { code } -> (code)
     }
 }
-machine owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
+machine owner(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    environment: |runtime_main|::Environment,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |owner|::open(gate, @mutable context.owner, |time|::after(now, 300u64));
     transition status == 0u64 {
         true -> blocks? broker_time(gate, context, environment),
         _ -> (status)
     }
 }
-machine broker_time(gate: @|kernel|::Gate, context: @mutable |main|::Context, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {
+machine broker_time(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    environment: |runtime_main|::Environment
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? |services_main|::open(gate, @mutable context.services, @environment, |time|::after(value, 300u64)),
