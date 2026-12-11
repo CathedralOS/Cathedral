@@ -297,7 +297,7 @@ normal-Field receipts describe the preserved `24aed04` checkpoint.
 one absolute path in a caller-owned AML term list. A caller sets the work
 budget. Each declaration or scope exit costs one step. The parser tracks at
 most sixteen simultaneous scopes including the root. It descends into Scope,
-Device and Processor bodies and skips Method, Field and literal data by their
+Device, Processor, PowerResource and ThermalZone bodies and skips Method, Field and literal data by their
 encoded extents. It also consumes Mutex and OperationRegion declarations with
 literal region operands. Aliases, dynamic operands and other unsupported
 terms require the namespace loader or interpreter. Lookup consumes the whole

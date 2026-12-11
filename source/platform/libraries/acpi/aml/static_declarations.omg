@@ -5,6 +5,7 @@ use model.omg;
 use bytes.omg;
 use names.omg;
 use static_data.omg;
+use opcodes.omg;
 
 data Level [copy] {
     scope: |model|::Path;
@@ -47,6 +48,9 @@ public data DeclarationKind [copy] {
     case Name;
     case Method;
     case Device;
+    case Processor;
+    case PowerResource;
+    case ThermalZone;
 }
 
 // A complete encoded declaration for a caller building an owned AML snapshot.
@@ -61,7 +65,10 @@ public machine declaration(
     let opcode: u64 = match kind {
         DeclarationKind::Name -> 0x08,
         DeclarationKind::Method -> 0x14,
-        DeclarationKind::Device -> 0x5b82
+        DeclarationKind::Device -> |opcodes|::OP_Device as u64,
+        DeclarationKind::Processor -> |opcodes|::OP_Processor as u64,
+        DeclarationKind::PowerResource -> |opcodes|::OP_PowerRes as u64,
+        DeclarationKind::ThermalZone -> |opcodes|::OP_ThermalZone as u64
     };
     find(input, start, end, target, fuel, opcode, true)
 }
@@ -136,7 +143,7 @@ machine step(
             let op: |model|::Read = |bytes|::opcode_slice(input, current.end, cursor.pc);
             transition {
                 op.outcome != |model|::Outcome::Success -> op.outcome,
-                op.value == 0x10 || op.value == 0x5b82 || op.value == 0x5b83 || op.value == 0x14 || op.value == 0x5b81 ->
+                op.value == 0x10 || (op.value >= 0x5b82 && op.value <= 0x5b85) || op.value == 0x14 || op.value == 0x5b81 ->
                     packaged(input, cursor, current, op, target),
                 op.value == 0x08 || op.value == 0x5b80 || op.value == 0x5b01 -> named(input, cursor, current, op, target),
                 _ -> |model|::Outcome::UnsupportedSyntax
@@ -173,21 +180,28 @@ machine packaged(
                         false -> |model|::Outcome::Truncated
                     }
                 },
-                op.value == 0x5b83 -> {
-                    let prefix: |model|::Read = |bytes|::read_le_slice(input, pkg.end, name.next, 6);
+                op.value == |opcodes|::OP_Processor as u64 || op.value == |opcodes|::OP_PowerRes as u64 -> {
+                    // Processor has ProcID, PblkAddr and PblkLen. PowerResource
+                    // has SystemLevel and ResourceOrder before its TermList.
+                    let size: u64 = match op.value == |opcodes|::OP_Processor as u64 {
+                        true -> 6,
+                        false -> 3
+                    };
+                    let prefix: |model|::Read = |bytes|::read_le_slice(input, pkg.end, name.next, size);
                     transition prefix.outcome == |model|::Outcome::Success {
                         true -> enter_named(cursor, scope.value, target, op.value, prefix.next, pkg.end),
                         false -> prefix.outcome
                     }
                 },
-                op.value == 0x5b82 -> enter_named(cursor, scope.value, target, op.value, name.next, pkg.end),
+                op.value == |opcodes|::OP_Device as u64 || op.value == |opcodes|::OP_ThermalZone as u64 ->
+                    enter_named(cursor, scope.value, target, op.value, name.next, pkg.end),
                 _ -> enter(cursor, scope.value, name.next, pkg.end)
             }
         }
     }
 }
 
-// Device and Processor introduce names. Reopening a Scope does not.
+// Named containers introduce namespace entries. Reopening a Scope does not.
 machine enter_named(
     cursor: @mutable Cursor,
     path: |model|::Path,

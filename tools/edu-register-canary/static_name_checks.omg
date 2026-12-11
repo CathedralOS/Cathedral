@@ -80,7 +80,7 @@ public machine check(
         && rejected(invalid_tail, |model|::Outcome::BadEncoding) && rejected(short_work, |model|::Outcome::WorkLimit) && rejected(
         missing,
         |model|::Outcome::MissingObject
-    ) && rejected(invalid, |model|::Outcome::InvalidState) && damaged() && nesting() && device_kind()
+    ) && rejected(invalid, |model|::Outcome::InvalidState) && damaged() && nesting() && device_kind() && power_and_thermal()
 }
 
 machine damaged(
@@ -219,4 +219,30 @@ machine device_kind(
         scope_only,
         |model|::Outcome::MissingObject
     ) && rejected(twice, |model|::Outcome::NameCollision)
+}
+
+
+// AML compiled by iASL 20250404. ResourceOrder contains a Name opcode byte,
+// and both _ON and _OFF have empty bodies. Only the actual PVAL is a Name.
+machine power_and_thermal() -> bool {
+    let terms: [u8; 56] = [0x5b, 0x85, 0x36, 0x54, 0x5a, 0x30, 0x30, 0x8, 0x54, 0x56, 0x41, 0x4c, 0xa, 0x2a, 0x14, 0xa, 0x5f, 0x54, 0x4d, 0x50, 0x0, 0xa4, 0xb, 0xb8, 0xb, 0x5b, 0x84, 0x1d, 0x50, 0x57, 0x52, 0x30, 0x3, 0x8, 0x1, 0x8, 0x50, 0x56, 0x41, 0x4c, 0xa, 0x7, 0x14, 0x6, 0x5f, 0x4f, 0x4e, 0x5f, 0x0, 0x14, 0x6, 0x5f, 0x4f, 0x46, 0x46, 0x0];
+    mutable path: |model|::Path;
+    path.absolute = true;
+    path.count = 1;
+    path.segments[0] = 0x30305a54; // TZ00
+    let thermal: |model|::Envelope = |static_declarations|::declaration(@terms[..], 0, 56, path, |static_declarations|::DeclarationKind::ThermalZone, 32);
+    let wrong_kind: |model|::Envelope = |static_declarations|::declaration(@terms[..], 0, 56, path, |static_declarations|::DeclarationKind::Device, 32);
+    path.count = 2;
+    path.segments[1] = 0x30525750; // PWR0
+    let power: |model|::Envelope = |static_declarations|::declaration(@terms[..], 0, 56, path, |static_declarations|::DeclarationKind::PowerResource, 32);
+    path.count = 3;
+    path.segments[2] = 0x4c415650; // PVAL
+    let value: |model|::Envelope = |static_declarations|::find_name(@terms[..], 0, 56, path, 32);
+    let short: [u8; 9] = [0x5b, 0x84, 7, 80, 87, 82, 48, 3, 8];
+    let truncated: |model|::Envelope = |static_declarations|::find_name(@short[..], 0, 9, path, 32);
+    thermal.outcome == |model|::Outcome::Success && thermal.body == 0 && thermal.end == 56
+        && rejected(wrong_kind, |model|::Outcome::MissingObject)
+        && power.outcome == |model|::Outcome::Success && power.body == 25 && power.end == 56
+        && value.outcome == |model|::Outcome::Success && value.body == 40 && value.end == 42
+        && rejected(truncated, |model|::Outcome::Truncated)
 }
