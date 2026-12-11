@@ -1,6 +1,6 @@
 # Bounded byte literal preflight
 
-Published pure helper; not imported by any executor and not opcode completion.
+The native method executor uses this preflight for String and constant-size Buffer literals.
 Placement is `execution/byte_literals.omg`: this component applies the execution
 integer-width policy to canonical AML parser results, without changing the parser.
 
@@ -17,9 +17,7 @@ empty active extent -> Truncated; other opcode -> UnsupportedSyntax; parser
 error -> exact parser outcome/offset; nonadvancing/outside-block parse result ->
 InvalidState; byte admission -> mapped outcome. Every failure returns default
 Uninitialized Value and next=0. Source length must be <=1024, frame_end<=length,
-at<=frame_end, and units must match. The future executor may map unit mismatch to
-ExecutionOutcome::SourceUnit after its own admission; this helper uses canonical
-Outcome::InvalidState. No parser access crosses the active frame_end even when
+at<=frame_end, and units must match. The executor maps a unit mismatch to `ExecutionOutcome::SourceUnit`. The preflight returns `Outcome::InvalidState`. No parser access crosses the active frame_end even when
 additional initialized source bytes exist in the snapshot.
 
 The Buffer size is normalized to the selected 32/64-bit width before admission;
@@ -81,3 +79,11 @@ constant-expression pairs,47 actual public observations (32 same-value
 agreements,5 caught panics,4 returned errors). Current dependency hashes and
 original historical artifact hashes pass verify_record.py. These are pure
 helper results; executor dispatch remains unchanged.
+
+
+The public program executor contributes an admitted String or Buffer as an
+object operand. It publishes the source-backed object and advances the frame
+cursor only after the parent accepts the operand. A discarded literal advances
+the cursor after preflight and consumes no object slot. The
+[native method canary](../../../../../../tools/acpi-method-canary/README.md)
+checks the returned bytes and the failure paths.
