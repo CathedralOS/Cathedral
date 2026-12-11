@@ -228,55 +228,55 @@ public machine run(
         blocks?
         terminates?
     {
-        mutable st: State;
-        st.clock = clock;
-        st.role = role;
-        st.probes = probes;
-        st.link = link;
-        let now: u64 = |transport|::read_now(gate, clock);
-        let o: u64 = blocks? |owner|::open(gate, @mutable st.control, |time|::after(now, 300u64));
-        transition o == 0u64 {
-            true -> blocks? command_loop(gate, @mutable st),
+        mutable client_state: State;
+        client_state.clock = clock;
+        client_state.role = role;
+        client_state.probes = probes;
+        client_state.link = link;
+        let current_tick: u64 = |transport|::read_now(gate, clock);
+        let control_open_status: u64 = blocks? |owner|::open(gate, @mutable client_state.control, |time|::after(current_tick, 300u64));
+        transition control_open_status == 0u64 {
+            true -> blocks? command_loop(gate, @mutable client_state),
             _ -> (3u64)
         }
     }
 
     machine command_loop(
         gate: @|kernel|::Gate,
-        st: @mutable State
+        client_state: @mutable State
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let now: u64 = |transport|::read_now(gate, st.clock);
-        let ev: |server|::Event = blocks? |server|::poll(gate, @mutable st.control, now);
-        transition ev {
-            |server|::Event::Request { frame } -> blocks? handle_req(gate, st, frame),
+        let current_tick: u64 = |transport|::read_now(gate, client_state.clock);
+        let control_event: |server|::Event = blocks? |server|::poll(gate, @mutable client_state.control, current_tick);
+        transition control_event {
+            |server|::Event::Request { frame } -> blocks? handle_request(gate, client_state, frame),
             |server|::Event::Failed { code } -> (0u64),
-            |server|::Event::Pending -> blocks? wait_req(gate, st, now)
+            |server|::Event::Pending -> blocks? wait_for_request(gate, client_state, current_tick)
         }
     }
 
-    machine wait_req(
+    machine wait_for_request(
         gate: @|kernel|::Gate,
-        st: @mutable State,
-        now: u64
+        client_state: @mutable State,
+        current_tick: u64
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        mutable set: |waiting|::Set;
-        |waiting|::reset(@mutable set, |time|::after(now, 500u64));
-        |server|::watch(@st.control, @mutable set);
-        let ignored: u64 = blocks? |waiting|::wait(gate, @set);
-        blocks? command_loop(gate, st)
+        mutable control_wait_set: |waiting|::Set;
+        |waiting|::reset(@mutable control_wait_set, |time|::after(current_tick, 500u64));
+        |server|::watch(@client_state.control, @mutable control_wait_set);
+        let ignored: u64 = blocks? |waiting|::wait(gate, @control_wait_set);
+        blocks? command_loop(gate, client_state)
     }
 
-    machine handle_req(
+    machine handle_request(
         gate: @|kernel|::Gate,
-        st: @mutable State,
+        client_state: @mutable State,
         frame: |conn|::Frame
     ) -> u64
         reaches none
@@ -284,7 +284,7 @@ public machine run(
         terminates?
     {
         transition frame.bytes == 48u64 {
-            true -> blocks? prepare_conn(gate, st, |transport|::payload_to_words(@frame.payload)),
+            true -> blocks? prepare_conn(gate, client_state, |transport|::payload_to_words(@frame.payload)),
             _ -> (4u64)
         }
     }

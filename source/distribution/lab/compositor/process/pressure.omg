@@ -222,34 +222,34 @@ machine fill_buf(
 machine fill_pages(
     gate: @|kernel|::Gate,
     handle: u64,
-    pat: @[u8; 4096],
-    idx: u64,
-    pages: u64
+    page_pattern: @[u8; 4096],
+    page_index: u64,
+    page_count: u64
 ) -> bool
-    requires idx <= pages && pages <= 512u64
+    requires page_index <= page_count && page_count <= 512u64
     reaches none
     blocks?
-    terminates by idx -> |nat|::Nat::IncreasingTo(pages)
+    terminates by page_index -> |nat|::Nat::IncreasingTo(page_count)
 {
-    transition idx < pages {
-        true -> blocks? step(gate, handle, pat, idx, pages),
+    transition page_index < page_count {
+        true -> blocks? write_page(gate, handle, page_pattern, page_index, page_count),
         _ -> (true)
     }
-    machine step(
+    machine write_page(
         gate: @|kernel|::Gate,
         handle: u64,
-        pat: @[u8; 4096],
-        idx: u64,
-        pages: u64
+        page_pattern: @[u8; 4096],
+        page_index: u64,
+        page_count: u64
     ) -> bool
-        requires idx < pages && pages <= 512u64
+        requires page_index < page_count && page_count <= 512u64
         reaches none
         blocks?
-        terminates by idx -> |nat|::Nat::IncreasingTo(pages)
+        terminates by page_index -> |nat|::Nat::IncreasingTo(page_count)
     {
-        let st: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, idx * 4096u64, pat, 4096u64);
-        transition st == 0u64 {
-            true -> blocks? fill_pages(gate, handle, pat, idx + 1u64, pages),
+        let page_write_status: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, handle, page_index * 4096u64, page_pattern, 4096u64);
+        transition page_write_status == 0u64 {
+            true -> blocks? fill_pages(gate, handle, page_pattern, page_index + 1u64, page_count),
             _ -> (false)
         }
     }
@@ -302,37 +302,42 @@ machine check_liveness(
 
 machine ensure_peer(
     gate: @|kernel|::Gate,
-    st: @mutable State
+    pressure_state: @mutable State
 ) -> u64
     reaches none
     blocks?
     terminates?
 {
-    transition !st.has_peer {
-        true -> blocks? connect(gate, st),
+    transition !pressure_state.has_peer {
+        true -> blocks? connect(gate, pressure_state),
         _ -> (0u64)
     }
     machine connect(
         gate: @|kernel|::Gate,
-        st: @mutable State
+        pressure_state: @mutable State
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let res: u64 = blocks? |transport|::connect_link_pipeline(gate, st.clock, st.link, @mutable st.pipe);
+        let pipeline_connect_status: u64 = blocks? |transport|::connect_link_pipeline(
+            gate,
+            pressure_state.clock,
+            pressure_state.link,
+            @mutable pressure_state.pipe
+        );
         transition {
-            res == 0u64 -> connected(st),
-            res == |kernel|::PEER_CLOSED || res == |kernel|::BUSY -> (0u64),
-            _ -> (res)
+            pipeline_connect_status == 0u64 -> connected(pressure_state),
+            pipeline_connect_status == |kernel|::PEER_CLOSED || pipeline_connect_status == |kernel|::BUSY -> (0u64),
+            _ -> (pipeline_connect_status)
         }
     }
     machine connected(
-        st: @mutable State
+        pressure_state: @mutable State
     ) -> u64
         reaches none
     {
-        st.has_peer = true;
+        pressure_state.has_peer = true;
         0u64
     }
 }
