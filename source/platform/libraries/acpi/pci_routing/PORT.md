@@ -12,6 +12,11 @@ route, constructs a detached `_CRS` request, and selects an interrupt descriptor
 from supplied resource bytes. It does not evaluate AML, acquire resources, install
 interrupts, dereference device pointers or grant hardware authority.
 
+The [native EDU canary](../../../../../tools/edu-register-canary/README.md#firmware-routing-data)
+also checks three captured q35 interrupt-link resource buffers against IOAPIC
+observations. The q35 firmware routing table contains 128 rows; the current
+32-row ObjectStore decoder still reports capacity for a table that large.
+
 ## Upstream and specifications
 
 The source is [rust-osdev/acpi, pci_routing.rs at
