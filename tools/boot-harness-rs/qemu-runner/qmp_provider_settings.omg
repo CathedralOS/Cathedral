@@ -686,7 +686,7 @@ terminates? {
                             let boot: u64 = |qmp|::parse_u64(@extra[0..c1]);
                             let rec_s: @[u8] = @extra[(c1 + 1)..c2];
                             let rr_s: @[u8] = @extra[(c2 + 1)..bar];
-                            let flags_ok: bool = (boot == 1 || boot == 2 || boot == 3)
+                            let flags_ok: bool = (boot == 0 || boot == 1 || boot == 2 || boot == 3)
                                 && (|qmp|::bytes_eq(rec_s, "0") || |qmp|::bytes_eq(rec_s, "1"))
                                 && (|qmp|::bytes_eq(rr_s, "0") || |qmp|::bytes_eq(rr_s, "1"))
                                 && font_s.length > 0;
@@ -1129,6 +1129,7 @@ terminates? {
         ppm_s: @[u8],
         png_s: @[u8],
         font_s: @[u8],
+        seed_note: bool,
         sbuf: @mutable |qmp|::SerialBuf
     ) -> bool
     blocks?
@@ -1145,7 +1146,17 @@ terminates? {
         let zero_d: |qry|::RectDigest = |qry|::RectDigest { ok: false, h1: 0, h2: 0, has_rgb: false };
         let ok_open: bool = blocks? |qcs|::qmp_click_paced(flow, qb, 986, 34, 70, 100)
             && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:29,34,101827", "", "resized Colors close", sbuf, |time|::instant_now())
-            && blocks? |qcs|::qmp_click_paced(flow, qb, 56, 696, 70, 100);
+            && blocks? |qcs|::qmp_click_paced(flow, qb, 56, 696, 70, 100)
+            && match seed_note {
+                true -> blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:29,34,27664a", "", "Notes open under new layout", sbuf, |time|::instant_now())
+                    && blocks? |qcs|::qmp_click_paced(flow, qb, 224, 154, 70, 100)
+                    && blocks? |qs|::qmp_key(flow, qb, "a", true, 70)
+                    && blocks? |qs|::qmp_key(flow, qb, "a", false, 70)
+                    && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:29,34,9b7028", "", "seed initial note dirty", sbuf, |time|::instant_now())
+                    && blocks? |qs|::qmp_key(flow, qb, "f1", true, 70)
+                    && blocks? |qs|::qmp_key(flow, qb, "f1", false, 70),
+                false -> true
+            };
         transition ok_open {
             true -> {
                 let clean: |qry|::RectDigest = blocks? scan_note_digest(flow, qb, serial_s, ppm_s, png_s, "-", 24, 0, "px:29,34,27664a", "", zero_d, "Notes under new layout", sbuf, |time|::instant_now());
@@ -1237,11 +1248,17 @@ terminates? {
         + |net_auth|::NetworkReceive
         + |time_host|::TimeHost
     terminates? {
-        let enter_ok: bool = match boot == 3 {
-            true -> blocks? |qcs|::qmp_click_paced(flow, qb, 588, 384, 70, 100)
-                && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:512,372,c7a2ed", "", "second user", sbuf, |time|::instant_now())
-                && blocks? |qcs|::qmp_click_paced(flow, qb, 512, 384, 70, 100),
-            false -> blocks? |qcs|::qmp_click_paced(flow, qb, 436, 384, 70, 100)
+        let is_first: bool = boot == 0 || boot == 1;
+        let enter_ok: bool = match boot == 0 {
+            true -> blocks? |qcs|::qmp_click_paced(flow, qb, 512, 384, 70, 100)
+                && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:436,372,66ccff", "", "first user", sbuf, |time|::instant_now())
+                && blocks? |qcs|::qmp_click_paced(flow, qb, 436, 384, 70, 100),
+            false -> match boot == 3 {
+                true -> blocks? |qcs|::qmp_click_paced(flow, qb, 588, 384, 70, 100)
+                    && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:512,372,c7a2ed", "", "second user", sbuf, |time|::instant_now())
+                    && blocks? |qcs|::qmp_click_paced(flow, qb, 512, 384, 70, 100),
+                false -> blocks? |qcs|::qmp_click_paced(flow, qb, 436, 384, 70, 100)
+            }
         };
         let init_margin: u64 = match boot == 2 { true -> 24, false -> 8 };
         let init_bar: u64 = match boot == 2 { true -> 96, false -> 80 };
@@ -1262,7 +1279,7 @@ terminates? {
             true -> match render_race {
                 true -> blocks? drive_render_race(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf),
                 false -> {
-                    let b1_ok: bool = match boot == 1 {
+                    let b1_ok: bool = match is_first {
                         true -> {
                             let pre_save: bool = blocks? click_action(flow, qb, 8, 80, 0, true)
                                 && blocks? click_action(flow, qb, 8, 80, 1, true)
@@ -1310,15 +1327,16 @@ terminates? {
                         },
                         false -> true
                     };
-                    let cur_margin: u64 = match boot == 1 || boot == 2 { true -> 24, false -> 8 };
-                    let cur_bar: u64 = match boot == 1 || boot == 2 { true -> 96, false -> 80 };
-                    let ret_op: @[u8] = match cur_margin == 24 { true -> "px:48,688,d6e5ef", false -> "px:32,712,d6e5ef" };
                     let returned_ok: bool = b1_ok
-                        && blocks? click_action(flow, qb, cur_margin, cur_bar, 2, true)
-                        && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", ret_op, "", "return to apps", sbuf, |time|::instant_now());
+                        && match is_first || boot == 2 {
+                            true -> blocks? click_action(flow, qb, 24, 96, 2, true)
+                                && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:48,688,d6e5ef", "", "return to apps", sbuf, |time|::instant_now()),
+                            false -> blocks? click_action(flow, qb, 8, 80, 2, true)
+                                && blocks? scan_ops(flow, qb, serial_s, ppm_s, png_s, "-", "px:32,712,d6e5ef", "", "return to apps", sbuf, |time|::instant_now())
+                        };
                     match returned_ok {
-                        true -> match boot == 1 && !recovery {
-                            true -> blocks? drive_boot1_dirty_resize(flow, qb, serial_s, ppm_s, png_s, font_s, sbuf),
+                        true -> match is_first && !recovery {
+                            true -> blocks? drive_boot1_dirty_resize(flow, qb, serial_s, ppm_s, png_s, font_s, boot == 0, sbuf),
                             false -> true
                         },
                         false -> false

@@ -203,6 +203,7 @@ reaches none {
         || |u|::bytes_eq(mode, "notes-recovery-test")
         || |u|::bytes_eq(mode, "omega-desktop")
         || |u|::bytes_eq(mode, "desktop-audio")
+        || |u|::bytes_eq(mode, "desktop-settings")
         || protocol_marker(mode).length > 0
         || desktop_workload_name(mode).length > 0
 }
@@ -712,12 +713,18 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                     repo, compiler, target, qr_bin, mode, out_dir, timeout_ms,
                                     memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
                                 ),
-                                false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") {
-                                    true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                                    false -> blocks? dispatch_desktop(
-                                        repo, compiler, target, mode, timeout_ms, memory_mib,
-                                        qemu_exe, lib_root, out_dir, oa, staged, disk_arg
-                                    )
+                                false -> match |u|::bytes_eq(mode, "desktop-settings") {
+                                    true -> blocks? run_settings_boots(
+                                        repo, compiler, target, qr_bin, out_dir, timeout_ms,
+                                        memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
+                                    ),
+                                    false -> match |u|::bytes_eq(mode, "compositor-test") || |u|::bytes_eq(mode, "pointer-test") || |u|::bytes_eq(mode, "session-test") || |u|::bytes_eq(mode, "omega-desktop") || |u|::bytes_eq(mode, "desktop-audio") {
+                                        true -> blocks? run_qmp_suite(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                                        false -> blocks? dispatch_desktop(
+                                            repo, compiler, target, mode, timeout_ms, memory_mib,
+                                            qemu_exe, lib_root, out_dir, oa, staged, disk_arg
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1335,6 +1342,74 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         }
     }
 
+    machine run_settings_boots<'a>(
+        repo: @[u8], compiler: @[u8], target: @[u8], qr_bin: @[u8],
+        out_dir: @'a [u8], timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8],
+        lib_root: @[u8], oa: @'a OvmfArgs, staged: @|bnd|::StageResult, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable vcli: |u|::PathBuf;
+        mutable font_hex: |u|::PathBuf;
+        mutable spec1: |u|::PathBuf;
+        mutable spec2: |u|::PathBuf;
+        mutable spec3: |u|::PathBuf;
+        mutable exp_p: |u|::PathBuf;
+        let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli))
+            && |u|::p_join(repo, "source/platform/libraries/bitmap-font/font.hex", @mutable font_hex)
+            && |u|::p_set(@mutable spec1, "0,0,0|") && |u|::p_append(@mutable spec1, |u|::pslice(@font_hex))
+            && |u|::p_set(@mutable spec2, "2,0,0|") && |u|::p_append(@mutable spec2, |u|::pslice(@font_hex))
+            && |u|::p_set(@mutable spec3, "3,0,0|") && |u|::p_append(@mutable spec3, |u|::pslice(@font_hex))
+            && |u|::p_join(out_dir, "expected.raw", @mutable exp_p);
+        transition ok_p {
+            true -> blocks? run_three(
+                repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                staged.has_disk, |u|::pslice(@staged.disk_path), disk_arg,
+                |u|::pslice(@spec1), |u|::pslice(@spec2), |u|::pslice(@spec3), |u|::pslice(@exp_p)
+            ),
+            false -> |u|::fail("boot: failed preparing desktop-settings paths or volume-cli")
+        }
+
+        machine run_three<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            has_disk: bool, disk_p: @'b [u8], disk_arg: @'b [u8],
+            spec1: @'b [u8], spec2: @'b [u8], spec3: @'b [u8], exp_p: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+            let pre1: [@'b [u8]; 4] = ["--run-settings-test", out_dir, timeout_ms, spec1];
+            let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+            transition rc1 == 0 {
+                true -> {
+                    let pre2: [@'b [u8]; 4] = ["--run-settings-test", out_dir, timeout_ms, spec2];
+                    let rc2: i32 = blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                    transition rc2 == 0 {
+                        true -> {
+                            let pre3: [@'b [u8]; 4] = ["--run-settings-test", out_dir, timeout_ms, spec3];
+                            let rc3: i32 = blocks? spawn_with_qemu(qr_bin, @pre3[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                            transition rc3 == 0 {
+                                true -> {
+                                    let env: [@'b [u8]; 0] = [];
+                                    let av_g: [@'b [u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                                    blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..])
+                                },
+                                false -> rc3
+                            }
+                        },
+                        false -> rc2
+                    }
+                },
+                false -> rc1
+            }
+        }
+    }
+
     machine run_qmp_suite<'a>(
         repo: @[u8], qr_bin: @[u8], mode: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
         memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
@@ -1576,7 +1651,9 @@ reaches none {
         && is_valid_boot_mode("notes-recovery-test")
         && is_valid_boot_mode("omega-desktop")
         && is_valid_boot_mode("desktop-audio")
+        && is_valid_boot_mode("desktop-settings")
         && |u|::bytes_eq(profile_rel_for_mode("desktop-audio"), "source/distribution/profile.json")
+        && |u|::bytes_eq(profile_rel_for_mode("desktop-settings"), "source/distribution/profile.json")
         && is_valid_boot_mode("desktop")
         && is_valid_boot_mode("desktop-soak")
         && is_valid_boot_mode("desktop-service-imports")
