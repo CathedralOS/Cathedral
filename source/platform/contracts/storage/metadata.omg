@@ -376,49 +376,49 @@ public machine parse_field(
 ) -> FieldOutcome
     reaches none
 {
-    let len: u64 = bytes.length;
-    transition len > FIELD || !no_control_chars(bytes) || !is_valid_utf8(bytes) {
+    let field_byte_count: u64 = bytes.length;
+    transition field_byte_count > FIELD || !no_control_chars(bytes) || !is_valid_utf8(bytes) {
         true -> (FieldOutcome::Invalid),
-        _ -> copy_into(bytes, len)
+        _ -> encode_validated_field(bytes, field_byte_count)
     }
-    machine copy_into(
+    machine encode_validated_field(
         bytes: @[u8],
-        len: u64
+        field_byte_count: u64
     ) -> FieldOutcome
-        requires len <= FIELD && len == bytes.length
+        requires field_byte_count <= FIELD && field_byte_count == bytes.length
         reaches none
     {
-        mutable out: [u8; 32];
-        loop_copy(@mutable out, bytes, 0u64, len);
-        FieldOutcome::Valid { value: out }
+        mutable encoded_field: [u8; 32];
+        copy_remaining_field_bytes(@mutable encoded_field, bytes, 0u64, field_byte_count);
+        FieldOutcome::Valid { value: encoded_field }
     }
-    machine loop_copy(
-        out: @mutable [u8; 32],
+    machine copy_remaining_field_bytes(
+        encoded_field: @mutable [u8; 32],
         bytes: @[u8],
-        idx: u64,
-        len: u64
+        field_byte_index: u64,
+        field_byte_count: u64
     )
-        requires idx <= len && len <= FIELD && len == bytes.length
+        requires field_byte_index <= field_byte_count && field_byte_count <= FIELD && field_byte_count == bytes.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(len)
+        terminates by field_byte_index -> |nat|::Nat::IncreasingTo(field_byte_count)
     {
-        transition idx < len {
-            true -> copy_one(out, bytes, idx, len),
+        transition field_byte_index < field_byte_count {
+            true -> copy_next_field_byte(encoded_field, bytes, field_byte_index, field_byte_count),
             _ -> done()
         }
     }
-    machine copy_one(
-        out: @mutable [u8; 32],
+    machine copy_next_field_byte(
+        encoded_field: @mutable [u8; 32],
         bytes: @[u8],
-        idx: u64,
-        len: u64
+        field_byte_index: u64,
+        field_byte_count: u64
     )
-        requires idx < len && len <= FIELD && len == bytes.length
+        requires field_byte_index < field_byte_count && field_byte_count <= FIELD && field_byte_count == bytes.length
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(len)
+        terminates by field_byte_index -> |nat|::Nat::IncreasingTo(field_byte_count)
     {
-        out[idx] = bytes[idx];
-        loop_copy(out, bytes, idx + 1u64, len)
+        encoded_field[field_byte_index] = bytes[field_byte_index];
+        copy_remaining_field_bytes(encoded_field, bytes, field_byte_index + 1u64, field_byte_count)
     }
     machine done()
         reaches none
@@ -546,38 +546,38 @@ public machine decode(
 ) -> MetadataOutcome
     reaches none
 {
-    let n: u64 = bytes.length;
+    let record_byte_count: u64 = bytes.length;
     transition {
-        n == 0u64 -> (MetadataOutcome::Valid { value: default_metadata() }),
-        n != BYTES -> (MetadataOutcome::Invalid),
-        _ -> decode_64(bytes)
+        record_byte_count == 0u64 -> (MetadataOutcome::Valid { value: default_metadata() }),
+        record_byte_count != BYTES -> (MetadataOutcome::Invalid),
+        _ -> decode_metadata_fields(bytes)
     }
-    machine decode_64(
+    machine decode_metadata_fields(
         bytes: @[u8]
     ) -> MetadataOutcome
         requires bytes.length == 64u64
         reaches none
     {
-        mutable name: [u8; 32];
-        mutable media: [u8; 32];
-        split_fields(@mutable name, @mutable media, bytes, 0u64);
-        let name_len: u64 = text_len(@name);
-        let media_len: u64 = text_len(@media);
-        let parsed: MetadataOutcome = new_metadata(@name[0..name_len], @media[0..media_len]);
-        transition parsed {
+        mutable name_field_bytes: [u8; 32];
+        mutable media_type_field_bytes: [u8; 32];
+        split_fields(@mutable name_field_bytes, @mutable media_type_field_bytes, bytes, 0u64);
+        let name_byte_count: u64 = text_len(@name_field_bytes);
+        let media_type_byte_count: u64 = text_len(@media_type_field_bytes);
+        let metadata_validation_result: MetadataOutcome = new_metadata(@name_field_bytes[0..name_byte_count], @media_type_field_bytes[0..media_type_byte_count]);
+        transition metadata_validation_result {
             MetadataOutcome::Invalid -> (MetadataOutcome::Invalid),
-            MetadataOutcome::Valid { value } -> verify_canonical(value, @name, @media)
+            MetadataOutcome::Valid { value as validated_metadata } -> verify_canonical(validated_metadata, @name_field_bytes, @media_type_field_bytes)
         }
     }
     machine verify_canonical(
-        value: Metadata,
-        raw_name: @[u8; 32],
-        raw_media: @[u8; 32]
+        validated_metadata: Metadata,
+        name_field_bytes: @[u8; 32],
+        media_type_field_bytes: @[u8; 32]
     ) -> MetadataOutcome
         reaches none
     {
-        transition field_equal(@value.name, raw_name) && field_equal(@value.media_type, raw_media) {
-            true -> (MetadataOutcome::Valid { value: value }),
+        transition field_equal(@validated_metadata.name, name_field_bytes) && field_equal(@validated_metadata.media_type, media_type_field_bytes) {
+            true -> (MetadataOutcome::Valid { value: validated_metadata }),
             _ -> (MetadataOutcome::Invalid)
         }
     }

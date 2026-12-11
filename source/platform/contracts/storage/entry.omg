@@ -61,37 +61,37 @@ public machine encode_entry(
 ) -> [u8; 80]
     reaches none
 {
-    mutable out: [u8; 80];
-    put_u64_le(@mutable out, 0u64, entry.object);
-    put_u64_le(@mutable out, 8u64, entry.revision);
-    let meta_bytes: [u8; 64] = |metadata|::encode(@entry.metadata);
-    copy_meta(@mutable out, @meta_bytes, 0u64);
-    out
-    machine copy_meta(
-        out: @mutable [u8; 80],
-        src: @[u8; 64],
-        idx: u64
+    mutable encoded_entry: [u8; 80];
+    put_u64_le(@mutable encoded_entry, 0u64, entry.object);
+    put_u64_le(@mutable encoded_entry, 8u64, entry.revision);
+    let encoded_metadata: [u8; 64] = |metadata|::encode(@entry.metadata);
+    copy_remaining_metadata_bytes(@mutable encoded_entry, @encoded_metadata, 0u64);
+    encoded_entry
+    machine copy_remaining_metadata_bytes(
+        encoded_entry: @mutable [u8; 80],
+        encoded_metadata: @[u8; 64],
+        metadata_byte_index: u64
     )
-        requires idx <= 64u64
+        requires metadata_byte_index <= 64u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by metadata_byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition idx < 64u64 {
-            true -> step(out, src, idx),
+        transition metadata_byte_index < 64u64 {
+            true -> copy_next_metadata_byte(encoded_entry, encoded_metadata, metadata_byte_index),
             _ -> done()
         }
     }
-    machine step(
-        out: @mutable [u8; 80],
-        src: @[u8; 64],
-        idx: u64
+    machine copy_next_metadata_byte(
+        encoded_entry: @mutable [u8; 80],
+        encoded_metadata: @[u8; 64],
+        metadata_byte_index: u64
     )
-        requires idx < 64u64
+        requires metadata_byte_index < 64u64
         reaches none
-        terminates by idx -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by metadata_byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        out[16u64 + idx] = src[idx];
-        copy_meta(out, src, idx + 1u64)
+        encoded_entry[16u64 + metadata_byte_index] = encoded_metadata[metadata_byte_index];
+        copy_remaining_metadata_bytes(encoded_entry, encoded_metadata, metadata_byte_index + 1u64)
     }
     machine done()
         reaches none
@@ -106,19 +106,19 @@ public machine decode_entry(
 {
     transition bytes.length != ENTRY_BYTES {
         true -> (EntryOutcome::Invalid),
-        _ -> decode_exact(bytes)
+        _ -> decode_fixed_entry(bytes)
     }
-    machine decode_exact(
+    machine decode_fixed_entry(
         bytes: @[u8]
     ) -> EntryOutcome
         requires bytes.length == 80u64
         reaches none
     {
-        let parsed: |metadata|::MetadataOutcome = |metadata|::decode(@bytes[16..80]);
-        transition parsed {
+        let metadata_decode_result: |metadata|::MetadataOutcome = |metadata|::decode(@bytes[16..80]);
+        transition metadata_decode_result {
             |metadata|::MetadataOutcome::Invalid -> (EntryOutcome::Invalid),
-            |metadata|::MetadataOutcome::Valid { value } ->
-                (EntryOutcome::Valid { entry: Entry { object: get_u64_le(bytes, 0u64), revision: get_u64_le(bytes, 8u64), metadata: value, } })
+            |metadata|::MetadataOutcome::Valid { value as entry_metadata } ->
+                (EntryOutcome::Valid { entry: Entry { object: get_u64_le(bytes, 0u64), revision: get_u64_le(bytes, 8u64), metadata: entry_metadata, } })
         }
     }
 }
