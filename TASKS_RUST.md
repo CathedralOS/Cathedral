@@ -10784,7 +10784,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   fresh authority on relaunch. Keep DMA buffer isolation as a separate design.
   The [EFI discovery witness](tools/edu-register-canary/README.md#firmware-bar-discovery)
   now sizes and restores BAR0 through the platform code in four OVMF boots
-  (slots 01.0, 02.0, 03.0 and device absent).
+  (slots 01.0, 02.0, 03.0 and device absent). The same guest now locates the
+  ACPI 2.0 root pointer through the EFI configuration table, validates both
+  RSDP checksums and reads a nonzero XSDT address before scanning PCI. Reading
+  the XSDT and its child tables in the live guest remains open.
 
 An intermittent ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a

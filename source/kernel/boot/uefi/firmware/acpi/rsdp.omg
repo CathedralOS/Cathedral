@@ -1,0 +1,106 @@
+// The ACPI 2.0 EFI configuration-table GUID supplies the 36-byte RSDP prefix.
+// Copy its bytes before returning. The platform ACPI consumer validates them.
+use configuration.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {system}/targets/uefi_x86_64/session.omg;
+use {system}/targets/uefi_x86_64/tables.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
+
+data Prefix {
+    bytes: [u8; 36];
+}
+domain Prefix::Readable access ReadAccess;
+ReadAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = |layout|::AccessFieldEntry {
+            field: |reflect|::field(Prefix::bytes),
+            access: |layout|::FieldAccess::Stable {
+                read: true,
+                take: false,
+                write: false,
+                swap: false,
+                exposure: |layout|::Exposure::Exported
+            }
+        };
+        plan.field_count = 1;
+        plan
+    }
+}
+
+public machine snapshot(
+    boot: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival,
+    output: @mutable [u8]
+) -> bool
+    requires output.length == 36 && address::Bound == 18446744073709551616
+    reaches |extent|::ExtentRootProvider
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition |configuration|::acpi2(boot, system_table) {
+        |configuration|::Candidate::Found { physical } ->
+            match physical != 0 && physical <= 0xffffffffffffffdb {
+                true -> snapshot_at(physical, output),
+                false -> false
+            },
+        _ -> false
+    }
+}
+
+machine snapshot_at(
+    physical: u64,
+    output: @mutable [u8]
+) -> bool
+    requires output.length == 36 && address::Bound == 18446744073709551616 && physical <= 0xffffffffffffffdb
+    crashes? Trap
+    crashes? Abort
+{
+    let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent { base: physical as address, length: 36 }) as + |extent|::Extent::Granted;
+    let copied: bool = copy_prefix(@storage, output);
+    let raw: |extent|::Extent = storage as - |extent|::Extent::Granted;
+    let { base, length } = raw;
+    let _base: address = base;
+    let _length: u64 = length;
+    copied
+}
+
+machine copy_prefix(
+    storage: @|extent|::Extent in |extent|::Extent::Granted,
+    output: @mutable [u8]
+) -> bool
+    requires output.length == 36
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+{
+    transition |access|::view_extent::<|c_layout|::CLayout<Prefix> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
+        |layout|::AccessOutcome::Ready { view } -> copy(view, output, 0),
+        |layout|::AccessOutcome::Rejected { returned, reason } -> false
+    }
+}
+
+machine copy(
+    view: @|c_layout|::CLayout<Prefix> in Readable,
+    output: @mutable [u8],
+    index: u64
+) -> bool
+    requires index <= 36 && output.length == 36
+    terminates by 36 - index
+{
+    transition index < 36 {
+        true -> {
+            output[index] = view.bytes[index];
+            copy(view, output, index + 1)
+        },
+        false -> true
+    }
+}

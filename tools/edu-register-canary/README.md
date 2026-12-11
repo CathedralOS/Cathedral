@@ -161,7 +161,21 @@ decoding, bus mastering and INTx disabled, restores and reads back BAR0, and
 restores the original command word with bus mastering clear. Config writes
 touch only the low 16 bits of command/status.
 
+Before scanning PCI, the guest follows the ACPI 2.0 GUID in the EFI
+configuration table. The [boot reader](../../source/kernel/boot/uefi/firmware/acpi/configuration.omg)
+checks the EFI system table header and CRC, bounds the scan to 256 entries,
+and rejects a null or duplicate match. The active firmware session authorizes
+read-only views of the entries and the 36-byte RSDP prefix. The guest passes
+a copy to the platform parser and requires a revision-2 RSDP with a nonzero
+XSDT address. Two modified copies exercise the checksums independently,
+including a bad legacy checksum compensated in the extended checksum. Status
+37 signals a failed ACPI check. XSDT and child-table reads are still pending.
+
 Build the guest from the repository root and copy it into an empty ESP directory.
+The four boots with the RSDP checks passed with stock Omega `ab36a529ac6`.
+On the same OVMF image, Omega `3b822fb2e60` generated an EFI binary that
+stopped on an invalid-opcode exception at image offset `0x1033` in a
+`vpxor` instruction with CR4.OSXSAVE clear.
 
 ```sh
 omega build --target uefi_x86_64 --build-dir build/edu-firmware tools/edu-register-canary/firmware/build.omg

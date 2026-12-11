@@ -424,7 +424,9 @@ are audited. The native slice API now validates the complete 8,309-byte q35 DSDT
 including its checksum, before the EDU routing queries. ACPI-004 now locates
 the static routing package by its absolute AML path, including when another
 declaration moves it within the table. The [firmware routing canary](tools/edu-register-canary/README.md#check-the-raw-routing-package) checks all 128 entries.
-Guest firmware mapping and live method evaluation remain open.
+The [EFI witness](tools/edu-register-canary/README.md#firmware-bar-discovery) also
+reads OVMF's ACPI 2.0 RSDP and validates both checksums with this parser. XSDT
+and child-table acquisition and live method evaluation remain open.
 
 ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md) cover GAS,
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and
