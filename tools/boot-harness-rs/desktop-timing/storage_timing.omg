@@ -17,6 +17,8 @@ public data ProviderSlot [copy] {
     v1: u64;
     v2: u64;
     v3: u64;
+    has_wall_clock: bool;
+    start_us: u64;
     has_io: bool;
     read_sectors: u64;
     written_sectors: u64;
@@ -242,7 +244,8 @@ machine emit_provider_json(
     phase: u64,
     p: ProviderSlot,
     gt: u64,
-    cu: u64
+    cu: u64,
+    end: @TraceMatch
 ) reaches none terminates? {
     emit_comma(out, emitted);
     |io|::out_slice(out, "{\"phase\": \"");
@@ -255,6 +258,7 @@ machine emit_provider_json(
     |io|::out_u64(out, gt);
     |io|::out_slice(out, ", \"cpu_us\": ");
     |io|::out_u64(out, cu);
+    emit_elapsed(out, p, end);
     emit_io_extra(out, p);
     |io|::out_byte(out, 125)
     machine emit_comma(out: @mutable |io|::OutBuf, emitted: u64) terminates? {
@@ -273,6 +277,15 @@ machine emit_provider_json(
         transition phase == 1 {
             true -> |io|::out_slice(out, "collection"),
             false -> |io|::out_slice(out, "commit")
+        }
+    }
+    machine emit_elapsed(out: @mutable |io|::OutBuf, p: ProviderSlot, end: @TraceMatch) terminates? {
+        transition p.has_wall_clock && end.count == 5 && end.vals[4] >= p.start_us {
+            true -> {
+                |io|::out_slice(out, ", \"elapsed_us\": ");
+                |io|::out_u64(out, end.vals[4] - p.start_us)
+            },
+            false -> {}
         }
     }
     machine emit_io_extra(out: @mutable |io|::OutBuf, p: ProviderSlot) terminates? {
@@ -364,6 +377,8 @@ public machine provider_feed_line(
             v1: m.vals[1],
             v2: m.vals[2],
             v3: m.vals[3],
+            has_wall_clock: m.count == 5,
+            start_us: match m.count == 5 { true -> m.vals[4], false -> 0 },
             has_io: false,
             read_sectors: 0,
             written_sectors: 0,
@@ -456,14 +471,14 @@ public machine provider_feed_line(
     terminates? {
         st.slots[slot].active = false;
         transition m.vals[0] == p.v0 && m.vals[1] == p.v1 && m.vals[2] >= p.v2 && m.vals[3] >= p.v3 {
-            true -> emit_one(st, slot, p, m.vals[2] - p.v2, m.vals[3] - p.v3, out),
+            true -> emit_one(st, slot, p, m.vals[2] - p.v2, m.vals[3] - p.v3, m, out),
             false -> {}
         }
     }
-    machine emit_one(st: @mutable ProviderState, slot: u64, p: ProviderSlot, gt: u64, cu: u64, out: @mutable |io|::OutBuf)
+    machine emit_one(st: @mutable ProviderState, slot: u64, p: ProviderSlot, gt: u64, cu: u64, end: @TraceMatch, out: @mutable |io|::OutBuf)
     requires slot < 3
     terminates? {
-        emit_provider_json(out, st.emitted, slot, p, gt, cu);
+        emit_provider_json(out, st.emitted, slot, p, gt, cu, end);
         st.emitted = |io|::sat_add_u64(st.emitted, 1);
     }
 }
