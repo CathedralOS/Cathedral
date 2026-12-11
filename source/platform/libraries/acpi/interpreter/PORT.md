@@ -65,6 +65,13 @@ ASL method/namespace harness. [Case metadata](../../../../../tools/ports/acpi/in
 records that distinction individually. Unsupported string parsing and remaining
 ASL scenarios are not reported as passing.
 
+The Linux x86-64 [operator canary](../../../../../tools/acpi-operator-canary/scalar_checks.omg)
+calls the executor's integer opcode dispatcher at both widths. It covers
+wrapping, shift limits, quotient and remainder, divide-by-zero, bit positions,
+logical truth, and BCD boundary and malformed values. Build
+`tools/acpi-operator-canary/build.omg` with `--target linux_x86_64` and run
+the generated `omega-program`.
+
 ## Explicit profile and deviations
 
 - Fixed storage is 256 initialized bytes per input/output. A length over 256
