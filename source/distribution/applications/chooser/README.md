@@ -14,8 +14,9 @@ Start at [app/main.omg](app/main.omg), then [session/session.omg](app/session/se
 
 In taskbar mode each page holds up to five apps. When more apps are installed,
 click the arrow at the right edge of the final tile or press Right with that tile
-selected. The last page cycles back to the first. Clicking the app icon still
-launches the app.
+selected. Left from the first tile selects the final app on the preceding page.
+Both directions wrap around the full installed list. Press Enter to launch the
+selected app, or click an app icon to launch it directly.
 
 The [policy map](policy/README.md) passes named values directly without intermediate local policy packets (wire formats decode at the session boundary).
 
