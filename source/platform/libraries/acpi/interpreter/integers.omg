@@ -3,12 +3,39 @@ use {omega}/language/core/math/nat.omg;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Derived from acpi/src/aml/mod.rs at 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5.
 // Pure integer operations; no opcode stream, namespace writes or live services.
-public data IntegerSize [copy] { case FourBytes; case EightBytes; }
-public data Binary [copy] { case Add; case Subtract; case Multiply; case Divide; case Mod;
-    case ShiftLeft; case ShiftRight; case And; case Nand; case Or; case Nor; case Xor; }
-public data Logical [copy] { case And; case Or; case Equal; case NotEqual; case Less;
-    case LessEqual; case Greater; case GreaterEqual; }
-public data IntegerResult [copy] { error: u8; value: u64; remainder: u64; }
+public data IntegerSize [copy] {
+    case FourBytes;
+    case EightBytes;
+}
+public data Binary [copy] {
+    case Add;
+    case Subtract;
+    case Multiply;
+    case Divide;
+    case Mod;
+    case ShiftLeft;
+    case ShiftRight;
+    case And;
+    case Nand;
+    case Or;
+    case Nor;
+    case Xor;
+}
+public data Logical [copy] {
+    case And;
+    case Or;
+    case Equal;
+    case NotEqual;
+    case Less;
+    case LessEqual;
+    case Greater;
+    case GreaterEqual;
+}
+public data IntegerResult [copy] {
+    error: u8;
+    value: u64;
+    remainder: u64;
+}
 public const ERROR_DIVIDE_BY_ZERO: u8 = 1;
 public const ERROR_INVALID_BCD: u8 = 2;
 public const ERROR_OVERFLOW: u8 = 3;
@@ -16,89 +43,199 @@ public const ERROR_CAPACITY: u8 = 4;
 public const ERROR_BOUNDS: u8 = 5;
 public const ERROR_EMPTY: u8 = 6;
 public const ERROR_ENCODING: u8 = 7;
-public machine from_revision(revision: u8) -> IntegerSize {
-    transition revision >= 2 { true -> (IntegerSize::EightBytes), _ -> (IntegerSize::FourBytes) }
+public machine from_revision(
+    revision: u8
+) -> IntegerSize {
+    transition revision >= 2 {
+        true -> (IntegerSize::EightBytes),
+        _ -> (IntegerSize::FourBytes)
+    }
 }
-public machine integer_bits(size: IntegerSize) -> u64 {
-    transition size { IntegerSize::FourBytes -> (32), IntegerSize::EightBytes -> (64) }
+public machine integer_bits(
+    size: IntegerSize
+) -> u64 {
+    transition size {
+        IntegerSize::FourBytes -> (32),
+        IntegerSize::EightBytes -> (64)
+    }
 }
-public machine integer_mask(size: IntegerSize) -> u64 {
-    transition size { IntegerSize::FourBytes -> (4294967295), IntegerSize::EightBytes -> (18446744073709551615) }
+public machine integer_mask(
+    size: IntegerSize
+) -> u64 {
+    transition size {
+        IntegerSize::FourBytes -> (4294967295),
+        IntegerSize::EightBytes -> (18446744073709551615)
+    }
 }
-public machine normalize(size: IntegerSize, value: u64) -> u64 {
-    let mask: u64 = integer_mask(size); value & mask
+public machine normalize(
+    size: IntegerSize,
+    value: u64
+) -> u64 {
+    let mask: u64 = integer_mask(size);
+    value & mask
 }
-public machine binary(size: IntegerSize, op: Binary, left: u64, right: u64) -> IntegerResult {
+public machine binary(
+    size: IntegerSize,
+    operation: Binary,
+    left: u64,
+    right: u64
+) -> IntegerResult {
     let mask: u64 = integer_mask(size);
     let bits: u64 = integer_bits(size);
-    let a: u64 = left & mask;
-    let b: u64 = right & mask;
-    transition op {
-        Binary::Add -> (IntegerResult { error: 0, value: (a +% b) & mask, remainder: 0 }),
-        Binary::Subtract -> (IntegerResult { error: 0, value: (a -% b) & mask, remainder: 0 }),
-        Binary::Multiply -> (IntegerResult { error: 0, value: (a *% b) & mask, remainder: 0 }),
-        Binary::And -> (IntegerResult { error: 0, value: a & b, remainder: 0 }),
-        Binary::Nand -> (IntegerResult { error: 0, value: (~(a & b)) & mask, remainder: 0 }),
-        Binary::Or -> (IntegerResult { error: 0, value: a | b, remainder: 0 }),
-        Binary::Nor -> (IntegerResult { error: 0, value: (~(a | b)) & mask, remainder: 0 }),
-        Binary::Xor -> (IntegerResult { error: 0, value: a ^ b, remainder: 0 }),
-        Binary::Divide -> divide(a, b),
-        Binary::Mod -> modulo(a, b),
-        Binary::ShiftLeft -> left_shift(a, b, bits, mask),
-        Binary::ShiftRight -> right_shift(a, b, bits)
+    let masked_left: u64 = left & mask;
+    let masked_right: u64 = right & mask;
+    transition operation {
+        Binary::Add -> (IntegerResult { error: 0, value: (masked_left +% masked_right) & mask, remainder: 0 }),
+        Binary::Subtract -> (IntegerResult { error: 0, value: (masked_left -% masked_right) & mask, remainder: 0 }),
+        Binary::Multiply -> (IntegerResult { error: 0, value: (masked_left *% masked_right) & mask, remainder: 0 }),
+        Binary::And -> (IntegerResult { error: 0, value: masked_left & masked_right, remainder: 0 }),
+        Binary::Nand -> (IntegerResult { error: 0, value: (~(masked_left & masked_right)) & mask, remainder: 0 }),
+        Binary::Or -> (IntegerResult { error: 0, value: masked_left | masked_right, remainder: 0 }),
+        Binary::Nor -> (IntegerResult { error: 0, value: (~(masked_left | masked_right)) & mask, remainder: 0 }),
+        Binary::Xor -> (IntegerResult { error: 0, value: masked_left ^ masked_right, remainder: 0 }),
+        Binary::Divide -> divide(masked_left, masked_right),
+        Binary::Mod -> modulo(masked_left, masked_right),
+        Binary::ShiftLeft -> left_shift(masked_left, masked_right, bits, mask),
+        Binary::ShiftRight -> right_shift(masked_left, masked_right, bits)
     }
-    machine divide(a: u64, b: u64) -> IntegerResult {
-        transition b != 0 { true -> (IntegerResult { error: 0, value: a / b, remainder: a % b }), _ -> (IntegerResult { error: 1, value: 0, remainder: 0 }) }
+    machine divide(
+        dividend: u64,
+        divisor: u64
+    ) -> IntegerResult {
+        transition divisor != 0 {
+            true -> (IntegerResult { error: 0, value: dividend / divisor, remainder: dividend % divisor }),
+            _ -> (IntegerResult { error: 1, value: 0, remainder: 0 })
+        }
     }
-    machine modulo(a: u64, b: u64) -> IntegerResult {
-        transition b != 0 { true -> (IntegerResult { error: 0, value: a % b, remainder: 0 }), _ -> (IntegerResult { error: 1, value: 0, remainder: 0 }) }
+    machine modulo(
+        dividend: u64,
+        divisor: u64
+    ) -> IntegerResult {
+        transition divisor != 0 {
+            true -> (IntegerResult { error: 0, value: dividend % divisor, remainder: 0 }),
+            _ -> (IntegerResult { error: 1, value: 0, remainder: 0 })
+        }
     }
-    machine left_shift(a: u64, b: u64, bits: u64, mask: u64) -> IntegerResult {
-        transition b < bits { true -> (IntegerResult { error: 0, value: (a <<% b) & mask, remainder: 0 }), _ -> (IntegerResult { error: 0, value: 0, remainder: 0 }) }
+    machine left_shift(
+        shift_value: u64,
+        shift_count: u64,
+        bits: u64,
+        mask: u64
+    ) -> IntegerResult {
+        transition shift_count < bits {
+            true -> (IntegerResult { error: 0, value: (shift_value <<% shift_count) & mask, remainder: 0 }),
+            _ -> (IntegerResult { error: 0, value: 0, remainder: 0 })
+        }
     }
-    machine right_shift(a: u64, b: u64, bits: u64) -> IntegerResult {
-        transition b < bits && b < 64 { true -> (IntegerResult { error: 0, value: a >> b, remainder: 0 }), _ -> (IntegerResult { error: 0, value: 0, remainder: 0 }) }
+    machine right_shift(
+        shift_value: u64,
+        shift_count: u64,
+        bits: u64
+    ) -> IntegerResult {
+        transition shift_count < bits && shift_count < 64 {
+            true -> (IntegerResult { error: 0, value: shift_value >> shift_count, remainder: 0 }),
+            _ -> (IntegerResult { error: 0, value: 0, remainder: 0 })
+        }
     }
 }
-public machine bitwise_not(size: IntegerSize, value: u64) -> u64 {
-    let mask: u64 = integer_mask(size); (~value) & mask
-}
-public machine logical_not(size: IntegerSize, value: u64) -> u64 {
+public machine bitwise_not(
+    size: IntegerSize,
+    value: u64
+) -> u64 {
     let mask: u64 = integer_mask(size);
-    transition (value & mask) == 0 { true -> (mask), _ -> (0) }
+    (~value) & mask
 }
-public machine logical(size: IntegerSize, op: Logical, left: u64, right: u64) -> u64 {
+public machine logical_not(
+    size: IntegerSize,
+    value: u64
+) -> u64 {
     let mask: u64 = integer_mask(size);
-    let a: u64 = left & mask; let b: u64 = right & mask;
-    let result: bool = logical_bool(op, a, b);
-    transition result { true -> (mask), _ -> (0) }
-}
-machine logical_bool(op: Logical, a: u64, b: u64) -> bool {
-    transition op {
-        Logical::And -> (a != 0 && b != 0), Logical::Or -> (a != 0 || b != 0),
-        Logical::Equal -> (a == b), Logical::NotEqual -> (a != b),
-        Logical::Less -> (a < b), Logical::LessEqual -> (a <= b),
-        Logical::Greater -> (a > b), Logical::GreaterEqual -> (a >= b)
+    transition (value & mask) == 0 {
+        true -> (mask),
+        _ -> (0)
     }
 }
-public machine find_set_left(size: IntegerSize, value: u64) -> u64 {
-    let normalized: u64 = normalize(size, value);
-    let result: u64 = scan_bits(normalized, 0, 64, 0, false); result
+public machine logical(
+    size: IntegerSize,
+    operation: Logical,
+    left: u64,
+    right: u64
+) -> u64 {
+    let mask: u64 = integer_mask(size);
+    let masked_left: u64 = left & mask;
+    let masked_right: u64 = right & mask;
+    let result: bool = logical_bool(operation, masked_left, masked_right);
+    transition result {
+        true -> (mask),
+        _ -> (0)
+    }
 }
-public machine find_set_right(size: IntegerSize, value: u64) -> u64 {
-    let normalized: u64 = normalize(size, value);
-    let result: u64 = scan_bits(normalized, 0, 64, 0, true); result
+machine logical_bool(
+    operation: Logical,
+    left_value: u64,
+    right_value: u64
+) -> bool {
+    transition operation {
+        Logical::And -> (left_value != 0 && right_value != 0),
+        Logical::Or -> (left_value != 0 || right_value != 0),
+        Logical::Equal -> (left_value == right_value),
+        Logical::NotEqual -> (left_value != right_value),
+        Logical::Less -> (left_value < right_value),
+        Logical::LessEqual -> (left_value <= right_value),
+        Logical::Greater -> (left_value > right_value),
+        Logical::GreaterEqual -> (left_value >= right_value)
+    }
 }
-machine scan_bits(value: u64, index: u64, limit: u64, found: u64, first: bool) -> u64 
-terminates by (index, limit) -> |nat|::Nat::BoundedDistance {
+public machine find_set_left(
+    size: IntegerSize,
+    value: u64
+) -> u64 {
+    let normalized: u64 = normalize(size, value);
+    let result: u64 = scan_bits(normalized, 0, 64, 0, false);
+    result
+}
+public machine find_set_right(
+    size: IntegerSize,
+    value: u64
+) -> u64 {
+    let normalized: u64 = normalize(size, value);
+    let result: u64 = scan_bits(normalized, 0, 64, 0, true);
+    result
+}
+machine scan_bits(
+    value: u64,
+    index: u64,
+    limit: u64,
+    found: u64,
+    first: bool
+) -> u64
+    terminates by (index, limit) -> |nat|::Nat::BoundedDistance
+{
     let next: u64 = bit_step(value, index, found, first);
-    transition index < limit { true -> scan_bits(value, index + 1, limit, next, first), _ -> (found) }
-}
-machine bit_step(value: u64, index: u64, found: u64, first: bool) -> u64 {
-    transition index < 64 {
-        true -> inspect(value, index, found, first), _ -> (found)
+    transition index < limit {
+        true -> scan_bits(value, index + 1, limit, next, first),
+        _ -> (found)
     }
-    machine inspect(value: u64, index: u64, found: u64, first: bool) -> u64 {
-        transition ((value >> index) & 1) != 0 && (!first || found == 0) { true -> (index + 1), _ -> (found) }
+}
+machine bit_step(
+    value: u64,
+    index: u64,
+    found: u64,
+    first: bool
+) -> u64 {
+    transition index < 64 {
+        true -> inspect(value, index, found, first),
+        _ -> (found)
+    }
+    machine inspect(
+        value: u64,
+        index: u64,
+        found: u64,
+        first: bool
+    ) -> u64 {
+        transition ((value >> index) & 1) != 0 && (!first || found == 0) {
+            true -> (index + 1),
+            _ -> (found)
+        }
     }
 }
