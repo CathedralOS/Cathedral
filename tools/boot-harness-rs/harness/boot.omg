@@ -139,7 +139,7 @@ reaches none {
                                                                         true -> "tools/boot-harness-rs/profiles/pointer.json",
                                                                         false -> match |u|::bytes_eq(mode, "session-test") {
                                                                             true -> "tools/boot-harness-rs/profiles/session.json",
-                                                                            false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
+                                                                            false -> match |u|::bytes_eq(mode, "matrix-desktop-test") || |u|::bytes_eq(mode, "matrix-database-test") {
                                                                                 true -> "tools/boot-harness-rs/profiles/matrix-desktop.json",
                                                                                 false -> match |u|::bytes_eq(mode, "notes-test") {
                                                                                     true -> "tools/boot-harness-rs/profiles/notes.json",
@@ -199,6 +199,7 @@ reaches none {
         || |u|::bytes_eq(mode, "pointer-test")
         || |u|::bytes_eq(mode, "session-test")
         || |u|::bytes_eq(mode, "matrix-desktop-test")
+        || |u|::bytes_eq(mode, "matrix-database-test")
         || |u|::bytes_eq(mode, "notes-test")
         || |u|::bytes_eq(mode, "notes-recovery-test")
         || |u|::bytes_eq(mode, "omega-desktop")
@@ -722,7 +723,12 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         ),
                         false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
                             true -> blocks? run_matrix_desktop(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                            false -> match |u|::bytes_eq(mode, "notes-test") || |u|::bytes_eq(mode, "notes-recovery-test") {
+                            false -> match |u|::bytes_eq(mode, "matrix-database-test") {
+                                true -> blocks? run_matrix_db_suite(
+                                    repo, compiler, target, qr_bin, out_dir, timeout_ms,
+                                    memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
+                                ),
+                                false -> match |u|::bytes_eq(mode, "notes-test") || |u|::bytes_eq(mode, "notes-recovery-test") {
                                 true -> blocks? run_notes_suite(
                                     repo, compiler, target, qr_bin, mode, out_dir, timeout_ms,
                                     memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
@@ -809,6 +815,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -1418,6 +1425,76 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                             }
                         },
                         false -> |u|::fail("boot: failed copying notes first-boot serial.log")
+                    }
+                },
+                false -> rc1
+            }
+        }
+    }
+
+    machine run_matrix_db_suite<'a>(
+        repo: @[u8], compiler: @[u8], target: @[u8], qr_bin: @[u8],
+        out_dir: @'a [u8], timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8],
+        lib_root: @[u8], oa: @'a OvmfArgs, staged: @|bnd|::StageResult, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation
+          + |fs_auth|::FilesystemNamespaceMutation {
+        mutable vcli: |u|::PathBuf;
+        mutable exp_p: |u|::PathBuf;
+        let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli))
+            && |u|::p_join(out_dir, "expected.raw", @mutable exp_p);
+        transition ok_p {
+            true -> blocks? run_two(
+                repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                staged.has_disk, |u|::pslice(@staged.disk_path), disk_arg, |u|::pslice(@exp_p)
+            ),
+            false -> |u|::fail("boot: failed preparing matrix-database-test paths or volume-cli")
+        }
+
+        machine run_two<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            has_disk: bool, disk_p: @'b [u8], disk_arg: @'b [u8], exp_p: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let pre1: [@'b [u8]; 4] = ["--run-matrix-db-test", out_dir, timeout_ms, "0"];
+            let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+            transition rc1 == 0 {
+                true -> {
+                    mutable src_log: |u|::PathBuf;
+                    mutable dst_log: |u|::PathBuf;
+                    let ok_cp: bool = |u|::p_join(out_dir, "serial.log", @mutable src_log)
+                        && |u|::p_join(out_dir, "first-boot-serial.log", @mutable dst_log)
+                        && (blocks? |u|::copy_file(|u|::pslice(@src_log), |u|::pslice(@dst_log)));
+                    transition ok_cp {
+                        true -> {
+                            let pre2: [@'b [u8]; 4] = ["--run-matrix-db-test", out_dir, timeout_ms, "1"];
+                            let rc2: i32 = blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                            transition rc2 == 0 {
+                                true -> {
+                                    let env: [@'b [u8]; 0] = [];
+                                    let av_g: [@'b [u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                                    let rcg: i32 = blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..]);
+                                    transition rcg == 0 {
+                                        true -> {
+                                            let av_c: [@'b [u8]; 6] = ["verify-colors", disk_p, "4096", "33554432", "2", "2"];
+                                            blocks? |u|::spawn_inherit(vcli, @av_c[..], repo, @env[..])
+                                        },
+                                        false -> rcg
+                                    }
+                                },
+                                false -> rc2
+                            }
+                        },
+                        false -> |u|::fail("boot: failed copying matrix-database first-boot serial.log")
                     }
                 },
                 false -> rc1
@@ -3158,6 +3235,7 @@ reaches none {
         && is_valid_boot_mode("pointer-test")
         && is_valid_boot_mode("session-test")
         && is_valid_boot_mode("matrix-desktop-test")
+        && is_valid_boot_mode("matrix-database-test")
         && is_valid_boot_mode("notes-test")
         && is_valid_boot_mode("notes-recovery-test")
         && is_valid_boot_mode("omega-desktop")
@@ -3216,6 +3294,7 @@ reaches none {
         && |u|::bytes_eq(profile_rel_for_mode("omega-matrix-test"), "tools/boot-harness-rs/profiles/omega-matrix.json")
         && |u|::bytes_eq(profile_rel_for_mode("omega-matrix-upstream-test"), "tools/boot-harness-rs/profiles/omega-matrix-upstream.json")
         && |u|::bytes_eq(profile_rel_for_mode("database-recovery-test"), "tools/boot-harness-rs/profiles/matrix-database-recovery.json")
+        && |u|::bytes_eq(profile_rel_for_mode("matrix-database-test"), "tools/boot-harness-rs/profiles/matrix-desktop.json")
         && |u|::bytes_eq(profile_rel_for_mode("notes-test"), "tools/boot-harness-rs/profiles/notes.json")
         && |u|::bytes_eq(profile_rel_for_mode("notes-recovery-test"), "tools/boot-harness-rs/profiles/notes-recovery.json")
         && |u|::bytes_eq(profile_rel_for_mode("volume-test"), "tools/boot-harness-rs/profiles/volume.json")
