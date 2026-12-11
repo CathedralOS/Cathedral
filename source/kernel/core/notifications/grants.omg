@@ -146,3 +146,273 @@ public machine notifications_drop_handle(
         |table|::StatusOutcome::Ok
     }
 }
+
+public data InstallPairOutcome [copy] {
+    case Ok(wait: u64, signal: u64);
+    case Err(code: u64);
+}
+
+// Atomically validate and install a Wait right and a Signal right from `caller`
+// into published slots of `recipient` (retaining funding on each object's
+// original creator account). Fails cleanly with zero state mutation on error.
+public machine notifications_install_pair(
+    n: @mutable |table|::Notifications,
+    caller: u64,
+    recipient: u64,
+    wait_handle: u64,
+    signal_handle: u64
+) -> InstallPairOutcome reaches none {
+    transition recipient < n.tasks && n.tasks <= |table|::MAX_TASKS && caller != recipient {
+        true -> check_w(n, caller, recipient, wait_handle, signal_handle),
+        _ -> (InstallPairOutcome::Err { code: |user|::INVALID_ARGUMENT })
+    }
+
+    machine check_w(
+        n: @mutable |table|::Notifications,
+        caller: u64,
+        recipient: u64,
+        wait_h: u64,
+        sig_h: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS
+    reaches none {
+        transition |table|::check_right(n, caller, wait_h, |table|::Right::Wait) {
+            |table|::LookupOutcome::Err { code } -> (InstallPairOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { slot, grant } -> check_s(n, caller, recipient, grant.object, sig_h)
+        }
+    }
+
+    machine check_s(
+        n: @mutable |table|::Notifications,
+        caller: u64,
+        recipient: u64,
+        w_obj: u64,
+        sig_h: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS
+    reaches none {
+        transition |table|::check_right(n, caller, sig_h, |table|::Right::Signal) {
+            |table|::LookupOutcome::Err { code } -> (InstallPairOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { slot, grant } -> find_two(n, recipient, w_obj, grant.object, 0u64, 0u64, 0u64)
+        }
+    }
+
+    machine find_two(
+        n: @mutable |table|::Notifications,
+        recipient: u64,
+        w_obj: u64,
+        s_obj: u64,
+        i: u64,
+        found: u64,
+        d0: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS && i <= |table|::NOTIFY_HANDLES && found <= 1u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition i < |table|::NOTIFY_HANDLES {
+            true -> probe_i(n, recipient, w_obj, s_obj, i, found, d0),
+            _ -> (InstallPairOutcome::Err { code: |user|::NO_MEMORY })
+        }
+    }
+
+    machine probe_i(
+        n: @mutable |table|::Notifications,
+        recipient: u64,
+        w_obj: u64,
+        s_obj: u64,
+        i: u64,
+        found: u64,
+        d0: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS && i < |table|::NOTIFY_HANDLES && found <= 1u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition !n.grants[recipient].slots[i].active {
+            true -> take_i(n, recipient, w_obj, s_obj, i, found, d0),
+            _ -> find_two(n, recipient, w_obj, s_obj, i + 1u64, found, d0)
+        }
+    }
+
+    machine take_i(
+        n: @mutable |table|::Notifications,
+        recipient: u64,
+        w_obj: u64,
+        s_obj: u64,
+        i: u64,
+        found: u64,
+        d0: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS && i < |table|::NOTIFY_HANDLES && found <= 1u64
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition found == 0u64 {
+            true -> find_two(n, recipient, w_obj, s_obj, i + 1u64, 1u64, i),
+            _ -> mint_pair(n, recipient, w_obj, s_obj, d0, i)
+        }
+    }
+
+    machine mint_pair(
+        n: @mutable |table|::Notifications,
+        recipient: u64,
+        w_obj: u64,
+        s_obj: u64,
+        d0: u64,
+        d1: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS
+    reaches none {
+        mutable staged: |names|::Names = |names|::Names { next: n.names.next };
+        transition |names|::names_mint(@mutable staged, recipient) {
+            |names|::MintOutcome::Err { code } -> (InstallPairOutcome::Err { code: code }),
+            |names|::MintOutcome::Ok { name } -> mint_second(n, @mutable staged, recipient, w_obj, s_obj, d0, d1, name)
+        }
+    }
+
+    machine mint_second(
+        n: @mutable |table|::Notifications,
+        staged: @mutable |names|::Names,
+        recipient: u64,
+        w_obj: u64,
+        s_obj: u64,
+        d0: u64,
+        d1: u64,
+        w_name: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS
+    reaches none {
+        transition |names|::names_mint(staged, recipient) {
+            |names|::MintOutcome::Err { code } -> (InstallPairOutcome::Err { code: code }),
+            |names|::MintOutcome::Ok { name } -> check_bounds(n, staged, recipient, w_obj, s_obj, d0, d1, w_name, name)
+        }
+    }
+
+    machine check_bounds(
+        n: @mutable |table|::Notifications,
+        staged: @|names|::Names,
+        recipient: u64,
+        w_obj: u64,
+        s_obj: u64,
+        d0: u64,
+        d1: u64,
+        w_name: u64,
+        s_name: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS
+    reaches none {
+        transition d0 < |table|::NOTIFY_HANDLES && d1 < |table|::NOTIFY_HANDLES && w_obj < |table|::MAX_OBJECTS && s_obj < |table|::MAX_OBJECTS {
+            true -> commit(n, staged, recipient, w_obj, s_obj, d0, d1, w_name, s_name),
+            _ -> (InstallPairOutcome::Err { code: |user|::NO_MEMORY })
+        }
+    }
+
+    machine commit(
+        n: @mutable |table|::Notifications,
+        staged: @|names|::Names,
+        recipient: u64,
+        w_obj: u64,
+        s_obj: u64,
+        d0: u64,
+        d1: u64,
+        w_name: u64,
+        s_name: u64
+    ) -> InstallPairOutcome
+    requires recipient < |table|::MAX_TASKS && d0 < |table|::NOTIFY_HANDLES && d1 < |table|::NOTIFY_HANDLES
+        && w_obj < |table|::MAX_OBJECTS && s_obj < |table|::MAX_OBJECTS
+    reaches none {
+        n.names = |names|::Names { next: staged.next };
+        n.grants[recipient].slots[d0] = |table|::Grant {
+            active: true,
+            name: w_name,
+            object: w_obj,
+            right: |table|::Right::Wait,
+            visible: true
+        };
+        n.objects[w_obj].references = n.objects[w_obj].references +% 1u64;
+        n.grants[recipient].slots[d1] = |table|::Grant {
+            active: true,
+            name: s_name,
+            object: s_obj,
+            right: |table|::Right::Signal,
+            visible: true
+        };
+        n.objects[s_obj].references = n.objects[s_obj].references +% 1u64;
+        InstallPairOutcome::Ok { wait: w_name, signal: s_name }
+    }
+}
+
+public machine notifications_can_install_pair(
+    n: @|table|::Notifications,
+    caller: u64,
+    recipient: u64,
+    wait_handle: u64,
+    signal_handle: u64
+) -> |table|::StatusOutcome reaches none {
+    transition {
+        caller >= |table|::MAX_TASKS || recipient >= |table|::MAX_TASKS || caller == recipient ->
+            (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE }),
+        wait_handle == 0u64 || signal_handle == 0u64 ->
+            (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE }),
+        _ -> check_w(n, caller, recipient, wait_handle, signal_handle)
+    }
+
+    machine check_w(
+        n: @|table|::Notifications,
+        caller: u64,
+        recipient: u64,
+        wait_h: u64,
+        sig_h: u64
+    ) -> |table|::StatusOutcome
+    requires recipient < |table|::MAX_TASKS
+    reaches none {
+        transition |table|::check_right(n, caller, wait_h, |table|::Right::Wait) {
+            |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { slot, grant } -> check_s(n, caller, recipient, sig_h)
+        }
+    }
+
+    machine check_s(
+        n: @|table|::Notifications,
+        caller: u64,
+        recipient: u64,
+        sig_h: u64
+    ) -> |table|::StatusOutcome
+    requires recipient < |table|::MAX_TASKS
+    reaches none {
+        transition |table|::check_right(n, caller, sig_h, |table|::Right::Signal) {
+            |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { slot, grant } -> count_free(n, recipient, 0u64, 0u64)
+        }
+    }
+
+    machine count_free(
+        n: @|table|::Notifications,
+        recipient: u64,
+        i: u64,
+        found: u64
+    ) -> |table|::StatusOutcome
+    requires recipient < |table|::MAX_TASKS && i <= |table|::NOTIFY_HANDLES
+    reaches none
+    terminates by i -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+        transition {
+            found >= 2u64 -> (|table|::StatusOutcome::Ok),
+            i < |table|::NOTIFY_HANDLES -> step_f(n, recipient, i, found),
+            _ -> (|table|::StatusOutcome::Err { code: |user|::NO_MEMORY })
+        }
+        machine step_f(
+            n: @|table|::Notifications,
+            recipient: u64,
+            i: u64,
+            found: u64
+        ) -> |table|::StatusOutcome
+        requires recipient < |table|::MAX_TASKS && i < |table|::NOTIFY_HANDLES
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(|table|::NOTIFY_HANDLES) {
+            let nf: u64 = match !n.grants[recipient].slots[i].active {
+                true -> (found +% 1u64),
+                _ -> (found)
+            };
+            count_free(n, recipient, i + 1u64, nf)
+        }
+    }
+}
+

@@ -516,3 +516,189 @@ public machine ipc_ready_any(ipc: @|table|::Ipc, caller: u64, handles: @[u64]) -
         }
     }
 }
+
+public data MovePairOutcome [copy] {
+    case Ok(first: u64, second: u64);
+    case Err(code: u64);
+}
+
+// Atomically validate and move two distinct dynamic IPC endpoints from `caller`
+// into published slots of an idle `child` launch (used by TASK_MATRIX_INSTALL).
+// Passing (0, 0) succeeds with (0, 0) without moving anything.
+public machine ipc_move_pair_to_launch(
+    ipc: @mutable |table|::Ipc,
+    caller: u64,
+    child: u64,
+    h0: u64,
+    h1: u64
+) -> MovePairOutcome reaches none {
+    transition {
+        h0 == 0u64 && h1 == 0u64 -> (MovePairOutcome::Ok { first: 0u64, second: 0u64 }),
+        h0 == 0u64 || h1 == 0u64 || h0 == h1 -> (MovePairOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        !|table|::ipc_live(ipc, caller) || child >= ipc.tasks || |table|::ipc_live(ipc, child) || caller == child ->
+            (MovePairOutcome::Err { code: |user|::BAD_HANDLE }),
+        _ -> check_both(ipc, caller, child, h0, h1)
+    }
+
+    machine check_both(ipc: @mutable |table|::Ipc, caller: u64, child: u64, h0: u64, h1: u64) -> MovePairOutcome reaches none {
+        transition |table|::ipc_movable(ipc, caller, h0) {
+            |table|::LookupOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { loc, grant } -> check_second(ipc, caller, child, loc.slot, grant, h1)
+        }
+    }
+
+    machine check_second(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        child: u64,
+        s0: u64,
+        g0: |table|::Grant,
+        h1: u64
+    ) -> MovePairOutcome reaches none {
+        transition |table|::ipc_movable(ipc, caller, h1) {
+            |table|::LookupOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { loc, grant } -> check_vacant(ipc, caller, child, s0, g0, loc.slot, grant)
+        }
+    }
+
+    machine check_vacant(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        child: u64,
+        s0: u64,
+        g0: |table|::Grant,
+        s1: u64,
+        g1: |table|::Grant
+    ) -> MovePairOutcome reaches none {
+        transition s0 == s1 {
+            true -> (MovePairOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> alloc_slots(ipc, caller, child, s0, g0, s1, g1)
+        }
+    }
+
+    machine alloc_slots(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        child: u64,
+        s0: u64,
+        g0: |table|::Grant,
+        s1: u64,
+        g1: |table|::Grant
+    ) -> MovePairOutcome reaches none {
+        transition |table|::grant_vacant(ipc, child, 2u64) {
+            |table|::VacantSlotsOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
+            |table|::VacantSlotsOutcome::Ok { slots } -> check_mint(ipc, caller, child, s0, g0, s1, g1, slots[0u64], slots[1u64])
+        }
+    }
+
+    machine check_mint(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        child: u64,
+        s0: u64,
+        g0: |table|::Grant,
+        s1: u64,
+        g1: |table|::Grant,
+        d0: u64,
+        d1: u64
+    ) -> MovePairOutcome reaches none {
+        transition |table|::grant_can_mint(ipc, child, 2u64) {
+            |table|::StatusOutcome::Err { code } -> (MovePairOutcome::Err { code: code }),
+            |table|::StatusOutcome::Ok -> check_bounds(ipc, caller, child, s0, g0, s1, g1, d0, d1)
+        }
+    }
+
+    machine check_bounds(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        child: u64,
+        s0: u64,
+        g0: |table|::Grant,
+        s1: u64,
+        g1: |table|::Grant,
+        d0: u64,
+        d1: u64
+    ) -> MovePairOutcome reaches none {
+        transition {
+            caller < |table|::MAX_TASKS && child < |table|::MAX_TASKS
+                && s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES
+                && d0 < |table|::MAX_DYNAMIC_HANDLES && d1 < |table|::MAX_DYNAMIC_HANDLES
+                && g0.endpoint < |table|::TOTAL_ENDPOINTS && g1.endpoint < |table|::TOTAL_ENDPOINTS ->
+                    commit_pair(ipc, caller, child, s0, g0, s1, g1, d0, d1),
+            _ -> (MovePairOutcome::Err { code: |user|::NO_MEMORY })
+        }
+    }
+
+    machine commit_pair(
+        ipc: @mutable |table|::Ipc,
+        caller: u64,
+        child: u64,
+        s0: u64,
+        g0: |table|::Grant,
+        s1: u64,
+        g1: |table|::Grant,
+        d0: u64,
+        d1: u64
+    ) -> MovePairOutcome
+    requires caller < |table|::MAX_TASKS && child < |table|::MAX_TASKS
+        && s0 < |table|::MAX_DYNAMIC_HANDLES && s1 < |table|::MAX_DYNAMIC_HANDLES
+        && d0 < |table|::MAX_DYNAMIC_HANDLES && d1 < |table|::MAX_DYNAMIC_HANDLES
+        && g0.endpoint < |table|::TOTAL_ENDPOINTS && g1.endpoint < |table|::TOTAL_ENDPOINTS
+    reaches none {
+        let t0: |table|::Transfer = |table|::Transfer { source_slot: s0, target_slot: d0, endpoint: g0.endpoint, right: g0.right };
+        let t1: |table|::Transfer = |table|::Transfer { source_slot: s1, target_slot: d1, endpoint: g1.endpoint, right: g1.right };
+        _ = |table|::ipc_commit_transfer(ipc, caller, child, t0);
+        _ = |table|::ipc_commit_transfer(ipc, caller, child, t1);
+        ipc.dyn_grants[child].slots[d0].visible = true;
+        ipc.dyn_grants[child].slots[d1].visible = true;
+        MovePairOutcome::Ok {
+            first: ipc.dyn_grants[child].slots[d0].ticket,
+            second: ipc.dyn_grants[child].slots[d1].ticket
+        }
+    }
+}
+
+public machine ipc_can_move_pair_to_launch(
+    ipc: @|table|::Ipc,
+    caller: u64,
+    child: u64,
+    h0: u64,
+    h1: u64
+) -> |table|::StatusOutcome reaches none {
+    transition {
+        h0 == 0u64 && h1 == 0u64 -> (|table|::StatusOutcome::Ok),
+        h0 == 0u64 || h1 == 0u64 || h0 == h1 -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        !|table|::ipc_live(ipc, caller) || child >= ipc.tasks || |table|::ipc_live(ipc, child) || caller == child ->
+            (|table|::StatusOutcome::Err { code: |user|::BAD_HANDLE }),
+        _ -> check_both(ipc, caller, child, h0, h1)
+    }
+
+    machine check_both(ipc: @|table|::Ipc, caller: u64, child: u64, h0: u64, h1: u64) -> |table|::StatusOutcome reaches none {
+        transition |table|::ipc_movable(ipc, caller, h0) {
+            |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { loc, grant } -> check_second(ipc, caller, child, loc.slot, h1)
+        }
+    }
+
+    machine check_second(ipc: @|table|::Ipc, caller: u64, child: u64, s0: u64, h1: u64) -> |table|::StatusOutcome reaches none {
+        transition |table|::ipc_movable(ipc, caller, h1) {
+            |table|::LookupOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::LookupOutcome::Ok { loc, grant } -> check_slots(ipc, child, s0, loc.slot)
+        }
+    }
+
+    machine check_slots(ipc: @|table|::Ipc, child: u64, s0: u64, s1: u64) -> |table|::StatusOutcome reaches none {
+        transition s0 == s1 {
+            true -> (|table|::StatusOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+            _ -> check_vac(ipc, child)
+        }
+    }
+
+    machine check_vac(ipc: @|table|::Ipc, child: u64) -> |table|::StatusOutcome reaches none {
+        transition |table|::grant_vacant(ipc, child, 2u64) {
+            |table|::VacantSlotsOutcome::Err { code } -> (|table|::StatusOutcome::Err { code: code }),
+            |table|::VacantSlotsOutcome::Ok { slots } -> |table|::grant_can_mint(ipc, child, 2u64)
+        }
+    }
+}
+

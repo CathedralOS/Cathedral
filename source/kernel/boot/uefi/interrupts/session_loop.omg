@@ -485,9 +485,67 @@ machine dispatch_syscall(
         requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
         reaches none
     {
-        transition num == |user|::TASK_RESERVE {
-            true -> do_reserve(s, pool, pool_base, pml4, slot, a0, a1, a2),
+        transition {
+            num == |user|::TASK_RESERVE -> do_reserve(s, pool, pool_base, pml4, slot, a0, a1, a2),
+            num == |user|::TASK_MATRIX_INSTALL -> do_matrix_install(s, pool, pool_base, pml4, slot, a0, a1, a2),
             _ -> from_val(|adm|::session_admission_op(s, slot, num, a0, a1, a2, now_us))
+        }
+        machine do_matrix_install(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            launch_h: u64,
+            addr: u64,
+            reserved: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
+            transition reserved != 0u64 {
+                true -> dispatch_err(|user|::INVALID_ARGUMENT),
+                _ -> copy_mi(s, pool, pool_base, pml4, slot, launch_h, addr)
+            }
+        }
+        machine copy_mi(
+            s: @mutable |sess|::Session,
+            pool: @[u8],
+            pool_base: u64,
+            pml4: u64,
+            slot: u64,
+            launch_h: u64,
+            addr: u64
+        ) -> SyscallDispatchResult
+            requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && pml4 < |aspace|::RAM_POOL_FRAMES
+            reaches none
+        {
+            mutable buf: [u8; 64];
+            let ok: bool = |aspace|::space_copy_from_user(pool, pool_base, pml4, addr, @mutable buf[0u64..64u64], 64u64);
+            transition !ok {
+                true -> dispatch_err(|user|::BAD_ADDRESS),
+                _ -> run_mi(s, slot, launch_h, buf)
+            }
+        }
+        machine run_mi(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            launch_h: u64,
+            buf: [u8; 64]
+        ) -> SyscallDispatchResult
+            reaches none
+        {
+            let spec: [u64; 8] = [
+                read_u64_slice(@buf[0u64..64u64], 0u64),
+                read_u64_slice(@buf[0u64..64u64], 8u64),
+                read_u64_slice(@buf[0u64..64u64], 16u64),
+                read_u64_slice(@buf[0u64..64u64], 24u64),
+                read_u64_slice(@buf[0u64..64u64], 32u64),
+                read_u64_slice(@buf[0u64..64u64], 40u64),
+                read_u64_slice(@buf[0u64..64u64], 48u64),
+                read_u64_slice(@buf[0u64..64u64], 56u64)
+            ];
+            from_val(|adm|::session_matrix_install(s, slot, launch_h, spec))
         }
         machine do_reserve(
             s: @mutable |sess|::Session,
@@ -1578,6 +1636,21 @@ machine dispatch_syscall(
                         a2,
                         def_req,
                         |aspace|::space_writable_range(pool, pool_base, pml4, a0, |user|::ENVIRONMENT_BYTES),
+                        now
+                    ),
+                    a0
+                ),
+            num == |user|::TASK_MATRIX_CONNECTOR ->
+                from_outcome(
+                    |stasks|::session_task_op(
+                        s,
+                        slot,
+                        num,
+                        a0,
+                        a1,
+                        a2,
+                        def_req,
+                        |aspace|::space_writable_range(pool, pool_base, pml4, a0, |user|::MATRIX_CONNECTOR_BYTES),
                         now
                     ),
                     a0

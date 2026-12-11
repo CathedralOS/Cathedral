@@ -293,12 +293,36 @@ public machine session_task_op(
     reaches none {
         transition {
             number == |user|::TASK_ENVIRONMENT -> op_environment(s, slot, second, third, user_range_ok),
+            number == |user|::TASK_MATRIX_CONNECTOR -> op_matrix_connector(s, slot, second, third, user_range_ok),
             number == |user|::TASK_SPAWN_RESULT -> op_spawn_result(s, slot, first, third, user_range_ok),
             number == |user|::YIELD -> op_yield(s, slot),
             number == |user|::EXIT -> op_exit(s, slot, first),
             number == |user|::TASK_LAUNCH -> op_enum_grants(s, slot, first, true),
             number == |user|::TASK_PORT -> op_enum_grants(s, slot, first, false),
             _ -> find_target(s, slot, number, first, second, third, spawn_req, user_range_ok, now)
+        }
+    }
+    machine op_matrix_connector(s: @|sess|::Session, slot: u64, second: u64, third: u64, ok_dst: bool) -> |sess|::SyscallOutcome
+    requires slot < |sess|::MAX_TASKS
+    reaches none {
+        let mc: |sess|::MatrixConnector = s.tasks[slot].matrix_connector;
+        transition {
+            second != 0u64 || third != 0u64 -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            !mc.installed -> |sess|::syscall_err(|user|::DENIED),
+            !ok_dst -> |sess|::syscall_err(|user|::BAD_ADDRESS),
+            _ -> pack_mc(mc)
+        }
+        machine pack_mc(mc: |sess|::MatrixConnector) -> |sess|::SyscallOutcome reaches none {
+            mutable out: [u8; 80];
+            |sess|::put_le64_80(@mutable out, 0u64, 1u64);
+            |sess|::put_le64_80(@mutable out, 8u64, mc.writer);
+            |sess|::put_le64_80(@mutable out, 16u64, mc.reader);
+            |sess|::put_le64_80(@mutable out, 24u64, mc.wait);
+            |sess|::put_le64_80(@mutable out, 32u64, mc.signal);
+            |sess|::put_le64_80(@mutable out, 40u64, mc.grant_tx);
+            |sess|::put_le64_80(@mutable out, 48u64, mc.grant_rx);
+            |sess|::put_le64_80(@mutable out, 56u64, mc.flags);
+            |sess|::syscall_out(0u64, |sch|::Event::Continue, |user|::MATRIX_CONNECTOR_BYTES, out)
         }
     }
     machine op_yield(s: @mutable |sess|::Session, slot: u64) -> |sess|::SyscallOutcome

@@ -1,0 +1,1064 @@
+// Launch-established Matrix connector singleton, bounded ring transport,
+// parent-side broker link, subsystem acquisition client, and explicit
+// partial-acceptance cleanup.
+use {omega}/language/core/math/nat.omg;
+use {boot_contract}/bootstrap.omg as proto;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+
+public data ConnectorHandles [copy] {
+    version: u64;
+    writer: u64;
+    reader: u64;
+    wait: u64;
+    signal: u64;
+    grant_tx: u64;
+    grant_rx: u64;
+    flags: u64;
+}
+
+public data MatrixClient [copy] {
+    initialized: bool;
+    closed: bool;
+    handles: ConnectorHandles;
+    tx_seq: u64;
+    rx_seq: u64;
+    next_req_id: u64;
+    lookup_count: u64;
+}
+
+public data BrokerLink [copy] {
+    active: bool;
+    writer: u64;
+    reader: u64;
+    wait: u64;
+    signal: u64;
+    grant_tx: u64;
+    grant_rx: u64;
+    tx_seq: u64;
+    rx_seq: u64;
+}
+
+public data LookupOutcome [copy] {
+    case Ok(handles: ConnectorHandles, next_req_id: u64, lookup_count: u64);
+    case Closed;
+    case Unavailable(code: u64);
+}
+
+public data FrameOutcome [copy] {
+    case Ok(w0: u64, w1: u64, w2: u64, w3: u64, w4: u64, w5: u64, w6: u64);
+    case TimedOut;
+    case Closed;
+    case Err(status: u64);
+}
+
+public data SendOutcome [copy] {
+    case Ok(req_id: u64);
+    case Err(status: u64);
+}
+
+public data SubsystemClient [copy] {
+    active: bool;
+    contract_id: u64;
+    req_tx: u64;
+    rep_rx: u64;
+    backing_mem: u64;
+    call_count: u64;
+}
+
+public data AcceptDuplexOutcome [copy] {
+    case Ok(sub: SubsystemClient);
+    case PartialFail(dropped_ep: bool);
+    case Err(status: u64);
+}
+
+public data CallOutcome [copy] {
+    case Ok(w0: u64, w1: u64, w2: u64, w3: u64);
+    case Err(code: u64);
+}
+
+public machine empty_handles(
+) -> ConnectorHandles
+    reaches none
+{
+    ConnectorHandles {
+        version: 0u64,
+        writer: 0u64,
+        reader: 0u64,
+        wait: 0u64,
+        signal: 0u64,
+        grant_tx: 0u64,
+        grant_rx: 0u64,
+        flags: 0u64
+    }
+}
+
+public machine client_empty(
+) -> MatrixClient
+    reaches none
+{
+    MatrixClient {
+        initialized: false,
+        closed: false,
+        handles: empty_handles(),
+        tx_seq: 0u64,
+        rx_seq: 0u64,
+        next_req_id: 1u64,
+        lookup_count: 0u64
+    }
+}
+
+public machine empty_subsystem(
+) -> SubsystemClient
+    reaches none
+{
+    SubsystemClient {
+        active: false,
+        contract_id: 0u64,
+        req_tx: 0u64,
+        rep_rx: 0u64,
+        backing_mem: 0u64,
+        call_count: 0u64
+    }
+}
+
+machine now_ticks(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    transition |time|::read(gate, clk) {
+        |time|::Tick::Read { value } -> (value),
+        _ -> (0u64)
+    }
+}
+
+// Initialize a unidirectional shared_mutable ring header `[magic, version, 0, flags]`.
+public machine ring_init(
+    gate: @|kernel|::Gate,
+    writer_handle: u64,
+    flags: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    let hdr: [u64; 8] = [
+        |proto|::RING_MAGIC,
+        |proto|::PROTOCOL_VERSION,
+        0u64,
+        flags,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let st: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer_handle, 0u64, @hdr, 8u64);
+    st == 0u64
+}
+
+// Write one 8-word checksummed frame at `seq % RING_SLOTS`, then publish `seq + 1`
+// in the ring header and ring the peer's notification handle.
+public machine ring_publish(
+    gate: @|kernel|::Gate,
+    writer_handle: u64,
+    signal_handle: u64,
+    seq: u64,
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    let frame: [u64; 8] = |proto|::pack_frame(w0, w1, w2, w3, w4, w5, w6);
+    let slot_off: u64 = |proto|::slot_word_offset(seq);
+    let st_data: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer_handle, slot_off, @frame, 8u64);
+    transition st_data == 0u64 {
+        true -> blocks? publish_hdr(gate, writer_handle, signal_handle, seq),
+        _ -> (st_data)
+    }
+
+    machine publish_hdr(
+        gate: @|kernel|::Gate,
+        writer_handle: u64,
+        signal_handle: u64,
+        seq: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let next_seq: u64 = seq +% 1u64;
+        let hdr: [u64; 8] = [
+            |proto|::RING_MAGIC,
+            |proto|::PROTOCOL_VERSION,
+            next_seq,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let st_hdr: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer_handle, 0u64, @hdr, 4u64);
+        transition st_hdr == 0u64 {
+            true -> ring_bell(gate, signal_handle),
+            _ -> (st_hdr)
+        }
+    }
+
+    machine ring_bell(
+        gate: @|kernel|::Gate,
+        signal_handle: u64
+    ) -> u64
+        reaches none
+    {
+        |kernel|::Kernel::notify_signal(gate, signal_handle)
+    }
+}
+
+// Read next expected frame `expect_seq` from `reader_handle`, waiting on
+// `wait_handle` up to `timeout_ticks` if not yet published.
+public machine ring_read_wait(
+    gate: @|kernel|::Gate,
+    reader_handle: u64,
+    wait_handle: u64,
+    expect_seq: u64,
+    timeout_ticks: u64
+) -> FrameOutcome
+    requires timeout_ticks <= 1000000u64
+    reaches none
+    blocks?
+{
+    let dl: u64 = |time|::after(now_ticks(gate), timeout_ticks);
+    blocks? poll(gate, reader_handle, wait_handle, expect_seq, dl, 0u64)
+
+    machine poll(
+        gate: @|kernel|::Gate,
+        reader_handle: u64,
+        wait_handle: u64,
+        expect_seq: u64,
+        dl: u64,
+        tries: u64
+    ) -> FrameOutcome
+        requires tries <= 256u64
+        reaches none
+        blocks?
+        terminates by tries -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        mutable hdr: [u64; 8];
+        let st: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, 0u64, @mutable hdr, 4u64);
+        transition {
+            st == |kernel|::BAD_HANDLE || st == |kernel|::REVOKED || st == |kernel|::DENIED -> (FrameOutcome::Closed),
+            st != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
+            hdr[|proto|::RING_HDR_MAGIC] == |proto|::RING_MAGIC && hdr[|proto|::RING_HDR_VERSION] == |proto|::PROTOCOL_VERSION && hdr[|proto|::RING_HDR_SEQ] > expect_seq ->
+                blocks? read_slot(gate, reader_handle, expect_seq),
+            tries >= 256u64 -> (FrameOutcome::TimedOut),
+            _ -> blocks? wait_more(gate, reader_handle, wait_handle, expect_seq, dl, tries)
+        }
+    }
+
+    machine wait_more(
+        gate: @|kernel|::Gate,
+        reader_handle: u64,
+        wait_handle: u64,
+        expect_seq: u64,
+        dl: u64,
+        tries: u64
+    ) -> FrameOutcome
+        requires tries < 256u64
+        reaches none
+        blocks?
+        terminates by tries -> |nat|::Nat::IncreasingTo(256u64)
+    {
+        let wst: u64 = blocks? |kernel|::Kernel::notify_wait(gate, wait_handle, dl, 1u64);
+        transition {
+            wst == |kernel|::NOTIFY_SIGNALED -> blocks? poll(gate, reader_handle, wait_handle, expect_seq, dl, tries + 1u64),
+            wst == |kernel|::NOTIFY_TIMED_OUT || wst == |kernel|::TIMED_OUT -> (FrameOutcome::TimedOut),
+            wst == 2u64 || wst == 3u64 || wst == |kernel|::REVOKED || wst == |kernel|::BAD_HANDLE -> (FrameOutcome::Closed),
+            _ -> (FrameOutcome::Err { status: |proto|::ST_INVALID })
+        }
+    }
+
+    machine read_slot(
+        gate: @|kernel|::Gate,
+        reader_handle: u64,
+        expect_seq: u64
+    ) -> FrameOutcome
+        reaches none
+        blocks?
+    {
+        mutable frame: [u64; 8];
+        let off: u64 = |proto|::slot_word_offset(expect_seq);
+        let st: u64 = blocks? |kernel|::Kernel::shared_read(gate, reader_handle, off, @mutable frame, 8u64);
+        transition {
+            st != 0u64 -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
+            !|proto|::frame_valid(@frame) -> (FrameOutcome::Err { status: |proto|::ST_INVALID }),
+            _ -> (FrameOutcome::Ok { w0: frame[0u64], w1: frame[1u64], w2: frame[2u64], w3: frame[3u64], w4: frame[4u64], w5: frame[5u64], w6: frame[6u64] })
+        }
+    }
+}
+
+// Retrieve or reuse the process-local launch-established Matrix connector.
+// Repeated lookups return the identical logical connection without resetting
+// protocol state, and a closed/revoked connector never revives.
+public machine client_lookup(
+    gate: @|kernel|::Gate,
+    client: @mutable MatrixClient
+) -> LookupOutcome
+    reaches none
+    blocks?
+{
+    transition {
+        client.closed -> (LookupOutcome::Closed),
+        client.initialized -> reuse(client),
+        _ -> blocks? first_init(gate, client)
+    }
+
+    machine reuse(
+        client: @mutable MatrixClient
+    ) -> LookupOutcome
+        reaches none
+    {
+        client.lookup_count = client.lookup_count +% 1u64;
+        LookupOutcome::Ok {
+            handles: client.handles,
+            next_req_id: client.next_req_id,
+            lookup_count: client.lookup_count
+        }
+    }
+
+    machine first_init(
+        gate: @|kernel|::Gate,
+        client: @mutable MatrixClient
+    ) -> LookupOutcome
+        reaches none
+        blocks?
+    {
+        mutable rec: [u64; 8];
+        let st: u64 = |kernel|::Kernel::matrix_connector(gate, @mutable rec);
+        transition st == 0u64 && rec[0u64] == |proto|::PROTOCOL_VERSION {
+            true -> blocks? finish_init(gate, client, rec),
+            _ -> (LookupOutcome::Unavailable { code: st })
+        }
+    }
+
+    machine finish_init(
+        gate: @|kernel|::Gate,
+        client: @mutable MatrixClient,
+        rec: [u64; 8]
+    ) -> LookupOutcome
+        reaches none
+        blocks?
+    {
+        let hs: ConnectorHandles = ConnectorHandles {
+            version: rec[0u64],
+            writer: rec[1u64],
+            reader: rec[2u64],
+            wait: rec[3u64],
+            signal: rec[4u64],
+            grant_tx: rec[5u64],
+            grant_rx: rec[6u64],
+            flags: rec[7u64]
+        };
+        let init_ok: bool = blocks? ring_init(gate, hs.writer, hs.flags);
+        transition init_ok {
+            true -> store(client, hs),
+            _ -> (LookupOutcome::Unavailable { code: |kernel|::DENIED })
+        }
+    }
+
+    machine store(
+        client: @mutable MatrixClient,
+        hs: ConnectorHandles
+    ) -> LookupOutcome
+        reaches none
+    {
+        client.initialized = true;
+        client.closed = false;
+        client.handles = hs;
+        client.tx_seq = 0u64;
+        client.rx_seq = 0u64;
+        client.next_req_id = 1u64;
+        client.lookup_count = 1u64;
+        LookupOutcome::Ok { handles: hs, next_req_id: 1u64, lookup_count: 1u64 }
+    }
+}
+
+public machine client_send(
+    gate: @|kernel|::Gate,
+    client: @mutable MatrixClient,
+    op: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    a4: u64
+) -> SendOutcome
+    reaches none
+    blocks?
+{
+    transition !client.initialized || client.closed {
+        true -> (SendOutcome::Err { status: |proto|::ST_CLOSED }),
+        _ -> blocks? send_now(gate, client, op, a0, a1, a2, a3, a4)
+    }
+
+    machine send_now(
+        gate: @|kernel|::Gate,
+        client: @mutable MatrixClient,
+        op: u64,
+        a0: u64,
+        a1: u64,
+        a2: u64,
+        a3: u64,
+        a4: u64
+    ) -> SendOutcome
+        reaches none
+        blocks?
+    {
+        let rid: u64 = client.next_req_id;
+        let st: u64 = blocks? ring_publish(gate, client.handles.writer, client.handles.signal, client.tx_seq, rid, op, a0, a1, a2, a3, a4);
+        transition {
+            st == 0u64 -> advance(client, rid),
+            st == |kernel|::REVOKED || st == |kernel|::BAD_HANDLE -> mark_closed(client),
+            _ -> (SendOutcome::Err { status: |proto|::ST_INVALID })
+        }
+    }
+
+    machine advance(
+        client: @mutable MatrixClient,
+        rid: u64
+    ) -> SendOutcome
+        reaches none
+    {
+        client.tx_seq = client.tx_seq +% 1u64;
+        client.next_req_id = rid +% 1u64;
+        SendOutcome::Ok { req_id: rid }
+    }
+
+    machine mark_closed(
+        client: @mutable MatrixClient
+    ) -> SendOutcome
+        reaches none
+    {
+        client.closed = true;
+        SendOutcome::Err { status: |proto|::ST_CLOSED }
+    }
+}
+
+public machine client_recv(
+    gate: @|kernel|::Gate,
+    client: @mutable MatrixClient,
+    timeout_ticks: u64
+) -> FrameOutcome
+    requires timeout_ticks <= 1000000u64
+    reaches none
+    blocks?
+{
+    transition !client.initialized || client.closed {
+        true -> (FrameOutcome::Closed),
+        _ -> blocks? do_recv(gate, client, timeout_ticks)
+    }
+
+    machine do_recv(
+        gate: @|kernel|::Gate,
+        client: @mutable MatrixClient,
+        timeout_ticks: u64
+    ) -> FrameOutcome
+        requires timeout_ticks <= 1000000u64
+        reaches none
+        blocks?
+    {
+        let res: FrameOutcome = blocks? ring_read_wait(gate, client.handles.reader, client.handles.wait, client.rx_seq, timeout_ticks);
+        transition res {
+            FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> advance_or_close(client, w0, w1, w2, w3, w4, w5, w6),
+            FrameOutcome::Closed -> mark_closed(client),
+            FrameOutcome::TimedOut -> (FrameOutcome::TimedOut),
+            FrameOutcome::Err { status } -> (FrameOutcome::Err { status: status })
+        }
+    }
+
+    machine advance_or_close(
+        client: @mutable MatrixClient,
+        w0: u64,
+        w1: u64,
+        w2: u64,
+        w3: u64,
+        w4: u64,
+        w5: u64,
+        w6: u64
+    ) -> FrameOutcome
+        reaches none
+    {
+        client.rx_seq = client.rx_seq +% 1u64;
+        transition w1 == |proto|::ST_CLOSED {
+            true -> mark_closed(client),
+            _ -> (FrameOutcome::Ok { w0: w0, w1: w1, w2: w2, w3: w3, w4: w4, w5: w5, w6: w6 })
+        }
+    }
+
+    machine mark_closed(
+        client: @mutable MatrixClient
+    ) -> FrameOutcome
+        reaches none
+    {
+        client.closed = true;
+        FrameOutcome::Closed
+    }
+}
+
+// Permanently close the process-local Matrix connector and drop its handles.
+// Subsequent `client_lookup` calls return `Closed` and never revive it.
+public machine client_close(
+    gate: @|kernel|::Gate,
+    client: @mutable MatrixClient
+)
+    reaches none
+    blocks?
+{
+    transition client.initialized && !client.closed {
+        true -> blocks? release_all(gate, client),
+        _ -> mark_only(client)
+    }
+
+    machine mark_only(
+        client: @mutable MatrixClient
+    )
+        reaches none
+    {
+        client.closed = true;
+    }
+
+    machine release_all(
+        gate: @|kernel|::Gate,
+        client: @mutable MatrixClient
+    )
+        reaches none
+        blocks?
+    {
+        let hs: ConnectorHandles = client.handles;
+        client.closed = true;
+        blocks? drop_mem(gate, hs.writer);
+        blocks? drop_mem(gate, hs.reader);
+        drop_notif(gate, hs.wait);
+        drop_notif(gate, hs.signal);
+        close_ep(gate, hs.grant_tx);
+        close_ep(gate, hs.grant_rx);
+    }
+
+    machine drop_mem(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition h != 0u64 {
+            true -> blocks? do_m(gate, h),
+            _ -> done()
+        }
+        machine do_m(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+            blocks?
+        {
+            _ = blocks? |kernel|::Kernel::memory_release(gate, h);
+        }
+    }
+
+    machine drop_notif(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        transition h != 0u64 {
+            true -> do_n(gate, h),
+            _ -> done()
+        }
+        machine do_n(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+        {
+            _ = |kernel|::Kernel::notify_drop(gate, h);
+        }
+    }
+
+    machine close_ep(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        transition h != 0u64 {
+            true -> do_e(gate, h),
+            _ -> done()
+        }
+        machine do_e(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+        {
+            _ = |kernel|::Kernel::close(gate, h);
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Accept a duplex service offer (req_tx + rep_rx + optional backing memory)
+// delivered on `grant_rx`. If piece 2 or piece 3 is missing/invalid,
+// explicitly closes every already-accepted handle so no half-installed
+// SubsystemClient is ever published.
+public machine accept_duplex_offer(
+    gate: @|kernel|::Gate,
+    grant_rx: u64,
+    contract_id: u64,
+    expect_backing: bool,
+    try_only_second: bool
+) -> AcceptDuplexOutcome
+    reaches none
+    blocks?
+{
+    mutable pkt1: [u64; 10];
+    let st1: u64 = blocks? |kernel|::Kernel::endpoint_receive(gate, grant_rx, @mutable pkt1);
+    transition st1 == 0u64 && pkt1[1u64] != 0u64 {
+        true -> blocks? recv_rep_rx(gate, grant_rx, contract_id, pkt1[1u64], expect_backing, try_only_second),
+        _ -> (AcceptDuplexOutcome::Err { status: |proto|::ST_INVALID })
+    }
+
+    machine recv_rep_rx(
+        gate: @|kernel|::Gate,
+        grant_rx: u64,
+        contract_id: u64,
+        req_tx: u64,
+        expect_backing: bool,
+        try_only: bool
+    ) -> AcceptDuplexOutcome
+        reaches none
+        blocks?
+    {
+        mutable pkt2: [u64; 10];
+        let st2: u64 = match try_only {
+            true -> |kernel|::Kernel::endpoint_try_receive(gate, grant_rx, @mutable pkt2),
+            _ -> blocks? |kernel|::Kernel::endpoint_receive(gate, grant_rx, @mutable pkt2)
+        };
+        transition st2 == 0u64 && pkt2[1u64] != 0u64 {
+            true -> blocks? maybe_backing(gate, grant_rx, contract_id, req_tx, pkt2[1u64], expect_backing),
+            _ -> cleanup_one(gate, req_tx)
+        }
+    }
+
+    machine maybe_backing(
+        gate: @|kernel|::Gate,
+        grant_rx: u64,
+        contract_id: u64,
+        req_tx: u64,
+        rep_rx: u64,
+        expect_backing: bool
+    ) -> AcceptDuplexOutcome
+        reaches none
+        blocks?
+    {
+        transition !expect_backing {
+            true ->
+                (AcceptDuplexOutcome::Ok {
+                    sub: SubsystemClient {
+                        active: true,
+                        contract_id: contract_id,
+                        req_tx: req_tx,
+                        rep_rx: rep_rx,
+                        backing_mem: 0u64,
+                        call_count: 0u64
+                    }
+                }),
+            _ -> blocks? recv_backing(gate, grant_rx, contract_id, req_tx, rep_rx)
+        }
+    }
+
+    machine recv_backing(
+        gate: @|kernel|::Gate,
+        grant_rx: u64,
+        contract_id: u64,
+        req_tx: u64,
+        rep_rx: u64
+    ) -> AcceptDuplexOutcome
+        reaches none
+        blocks?
+    {
+        mutable pkt3: [u64; 10];
+        let st3: u64 = blocks? |kernel|::Kernel::object_receive(gate, grant_rx, @mutable pkt3);
+        transition st3 == 0u64 && pkt3[1u64] != 0u64 {
+            true ->
+                (AcceptDuplexOutcome::Ok {
+                    sub: SubsystemClient {
+                        active: true,
+                        contract_id: contract_id,
+                        req_tx: req_tx,
+                        rep_rx: rep_rx,
+                        backing_mem: pkt3[1u64],
+                        call_count: 0u64
+                    }
+                }),
+            _ -> cleanup_two(gate, req_tx, rep_rx)
+        }
+    }
+
+    machine cleanup_one(
+        gate: @|kernel|::Gate,
+        ep: u64
+    ) -> AcceptDuplexOutcome
+        reaches none
+    {
+        let cst: u64 = |kernel|::Kernel::close(gate, ep);
+        AcceptDuplexOutcome::PartialFail { dropped_ep: cst == 0u64 }
+    }
+
+    machine cleanup_two(
+        gate: @|kernel|::Gate,
+        ep1: u64,
+        ep2: u64
+    ) -> AcceptDuplexOutcome
+        reaches none
+    {
+        let c1: u64 = |kernel|::Kernel::close(gate, ep1);
+        let c2: u64 = |kernel|::Kernel::close(gate, ep2);
+        AcceptDuplexOutcome::PartialFail { dropped_ep: c1 == 0u64 && c2 == 0u64 }
+    }
+}
+
+// Routine subsystem call: talks directly to the acquired duplex service
+// endpoints without consulting or requiring the Matrix bootstrap connector.
+public machine subsystem_call(
+    gate: @|kernel|::Gate,
+    sub: @mutable SubsystemClient,
+    op: u64,
+    arg0: u64,
+    arg1: u64
+) -> CallOutcome
+    reaches none
+    blocks?
+{
+    transition !sub.active || sub.req_tx == 0u64 || sub.rep_rx == 0u64 {
+        true -> (CallOutcome::Err { code: |kernel|::BAD_HANDLE }),
+        _ -> blocks? do_call(gate, sub, op, arg0, arg1)
+    }
+
+    machine do_call(
+        gate: @|kernel|::Gate,
+        sub: @mutable SubsystemClient,
+        op: u64,
+        arg0: u64,
+        arg1: u64
+    ) -> CallOutcome
+        reaches none
+        blocks?
+    {
+        let next_n: u64 = sub.call_count +% 1u64;
+        let req: [u64; 8] = [op, arg0, arg1, next_n, sub.contract_id, 0u64, 0u64, 0u64];
+        let sst: u64 = |kernel|::Kernel::send(gate, sub.req_tx, @req, 64u64);
+        transition sst == 64u64 {
+            true -> blocks? wait_reply(gate, sub, next_n),
+            _ -> (CallOutcome::Err { code: sst })
+        }
+    }
+
+    machine wait_reply(
+        gate: @|kernel|::Gate,
+        sub: @mutable SubsystemClient,
+        next_n: u64
+    ) -> CallOutcome
+        reaches none
+        blocks?
+    {
+        mutable rep: [u64; 8];
+        let rst: u64 = blocks? |kernel|::Kernel::receive(gate, sub.rep_rx, @mutable rep);
+        transition rst < |kernel|::ERROR_BASE {
+            true -> finish(sub, next_n, rep),
+            _ -> (CallOutcome::Err { code: rst })
+        }
+    }
+
+    machine finish(
+        sub: @mutable SubsystemClient,
+        next_n: u64,
+        rep: [u64; 8]
+    ) -> CallOutcome
+        reaches none
+    {
+        sub.call_count = next_n;
+        CallOutcome::Ok { w0: rep[0u64], w1: rep[1u64], w2: rep[2u64], w3: rep[3u64] }
+    }
+}
+
+public machine subsystem_close(
+    gate: @|kernel|::Gate,
+    sub: @mutable SubsystemClient
+)
+    reaches none
+    blocks?
+{
+    let tx: u64 = sub.req_tx;
+    let rx: u64 = sub.rep_rx;
+    let mem: u64 = sub.backing_mem;
+    sub.active = false;
+    sub.req_tx = 0u64;
+    sub.rep_rx = 0u64;
+    sub.backing_mem = 0u64;
+    close_ep(gate, tx);
+    close_ep(gate, rx);
+    blocks? drop_mem(gate, mem);
+
+    machine close_ep(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        transition h != 0u64 {
+            true -> do_e(gate, h),
+            _ -> done()
+        }
+        machine do_e(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+        {
+            _ = |kernel|::Kernel::close(gate, h);
+        }
+    }
+
+    machine drop_mem(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition h != 0u64 {
+            true -> blocks? do_m(gate, h),
+            _ -> done()
+        }
+        machine do_m(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+            blocks?
+        {
+            _ = blocks? |kernel|::Kernel::memory_release(gate, h);
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+// Parent/broker-side connector helper.
+public machine broker_link_send(
+    gate: @|kernel|::Gate,
+    link: @mutable BrokerLink,
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64,
+    w4: u64,
+    w5: u64,
+    w6: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition !link.active {
+        true -> (false),
+        _ -> blocks? do_send(gate, link, w0, w1, w2, w3, w4, w5, w6)
+    }
+
+    machine do_send(
+        gate: @|kernel|::Gate,
+        link: @mutable BrokerLink,
+        w0: u64,
+        w1: u64,
+        w2: u64,
+        w3: u64,
+        w4: u64,
+        w5: u64,
+        w6: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let st: u64 = blocks? ring_publish(gate, link.writer, link.signal, link.tx_seq, w0, w1, w2, w3, w4, w5, w6);
+        transition st == 0u64 {
+            true -> bump(link),
+            _ -> (false)
+        }
+    }
+
+    machine bump(
+        link: @mutable BrokerLink
+    ) -> bool
+        reaches none
+    {
+        link.tx_seq = link.tx_seq +% 1u64;
+        true
+    }
+}
+
+public machine broker_link_recv(
+    gate: @|kernel|::Gate,
+    link: @mutable BrokerLink,
+    timeout_ticks: u64
+) -> FrameOutcome
+    requires timeout_ticks <= 1000000u64
+    reaches none
+    blocks?
+{
+    transition !link.active {
+        true -> (FrameOutcome::Closed),
+        _ -> blocks? do_recv(gate, link, timeout_ticks)
+    }
+
+    machine do_recv(
+        gate: @|kernel|::Gate,
+        link: @mutable BrokerLink,
+        timeout_ticks: u64
+    ) -> FrameOutcome
+        requires timeout_ticks <= 1000000u64
+        reaches none
+        blocks?
+    {
+        let res: FrameOutcome = blocks? ring_read_wait(gate, link.reader, link.wait, link.rx_seq, timeout_ticks);
+        transition res {
+            FrameOutcome::Ok { w0, w1, w2, w3, w4, w5, w6 } -> advance(link, w0, w1, w2, w3, w4, w5, w6),
+            FrameOutcome::TimedOut -> (FrameOutcome::TimedOut),
+            FrameOutcome::Closed -> (FrameOutcome::Closed),
+            FrameOutcome::Err { status } -> (FrameOutcome::Err { status: status })
+        }
+    }
+
+    machine advance(
+        link: @mutable BrokerLink,
+        w0: u64,
+        w1: u64,
+        w2: u64,
+        w3: u64,
+        w4: u64,
+        w5: u64,
+        w6: u64
+    ) -> FrameOutcome
+        reaches none
+    {
+        link.rx_seq = link.rx_seq +% 1u64;
+        FrameOutcome::Ok { w0: w0, w1: w1, w2: w2, w3: w3, w4: w4, w5: w5, w6: w6 }
+    }
+}
+
+public machine broker_link_close(
+    gate: @|kernel|::Gate,
+    link: @mutable BrokerLink
+)
+    reaches none
+    blocks?
+{
+    let w: u64 = link.writer;
+    let r: u64 = link.reader;
+    let wt: u64 = link.wait;
+    let sg: u64 = link.signal;
+    let gtx: u64 = link.grant_tx;
+    let grx: u64 = link.grant_rx;
+    link.active = false;
+    link.writer = 0u64;
+    link.reader = 0u64;
+    link.wait = 0u64;
+    link.signal = 0u64;
+    link.grant_tx = 0u64;
+    link.grant_rx = 0u64;
+    blocks? drop_mem(gate, w);
+    blocks? drop_mem(gate, r);
+    drop_notif(gate, wt);
+    drop_notif(gate, sg);
+    close_ep(gate, gtx);
+    close_ep(gate, grx);
+
+    machine drop_mem(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+        blocks?
+    {
+        transition h != 0u64 {
+            true -> blocks? do_m(gate, h),
+            _ -> done()
+        }
+        machine do_m(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+            blocks?
+        {
+            _ = blocks? |kernel|::Kernel::memory_release(gate, h);
+        }
+    }
+
+    machine drop_notif(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        transition h != 0u64 {
+            true -> do_n(gate, h),
+            _ -> done()
+        }
+        machine do_n(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+        {
+            _ = |kernel|::Kernel::notify_drop(gate, h);
+        }
+    }
+
+    machine close_ep(
+        gate: @|kernel|::Gate,
+        h: u64
+    )
+        reaches none
+    {
+        transition h != 0u64 {
+            true -> do_e(gate, h),
+            _ -> done()
+        }
+        machine do_e(
+            gate: @|kernel|::Gate,
+            h: u64
+        )
+            reaches none
+        {
+            _ = |kernel|::Kernel::close(gate, h);
+        }
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

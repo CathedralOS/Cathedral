@@ -1672,7 +1672,9 @@ public machine regions_share_mutable(
         reaches none
     {
         let reg: Region = r.entries[index];
+        let excl_write: bool = regions_read_is_writable(r, task, name);
         transition {
+            excl_write && reg.shared_mutable && !reg.sealed -> (RegionIndexOutcome::Err { code: |user|::BUSY }),
             !reg.has_owner || reg.owner != task || reg.owner_name != name -> (RegionIndexOutcome::Err { code: |user|::DENIED }),
             reg.sealed || reg.shared_mutable -> (RegionIndexOutcome::Err { code: |user|::BUSY }),
             _ -> commit(r, index)
@@ -2233,5 +2235,354 @@ public machine regions_set_mapping(
     machine done()
         reaches none
     {
+    }
+}
+
+public data ConnectorMemOutcome [copy] {
+    case Ok(parent_read: u64, child_write: u64, child_read: u64);
+    case Err(code: u64);
+}
+
+// Atomically install a parent-funded duplex shared-memory pair for an idle
+// child launch:
+// - `c2m_handle` (owned shared_mutable by `caller`): parent loses write right
+//   and receives a published read-only handle (`parent_read`), while `child`
+//   receives an exclusive-writable published ReadGrant (`child_write`).
+// - `m2c_handle` (owned shared_mutable by `caller`): parent retains write
+//   right, while `child` receives a published read-only handle (`child_read`).
+// Validates every handle, ownership, unmapped state, slot, and reader budget
+// before mutating any state.
+public machine regions_install_connector_pair(
+    r: @mutable Regions,
+    caller: u64,
+    child: u64,
+    c2m_handle: u64,
+    m2c_handle: u64
+) -> ConnectorMemOutcome
+    reaches none
+{
+    transition caller >= MAX_TASKS || child >= MAX_TASKS || caller == child || c2m_handle == 0u64 || m2c_handle == 0u64 || c2m_handle == m2c_handle {
+        true -> (ConnectorMemOutcome::Err { code: |user|::INVALID_ARGUMENT }),
+        _ -> lookup_c2m(r, caller, child, c2m_handle, m2c_handle)
+    }
+
+    machine lookup_c2m(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_h: u64,
+        m2c_h: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS
+        reaches none
+    {
+        transition regions_access(r, caller, c2m_h) {
+            RegionIndexOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
+            RegionIndexOutcome::Ok { index } -> lookup_m2c(r, caller, child, index, c2m_h, m2c_h)
+        }
+    }
+
+    machine lookup_m2c(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        c2m_h: u64,
+        m2c_h: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS
+        reaches none
+    {
+        transition regions_access(r, caller, m2c_h) {
+            RegionIndexOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
+            RegionIndexOutcome::Ok { index } -> validate_both(r, caller, child, c2m_obj, index, c2m_h, m2c_h)
+        }
+    }
+
+    machine validate_both(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        c2m_h: u64,
+        m2c_h: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS
+        reaches none
+    {
+        transition c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS && c2m_obj != m2c_obj {
+            true -> check_entries(r, caller, child, c2m_obj, m2c_obj, c2m_h, m2c_h),
+            _ -> (ConnectorMemOutcome::Err { code: |user|::INVALID_ARGUMENT })
+        }
+    }
+
+    machine check_entries(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        c2m_h: u64,
+        m2c_h: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS
+        reaches none
+    {
+        let e1: Region = r.entries[c2m_obj];
+        let e2: Region = r.entries[m2c_obj];
+        let c2m_ok: bool = region_live(e1) && e1.shared_mutable && !e1.sealed && e1.has_owner && e1.owner == caller && e1.owner_name == c2m_h && !e1.owner_mapped
+            && e1.read_refs == 0u64;
+        let m2c_ok: bool = region_live(e2) && e2.shared_mutable && !e2.sealed && e2.has_owner && e2.owner == caller && e2.owner_name == m2c_h;
+        let p_lim: u64 = r.shared_lim[caller];
+        let p_used: u64 = regions_charged(r, caller).shared_pages;
+        let p_cnt: u64 = read_count(r, caller) +% legacy_reader_count(r, caller);
+        let c_lim: u64 = r.shared_lim[child];
+        let c_used: u64 = regions_charged(r, child).shared_pages;
+        let c_cnt: u64 = read_count(r, child) +% legacy_reader_count(r, child);
+        let need_child: u64 = e1.pages +% e2.pages;
+        transition {
+            !c2m_ok || !m2c_ok -> (ConnectorMemOutcome::Err { code: |user|::DENIED }),
+            p_lim == 0u64 || c_lim == 0u64 -> (ConnectorMemOutcome::Err { code: |user|::DENIED }),
+            p_cnt >= MAX_SHARED_REGIONS || e1.pages > p_lim || p_used > p_lim - e1.pages -> (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY }),
+            c_cnt > MAX_SHARED_REGIONS - 2u64 || need_child < e1.pages || need_child > c_lim || c_used > c_lim - need_child ->
+                (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY }),
+            _ -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, 0u64, 0u64, 0u64, 0u64)
+        }
+    }
+
+    machine find_three_slots(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        i: u64,
+        found: u64,
+        s0: u64,
+        s1: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS && i <= MAX_READ_HANDLES && found <= 2u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_READ_HANDLES)
+    {
+        transition i < MAX_READ_HANDLES {
+            true -> probe_s(r, caller, child, c2m_obj, m2c_obj, i, found, s0, s1),
+            _ -> (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY })
+        }
+    }
+
+    machine probe_s(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        i: u64,
+        found: u64,
+        s0: u64,
+        s1: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS && i < MAX_READ_HANDLES && found <= 2u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_READ_HANDLES)
+    {
+        transition !r.reads[i].active {
+            true -> take_slot(r, caller, child, c2m_obj, m2c_obj, i, found, s0, s1),
+            _ -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, i + 1u64, found, s0, s1)
+        }
+    }
+
+    machine take_slot(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        i: u64,
+        found: u64,
+        s0: u64,
+        s1: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS && i < MAX_READ_HANDLES && found <= 2u64
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(MAX_READ_HANDLES)
+    {
+        transition {
+            found == 0u64 -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, i + 1u64, 1u64, i, 0u64),
+            found == 1u64 -> find_three_slots(r, caller, child, c2m_obj, m2c_obj, i + 1u64, 2u64, s0, i),
+            _ -> mint_all(r, caller, child, c2m_obj, m2c_obj, s0, s1, i)
+        }
+    }
+
+    machine mint_all(
+        r: @mutable Regions,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        s0: u64,
+        s1: u64,
+        s2: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS
+        reaches none
+    {
+        mutable staged: |names|::Names = |names|::Names { next: r.names.next };
+        transition |names|::names_mint(@mutable staged, caller) {
+            |names|::MintOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
+            |names|::MintOutcome::Ok { name } -> mint2(r, @mutable staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, name)
+        }
+    }
+
+    machine mint2(
+        r: @mutable Regions,
+        staged: @mutable |names|::Names,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        s0: u64,
+        s1: u64,
+        s2: u64,
+        n_pr: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS
+        reaches none
+    {
+        transition |names|::names_mint(staged, child) {
+            |names|::MintOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
+            |names|::MintOutcome::Ok { name } -> mint3(r, staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, n_pr, name)
+        }
+    }
+
+    machine mint3(
+        r: @mutable Regions,
+        staged: @mutable |names|::Names,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        s0: u64,
+        s1: u64,
+        s2: u64,
+        n_pr: u64,
+        n_cw: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS
+        reaches none
+    {
+        transition |names|::names_mint(staged, child) {
+            |names|::MintOutcome::Err { code } -> (ConnectorMemOutcome::Err { code: code }),
+            |names|::MintOutcome::Ok { name } -> check_bounds(r, staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, n_pr, n_cw, name)
+        }
+    }
+
+    machine check_bounds(
+        r: @mutable Regions,
+        staged: @|names|::Names,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        s0: u64,
+        s1: u64,
+        s2: u64,
+        n_pr: u64,
+        n_cw: u64,
+        n_cr: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS
+        reaches none
+    {
+        transition s0 < MAX_READ_HANDLES && s1 < MAX_READ_HANDLES && s2 < MAX_READ_HANDLES {
+            true -> commit_all(r, staged, caller, child, c2m_obj, m2c_obj, s0, s1, s2, n_pr, n_cw, n_cr),
+            _ -> (ConnectorMemOutcome::Err { code: |user|::NO_MEMORY })
+        }
+    }
+
+    machine commit_all(
+        r: @mutable Regions,
+        staged: @|names|::Names,
+        caller: u64,
+        child: u64,
+        c2m_obj: u64,
+        m2c_obj: u64,
+        s0: u64,
+        s1: u64,
+        s2: u64,
+        n_pr: u64,
+        n_cw: u64,
+        n_cr: u64
+    ) -> ConnectorMemOutcome
+        requires caller < MAX_TASKS && child < MAX_TASKS && c2m_obj < MAX_REGIONS && m2c_obj < MAX_REGIONS
+            && s0 < MAX_READ_HANDLES && s1 < MAX_READ_HANDLES && s2 < MAX_READ_HANDLES
+        reaches none
+    {
+        r.names = |names|::Names { next: staged.next };
+        // Parent's read-only view of c2m.
+        r.reads[s0] = ReadGrant {
+            active: true,
+            task: caller,
+            object: c2m_obj,
+            name: n_pr,
+            published: true,
+            has_mapping: false,
+            mapping: 0u64,
+            exclusive_write: false
+        };
+        // Child's exclusive-writable view of c2m (revoking parent's owner write!).
+        r.reads[s1] = ReadGrant {
+            active: true,
+            task: child,
+            object: c2m_obj,
+            name: n_cw,
+            published: true,
+            has_mapping: false,
+            mapping: 0u64,
+            exclusive_write: true
+        };
+        r.entries[c2m_obj].has_owner = false;
+        r.entries[c2m_obj].owner_name = 0u64;
+        r.entries[c2m_obj].read_refs = r.entries[c2m_obj].read_refs +% 2u64;
+        // Child's read-only view of m2c (parent retains owner write).
+        r.reads[s2] = ReadGrant {
+            active: true,
+            task: child,
+            object: m2c_obj,
+            name: n_cr,
+            published: true,
+            has_mapping: false,
+            mapping: 0u64,
+            exclusive_write: false
+        };
+        r.entries[m2c_obj].read_refs = r.entries[m2c_obj].read_refs +% 1u64;
+        let hi: u64 = s2 + 1u64;
+        maybe_bump(r, hi);
+        ConnectorMemOutcome::Ok { parent_read: n_pr, child_write: n_cw, child_read: n_cr }
+    }
+
+    machine maybe_bump(
+        r: @mutable Regions,
+        hi: u64
+    )
+        reaches none
+    {
+        transition hi > r.read_high {
+            true -> set_h(r, hi),
+            _ -> done()
+        }
+        machine set_h(
+            r: @mutable Regions,
+            hi: u64
+        )
+            reaches none
+        {
+            r.read_high = hi;
+        }
+        machine done()
+            reaches none
+        {
+        }
     }
 }
