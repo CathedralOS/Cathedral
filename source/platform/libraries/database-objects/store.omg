@@ -3120,8 +3120,8 @@ public machine store_copy(
 ) -> |ops|::ObjectOutcome
     reaches none
 {
-    let empty: [u8; 0] = [];
-    store_copy_named(engine, backing, root, source, expected, parent, @empty[..])
+    let unnamed_copy: [u8; 0] = [];
+    store_copy_named(engine, backing, root, source, expected, parent, @unnamed_copy[..])
 }
 
 public machine store_copy_named(
@@ -3136,10 +3136,11 @@ public machine store_copy_named(
     reaches none
 {
     let empty_media_type: [u8; 0] = [];
-    let copy_metadata_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media_type[..]);
-    transition copy_metadata_result {
+    let copy_name_validation_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media_type[..]);
+    transition copy_name_validation_result {
         |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
-        |metadata|::MetadataOutcome::Valid { value } -> begin_copy_transaction(engine, backing, root, source, expected, parent, value.name)
+        |metadata|::MetadataOutcome::Valid { value as validated_copy_metadata } ->
+            begin_copy_transaction(engine, backing, root, source, expected, parent, validated_copy_metadata.name)
     }
     machine begin_copy_transaction(
         engine: @mutable |eng|::Engine,
@@ -3172,8 +3173,8 @@ public machine store_copy_named(
         let source_head_lookup: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source_object_id);
         transition source_head_lookup {
             |records|::HeadOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |records|::HeadOutcome::Valid { head } ->
-                verify_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, head)
+            |records|::HeadOutcome::Valid { head as source_head } ->
+                verify_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, source_head)
         }
     }
     machine verify_source_revision(
@@ -3243,8 +3244,8 @@ public machine store_copy_named(
         let quota_read_result: |ops|::U64Outcome = |ops|::read_quota(engine, backing, root);
         transition quota_read_result {
             |ops|::U64Outcome::Err { error } -> abort_with_object_error(engine, error),
-            |ops|::U64Outcome::Ok { value } ->
-                place_copied_object(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head, value)
+            |ops|::U64Outcome::Ok { value as current_quota_charge } ->
+                place_copied_object(engine, backing, root, source_object_id, destination_parent_id, copy_name, source_head, current_quota_charge)
         }
     }
     machine place_copied_object(
@@ -3269,8 +3270,8 @@ public machine store_copy_named(
         let placement_result: |ops|::ObjectOutcome = |ops|::place_object(engine, backing, root, new_head, @mutable charged);
         transition placement_result {
             |ops|::ObjectOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |ops|::ObjectOutcome::Ok { object } ->
-                read_source_metadata_for_copy(engine, backing, root, source_object_id, source_head, object, copy_name, @mutable charged)
+            |ops|::ObjectOutcome::Ok { object as copied_object } ->
+                read_source_metadata_for_copy(engine, backing, root, source_object_id, source_head, copied_object, copy_name, @mutable charged)
         }
     }
     machine read_source_metadata_for_copy(
@@ -3288,7 +3289,8 @@ public machine store_copy_named(
         let source_metadata_result: |ops|::MetaReadOutcome = |ops|::read_entry_meta(engine, backing, root, source_object_id, source_head);
         transition source_metadata_result {
             |ops|::MetaReadOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |ops|::MetaReadOutcome::Ok { metadata } -> write_copied_metadata(engine, backing, root, copied_object, copy_name, metadata.media_type, charged)
+            |ops|::MetaReadOutcome::Ok { metadata as source_metadata } ->
+                write_copied_metadata(engine, backing, root, copied_object, copy_name, source_metadata.media_type, charged)
         }
     }
     machine write_copied_metadata(
@@ -3344,8 +3346,8 @@ public machine store_copy_tree(
 ) -> |ops|::ObjectOutcome
     reaches none
 {
-    let empty: [u8; 0] = [];
-    store_copy_tree_named(engine, backing, root, source, expected, parent, @empty[..])
+    let unnamed_copy: [u8; 0] = [];
+    store_copy_tree_named(engine, backing, root, source, expected, parent, @unnamed_copy[..])
 }
 
 public machine store_copy_tree_named(
@@ -3360,10 +3362,11 @@ public machine store_copy_tree_named(
     reaches none
 {
     let empty_media_type: [u8; 0] = [];
-    let copy_name_parse_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media_type[..]);
-    transition copy_name_parse_result {
+    let copy_name_validation_result: |metadata|::MetadataOutcome = |metadata|::new_metadata(name, @empty_media_type[..]);
+    transition copy_name_validation_result {
         |metadata|::MetadataOutcome::Invalid -> (|ops|::ObjectOutcome::Err { error: |error|::StoreError::Invalid }),
-        |metadata|::MetadataOutcome::Valid { value } -> begin_tree_copy_transaction(engine, backing, root, source, expected, parent, value.name)
+        |metadata|::MetadataOutcome::Valid { value as validated_copy_metadata } ->
+            begin_tree_copy_transaction(engine, backing, root, source, expected, parent, validated_copy_metadata.name)
     }
     machine begin_tree_copy_transaction(
         engine: @mutable |eng|::Engine,
@@ -3396,8 +3399,8 @@ public machine store_copy_tree_named(
         let source_head_lookup_result: |records|::HeadOutcome = |ops|::head_of(engine, backing, root, source_object_id);
         transition source_head_lookup_result {
             |records|::HeadOutcome::Err { error } -> abort_with_object_error(engine, error),
-            |records|::HeadOutcome::Valid { head } ->
-                verify_tree_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, head)
+            |records|::HeadOutcome::Valid { head as source_head } ->
+                verify_tree_source_revision(engine, backing, root, source_object_id, expected_revision, destination_parent_id, copy_name, source_head)
         }
     }
     machine verify_tree_source_revision(
