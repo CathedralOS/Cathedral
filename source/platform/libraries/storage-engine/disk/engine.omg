@@ -2224,7 +2224,7 @@ machine update_parent_branch(
         transition separator_insert_result {
             |branch|::BranchInsertOutcome::Done -> blocks? commit_single_branch(engine, gate, clock, vol, parent_page_index, @updated_parent_page, step),
             |branch|::BranchInsertOutcome::NeedsSplit ->
-                blocks? do_split_branch(engine, gate, clock, vol, parent_page_index, insertion_child_slot_index, original_parent_page, step)
+                blocks? split_parent_branch(engine, gate, clock, vol, parent_page_index, insertion_child_slot_index, original_parent_page, step)
         }
     }
 
@@ -2290,17 +2290,17 @@ machine update_parent_branch(
         }
     }
 
-    machine do_split_branch(
+    machine split_parent_branch(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        bp: u64,
-        slot: u64,
-        old_b: @[u8; 4096],
+        original_parent_page_index: u64,
+        insertion_child_slot_index: u64,
+        original_parent_page: @[u8; 4096],
         step: @mutable UpStep
     ) -> TxOutcome
-        requires slot <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
+        requires insertion_child_slot_index <= |branch|::MAX_BRANCH_KEYS && step.sep_key.len <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
@@ -2308,8 +2308,8 @@ machine update_parent_branch(
         mutable left_branch_bytes: [u8; 4096];
         mutable right_branch_bytes: [u8; 4096];
         let branch_split_result: |branch|::BranchSplitOutcome = |branch|::branch_split_insert(
-            old_b,
-            slot,
+            original_parent_page,
+            insertion_child_slot_index,
             step.left_page,
             @step.sep_key,
             step.right_page,
@@ -2320,7 +2320,7 @@ machine update_parent_branch(
         transition left_branch_write {
             |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
             |superblock|::AllocOutcome::Page { page_index } ->
-                blocks? write_right_branch(engine, gate, clock, vol, bp, @right_branch_bytes, step, page_index, branch_split_result)
+                blocks? write_right_branch(engine, gate, clock, vol, original_parent_page_index, @right_branch_bytes, step, page_index, branch_split_result)
         }
     }
 
@@ -2329,10 +2329,10 @@ machine update_parent_branch(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        bp: u64,
+        original_parent_page_index: u64,
         right_branch_bytes: @[u8; 4096],
         step: @mutable UpStep,
-        left_p: u64,
+        left_branch_page_index: u64,
         branch_split_result: |branch|::BranchSplitOutcome
     ) -> TxOutcome
         reaches none
@@ -2342,36 +2342,37 @@ machine update_parent_branch(
         let right_branch_write: |superblock|::AllocOutcome = blocks? write_cow_tree_page(engine, gate, clock, vol, 0u64, false, right_branch_bytes);
         transition right_branch_write {
             |superblock|::AllocOutcome::Full -> (TxOutcome::Err { error: |error|::EngineError::Capacity }),
-            |superblock|::AllocOutcome::Page { page_index } -> finish_split_branch(bp, step, left_p, page_index, branch_split_result)
+            |superblock|::AllocOutcome::Page { page_index } ->
+                finish_split_branch(original_parent_page_index, step, left_branch_page_index, page_index, branch_split_result)
         }
     }
 
     machine finish_split_branch(
-        bp: u64,
+        original_parent_page_index: u64,
         step: @mutable UpStep,
-        left_p: u64,
-        right_p: u64,
+        left_branch_page_index: u64,
+        right_branch_page_index: u64,
         branch_split_result: |branch|::BranchSplitOutcome
     ) -> TxOutcome
         reaches none
     {
-        record_freed(step, bp);
+        record_freed(step, original_parent_page_index);
         transition branch_split_result {
-            |branch|::BranchSplitOutcome::Split { promoted_key } -> set_split(step, left_p, promoted_key, right_p)
+            |branch|::BranchSplitOutcome::Split { promoted_key } -> record_split_pages(step, left_branch_page_index, promoted_key, right_branch_page_index)
         }
     }
-    machine set_split(
+    machine record_split_pages(
         step: @mutable UpStep,
-        left_p: u64,
+        left_branch_page_index: u64,
         key: |page|::KeyBuf,
-        right_p: u64
+        right_branch_page_index: u64
     ) -> TxOutcome
         reaches none
     {
         step.is_split = true;
-        step.left_page = left_p;
+        step.left_page = left_branch_page_index;
         step.sep_key = key;
-        step.right_page = right_p;
+        step.right_page = right_branch_page_index;
         TxOutcome::Ok
     }
 }
