@@ -4,6 +4,7 @@
 use {matrix}/matrix.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
 use control.omg;
 use diagnostic.omg;
@@ -31,6 +32,7 @@ public data ProbeConfig [copy] {
     read_probe_pending_loss: bool;
     read_probe_op: u64;
     read_probe_target: u64;
+    live_service_stage: u64;
 }
 
 public data ProbeState [copy] {
@@ -43,6 +45,7 @@ public data ProbeState [copy] {
     read_observed_tick: u64;
     read_scene_committed: bool;
     read_done: bool;
+    live_service_triggered: bool;
 }
 
 public machine none(
@@ -69,7 +72,8 @@ public machine none(
         read_probe_ordinary: false,
         read_probe_pending_loss: false,
         read_probe_op: 0u64,
-        read_probe_target: 0u64
+        read_probe_target: 0u64,
+        live_service_stage: 0u64
     }
 }
 
@@ -1036,5 +1040,136 @@ public machine apply_read_probe(
             true -> (a - b),
             _ -> (0u64)
         }
+    }
+}
+
+public machine live_input_loss(
+) -> ProbeConfig
+    reaches none
+{
+    mutable cfg: ProbeConfig = none();
+    cfg.live_service_stage = 1u64;
+    cfg
+}
+
+public machine live_display_loss(
+) -> ProbeConfig
+    reaches none
+{
+    mutable cfg: ProbeConfig = none();
+    cfg.live_service_stage = 2u64;
+    cfg
+}
+
+public machine live_root_loss(
+) -> ProbeConfig
+    reaches none
+{
+    mutable cfg: ProbeConfig = none();
+    cfg.live_service_stage = 3u64;
+    cfg
+}
+
+// Live platform/session service fault probe: once the user signs in and Notes
+// shows a dirty draft status pixel (0x9b7028) at (13, 18), cancel the selected
+// service task (1 input, 2 display, 3 root) without reaping it so the ordinary
+// session supervision loop observes and recovers the loss.
+public machine observe_live_service(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    root_peer: @mutable |conn|::Peer,
+    input_task: u64,
+    display_task: u64,
+    root_task: u64,
+    user: u64,
+    probe: @ProbeConfig,
+    state: @mutable ProbeState
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition probe.live_service_stage == 0u64 || state.live_service_triggered || user == 0u64 {
+        true -> (0u64),
+        false -> blocks? sample_dirty(gate, clock, root_peer, input_task, display_task, root_task, probe, state)
+    }
+
+    machine sample_dirty(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root_peer: @mutable |conn|::Peer,
+        input_task: u64,
+        display_task: u64,
+        root_task: u64,
+        probe: @ProbeConfig,
+        state: @mutable ProbeState
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let req: [u64; 8] = [
+            |matrix|::READ_PIXEL,
+            13u64,
+            18u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let reply: |control|::PacketResult = blocks? |control|::request(gate, root_peer, clock, @req);
+        transition reply {
+            |control|::PacketResult::Ok { words } -> blocks? maybe_inject(gate, input_task, display_task, root_task, probe, state, @words),
+            |control|::PacketResult::Failed { code } -> (code)
+        }
+    }
+
+    machine maybe_inject(
+        gate: @|kernel|::Gate,
+        input_task: u64,
+        display_task: u64,
+        root_task: u64,
+        probe: @ProbeConfig,
+        state: @mutable ProbeState,
+        words: @[u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        transition words[0] == 0u64 && words[1] == 0x9b7028u64 {
+            true -> blocks? inject(gate, input_task, display_task, root_task, probe, state),
+            false -> (0u64)
+        }
+    }
+
+    machine inject(
+        gate: @|kernel|::Gate,
+        input_task: u64,
+        display_task: u64,
+        root_task: u64,
+        probe: @ProbeConfig,
+        state: @mutable ProbeState
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        state.live_service_triggered = true;
+        let target: u64 = match probe.live_service_stage {
+            1u64 -> input_task,
+            2u64 -> display_task,
+            _ -> root_task
+        };
+        match target != 0u64 {
+            true -> {
+                let ignored: u64 = blocks? |task|::cancel(gate, target);
+                let msg: [u8; 46] = "Cathedral desktop: live service fault injected";
+                |diagnostic|::write_line(gate, @msg[..]);
+                |diagnostic|::write_line(gate, "\n");
+            },
+            false -> {
+            }
+        };
+        0u64
     }
 }
