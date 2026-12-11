@@ -1,157 +1,301 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Modified translation of virtio-spec ad565bd701e93fa47bc288d45701e1ae53ac3c12.
 // Additional pure algorithms derive from VirtIO 1.3 section2.8; see packed.PORT.md.
-public data Desc [copy] { addr: u64; len: u32; id: u16; flags: u16; }
-public data EventSuppressDesc [copy] { raw: u16; }
-public data EventSuppressFlags [copy] { raw: u16; }
-public data EventSuppress [copy] { desc: EventSuppressDesc; flags: EventSuppressFlags; }
-public data Cursor [copy] { offset: u16; wrap: u8; }
-public data CursorResult [copy] { ok: bool; value: Cursor; }
-public data DistanceResult [copy] { ok: bool; value: u32; }
-public data FlagsResult [copy] { ok: bool; value: u16; }
-public data EventResult [copy] { ok: bool; value: EventSuppress; }
-public data NotifyResult [copy] { ok: bool; notify: bool; }
+public data Desc [copy] {
+    addr: u64;
+    len: u32;
+    id: u16;
+    flags: u16;
+}
+public data EventSuppressDesc [copy] {
+    raw: u16;
+}
+public data EventSuppressFlags [copy] {
+    raw: u16;
+}
+public data EventSuppress [copy] {
+    desc: EventSuppressDesc;
+    flags: EventSuppressFlags;
+}
+public data Cursor [copy] {
+    offset: u16;
+    wrap: u8;
+}
+public data CursorResult [copy] {
+    ok: bool;
+    value: Cursor;
+}
+public data DistanceResult [copy] {
+    ok: bool;
+    value: u32;
+}
+public data FlagsResult [copy] {
+    ok: bool;
+    value: u16;
+}
+public data EventResult [copy] {
+    ok: bool;
+    value: EventSuppress;
+}
+public data NotifyResult [copy] {
+    ok: bool;
+    notify: bool;
+}
 public const DESCRIPTOR_BYTES: u32 = 16;
 public const DESCRIPTOR_RING_ALIGNMENT: u32 = 16;
 public const EVENT_BYTES: u32 = 4;
 public const EVENT_REGION_ALIGNMENT: u32 = 4;
 public const INITIAL_WRAP: u8 = 1;
-public machine queue_size_valid(size: u16) -> bool { size > 0 && size <= 32768 }
-public machine cursor_valid(size: u16, cursor: Cursor) -> bool { queue_size_valid(size) && cursor.offset < size && cursor.wrap <= 1 }
-public machine advance(size: u16, cursor: Cursor, count: u16) -> CursorResult {
+public machine queue_size_valid(
+    size: u16
+) -> bool {
+    size > 0 && size <= 32768
+}
+public machine cursor_valid(
+    size: u16,
+    cursor: Cursor
+) -> bool {
+    queue_size_valid(size) && cursor.offset < size && cursor.wrap <= 1
+}
+public machine advance(
+    size: u16,
+    cursor: Cursor,
+    count: u16
+) -> CursorResult {
     transition {
         size >= 1 && size <= 32768 && cursor.offset < size && cursor.wrap <= 1 -> valid(size, cursor, count),
-        _ -> (CursorResult { ok: false, value: Cursor { offset: 0, wrap: 0 } }),
+        _ -> (CursorResult { ok: false, value: Cursor { offset: 0, wrap: 0 } })
     }
-    machine valid(size: u16, cursor: Cursor, count: u16) -> CursorResult
+    machine valid(
+        size: u16,
+        cursor: Cursor,
+        count: u16
+    ) -> CursorResult
         requires size >= 1 && size <= 32768 && cursor.offset < size && cursor.wrap <= 1
     {
-      let total: u32 = (cursor.offset as u32) + (count as u32);
-      let turns: u32 = total / (size as u32);
-      let offset: u32 = total % (size as u32);
-      transition {
-        offset <= 32767 -> (CursorResult { ok: true, value: Cursor { offset: offset as u16,
-          wrap: cursor.wrap ^ ((turns & 1) as u8) } }),
-        _ -> (CursorResult { ok: false, value: Cursor { offset: 0, wrap: 0 } }),
-      }
+        let total: u32 = (cursor.offset as u32) + (count as u32);
+        let turns: u32 = total / (size as u32);
+        let offset: u32 = total % (size as u32);
+        transition {
+            offset <= 32767 -> (CursorResult { ok: true, value: Cursor { offset: offset as u16, wrap: cursor.wrap ^ ((turns & 1) as u8) } }),
+            _ -> (CursorResult { ok: false, value: Cursor { offset: 0, wrap: 0 } })
+        }
     }
 }
 // Distance in the two-wrap epoch. A caller must independently bound progress
 // to at most one ring; a two-lap advance aliases the original cursor.
-public machine distance(size: u16, before: Cursor, after: Cursor) -> DistanceResult {
+public machine distance(
+    size: u16,
+    before: Cursor,
+    after: Cursor
+) -> DistanceResult {
     transition {
-      size >= 1 && size <= 32768 && before.offset < size && before.wrap <= 1 && after.offset < size && after.wrap <= 1 -> valid(size, before, after),
-      _ -> (DistanceResult { ok: false, value: 0 }),
+        size >= 1 && size <= 32768 && before.offset < size && before.wrap <= 1 && after.offset < size && after.wrap <= 1 -> valid(size, before, after),
+        _ -> (DistanceResult { ok: false, value: 0 })
     }
-    machine valid(size: u16, before: Cursor, after: Cursor) -> DistanceResult
+    machine valid(
+        size: u16,
+        before: Cursor,
+        after: Cursor
+    ) -> DistanceResult
         requires size >= 1 && size <= 32768 && before.offset < size && before.wrap <= 1 && after.offset < size && after.wrap <= 1
     {
-      let tail: u32 = (size - before.offset) as u32;
-      transition {
-        before.wrap != after.wrap -> (DistanceResult { ok: true, value: tail + (after.offset as u32) }),
-        after.offset >= before.offset -> (DistanceResult { ok: true, value: (after.offset - before.offset) as u32 }),
-        _ -> (DistanceResult { ok: true, value: tail + (size as u32) + (after.offset as u32) }),
-      }
+        let tail: u32 = (size - before.offset) as u32;
+        transition {
+            before.wrap != after.wrap -> (DistanceResult { ok: true, value: tail + (after.offset as u32) }),
+            after.offset >= before.offset -> (DistanceResult { ok: true, value: (after.offset - before.offset) as u32 }),
+            _ -> (DistanceResult { ok: true, value: tail + (size as u32) + (after.offset as u32) })
+        }
     }
 }
-public machine event_offset(value: EventSuppressDesc) -> u16 { value.raw & 32767 }
-public machine event_wrap(value: EventSuppressDesc) -> u8 { (value.raw >> 15) as u8 }
-public machine event_flags(value: EventSuppressFlags) -> u8 { (value.raw & 3) as u8 }
-public machine event_reserved(value: EventSuppressFlags) -> u16 { value.raw >> 2 }
-public machine event_cursor(value: EventSuppressDesc) -> Cursor {
+public machine event_offset(
+    value: EventSuppressDesc
+) -> u16 {
+    value.raw & 32767
+}
+public machine event_wrap(
+    value: EventSuppressDesc
+) -> u8 {
+    (value.raw >> 15) as u8
+}
+public machine event_flags(
+    value: EventSuppressFlags
+) -> u8 {
+    (value.raw & 3) as u8
+}
+public machine event_reserved(
+    value: EventSuppressFlags
+) -> u16 {
+    value.raw >> 2
+}
+public machine event_cursor(
+    value: EventSuppressDesc
+) -> Cursor {
     Cursor { offset: value.raw & 32767, wrap: (value.raw >> 15) as u8 }
 }
-public machine event_construct(cursor: Cursor, flags: u8) -> EventResult {
+public machine event_construct(
+    cursor: Cursor,
+    flags: u8
+) -> EventResult {
     transition cursor.offset <= 32767 && cursor.wrap <= 1 && flags <= 3 {
-      true -> (EventResult { ok: true, value: EventSuppress {
-        desc: EventSuppressDesc { raw: cursor.offset | ((cursor.wrap as u16) << 15) },
-        flags: EventSuppressFlags { raw: flags as u16 } } }),
-      _ -> (EventResult { ok: false, value: EventSuppress { desc: EventSuppressDesc { raw: 0 }, flags: EventSuppressFlags { raw: 0 } } }),
+        true ->
+            (EventResult {
+                ok: true,
+                value: EventSuppress {
+                    desc: EventSuppressDesc { raw: cursor.offset | ((cursor.wrap as u16) << 15) },
+                    flags: EventSuppressFlags { raw: flags as u16 }
+                }
+            }),
+        _ -> (EventResult { ok: false, value: EventSuppress { desc: EventSuppressDesc { raw: 0 }, flags: EventSuppressFlags { raw: 0 } } })
     }
 }
 // Raw construction retains reserved mode3; protocol validation rejects it.
-public machine event_valid(value: EventSuppress, size: u16, event_idx: bool) -> bool {
+public machine event_valid(
+    value: EventSuppress,
+    size: u16,
+    event_idx: bool
+) -> bool {
     transition queue_size_valid(size) && value.flags.raw <= 2 {
-      true -> mode(value, size, event_idx), _ -> (false),
+        true -> mode(value, size, event_idx),
+        _ -> (false)
     }
-    machine mode(value: EventSuppress, size: u16, event_idx: bool) -> bool {
-      transition value.flags.raw == 2 {
-        true -> (event_idx && (value.desc.raw & 32767) < size),
-        _ -> (true),
-      }
+    machine mode(
+        value: EventSuppress,
+        size: u16,
+        event_idx: bool
+    ) -> bool {
+        transition value.flags.raw == 2 {
+            true -> (event_idx && (value.desc.raw & 32767) < size),
+            _ -> (true)
+        }
     }
 }
-public machine notify(value: EventSuppress, size: u16, event_idx: bool, before: Cursor, after: Cursor) -> NotifyResult {
+public machine notify(
+    value: EventSuppress,
+    size: u16,
+    event_idx: bool,
+    before: Cursor,
+    after: Cursor
+) -> NotifyResult {
     transition event_valid(value, size, event_idx) && cursor_valid(size, before) && cursor_valid(size, after) {
-      true -> valid(value, size, before, after), _ -> (NotifyResult { ok: false, notify: false }),
+        true -> valid(value, size, before, after),
+        _ -> (NotifyResult { ok: false, notify: false })
     }
-    machine valid(value: EventSuppress, size: u16, before: Cursor, after: Cursor) -> NotifyResult {
-      let delta: DistanceResult = distance(size, before, after);
-      transition delta.value <= (size as u32) {
-        true -> mode(value, size, before, delta.value), _ -> (NotifyResult { ok: false, notify: false }),
-      }
+    machine valid(
+        value: EventSuppress,
+        size: u16,
+        before: Cursor,
+        after: Cursor
+    ) -> NotifyResult {
+        let delta: DistanceResult = distance(size, before, after);
+        transition delta.value <= (size as u32) {
+            true -> mode(value, size, before, delta.value),
+            _ -> (NotifyResult { ok: false, notify: false })
+        }
     }
-    machine mode(value: EventSuppress, size: u16, before: Cursor, changed: u32) -> NotifyResult {
-      transition value.flags.raw {
-        0 -> (NotifyResult { ok: true, notify: true }),
-        1 -> (NotifyResult { ok: true, notify: false }),
-        2 -> specific(value, size, before, changed),
-        _ -> (NotifyResult { ok: false, notify: false }),
-      }
+    machine mode(
+        value: EventSuppress,
+        size: u16,
+        before: Cursor,
+        changed: u32
+    ) -> NotifyResult {
+        transition value.flags.raw {
+            0 -> (NotifyResult { ok: true, notify: true }),
+            1 -> (NotifyResult { ok: true, notify: false }),
+            2 -> specific(value, size, before, changed),
+            _ -> (NotifyResult { ok: false, notify: false })
+        }
     }
-    machine specific(value: EventSuppress, size: u16, before: Cursor, changed: u32) -> NotifyResult {
-      let target: Cursor = event_cursor(value.desc);
-      let delta: DistanceResult = distance(size, before, target);
-      NotifyResult { ok: true, notify: delta.value < changed }
+    machine specific(
+        value: EventSuppress,
+        size: u16,
+        before: Cursor,
+        changed: u32
+    ) -> NotifyResult {
+        let target: Cursor = event_cursor(value.desc);
+        let delta: DistanceResult = distance(size, before, target);
+        NotifyResult { ok: true, notify: delta.value < changed }
     }
 }
-public machine descriptor_available(flags: u16, wrap: u8) -> bool {
+public machine descriptor_available(
+    flags: u16,
+    wrap: u8
+) -> bool {
     wrap <= 1 && ((flags >> 7) & 1) == (wrap as u16) && ((flags >> 15) & 1) != (wrap as u16)
 }
-public machine descriptor_used(flags: u16, wrap: u8) -> bool {
+public machine descriptor_used(
+    flags: u16,
+    wrap: u8
+) -> bool {
     wrap <= 1 && ((flags >> 7) & 1) == (wrap as u16) && ((flags >> 15) & 1) == (wrap as u16)
 }
-public machine available_flags(base: u16, wrap: u8) -> FlagsResult {
+public machine available_flags(
+    base: u16,
+    wrap: u8
+) -> FlagsResult {
     transition {
-      (base & 65528) == 0 && wrap <= 1 -> ok(base, wrap),
-      _ -> (FlagsResult { ok: false, value: 0 }),
+        (base & 65528) == 0 && wrap <= 1 -> ok(base, wrap),
+        _ -> (FlagsResult { ok: false, value: 0 })
     }
-    machine ok(base: u16, wrap: u8) -> FlagsResult
+    machine ok(
+        base: u16,
+        wrap: u8
+    ) -> FlagsResult
         requires wrap <= 1
     {
-      let inv: u16 = 1u16 - (wrap as u16);
-      FlagsResult { ok: true, value: base | ((wrap as u16) << 7) | (inv << 15) }
+        let inv: u16 = 1u16 - (wrap as u16);
+        FlagsResult { ok: true, value: base | ((wrap as u16) << 7) | (inv << 15) }
     }
 }
-public machine used_flags(base: u16, wrap: u8) -> FlagsResult {
+public machine used_flags(
+    base: u16,
+    wrap: u8
+) -> FlagsResult {
     transition {
-      (base & 65528) == 0 && wrap <= 1 -> ok(base, wrap),
-      _ -> (FlagsResult { ok: false, value: 0 }),
+        (base & 65528) == 0 && wrap <= 1 -> ok(base, wrap),
+        _ -> (FlagsResult { ok: false, value: 0 })
     }
-    machine ok(base: u16, wrap: u8) -> FlagsResult
+    machine ok(
+        base: u16,
+        wrap: u8
+    ) -> FlagsResult
         requires wrap <= 1
     {
-      FlagsResult { ok: true, value: base | ((wrap as u16) << 7) | ((wrap as u16) << 15) }
+        FlagsResult {
+            ok: true,
+            value: base | ((wrap as u16) << 7) | ((wrap as u16) << 15)
+        }
     }
 }
 // Validates one available outer descriptor's shape; ID is opaque, not an index.
 // This neither validates a whole chain nor grants access to the address span.
-public machine descriptor_valid(value: Desc, indirect_negotiated: bool) -> bool {
+public machine descriptor_valid(
+    value: Desc,
+    indirect_negotiated: bool
+) -> bool {
     transition (value.flags & 32632) == 0 && (value.len as u64) <= (0xffffffffffffffff - value.addr) {
-      true -> indirect(value, indirect_negotiated), _ -> (false),
+        true -> indirect(value, indirect_negotiated),
+        _ -> (false)
     }
-    machine indirect(value: Desc, negotiated: bool) -> bool {
-      transition (value.flags & 4) != 0 {
-        true -> (negotiated && (value.flags & 1) == 0 && value.len > 0 && (value.len % 16) == 0),
-        _ -> (true),
-      }
+    machine indirect(
+        value: Desc,
+        negotiated: bool
+    ) -> bool {
+        transition (value.flags & 4) != 0 {
+            true -> (negotiated && (value.flags & 1) == 0 && value.len > 0 && (value.len % 16) == 0),
+            _ -> (true)
+        }
     }
 }
 // Packed indirect-table elements permit only WRITE, without ring wrap bits.
-public machine indirect_element_valid(value: Desc) -> bool {
+public machine indirect_element_valid(
+    value: Desc
+) -> bool {
     (value.flags & 65533) == 0 && (value.len as u64) <= (0xffffffffffffffff - value.addr)
 }
-public machine descriptor_encode(value: Desc) -> [u8; 16] {
+public machine descriptor_encode(
+    value: Desc
+) -> [u8; 16] {
     mutable bytes: [u8; 16];
     bytes[0] = ((value.addr >> 0) & 255) as u8;
     bytes[1] = ((value.addr >> 8) & 255) as u8;
@@ -171,10 +315,19 @@ public machine descriptor_encode(value: Desc) -> [u8; 16] {
     bytes[15] = ((value.flags >> 8) & 255) as u8;
     bytes
 }
-public machine descriptor_decode(bytes: [u8; 16]) -> Desc {
-    Desc { addr: ((bytes[0] as u64) << 0) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16) | ((bytes[3] as u64) << 24) | ((bytes[4] as u64) << 32) | ((bytes[5] as u64) << 40) | ((bytes[6] as u64) << 48) | ((bytes[7] as u64) << 56), len: ((bytes[8] as u32) << 0) | ((bytes[9] as u32) << 8) | ((bytes[10] as u32) << 16) | ((bytes[11] as u32) << 24), id: ((bytes[12] as u16) << 0) | ((bytes[13] as u16) << 8), flags: ((bytes[14] as u16) << 0) | ((bytes[15] as u16) << 8) }
+public machine descriptor_decode(
+    bytes: [u8; 16]
+) -> Desc {
+    Desc {
+        addr: ((bytes[0] as u64) << 0) | ((bytes[1] as u64) << 8) | ((bytes[2] as u64) << 16) | ((bytes[3] as u64) << 24) | ((bytes[4] as u64) << 32) | ((bytes[5] as u64) << 40) | ((bytes[6] as u64) << 48) | ((bytes[7] as u64) << 56),
+        len: ((bytes[8] as u32) << 0) | ((bytes[9] as u32) << 8) | ((bytes[10] as u32) << 16) | ((bytes[11] as u32) << 24),
+        id: ((bytes[12] as u16) << 0) | ((bytes[13] as u16) << 8),
+        flags: ((bytes[14] as u16) << 0) | ((bytes[15] as u16) << 8)
+    }
 }
-public machine event_encode(value: EventSuppress) -> [u8; 4] {
+public machine event_encode(
+    value: EventSuppress
+) -> [u8; 4] {
     mutable bytes: [u8; 4];
     bytes[0] = ((value.desc.raw >> 0) & 255) as u8;
     bytes[1] = ((value.desc.raw >> 8) & 255) as u8;
@@ -182,6 +335,11 @@ public machine event_encode(value: EventSuppress) -> [u8; 4] {
     bytes[3] = ((value.flags.raw >> 8) & 255) as u8;
     bytes
 }
-public machine event_decode(bytes: [u8; 4]) -> EventSuppress {
-    EventSuppress { desc: EventSuppressDesc { raw: ((bytes[0] as u16) << 0) | ((bytes[1] as u16) << 8) }, flags: EventSuppressFlags { raw: ((bytes[2] as u16) << 0) | ((bytes[3] as u16) << 8) } }
+public machine event_decode(
+    bytes: [u8; 4]
+) -> EventSuppress {
+    EventSuppress {
+        desc: EventSuppressDesc { raw: ((bytes[0] as u16) << 0) | ((bytes[1] as u16) << 8) },
+        flags: EventSuppressFlags { raw: ((bytes[2] as u16) << 0) | ((bytes[3] as u16) << 8) }
+    }
 }
