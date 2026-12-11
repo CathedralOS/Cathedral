@@ -450,11 +450,19 @@ machine flush_outgoing(
         blocks?
         terminates by i -> |nat|::Nat::IncreasingTo(MAX_IN_FLIGHT)
     {
-        let st: u64 = blocks? |mailbox|::send_attached_sized(gate, @mutable slot.peer, out.id, @out.payload, |mailbox|::NONE, 0u64, out.bytes);
+        let attachment_send_status: u64 = blocks? |mailbox|::send_attached_sized(
+            gate,
+            @mutable slot.peer,
+            out.id,
+            @out.payload,
+            |mailbox|::NONE,
+            0u64,
+            out.bytes
+        );
         transition {
-            st == 0u64 -> blocks? sent_ok(gate, slot, i),
-            st == |kernel|::WOULD_BLOCK -> (0u64),
-            _ -> (st)
+            attachment_send_status == 0u64 -> blocks? sent_ok(gate, slot, i),
+            attachment_send_status == |kernel|::WOULD_BLOCK -> (0u64),
+            _ -> (attachment_send_status)
         }
     }
 
@@ -516,11 +524,11 @@ machine poll_slot(
         terminates?
     {
         refresh_open_deadline(slot, now);
-        let st: u64 = blocks? |opening|::poll(gate, @mutable slot.peer, @mutable slot.opening, now);
+        let handshake_poll_status: u64 = blocks? |opening|::poll(gate, @mutable slot.peer, @mutable slot.opening, now);
         transition {
-            st == 0u64 -> mark_ready(slot),
-            st == |kernel|::WOULD_BLOCK -> (SlotPoll::Pending),
-            _ -> (SlotPoll::Failed { code: st })
+            handshake_poll_status == 0u64 -> mark_ready(slot),
+            handshake_poll_status == |kernel|::WOULD_BLOCK -> (SlotPoll::Pending),
+            _ -> (SlotPoll::Failed { code: handshake_poll_status })
         }
     }
 
@@ -653,10 +661,10 @@ machine poll_slot(
     {
         mutable interests: [u64; 8];
         interests[1u64] = slot.peer.receiver;
-        let st: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
-        transition st == 0u64 {
+        let wait_status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, 1u64, now);
+        transition wait_status == 0u64 {
             true -> blocks? read_obj(gate, slot),
-            _ -> (st)
+            _ -> (wait_status)
         }
     }
 
@@ -668,26 +676,26 @@ machine poll_slot(
         blocks?
     {
         mutable pkt: [u64; 10];
-        let st: u64 = blocks? |kernel|::Kernel::object_receive(gate, slot.peer.receiver, @mutable pkt);
+        let object_receive_result: u64 = blocks? |kernel|::Kernel::object_receive(gate, slot.peer.receiver, @mutable pkt);
         transition {
-            st < |kernel|::ERROR_BASE -> blocks? accept_obj(gate, slot, st, pkt),
-            st == |kernel|::TOO_SMALL -> (|kernel|::IO_ERROR),
-            _ -> (st)
+            object_receive_result < |kernel|::ERROR_BASE -> blocks? accept_obj(gate, slot, object_receive_result, pkt),
+            object_receive_result == |kernel|::TOO_SMALL -> (|kernel|::IO_ERROR),
+            _ -> (object_receive_result)
         }
     }
 
     machine accept_obj(
         gate: @|kernel|::Gate,
         slot: @mutable Slot,
-        st: u64,
-        pkt: [u64; 10]
+        received_byte_count: u64,
+        request_words: [u64; 10]
     ) -> u64
         reaches none
         blocks?
     {
         transition slot.peer.grant != 0u64 {
-            true -> blocks? dup_obj(gate, pkt[1u64]),
-            _ -> retain_obj(slot, st, pkt)
+            true -> blocks? dup_obj(gate, request_words[1u64]),
+            _ -> retain_obj(slot, received_byte_count, request_words)
         }
     }
 
@@ -704,15 +712,15 @@ machine poll_slot(
 
     machine retain_obj(
         slot: @mutable Slot,
-        st: u64,
-        pkt: [u64; 10]
+        received_byte_count: u64,
+        request_words: [u64; 10]
     ) -> u64
         reaches none
     {
-        slot.peer.grant = pkt[1u64];
+        slot.peer.grant = request_words[1u64];
         slot.peer.grant_kind = 1u64;
-        slot.peer.grant_id = pkt[2u64];
-        transition slot.allow_objects && st == 8u64 && pkt[0u64] == 8u64 && pkt[1u64] != 0u64 && pkt[2u64] > slot.last_id {
+        slot.peer.grant_id = request_words[2u64];
+        transition slot.allow_objects && received_byte_count == 8u64 && request_words[0u64] == 8u64 && request_words[1u64] != 0u64 && request_words[2u64] > slot.last_id {
             true -> (0u64),
             _ -> (|kernel|::IO_ERROR)
         }
@@ -744,10 +752,10 @@ machine poll_slot(
         reaches none
         blocks?
     {
-        let st: u64 = blocks? |mailbox|::receive(gate, @mutable slot.peer);
-        transition st == 0u64 || st == |kernel|::WOULD_BLOCK {
+        let mailbox_receive_status: u64 = blocks? |mailbox|::receive(gate, @mutable slot.peer);
+        transition mailbox_receive_status == 0u64 || mailbox_receive_status == |kernel|::WOULD_BLOCK {
             true -> reconcile(gate, slot, now, hint, transfer),
-            _ -> (SlotPoll::Failed { code: st })
+            _ -> (SlotPoll::Failed { code: mailbox_receive_status })
         }
     }
 
@@ -879,10 +887,10 @@ machine poll_slot(
         slot.peer.grant_id = 0u64;
         slot.peer.has_frame = false;
         slot.peer.partial = false;
-        let st: u64 = |kernel|::Kernel::notify_signal(gate, slot.peer.signal);
-        transition st == 0u64 {
+        let notify_status: u64 = |kernel|::Kernel::notify_signal(gate, slot.peer.signal);
+        transition notify_status == 0u64 {
             true -> (SlotPoll::Request { frame: frame, object: obj }),
-            _ -> restore_and_fail(slot, obj, st)
+            _ -> restore_and_fail(slot, obj, notify_status)
         }
     }
 
@@ -890,12 +898,12 @@ machine poll_slot(
     machine restore_and_fail(
         slot: @mutable Slot,
         obj: u64,
-        st: u64
+        notify_status: u64
     ) -> SlotPoll
         reaches none
     {
         slot.peer.grant = obj;
-        SlotPoll::Failed { code: st }
+        SlotPoll::Failed { code: notify_status }
     }
 
     machine incomplete(
@@ -1043,11 +1051,11 @@ public machine reply(
         blocks?
         terminates?
     {
-        let st: u64 = blocks? |mailbox|::send_attached_sized(gate, @mutable slot.peer, req_id, payload, |mailbox|::NONE, 0u64, 48u64);
+        let attachment_send_status: u64 = blocks? |mailbox|::send_attached_sized(gate, @mutable slot.peer, req_id, payload, |mailbox|::NONE, 0u64, 48u64);
         transition {
-            st == 0u64 -> blocks? sent_direct(gate, slot, is_control, pidx),
-            st == |kernel|::WOULD_BLOCK -> queue_outgoing(slot, pidx, req_id, payload),
-            _ -> blocks? fail_reply(gate, slot, is_control, st)
+            attachment_send_status == 0u64 -> blocks? sent_direct(gate, slot, is_control, pidx),
+            attachment_send_status == |kernel|::WOULD_BLOCK -> queue_outgoing(slot, pidx, req_id, payload),
+            _ -> blocks? fail_reply(gate, slot, is_control, attachment_send_status)
         }
     }
 
