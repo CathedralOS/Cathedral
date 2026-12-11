@@ -308,6 +308,11 @@ machine emit_provider_json(
     }
 }
 
+// The provider emits five fields with an all-zero stamp when its clock read fails.
+machine has_stamp(m: @TraceMatch) -> bool {
+    m.count != 5 || m.vals[2] != 0 || m.vals[3] != 0 || m.vals[4] != 0
+}
+
 public machine provider_feed_line(
     st: @mutable ProviderState,
     raw_line: @[u8],
@@ -372,7 +377,7 @@ public machine provider_feed_line(
     machine set_slot(st: @mutable ProviderState, slot: u64, m: @TraceMatch)
     requires slot < 3 {
         st.slots[slot] = ProviderSlot {
-            active: true,
+            active: has_stamp(m),
             v0: m.vals[0],
             v1: m.vals[1],
             v2: m.vals[2],
@@ -470,7 +475,7 @@ public machine provider_feed_line(
     requires slot < 3
     terminates? {
         st.slots[slot].active = false;
-        transition m.vals[0] == p.v0 && m.vals[1] == p.v1 && m.vals[2] >= p.v2 && m.vals[3] >= p.v3 {
+        transition has_stamp(m) && m.vals[0] == p.v0 && m.vals[1] == p.v1 && m.vals[2] >= p.v2 && m.vals[3] >= p.v3 {
             true -> emit_one(st, slot, p, m.vals[2] - p.v2, m.vals[3] - p.v3, m, out),
             false -> {}
         }
@@ -1381,9 +1386,19 @@ public machine summarize_feed_line(
         let ticks: u64 = m.vals[2];
         let cpu: u64 = m.vals[3];
         let pair: PairInfo = lookup_pair(line, ls, le);
-        maybe_close_pair(st, pair, scope, opcode, ticks, cpu, emit_csv, b_timing);
         let bid: u8 = begin_label_id(line, ls, le);
-        maybe_store_begin(st, bid, scope, opcode, ticks, cpu)
+        transition has_stamp(m) {
+            true -> {
+                maybe_close_pair(st, pair, scope, opcode, ticks, cpu, emit_csv, b_timing);
+                maybe_store_begin(st, bid, scope, opcode, ticks, cpu)
+            },
+            false -> {
+                // A failed boundary may close one span and start another. Clear
+                // both pending entries so a later event cannot complete either.
+                _ = pending_pop(st, pair.begin_id, scope, opcode);
+                _ = pending_pop(st, bid, scope, opcode);
+            }
+        }
     }
     machine maybe_close_pair(
         st: @mutable SummarizeState,
