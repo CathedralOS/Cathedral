@@ -129,8 +129,8 @@ public machine paint_draw_tile(
         reaches none
         blocks?
     {
-        let st: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, batch_handle, 0u64, draw_buf, tile.stride);
-        transition st == 0u64 {
+        let draw_batch_read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, batch_handle, 0u64, draw_buf, tile.stride);
+        transition draw_batch_read_status == 0u64 {
             true -> blocks? cache_and_run(gate, comp, tile, batch_handle, owner_scope, x, y, len, row_buf, img_buf, draw_buf, cached),
             _ -> done()
         }
@@ -188,12 +188,12 @@ public machine paint_draw_tile(
         reaches none
         blocks?
     {
-        let ver_cnt: u64 = |draw|::read_u64_le(buf, 8u64);
-        let cnt: u64 = ver_cnt >> 32u64;
+        let version_and_count_word: u64 = |draw|::read_u64_le(buf, 8u64);
+        let command_count: u64 = version_and_count_word >> 32u64;
         mutable clips: [|geometry|::Rect; 8];
         clips[0u64] = tile.rect;
-        transition cnt <= |draw|::MAX_DRAW_COMMANDS {
-            true -> blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, @mutable clips, 0u64, 0u64, cnt),
+        transition command_count <= |draw|::MAX_DRAW_COMMANDS {
+            true -> blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, @mutable clips, 0u64, 0u64, command_count),
             _ -> done()
         }
     }
@@ -211,8 +211,8 @@ public machine paint_draw_tile(
         buf: @[u8; 4096],
         clips: @mutable [|geometry|::Rect; 8],
         depth: u64,
-        i: u64,
-        cnt: u64
+        command_index: u64,
+        command_count: u64
     )
         requires x <= MAX_DIM
             && y < MAX_DIM
@@ -223,14 +223,14 @@ public machine paint_draw_tile(
             && tile.rect.y <= MAX_DIM
             && tile.rect.h <= MAX_DIM
             && depth < 8u64
-            && cnt <= |draw|::MAX_DRAW_COMMANDS
-            && i <= cnt
+            && command_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index <= command_count
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
-        transition i < cnt {
-            true -> blocks? cmd_step(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i, cnt),
+        transition command_index < command_count {
+            true -> blocks? cmd_step(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index, command_count),
             _ -> done()
         }
     }
@@ -248,8 +248,8 @@ public machine paint_draw_tile(
         buf: @[u8; 4096],
         clips: @mutable [|geometry|::Rect; 8],
         depth: u64,
-        i: u64,
-        cnt: u64
+        command_index: u64,
+        command_count: u64
     )
         requires x <= MAX_DIM
             && y < MAX_DIM
@@ -260,28 +260,29 @@ public machine paint_draw_tile(
             && tile.rect.y <= MAX_DIM
             && tile.rect.h <= MAX_DIM
             && depth < 8u64
-            && cnt <= |draw|::MAX_DRAW_COMMANDS
-            && i < cnt
+            && command_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < command_count
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
-        let w: [u64; 8] = |draw|::decode_cmd(buf, i);
+        let w: [u64; 8] = |draw|::decode_cmd(buf, command_index);
         let op: u64 = w[0u64];
         let clip: |geometry|::Rect = clips[depth];
         transition {
             op == |draw|::DRAW_OP_PUSH_CLIP && depth + 1u64 < 8u64 ->
-                blocks? do_push_clip(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i, cnt, w),
+                blocks? do_push_clip(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index, command_count, w),
             op == |draw|::DRAW_OP_POP_CLIP && depth > 0u64 ->
-                blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth - 1u64, i + 1u64, cnt),
+                blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth - 1u64, command_index + 1u64, command_count),
             op == |draw|::DRAW_OP_FILL_RECT ->
-                blocks? do_fill_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i, cnt, clip, w),
+                blocks? do_fill_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index, command_count, clip, w),
             op == |draw|::DRAW_OP_STROKE_RECT ->
-                blocks? do_stroke_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i, cnt, clip, w),
+                blocks? do_stroke_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index, command_count, clip, w),
             op == |draw|::DRAW_OP_GLYPH_RUN ->
-                blocks? do_glyph_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i, cnt, clip, w),
-            op == |draw|::DRAW_OP_IMAGE -> blocks? do_image_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i, cnt, clip, w),
-            _ -> blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i + 1u64, cnt)
+                blocks? do_glyph_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index, command_count, clip, w),
+            op == |draw|::DRAW_OP_IMAGE ->
+                blocks? do_image_next(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index, command_count, clip, w),
+            _ -> blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index + 1u64, command_count)
         }
     }
 
@@ -298,8 +299,8 @@ public machine paint_draw_tile(
         buf: @[u8; 4096],
         clips: @mutable [|geometry|::Rect; 8],
         depth: u64,
-        i: u64,
-        cnt: u64,
+        command_index: u64,
+        command_count: u64,
         w: [u64; 8]
     )
         requires x <= MAX_DIM
@@ -311,15 +312,15 @@ public machine paint_draw_tile(
             && tile.rect.y <= MAX_DIM
             && tile.rect.h <= MAX_DIM
             && depth < 7u64
-            && cnt <= |draw|::MAX_DRAW_COMMANDS
-            && i < cnt
+            && command_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < command_count
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
         let next_r: |geometry|::Rect = make_local_rect(tile.rect, w[1u64], w[2u64], w[3u64], w[4u64]);
         clips[depth + 1u64] = |geometry|::rect_intersect(clips[depth], next_r);
-        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth + 1u64, i + 1u64, cnt)
+        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth + 1u64, command_index + 1u64, command_count)
     }
 
     machine do_fill_next(
@@ -335,8 +336,8 @@ public machine paint_draw_tile(
         buf: @[u8; 4096],
         clips: @mutable [|geometry|::Rect; 8],
         depth: u64,
-        i: u64,
-        cnt: u64,
+        command_index: u64,
+        command_count: u64,
         clip: |geometry|::Rect,
         w: [u64; 8]
     )
@@ -349,15 +350,15 @@ public machine paint_draw_tile(
             && tile.rect.y <= MAX_DIM
             && tile.rect.h <= MAX_DIM
             && depth < 8u64
-            && cnt <= |draw|::MAX_DRAW_COMMANDS
-            && i < cnt
+            && command_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < command_count
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
         let r: |geometry|::Rect = |geometry|::rect_intersect(clip, make_local_rect(tile.rect, w[1u64], w[2u64], w[3u64], w[4u64]));
         fill_rect_row(r, (w[5u64] & 0xffffffu64) as u32, x, y, len, row_buf);
-        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i + 1u64, cnt)
+        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index + 1u64, command_count)
     }
 
     machine do_stroke_next(
@@ -373,8 +374,8 @@ public machine paint_draw_tile(
         buf: @[u8; 4096],
         clips: @mutable [|geometry|::Rect; 8],
         depth: u64,
-        i: u64,
-        cnt: u64,
+        command_index: u64,
+        command_count: u64,
         clip: |geometry|::Rect,
         w: [u64; 8]
     )
@@ -387,14 +388,14 @@ public machine paint_draw_tile(
             && tile.rect.y <= MAX_DIM
             && tile.rect.h <= MAX_DIM
             && depth < 8u64
-            && cnt <= |draw|::MAX_DRAW_COMMANDS
-            && i < cnt
+            && command_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < command_count
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
         paint_stroke_row(tile.rect, clip, w[1u64], w[2u64], w[3u64], w[4u64], (w[5u64] & 0xffffffu64) as u32, w[6u64], x, y, len, row_buf);
-        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i + 1u64, cnt)
+        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index + 1u64, command_count)
     }
 
     machine do_glyph_next(
@@ -410,8 +411,8 @@ public machine paint_draw_tile(
         buf: @[u8; 4096],
         clips: @mutable [|geometry|::Rect; 8],
         depth: u64,
-        i: u64,
-        cnt: u64,
+        command_index: u64,
+        command_count: u64,
         clip: |geometry|::Rect,
         w: [u64; 8]
     )
@@ -424,14 +425,14 @@ public machine paint_draw_tile(
             && tile.rect.y <= MAX_DIM
             && tile.rect.h <= MAX_DIM
             && depth < 8u64
-            && cnt <= |draw|::MAX_DRAW_COMMANDS
-            && i < cnt
+            && command_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < command_count
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
         paint_glyph_row(tile.rect, clip, w, x, y, len, row_buf);
-        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i + 1u64, cnt)
+        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index + 1u64, command_count)
     }
 
     machine do_image_next(
@@ -447,8 +448,8 @@ public machine paint_draw_tile(
         buf: @[u8; 4096],
         clips: @mutable [|geometry|::Rect; 8],
         depth: u64,
-        i: u64,
-        cnt: u64,
+        command_index: u64,
+        command_count: u64,
         clip: |geometry|::Rect,
         w: [u64; 8]
     )
@@ -461,14 +462,14 @@ public machine paint_draw_tile(
             && tile.rect.y <= MAX_DIM
             && tile.rect.h <= MAX_DIM
             && depth < 8u64
-            && cnt <= |draw|::MAX_DRAW_COMMANDS
-            && i < cnt
+            && command_count <= |draw|::MAX_DRAW_COMMANDS
+            && command_index < command_count
         reaches none
         blocks?
-        terminates by i -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
+        terminates by command_index -> |nat|::Nat::IncreasingTo(|draw|::MAX_DRAW_COMMANDS)
     {
         blocks? paint_image_cmd(gate, comp, tile.rect, clip, owner_scope, w, x, y, len, row_buf, img_buf);
-        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, i + 1u64, cnt)
+        blocks? cmd_loop(gate, comp, tile, owner_scope, x, y, len, row_buf, img_buf, buf, clips, depth, command_index + 1u64, command_count)
     }
 
     machine make_local_rect(
@@ -982,12 +983,12 @@ public machine paint_draw_tile(
     {
         let src_x: u64 = w[7u64] & 0xffffffffu64;
         let src_y: u64 = w[7u64] >> 32u64;
-        let idx: u64 = |resources|::image_available(@comp.resources, owner_scope, w[5u64], w[6u64], src_x, src_y, w[3u64], w[4u64]);
-        transition idx < |resources|::MAX_RESOURCES {
+        let image_resource_index: u64 = |resources|::image_available(@comp.resources, owner_scope, w[5u64], w[6u64], src_x, src_y, w[3u64], w[4u64]);
+        transition image_resource_index < |resources|::MAX_RESOURCES {
             true ->
                 blocks? check_img_rect(
                     gate,
-                    comp.resources.entries[idx],
+                    comp.resources.entries[image_resource_index],
                     origin,
                     clip,
                     w[1u64],
@@ -1155,9 +1156,9 @@ public machine paint_draw_tile(
             reaches none
             blocks?
         {
-            let byte_off: u64 = (sy * stride + sx) * 4u64;
-            let st: u64 = blocks? |kernel|::Kernel::object_read_pixels(gate, handle, byte_off, img_buf, span);
-            transition st == 0u64 {
+            let pixel_byte_offset: u64 = (sy * stride + sx) * 4u64;
+            let pixel_read_status: u64 = blocks? |kernel|::Kernel::object_read_pixels(gate, handle, pixel_byte_offset, img_buf, span);
+            transition pixel_read_status == 0u64 {
                 true -> copy_px(row_buf, img_buf, pos0, 0u64, span),
                 _ -> done()
             }
