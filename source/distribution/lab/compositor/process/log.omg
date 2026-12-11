@@ -8,128 +8,227 @@ public data Line [copy] {
     len: u64;
 }
 
-public machine new_line() -> Line reaches none {
+public machine new_line(
+) -> Line
+    reaches none
+{
     let empty: [u8; 256];
     Line { bytes: empty, len: 0u64 }
 }
 
-public machine flush(gate: @|kernel|::Gate, line: @Line) -> u64 reaches none {
-    let n: u64 = clamp_256(line.len);
-    |kernel|::Kernel::write_bytes(gate, @line.bytes, n)
+public machine flush(
+    gate: @|kernel|::Gate,
+    line: @Line
+) -> u64
+    reaches none
+{
+    let byte_count: u64 = clamp_256(line.len);
+    |kernel|::Kernel::write_bytes(gate, @line.bytes, byte_count)
 }
 
-public machine marker(gate: @|kernel|::Gate, text: @[u8]) reaches none {
+public machine marker(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+)
+    reaches none
+{
     mutable line: Line = new_line();
     push_bytes(@mutable line, text);
     let ignored: u64 = flush(gate, @line);
 }
 
-public machine push_byte(line: @mutable Line, byte: u8) reaches none {
-    let pos: u64 = line.len;
-    transition pos < 256u64 {
-        true -> store(line, pos, byte),
+public machine push_byte(
+    line: @mutable Line,
+    byte: u8
+)
+    reaches none
+{
+    let line_byte_index: u64 = line.len;
+    transition line_byte_index < 256u64 {
+        true -> store(line, line_byte_index, byte),
         _ -> done()
     }
-    machine store(line: @mutable Line, pos: u64, byte: u8)
-    requires pos < 256u64
-    reaches none {
-        line.bytes[pos] = byte;
-        line.len = pos + 1u64;
+    machine store(
+        line: @mutable Line,
+        line_byte_index: u64,
+        byte: u8
+    )
+        requires line_byte_index < 256u64
+        reaches none
+    {
+        line.bytes[line_byte_index] = byte;
+        line.len = line_byte_index + 1u64;
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine push_bytes(line: @mutable Line, text: @[u8]) reaches none {
-    let n: u64 = text.length;
-    copy_loop(line, text, 0u64, n)
-    machine copy_loop(line: @mutable Line, text: @[u8], idx: u64, n: u64)
-    requires idx <= n && n == text.length
+public machine push_bytes(
+    line: @mutable Line,
+    text: @[u8]
+)
     reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
-        transition idx < n {
-            true -> step(line, text, idx, n),
+{
+    let text_byte_count: u64 = text.length;
+    copy_loop(line, text, 0u64, text_byte_count)
+    machine copy_loop(
+        line: @mutable Line,
+        text: @[u8],
+        text_byte_index: u64,
+        text_byte_count: u64
+    )
+        requires text_byte_index <= text_byte_count && text_byte_count == text.length
+        reaches none
+        terminates by text_byte_index -> |nat|::Nat::IncreasingTo(text_byte_count)
+    {
+        transition text_byte_index < text_byte_count {
+            true -> step(line, text, text_byte_index, text_byte_count),
             _ -> done()
         }
     }
-    machine step(line: @mutable Line, text: @[u8], idx: u64, n: u64)
-    requires idx < n && n == text.length
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(n) {
-        push_byte(line, text[idx]);
-        copy_loop(line, text, idx + 1u64, n)
+    machine step(
+        line: @mutable Line,
+        text: @[u8],
+        text_byte_index: u64,
+        text_byte_count: u64
+    )
+        requires text_byte_index < text_byte_count && text_byte_count == text.length
+        reaches none
+        terminates by text_byte_index -> |nat|::Nat::IncreasingTo(text_byte_count)
+    {
+        push_byte(line, text[text_byte_index]);
+        copy_loop(line, text, text_byte_index + 1u64, text_byte_count)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine push_u64(line: @mutable Line, value: u64) reaches none {
+public machine push_u64(
+    line: @mutable Line,
+    value: u64
+)
+    reaches none
+{
     transition value == 0u64 {
         true -> push_byte(line, 48u8),
         _ -> emit_digits(line, value)
     }
-    machine emit_digits(line: @mutable Line, value: u64) reaches none {
-        mutable tmp: [u8; 20];
-        let count: u64 = extract(@mutable tmp, value, 0u64);
-        emit_rev(line, @tmp, 0u64, count);
+    machine emit_digits(
+        line: @mutable Line,
+        value: u64
+    )
+        reaches none
+    {
+        mutable digit_buffer: [u8; 20];
+        let digit_count: u64 = extract(@mutable digit_buffer, value, 0u64);
+        emit_digits_in_reverse(line, @digit_buffer, 0u64, digit_count);
     }
-    machine extract(tmp: @mutable [u8; 20], v: u64, idx: u64) -> u64
-    requires idx <= 20u64
-    ensures result <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(20u64) {
-        transition v > 0u64 && idx < 20u64 {
-            true -> extract_step(tmp, v, idx),
-            _ -> (idx)
+    machine extract(
+        digit_buffer: @mutable [u8; 20],
+        remaining_value: u64,
+        digit_index: u64
+    ) -> u64
+        requires digit_index <= 20u64
+        ensures result <= 20u64
+        reaches none
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(20u64)
+    {
+        transition remaining_value > 0u64 && digit_index < 20u64 {
+            true -> extract_step(digit_buffer, remaining_value, digit_index),
+            _ -> (digit_index)
         }
     }
-    machine extract_step(tmp: @mutable [u8; 20], v: u64, idx: u64) -> u64
-    requires idx < 20u64 && v > 0u64
-    ensures result <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(20u64) {
-        let digit: u64 = v % 10u64;
-        tmp[idx] = (48u64 + digit) as u8;
-        extract(tmp, v / 10u64, idx + 1u64)
+    machine extract_step(
+        digit_buffer: @mutable [u8; 20],
+        remaining_value: u64,
+        digit_index: u64
+    ) -> u64
+        requires digit_index < 20u64 && remaining_value > 0u64
+        ensures result <= 20u64
+        reaches none
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(20u64)
+    {
+        let digit: u64 = remaining_value % 10u64;
+        digit_buffer[digit_index] = (48u64 + digit) as u8;
+        extract(digit_buffer, remaining_value / 10u64, digit_index + 1u64)
     }
-    machine emit_rev(line: @mutable Line, tmp: @[u8; 20], idx: u64, count: u64)
-    requires idx <= count && count <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        transition idx < count {
-            true -> rev_step(line, tmp, idx, count),
+    machine emit_digits_in_reverse(
+        line: @mutable Line,
+        digit_buffer: @[u8; 20],
+        digit_index: u64,
+        digit_count: u64
+    )
+        requires digit_index <= digit_count && digit_count <= 20u64
+        reaches none
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(digit_count)
+    {
+        transition digit_index < digit_count {
+            true -> emit_next_digit(line, digit_buffer, digit_index, digit_count),
             _ -> done()
         }
     }
-    machine rev_step(line: @mutable Line, tmp: @[u8; 20], idx: u64, count: u64)
-    requires idx < count && count <= 20u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        let pos: u64 = count - 1u64 - idx;
-        push_byte(line, tmp[pos]);
-        emit_rev(line, tmp, idx + 1u64, count)
+    machine emit_next_digit(
+        line: @mutable Line,
+        digit_buffer: @[u8; 20],
+        digit_index: u64,
+        digit_count: u64
+    )
+        requires digit_index < digit_count && digit_count <= 20u64
+        reaches none
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(digit_count)
+    {
+        let digit_buffer_index: u64 = digit_count - 1u64 - digit_index;
+        push_byte(line, digit_buffer[digit_buffer_index]);
+        emit_digits_in_reverse(line, digit_buffer, digit_index + 1u64, digit_count)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine push_i64(line: @mutable Line, value: i64) reaches none {
+public machine push_i64(
+    line: @mutable Line,
+    value: i64
+)
+    reaches none
+{
     transition {
         value >= 0i64 -> push_u64(line, value as u64),
         value == -9223372036854775807i64 - 1i64 -> push_min(line),
         _ -> push_neg(line, value)
     }
-    machine push_min(line: @mutable Line) reaches none {
+    machine push_min(
+        line: @mutable Line
+    )
+        reaches none
+    {
         let s: [u8; 20] = "-9223372036854775808";
         push_bytes(line, @s[..]);
     }
-    machine push_neg(line: @mutable Line, value: i64)
-    requires value >= -9223372036854775807i64 && value < 0i64
-    reaches none {
+    machine push_neg(
+        line: @mutable Line,
+        value: i64
+    )
+        requires value >= -9223372036854775807i64 && value < 0i64
+        reaches none
+    {
         push_byte(line, 45u8);
         let mag: i64 = 0i64 - value;
         push_u64(line, mag as u64);
     }
 }
 
-public machine push_u64_padded6(line: @mutable Line, value: u64) reaches none {
+public machine push_u64_padded6(
+    line: @mutable Line,
+    value: u64
+)
+    reaches none
+{
     let d5: u64 = (value / 100000u64) % 10u64;
     let d4: u64 = (value / 10000u64) % 10u64;
     let d3: u64 = (value / 1000u64) % 10u64;
@@ -144,6 +243,14 @@ public machine push_u64_padded6(line: @mutable Line, value: u64) reaches none {
     push_byte(line, (48u64 + d0) as u8);
 }
 
-machine clamp_256(n: u64) -> u64 ensures result <= 256u64 reaches none {
-    transition n <= 256u64 { true -> (n), _ -> (256u64) }
+machine clamp_256(
+    n: u64
+) -> u64
+    ensures result <= 256u64
+    reaches none
+{
+    transition n <= 256u64 {
+        true -> (n),
+        _ -> (256u64)
+    }
 }
