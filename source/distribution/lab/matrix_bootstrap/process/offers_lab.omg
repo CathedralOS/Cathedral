@@ -388,13 +388,13 @@ public machine phase3_resource_offers(
         reaches none
         blocks?
     {
-        let res: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, 2u64, 20u64, rid, cid, rights);
-        let st: u64 = match res {
+        let offer_accept_outcome: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, 2u64, 20u64, rid, cid, rights);
+        let offer_reply_status: u64 = match offer_accept_outcome {
             |offers|::AcceptOutcome::Err { status } -> (status),
             _ -> (|proto|::ST_OK)
         };
-        let sent: bool = blocks? |conn|::broker_link_send(gate, link, rid, st, 0u64, 0u64, 0u64, 0u64, 0u64);
-        st == |proto|::ST_FOREIGN && sent
+        let sent: bool = blocks? |conn|::broker_link_send(gate, link, rid, offer_reply_status, 0u64, 0u64, 0u64, 0u64, 0u64);
+        offer_reply_status == |proto|::ST_FOREIGN && sent
     }
 
     machine accept_offer1(
@@ -409,8 +409,8 @@ public machine phase3_resource_offers(
         reaches none
         blocks?
     {
-        let res: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, 1u64, 10u64, rid, cid, rights);
-        transition res {
+        let offer_accept_outcome: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, 1u64, 10u64, rid, cid, rights);
+        transition offer_accept_outcome {
             |offers|::AcceptOutcome::Ok { offer_kind, payload_w0, payload_w1 } -> blocks? deliver_accepted(gate, link, rid, payload_w0, payload_w1),
             _ -> (false)
         }
@@ -445,18 +445,18 @@ public machine phase3_resource_offers(
         oid: u64,
         cid: u64,
         rights: u64,
-        expect_st: u64
+        expected_status: u64
     ) -> bool
         reaches none
         blocks?
     {
-        let res: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, cslot, cinc, rid, cid, rights);
-        let st: u64 = match res {
+        let offer_accept_outcome: |offers|::AcceptOutcome = |offers|::queue_accept(q, oid, cslot, cinc, rid, cid, rights);
+        let offer_reply_status: u64 = match offer_accept_outcome {
             |offers|::AcceptOutcome::Err { status } -> (status),
             _ -> (|proto|::ST_OK)
         };
-        let sent: bool = blocks? |conn|::broker_link_send(gate, link, rid, st, 0u64, 0u64, 0u64, 0u64, 0u64);
-        st == expect_st && sent
+        let sent: bool = blocks? |conn|::broker_link_send(gate, link, rid, offer_reply_status, 0u64, 0u64, 0u64, 0u64, 0u64);
+        offer_reply_status == expected_status && sent
     }
 
     machine verify_queue_overflow(
@@ -477,71 +477,71 @@ public machine phase3_resource_offers(
 
         machine fill_8(
             q: @mutable |offers|::OfferQueue,
-            ids: @mutable [u64; 8],
-            i: u64
+            offer_ids: @mutable [u64; 8],
+            offer_index: u64
         ) -> bool
-            requires i <= 8u64
+            requires offer_index <= 8u64
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+            terminates by offer_index -> |nat|::Nat::IncreasingTo(8u64)
         {
-            transition i < 8u64 {
-                true -> step_f(q, ids, i),
+            transition offer_index < 8u64 {
+                true -> publish_one_offer(q, offer_ids, offer_index),
                 _ -> (true)
             }
-            machine step_f(
+            machine publish_one_offer(
                 q: @mutable |offers|::OfferQueue,
-                ids: @mutable [u64; 8],
-                i: u64
+                offer_ids: @mutable [u64; 8],
+                offer_index: u64
             ) -> bool
-                requires i < 8u64
+                requires offer_index < 8u64
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+                terminates by offer_index -> |nat|::Nat::IncreasingTo(8u64)
             {
-                transition |offers|::queue_publish(q, 1u64, 10u64, 50u64 + i, |proto|::CONTRACT_RENDERING, 1u64, 1u64, i, 0u64) {
-                    |offers|::PublishOutcome::Ok { offer_id, slot } -> store_and_next(q, ids, i, offer_id),
+                transition |offers|::queue_publish(q, 1u64, 10u64, 50u64 + offer_index, |proto|::CONTRACT_RENDERING, 1u64, 1u64, offer_index, 0u64) {
+                    |offers|::PublishOutcome::Ok { offer_id, slot } -> store_and_next(q, offer_ids, offer_index, offer_id),
                     _ -> (false)
                 }
             }
             machine store_and_next(
                 q: @mutable |offers|::OfferQueue,
-                ids: @mutable [u64; 8],
-                i: u64,
-                oid: u64
+                offer_ids: @mutable [u64; 8],
+                offer_index: u64,
+                offer_id: u64
             ) -> bool
-                requires i < 8u64
+                requires offer_index < 8u64
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+                terminates by offer_index -> |nat|::Nat::IncreasingTo(8u64)
             {
-                ids[i] = oid;
-                fill_8(q, ids, i + 1u64)
+                offer_ids[offer_index] = offer_id;
+                fill_8(q, offer_ids, offer_index + 1u64)
             }
         }
 
         machine drain_8(
             q: @mutable |offers|::OfferQueue,
-            ids: @[u64; 8],
-            i: u64
+            offer_ids: @[u64; 8],
+            offer_index: u64
         )
-            requires i <= 8u64
+            requires offer_index <= 8u64
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+            terminates by offer_index -> |nat|::Nat::IncreasingTo(8u64)
         {
-            transition i < 8u64 {
-                true -> step_d(q, ids, i),
+            transition offer_index < 8u64 {
+                true -> release_one_offer(q, offer_ids, offer_index),
                 _ -> done()
             }
-            machine step_d(
+            machine release_one_offer(
                 q: @mutable |offers|::OfferQueue,
-                ids: @[u64; 8],
-                i: u64
+                offer_ids: @[u64; 8],
+                offer_index: u64
             )
-                requires i < 8u64
+                requires offer_index < 8u64
                 reaches none
-                terminates by i -> |nat|::Nat::IncreasingTo(8u64)
+                terminates by offer_index -> |nat|::Nat::IncreasingTo(8u64)
             {
-                _ = |offers|::queue_cancel(q, ids[i]);
-                _ = |offers|::queue_release(q, ids[i]);
-                drain_8(q, ids, i + 1u64)
+                _ = |offers|::queue_cancel(q, offer_ids[offer_index]);
+                _ = |offers|::queue_release(q, offer_ids[offer_index]);
+                drain_8(q, offer_ids, offer_index + 1u64)
             }
             machine done()
                 reaches none

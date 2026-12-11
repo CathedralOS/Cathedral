@@ -92,103 +92,109 @@ public machine sleep_ticks(
 
 public machine log_bytes(
     gate: @|kernel|::Gate,
-    s: @[u8]
+    source_bytes: @[u8]
 )
     reaches none
 {
-    step(gate, s, 0u64);
+    step(gate, source_bytes, 0u64);
 
     machine step(
         gate: @|kernel|::Gate,
-        s: @[u8],
-        off: u64
+        source_bytes: @[u8],
+        source_byte_offset: u64
     )
-        requires off <= s.length
+        requires source_byte_offset <= source_bytes.length
         reaches none
-        terminates by off -> |nat|::Nat::IncreasingTo(s.length)
+        terminates by source_byte_offset -> |nat|::Nat::IncreasingTo(source_bytes.length)
     {
-        transition off < s.length {
-            true -> chunk(gate, s, off),
+        transition source_byte_offset < source_bytes.length {
+            true -> chunk(gate, source_bytes, source_byte_offset),
             _ -> done()
         }
     }
 
     machine chunk(
         gate: @|kernel|::Gate,
-        s: @[u8],
-        off: u64
+        source_bytes: @[u8],
+        source_byte_offset: u64
     )
-        requires off < s.length
+        requires source_byte_offset < source_bytes.length
         reaches none
-        terminates by off -> |nat|::Nat::IncreasingTo(s.length)
+        terminates by source_byte_offset -> |nat|::Nat::IncreasingTo(source_bytes.length)
     {
-        let rem: u64 = s.length - off;
-        transition rem >= 1u64 {
-            true -> emit_chunk(gate, s, off, rem),
+        let remaining_byte_count: u64 = source_bytes.length - source_byte_offset;
+        transition remaining_byte_count >= 1u64 {
+            true -> emit_chunk(gate, source_bytes, source_byte_offset, remaining_byte_count),
             _ -> done()
         }
     }
 
     machine emit_chunk(
         gate: @|kernel|::Gate,
-        s: @[u8],
-        off: u64,
-        rem: u64
+        source_bytes: @[u8],
+        source_byte_offset: u64,
+        remaining_byte_count: u64
     )
-        requires off < s.length && rem == s.length - off && rem >= 1u64
+        requires source_byte_offset < source_bytes.length && remaining_byte_count == source_bytes.length - source_byte_offset && remaining_byte_count >= 1u64
         reaches none
-        terminates by off -> |nat|::Nat::IncreasingTo(s.length)
+        terminates by source_byte_offset -> |nat|::Nat::IncreasingTo(source_bytes.length)
     {
-        let take: u64 = clamp256(rem);
-        mutable buf: [u8; 256];
-        copy_in(s, @mutable buf, off, 0u64, take);
-        _ = |kernel|::Kernel::write_bytes(gate, @buf, take);
-        step(gate, s, off + take)
+        let chunk_byte_count: u64 = clamp_chunk_byte_count(remaining_byte_count);
+        mutable chunk_buffer: [u8; 256];
+        copy_chunk_bytes(source_bytes, @mutable chunk_buffer, source_byte_offset, 0u64, chunk_byte_count);
+        _ = |kernel|::Kernel::write_bytes(gate, @chunk_buffer, chunk_byte_count);
+        step(gate, source_bytes, source_byte_offset + chunk_byte_count)
     }
 
-    machine clamp256(
-        v: u64
+    machine clamp_chunk_byte_count(
+        remaining_byte_count: u64
     ) -> u64
-        requires v >= 1u64
-        ensures result >= 1u64 && result <= 256u64 && result <= v
+        requires remaining_byte_count >= 1u64
+        ensures result >= 1u64 && result <= 256u64 && result <= remaining_byte_count
         reaches none
     {
-        transition v <= 256u64 {
-            true -> (v),
+        transition remaining_byte_count <= 256u64 {
+            true -> (remaining_byte_count),
             _ -> (256u64)
         }
     }
 
-    machine copy_in(
-        s: @[u8],
-        dst: @mutable [u8; 256],
-        off: u64,
-        i: u64,
-        n: u64
+    machine copy_chunk_bytes(
+        source_bytes: @[u8],
+        destination_bytes: @mutable [u8; 256],
+        source_byte_offset: u64,
+        destination_byte_index: u64,
+        byte_count: u64
     )
-        requires n <= 256u64 && off <= s.length && n <= s.length - off && i <= n
+        requires byte_count <= 256u64
+            && source_byte_offset <= source_bytes.length
+            && byte_count <= source_bytes.length - source_byte_offset
+            && destination_byte_index <= byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by destination_byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        transition i < n {
-            true -> put(s, dst, off, i, n),
+        transition destination_byte_index < byte_count {
+            true -> copy_chunk_byte(source_bytes, destination_bytes, source_byte_offset, destination_byte_index, byte_count),
             _ -> done()
         }
     }
 
-    machine put(
-        s: @[u8],
-        dst: @mutable [u8; 256],
-        off: u64,
-        i: u64,
-        n: u64
+    machine copy_chunk_byte(
+        source_bytes: @[u8],
+        destination_bytes: @mutable [u8; 256],
+        source_byte_offset: u64,
+        destination_byte_index: u64,
+        byte_count: u64
     )
-        requires n <= 256u64 && off <= s.length && n <= s.length - off && i < n
+        requires byte_count <= 256u64
+            && source_byte_offset <= source_bytes.length
+            && byte_count <= source_bytes.length - source_byte_offset
+            && destination_byte_index < byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by destination_byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        dst[i] = s[off + i];
-        copy_in(s, dst, off, i + 1u64, n)
+        destination_bytes[destination_byte_index] = source_bytes[source_byte_offset + destination_byte_index];
+        copy_chunk_bytes(source_bytes, destination_bytes, source_byte_offset, destination_byte_index + 1u64, byte_count)
     }
 
     machine done()
