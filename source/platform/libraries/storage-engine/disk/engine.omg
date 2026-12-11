@@ -408,150 +408,173 @@ public machine engine_commit(
     }
 }
 
-// Descend from `root` to the leaf for `key`, validating every visited branch and leaf page.
-// Leaves the validated leaf bytes in `leaf_buf`.
+// Descend from `root_page_index` to the leaf for `key`, validating every visited branch and leaf page.
+// Leaves the validated leaf bytes in `page_buffer`.
 machine descend_to_leaf(
     gate: @|kernel|::Gate,
     clock: u64,
-    vol: @mutable |volume|::DiskVolume,
-    pages: u64,
-    root: u64,
+    disk_volume: @mutable |volume|::DiskVolume,
+    volume_page_count: u64,
+    root_page_index: u64,
     key: @[u8],
-    leaf_buf: @mutable [u8; 4096],
+    page_buffer: @mutable [u8; 4096],
     path: @mutable TreePath
 ) -> DescendOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
+    requires volume_page_count >= |superblock|::MIN_PAGES
+        && volume_page_count <= |superblock|::MAX_PAGES
+        && root_page_index >= 2u64
+        && root_page_index < volume_page_count
+        && key.length <= |page|::MAX_KEY_BYTES
     reaches none
     blocks?
     terminates?
 {
     path.depth = 0u64;
     path.leaf_page = 0u64;
-    blocks? step(gate, clock, vol, pages, root, key, leaf_buf, path, 0u64)
+    blocks? read_tree_page(gate, clock, disk_volume, volume_page_count, root_page_index, key, page_buffer, path, 0u64)
 
-    machine step(
+    machine read_tree_page(
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && cur >= 2u64
-            && cur < pages
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && current_page_index >= 2u64
+            && current_page_index < volume_page_count
             && key.length <= |page|::MAX_KEY_BYTES
             && depth <= MAX_TREE_DEPTH
         reaches none
         blocks?
         terminates?
     {
-        _ = blocks? |volume|::vol_read_page(gate, clock, vol, cur, leaf_buf);
-        let verified: bool = vol.last_verified;
-        let kind: u64 = |page|::get_u64_le(leaf_buf, 0u64);
+        _ = blocks? |volume|::vol_read_page(gate, clock, disk_volume, current_page_index, page_buffer);
+        let page_digest_verified: bool = disk_volume.last_verified;
+        let page_kind: u64 = |page|::get_u64_le(page_buffer, 0u64);
         transition {
-            kind == |page|::KIND_LEAF -> finish_leaf(cur, leaf_buf, pages, path, depth, verified),
-            kind == |page|::KIND_BRANCH && depth < MAX_TREE_DEPTH -> blocks? follow_branch(gate, clock, vol, pages, cur, key, leaf_buf, path, depth, verified),
+            page_kind == |page|::KIND_LEAF -> validate_leaf_page(current_page_index, page_buffer, volume_page_count, path, depth, page_digest_verified),
+            page_kind == |page|::KIND_BRANCH && depth < MAX_TREE_DEPTH ->
+                blocks? validate_branch_page(
+                    gate,
+                    clock,
+                    disk_volume,
+                    volume_page_count,
+                    current_page_index,
+                    key,
+                    page_buffer,
+                    path,
+                    depth,
+                    page_digest_verified
+                ),
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine finish_leaf(
-        cur: u64,
-        leaf_buf: @[u8; 4096],
-        pages: u64,
+    machine validate_leaf_page(
+        current_page_index: u64,
+        page_buffer: @[u8; 4096],
+        volume_page_count: u64,
         path: @mutable TreePath,
         depth: u64,
-        verified: bool
+        page_digest_verified: bool
     ) -> DescendOutcome
         reaches none
     {
-        let v: |leaf|::LeafValidateOutcome = |leaf|::leaf_validate_checked(leaf_buf, pages, verified);
-        transition v {
+        let validation_result: |leaf|::LeafValidateOutcome = |leaf|::leaf_validate_checked(page_buffer, volume_page_count, page_digest_verified);
+        transition validation_result {
             |leaf|::LeafValidateOutcome::Err { error } -> (DescendOutcome::Err { error: error }),
-            |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> done_leaf(cur, path, depth, entry_count, used_bytes)
+            |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> record_validated_leaf(current_page_index, path, depth, entry_count, used_bytes)
         }
     }
-    machine done_leaf(
-        cur: u64,
+    machine record_validated_leaf(
+        current_page_index: u64,
         path: @mutable TreePath,
         depth: u64,
-        ec: u64,
-        ub: u64
+        leaf_entry_count: u64,
+        leaf_used_byte_count: u64
     ) -> DescendOutcome
         reaches none
     {
         path.depth = depth;
-        path.leaf_page = cur;
-        DescendOutcome::Leaf { entry_count: ec, used_bytes: ub }
+        path.leaf_page = current_page_index;
+        DescendOutcome::Leaf {
+            entry_count: leaf_entry_count,
+            used_bytes: leaf_used_byte_count
+        }
     }
-    machine follow_branch(
+    machine validate_branch_page(
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64,
-        verified: bool
+        page_digest_verified: bool
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && cur >= 2u64
-            && cur < pages
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && current_page_index >= 2u64
+            && current_page_index < volume_page_count
             && key.length <= |page|::MAX_KEY_BYTES
             && depth < MAX_TREE_DEPTH
         reaches none
         blocks?
         terminates?
     {
-        let v: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(leaf_buf, pages, verified);
-        transition v {
+        let validation_result: |branch|::BranchValidateOutcome = |branch|::branch_validate_checked(page_buffer, volume_page_count, page_digest_verified);
+        transition validation_result {
             |branch|::BranchValidateOutcome::Err { error } -> (DescendOutcome::Err { error: error }),
-            |branch|::BranchValidateOutcome::Valid { key_count } -> blocks? take_child(gate, clock, vol, pages, cur, key, leaf_buf, path, depth, key_count)
+            |branch|::BranchValidateOutcome::Valid { key_count } ->
+                blocks? validate_branch_key_count(gate, clock, disk_volume, volume_page_count, current_page_index, key, page_buffer, path, depth, key_count)
         }
     }
-    machine take_child(
+    machine validate_branch_key_count(
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64,
         key_count: u64
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES && depth < MAX_TREE_DEPTH
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && key.length <= |page|::MAX_KEY_BYTES
+            && depth < MAX_TREE_DEPTH
         reaches none
         blocks?
         terminates?
     {
         transition key_count >= 1u64 && key_count <= |branch|::MAX_BRANCH_KEYS {
-            true -> blocks? advance(gate, clock, vol, pages, cur, key, leaf_buf, path, depth, key_count),
+            true -> blocks? descend_to_child(gate, clock, disk_volume, volume_page_count, current_page_index, key, page_buffer, path, depth, key_count),
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine advance(
+    machine descend_to_child(
         gate: @|kernel|::Gate,
         clock: u64,
-        vol: @mutable |volume|::DiskVolume,
-        pages: u64,
-        cur: u64,
+        disk_volume: @mutable |volume|::DiskVolume,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64,
         key_count: u64
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
             && depth < MAX_TREE_DEPTH
             && key_count >= 1u64
@@ -560,11 +583,11 @@ machine descend_to_leaf(
         blocks?
         terminates?
     {
-        let st: |branch|::BranchStep = |branch|::branch_descend(leaf_buf, key_count, key);
-        path.branch_pages[depth] = cur;
-        path.child_slots[depth] = st.slot;
-        transition st.child_page >= 2u64 && st.child_page < pages {
-            true -> blocks? step(gate, clock, vol, pages, st.child_page, key, leaf_buf, path, depth + 1u64),
+        let branch_step: |branch|::BranchStep = |branch|::branch_descend(page_buffer, key_count, key);
+        path.branch_pages[depth] = current_page_index;
+        path.child_slots[depth] = branch_step.slot;
+        transition branch_step.child_page >= 2u64 && branch_step.child_page < volume_page_count {
+            true -> blocks? read_tree_page(gate, clock, disk_volume, volume_page_count, branch_step.child_page, key, page_buffer, path, depth + 1u64),
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }

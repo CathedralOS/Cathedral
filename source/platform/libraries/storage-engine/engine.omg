@@ -400,134 +400,147 @@ public machine engine_commit(
     }
 }
 
-// Descend from `root` to the leaf for `key`, validating every visited branch and leaf page.
-// Leaves the validated leaf bytes in `leaf_buf`.
+// Descend from `root_page_index` to the leaf for `key`, validating every visited branch and leaf page.
+// Leaves the validated leaf bytes in `page_buffer`.
 machine descend_to_leaf(
     backing: @[u8],
-    pages: u64,
-    root: u64,
+    volume_page_count: u64,
+    root_page_index: u64,
     key: @[u8],
-    leaf_buf: @mutable [u8; 4096]
+    page_buffer: @mutable [u8; 4096]
 ) -> DescendOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && root >= 2u64 && root < pages && key.length <= |page|::MAX_KEY_BYTES
+    requires volume_page_count >= |superblock|::MIN_PAGES
+        && volume_page_count <= |superblock|::MAX_PAGES
+        && root_page_index >= 2u64
+        && root_page_index < volume_page_count
+        && key.length <= |page|::MAX_KEY_BYTES
     reaches none
 {
     mutable path: TreePath = empty_path();
-    step(backing, pages, root, key, leaf_buf, @mutable path, 0u64)
+    read_tree_page(backing, volume_page_count, root_page_index, key, page_buffer, @mutable path, 0u64)
 
-    machine step(
+    machine read_tree_page(
         backing: @[u8],
-        pages: u64,
-        cur: u64,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && cur >= 2u64
-            && cur < pages
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && current_page_index >= 2u64
+            && current_page_index < volume_page_count
             && key.length <= |page|::MAX_KEY_BYTES
             && depth <= MAX_TREE_DEPTH
         reaches none
         terminates by depth -> |nat|::Nat::IncreasingTo(MAX_TREE_DEPTH)
     {
-        |page|::load_page_from_backing(backing, cur, leaf_buf);
-        let kind: u64 = |page|::get_u64_le(leaf_buf, 0u64);
+        |page|::load_page_from_backing(backing, current_page_index, page_buffer);
+        let page_kind: u64 = |page|::get_u64_le(page_buffer, 0u64);
         transition {
-            kind == |page|::KIND_LEAF -> finish_leaf(cur, leaf_buf, pages, path, depth),
-            kind == |page|::KIND_BRANCH && depth < MAX_TREE_DEPTH -> follow_branch(backing, pages, cur, key, leaf_buf, path, depth),
+            page_kind == |page|::KIND_LEAF -> validate_leaf_page(current_page_index, page_buffer, volume_page_count, path, depth),
+            page_kind == |page|::KIND_BRANCH && depth < MAX_TREE_DEPTH ->
+                validate_branch_page(backing, volume_page_count, current_page_index, key, page_buffer, path, depth),
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine finish_leaf(
-        cur: u64,
-        leaf_buf: @[u8; 4096],
-        pages: u64,
+    machine validate_leaf_page(
+        current_page_index: u64,
+        page_buffer: @[u8; 4096],
+        volume_page_count: u64,
         path: @mutable TreePath,
         depth: u64
     ) -> DescendOutcome
         reaches none
     {
-        let v: |leaf|::LeafValidateOutcome = |leaf|::leaf_validate(leaf_buf, pages);
-        transition v {
+        let validation_result: |leaf|::LeafValidateOutcome = |leaf|::leaf_validate(page_buffer, volume_page_count);
+        transition validation_result {
             |leaf|::LeafValidateOutcome::Err { error } -> (DescendOutcome::Err { error: error }),
-            |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> done_leaf(cur, path, depth, entry_count, used_bytes)
+            |leaf|::LeafValidateOutcome::Valid { entry_count, used_bytes } -> record_validated_leaf(current_page_index, path, depth, entry_count, used_bytes)
         }
     }
-    machine done_leaf(
-        cur: u64,
+    machine record_validated_leaf(
+        current_page_index: u64,
         path: @mutable TreePath,
         depth: u64,
-        ec: u64,
-        ub: u64
+        leaf_entry_count: u64,
+        leaf_used_byte_count: u64
     ) -> DescendOutcome
         reaches none
     {
-        let out: TreePath = TreePath {
+        let leaf_path: TreePath = TreePath {
             depth: depth,
             branch_pages: path.branch_pages,
             child_slots: path.child_slots,
-            leaf_page: cur
+            leaf_page: current_page_index
         };
-        DescendOutcome::Leaf { path: out, entry_count: ec, used_bytes: ub }
+        DescendOutcome::Leaf {
+            path: leaf_path,
+            entry_count: leaf_entry_count,
+            used_bytes: leaf_used_byte_count
+        }
     }
-    machine follow_branch(
+    machine validate_branch_page(
         backing: @[u8],
-        pages: u64,
-        cur: u64,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
-            && cur >= 2u64
-            && cur < pages
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && current_page_index >= 2u64
+            && current_page_index < volume_page_count
             && key.length <= |page|::MAX_KEY_BYTES
             && depth < MAX_TREE_DEPTH
         reaches none
         terminates by depth -> |nat|::Nat::IncreasingTo(MAX_TREE_DEPTH)
     {
-        let v: |branch|::BranchValidateOutcome = |branch|::branch_validate(leaf_buf, pages);
-        transition v {
+        let validation_result: |branch|::BranchValidateOutcome = |branch|::branch_validate(page_buffer, volume_page_count);
+        transition validation_result {
             |branch|::BranchValidateOutcome::Err { error } -> (DescendOutcome::Err { error: error }),
-            |branch|::BranchValidateOutcome::Valid { key_count } -> take_child(backing, pages, cur, key, leaf_buf, path, depth, key_count)
+            |branch|::BranchValidateOutcome::Valid { key_count } ->
+                validate_branch_key_count(backing, volume_page_count, current_page_index, key, page_buffer, path, depth, key_count)
         }
     }
-    machine take_child(
+    machine validate_branch_key_count(
         backing: @[u8],
-        pages: u64,
-        cur: u64,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64,
         key_count: u64
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES && depth < MAX_TREE_DEPTH
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && key.length <= |page|::MAX_KEY_BYTES
+            && depth < MAX_TREE_DEPTH
         reaches none
         terminates by depth -> |nat|::Nat::IncreasingTo(MAX_TREE_DEPTH)
     {
         transition key_count >= 1u64 && key_count <= |branch|::MAX_BRANCH_KEYS {
-            true -> advance(backing, pages, cur, key, leaf_buf, path, depth, key_count),
+            true -> descend_to_child(backing, volume_page_count, current_page_index, key, page_buffer, path, depth, key_count),
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
-    machine advance(
+    machine descend_to_child(
         backing: @[u8],
-        pages: u64,
-        cur: u64,
+        volume_page_count: u64,
+        current_page_index: u64,
         key: @[u8],
-        leaf_buf: @mutable [u8; 4096],
+        page_buffer: @mutable [u8; 4096],
         path: @mutable TreePath,
         depth: u64,
         key_count: u64
     ) -> DescendOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
             && depth < MAX_TREE_DEPTH
             && key_count >= 1u64
@@ -535,11 +548,11 @@ machine descend_to_leaf(
         reaches none
         terminates by depth -> |nat|::Nat::IncreasingTo(MAX_TREE_DEPTH)
     {
-        let st: |branch|::BranchStep = |branch|::branch_descend(leaf_buf, key_count, key);
-        path.branch_pages[depth] = cur;
-        path.child_slots[depth] = st.slot;
-        transition st.child_page >= 2u64 && st.child_page < pages {
-            true -> step(backing, pages, st.child_page, key, leaf_buf, path, depth + 1u64),
+        let branch_step: |branch|::BranchStep = |branch|::branch_descend(page_buffer, key_count, key);
+        path.branch_pages[depth] = current_page_index;
+        path.child_slots[depth] = branch_step.slot;
+        transition branch_step.child_page >= 2u64 && branch_step.child_page < volume_page_count {
+            true -> read_tree_page(backing, volume_page_count, branch_step.child_page, key, page_buffer, path, depth + 1u64),
             _ -> (DescendOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
