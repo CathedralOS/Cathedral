@@ -8,7 +8,6 @@ use {runtime}/kernel.omg;
 use {runtime}/connection/main.omg;
 use {runtime}/waiting.omg;
 use {runtime}/time.omg;
-use {protocol}/main.omg as protocol_main;
 use {protocol}/matrix.omg;
 use {protocol}/storage/scope.omg;
 use {protocol}/storage/timing.omg;
@@ -27,34 +26,99 @@ public const READ: u64 = 7u64;
 // separately from both child reads and transitional synchronous LOCAL work.
 public const OWNER_READ: u64 = 12u64;
 
-public machine link_of(context: @|shared_state|::State, source: u64) -> u64 {
-    transition context.store.root { true -> (source), _ -> (2u64) }
+public machine link_of(
+    context: @|shared_state|::State,
+    source: u64
+) -> u64 {
+    transition context.store.root {
+        true -> (source),
+        _ -> (2u64)
+    }
 }
 // Root provider links cap at STORAGE_DEADLINE_TICKS; upstream matrix links
 // preserve EXCHANGE_TICKS so the root times out a stalled provider first and
 // returns its TIMED_OUT verdict over a healthy upstream link.
-public machine budget(index: u64) -> u64 {
-    transition index == 2u64 { true -> (|timing|::EXCHANGE_TICKS), _ -> (|matrix|::STORAGE_DEADLINE_TICKS) }
+public machine budget(
+    index: u64
+) -> u64 {
+    transition index == 2u64 {
+        true -> (|timing|::EXCHANGE_TICKS),
+        _ -> (|matrix|::STORAGE_DEADLINE_TICKS)
+    }
 }
-public machine idle(context: @|shared_state|::State, index: u64) -> bool requires index <= 2u64 { context.store.exchanges[index].phase == 0u64 }
-public machine ready(context: @|shared_state|::State, index: u64, owner: u64) -> bool requires index <= 2u64 {
+public machine idle(
+    context: @|shared_state|::State,
+    index: u64
+) -> bool
+    requires index <= 2u64
+{
+    context.store.exchanges[index].phase == 0u64
+}
+public machine ready(
+    context: @|shared_state|::State,
+    index: u64,
+    owner: u64
+) -> bool
+    requires index <= 2u64
+{
     context.store.exchanges[index].phase == READY && context.store.exchanges[index].owner == owner
 }
 // The caller retains object, including across binding queries and retries.
 // A successful start reserves this link; a refusal leaves it and object alone.
-public machine start(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, source: u64, request: [u64; 8], object: u64,
-    owner: u64, incarnation: u64, revision: u64, info: bool) -> u64 reaches none blocks? terminates? {
+public machine start(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    source: u64,
+    request: [u64; 8],
+    object: u64,
+    owner: u64,
+    incarnation: u64,
+    revision: u64,
+    info: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? begin(gate, context, now, source, request, object, owner, incarnation, revision, info, false)
 }
 // Launch reads refresh authority before reading the image, under the same
 // accepted deadline and receiver. A changed binding invalidates the caller's
 // captured grant before SEND, rather than granting a child after stale admission.
-public machine refreshed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, source: u64, request: [u64; 8],
-    owner: u64, incarnation: u64, revision: u64) -> u64 reaches none blocks? terminates? {
+public machine refreshed(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    source: u64,
+    request: [u64; 8],
+    owner: u64,
+    incarnation: u64,
+    revision: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? begin(gate, context, now, source, request, 0u64, owner, incarnation, revision, false, true)
 }
-machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, source: u64, request: [u64; 8], object: u64,
-    owner: u64, incarnation: u64, revision: u64, info: bool, fresh: bool) -> u64 reaches none blocks? terminates? {
+machine begin(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    source: u64,
+    request: [u64; 8],
+    object: u64,
+    owner: u64,
+    incarnation: u64,
+    revision: u64,
+    info: bool,
+    fresh: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let index: u64 = link_of(context, source);
     let deadline: u64 = |scope|::deadline(now, request[7], budget(index));
     transition {
@@ -62,27 +126,83 @@ machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, no
         deadline == 0u64 -> (|kernel|::TIMED_OUT),
         _ -> blocks? available(gate, context, now, index, request, object, owner, incarnation, revision, info, deadline, fresh)
     }
-    machine available(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, index: u64, request: [u64; 8], object: u64,
-        owner: u64, incarnation: u64, revision: u64, info: bool, deadline: u64, fresh: bool) -> u64 reaches none requires index <= 2u64 blocks? terminates? {
+    machine available(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        index: u64,
+        request: [u64; 8],
+        object: u64,
+        owner: u64,
+        incarnation: u64,
+        revision: u64,
+        info: bool,
+        deadline: u64,
+        fresh: bool
+    ) -> u64
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         transition idle(context, index) {
             true -> blocks? connected(gate, context, now, index, request, object, owner, incarnation, revision, info, deadline, fresh),
             _ -> (|kernel|::BUSY)
         }
     }
-    machine connected(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, index: u64, request: [u64; 8], object: u64,
-        owner: u64, incarnation: u64, revision: u64, info: bool, deadline: u64, fresh: bool) -> u64 reaches none requires index <= 2u64 blocks? terminates? {
+    machine connected(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        index: u64,
+        request: [u64; 8],
+        object: u64,
+        owner: u64,
+        incarnation: u64,
+        revision: u64,
+        info: bool,
+        deadline: u64,
+        fresh: bool
+    ) -> u64
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? source_ready(gate, context, now, index, fresh);
         transition status == 0u64 {
             true -> blocks? reserved(gate, context, now, index, request, object, owner, incarnation, revision, info, deadline, fresh),
             _ -> (status)
         }
     }
-    machine reserved(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, index: u64, request: [u64; 8], object: u64,
-        owner: u64, incarnation: u64, revision: u64, info: bool, deadline: u64, fresh: bool) -> u64 reaches none requires index <= 2u64 blocks? terminates? {
+    machine reserved(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        now: u64,
+        index: u64,
+        request: [u64; 8],
+        object: u64,
+        owner: u64,
+        incarnation: u64,
+        revision: u64,
+        info: bool,
+        deadline: u64,
+        fresh: bool
+    ) -> u64
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         mutable work: |storage|::Exchange;
-        work.owner = owner; work.incarnation = incarnation; work.revision = revision;
-        work.deadline = deadline; work.request = request; work.object = object;
-        work.info_only = info; work.previous = context.store.revision;
+        work.owner = owner;
+        work.incarnation = incarnation;
+        work.revision = revision;
+        work.deadline = deadline;
+        work.request = request;
+        work.object = object;
+        work.info_only = info;
+        work.previous = context.store.revision;
         work.phase = initial_phase(index, fresh || info || !context.store.informed);
         context.store.exchanges[index] = work;
         // Opening a provider link may have waited; never send against its old tick.
@@ -92,26 +212,82 @@ machine begin(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, no
             |time|::Tick::Failed { code } -> blocks? unavailable(gate, context, index, code)
         }
     }
-    machine current(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) -> u64 reaches none requires index <= 2u64 blocks? terminates? {
-        blocks? step(gate, context, index, now); 0u64
+    machine current(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        now: u64
+    ) -> u64
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
+        blocks? step(gate, context, index, now);
+        0u64
     }
-    machine unavailable(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, code: u64) -> u64 reaches none requires index <= 2u64 blocks? terminates? {
-        blocks? failure(gate, context, index, code); 0u64
+    machine unavailable(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        code: u64
+    ) -> u64
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
+        blocks? failure(gate, context, index, code);
+        0u64
     }
 }
 // Root provider replacement can still require the transitional first-link
 // handshake; the ordinary nested binding query advances through INFO_SEND/WAIT.
-machine source_ready(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, now: u64, index: u64, fresh: bool) -> u64 reaches none requires index <= 2u64 blocks? terminates? {
+machine source_ready(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    now: u64,
+    index: u64,
+    fresh: bool
+) -> u64
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     transition fresh && context.store.root && index < 2u64 {
         true -> blocks? |binding|::relink(gate, context, now, index),
         _ -> blocks? |binding|::client(gate, context, now, index)
     }
 }
-machine initial_phase(index: u64, inform: bool) -> u64 {
-    transition index == 2u64 && inform { true -> (INFO_SEND), _ -> (SEND) }
+machine initial_phase(
+    index: u64,
+    inform: bool
+) -> u64 {
+    transition index == 2u64 && inform {
+        true -> (INFO_SEND),
+        _ -> (SEND)
+    }
 }
-machine learning(context: @mutable |shared_state|::State, index: u64) requires index <= 2u64 { context.store.exchanges[index].phase = INFO_SEND; }
-public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) reaches none requires index <= 2u64 blocks? terminates? {
+machine learning(
+    context: @mutable |shared_state|::State,
+    index: u64
+)
+    requires index <= 2u64
+{
+    context.store.exchanges[index].phase = INFO_SEND;
+}
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     let phase: u64 = context.store.exchanges[index].phase;
     transition {
         phase == 0u64 || phase == READY -> done(),
@@ -120,7 +296,18 @@ public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::Sta
         _ -> blocks? receiving(gate, context, index, now)
     }
 }
-machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, info: bool) reaches none requires index <= 2u64 blocks? terminates? {
+machine sending(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64,
+    info: bool
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     context.store.exchanges[index].retry_at = |time|::after(now, 1u64);
     transition context.store.exchanges[index].cancelled || (!info && !authorized(context, index)) {
         true -> finish(context, index, failed(|kernel|::DENIED)),
@@ -129,20 +316,46 @@ machine sending(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
 }
 // Recheck the captured child grant after any binding query. Learning a new
 // upstream revision revokes local grants; it must not replay a child's write.
-machine authorized(context: @|shared_state|::State, index: u64) -> bool requires index <= 2u64 {
+machine authorized(
+    context: @|shared_state|::State,
+    index: u64
+) -> bool
+    requires index <= 2u64
+{
     let owner: u64 = context.store.exchanges[index].owner;
     transition {
         owner > 0u64 && owner <= 5u64 -> child(context, index, owner - 1u64),
         owner >= READ && owner <= READ + 4u64 -> child(context, index, owner - READ),
         _ -> (owner == LOCAL || owner == OWNER_READ)
     }
-    machine child(context: @|shared_state|::State, index: u64, slot: u64) -> bool requires index <= 2u64 && slot <= 4u64 {
-        let bound: |scopes|::Bound = |scopes|::authorize(@context.store.scopes, slot,
-            context.store.exchanges[index].incarnation, context.store.exchanges[index].revision);
+    machine child(
+        context: @|shared_state|::State,
+        index: u64,
+        slot: u64
+    ) -> bool
+        requires index <= 2u64 && slot <= 4u64
+    {
+        let bound: |scopes|::Bound = |scopes|::authorize(
+            @context.store.scopes,
+            slot,
+            context.store.exchanges[index].incarnation,
+            context.store.exchanges[index].revision
+        );
         bound.status == 0u64 && context.store.listeners[slot].incarnation == context.store.exchanges[index].incarnation
     }
 }
-machine encoded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, info: bool) reaches none requires index <= 2u64 blocks? terminates? {
+machine encoded(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64,
+    info: bool
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     mutable words: [u64; 8] = context.store.exchanges[index].request;
     let object: u64 = context.store.exchanges[index].object;
     transition {
@@ -150,29 +363,88 @@ machine encoded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, 
         index == 2u64 -> blocks? upstream(gate, context, index, now, words, object),
         _ -> blocks? provider(gate, context, index, now, words, object)
     }
-    machine query(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) reaches none requires index <= 2u64 blocks? terminates? {
-        mutable words: [u64; 8]; words[0] = |matrix|::STORAGE_INFO;
+    machine query(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        now: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
+        mutable words: [u64; 8];
+        words[0] = |matrix|::STORAGE_INFO;
         blocks? submit(gate, context, index, words, 0u64, true);
     }
-    machine upstream(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, request: [u64; 8], object: u64) reaches none requires index <= 2u64 blocks? terminates? {
+    machine upstream(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        now: u64,
+        request: [u64; 8],
+        object: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         let revision: u64 = context.store.revision;
         transition revision != 0u64 && revision <= |scope|::MAX_REVISION {
             true -> blocks? stamped(gate, context, index, request, object, revision),
             _ -> finish(context, index, failed(|kernel|::DENIED))
         }
     }
-    machine stamped(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, request: [u64; 8], object: u64, revision: u64) reaches none requires index <= 2u64 && revision <= |scope|::MAX_REVISION blocks? terminates? {
+    machine stamped(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        request: [u64; 8],
+        object: u64,
+        revision: u64
+    )
+        reaches none
+        requires index <= 2u64 && revision <= |scope|::MAX_REVISION
+        blocks?
+        terminates?
+    {
         mutable words: [u64; 8] = request;
         words[0] = (revision << 16u64) | (request[0] & 0xffffu64);
         blocks? submit(gate, context, index, words, object, false);
     }
-    machine provider(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, request: [u64; 8], object: u64) reaches none requires index <= 2u64 blocks? terminates? {
+    machine provider(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        now: u64,
+        request: [u64; 8],
+        object: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         mutable words: [u64; 8] = request;
         words[0] = ((request[0] & 0xffffu64) -% |matrix|::STORAGE_BASE);
         blocks? submit(gate, context, index, words, object, false);
     }
 }
-machine submit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, payload: [u64; 8], object: u64, info: bool) reaches none requires index <= 2u64 blocks? terminates? {
+machine submit(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    payload: [u64; 8],
+    object: u64,
+    info: bool
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     mutable words: [u64; 8] = payload;
     words[7] = context.store.exchanges[index].deadline;
     maybe_trace_send(gate, context, index, words[0] & 0xffffu64, info);
@@ -182,32 +454,91 @@ machine submit(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, i
         |main|::Submission::Backpressure -> done(),
         |main|::Submission::Failed { code } -> blocks? failure(gate, context, index, code)
     }
-    machine maybe_trace_send(gate: @|kernel|::Gate, context: @|shared_state|::State, index: u64, op: u64, info: bool) reaches none {
+    machine maybe_trace_send(
+        gate: @|kernel|::Gate,
+        context: @|shared_state|::State,
+        index: u64,
+        op: u64,
+        info: bool
+    )
+        reaches none
+    {
         transition !info && |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
             true -> emit_send(gate, context.clock, context.store.root, index, op),
             _ -> done()
         }
     }
-    machine emit_send(gate: @|kernel|::Gate, clock: u64, root: bool, index: u64, op: u64) reaches none {
+    machine emit_send(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        root: bool,
+        index: u64,
+        op: u64
+    )
+        reaches none
+    {
         transition root {
             true -> emit_rs(gate, clock, index, op),
             _ -> emit_ns(gate, clock, index, op)
         }
     }
-    machine emit_rs(gate: @|kernel|::Gate, clock: u64, index: u64, op: u64) reaches none {
-        let lbl: [u8; 9] = "root-send"; |probe|::storage_trace(gate, clock, @lbl[..], index, op);
+    machine emit_rs(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        index: u64,
+        op: u64
+    )
+        reaches none
+    {
+        let lbl: [u8; 9] = "root-send";
+        |probe|::storage_trace(gate, clock, @lbl[..], index, op);
     }
-    machine emit_ns(gate: @|kernel|::Gate, clock: u64, index: u64, op: u64) reaches none {
-        let lbl: [u8; 11] = "nested-send"; |probe|::storage_trace(gate, clock, @lbl[..], index, op);
+    machine emit_ns(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        index: u64,
+        op: u64
+    )
+        reaches none
+    {
+        let lbl: [u8; 11] = "nested-send";
+        |probe|::storage_trace(gate, clock, @lbl[..], index, op);
     }
-    machine sent(context: @mutable |shared_state|::State, index: u64, request: u64, info: bool) requires index <= 2u64 {
+    machine sent(
+        context: @mutable |shared_state|::State,
+        index: u64,
+        request: u64,
+        info: bool
+    )
+        requires index <= 2u64
+    {
         context.store.exchanges[index].id = request;
         context.store.exchanges[index].phase = RECEIVE;
-        transition info { true -> information(context, index), _ -> done() }
+        transition info {
+            true -> information(context, index),
+            _ -> done()
+        }
     }
-    machine information(context: @mutable |shared_state|::State, index: u64) requires index <= 2u64 { context.store.exchanges[index].phase = INFO_WAIT; }
+    machine information(
+        context: @mutable |shared_state|::State,
+        index: u64
+    )
+        requires index <= 2u64
+    {
+        context.store.exchanges[index].phase = INFO_WAIT;
+    }
 }
-machine receiving(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) reaches none requires index <= 2u64 blocks? terminates? {
+machine receiving(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     let reply: |main|::Reply = blocks? |main|::poll(gate, @mutable context.store.links[index], now);
     transition reply {
         |main|::Reply::Pending -> done(),
@@ -217,27 +548,83 @@ machine receiving(gate: @|kernel|::Gate, context: @mutable |shared_state|::State
         |main|::Reply::Failed { code } -> blocks? failure(gate, context, index, code)
     }
 }
-machine plain(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, frame: |main|::Frame, notification: u64) reaches none requires index <= 2u64 blocks? terminates? {
+machine plain(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64,
+    frame: |main|::Frame,
+    notification: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     transition notification == 0u64 {
         true -> blocks? decoded(gate, context, index, now, frame, 0u64),
         _ -> blocks? malformed(gate, context, index, notification)
     }
-    machine malformed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, notification: u64) reaches none requires index <= 2u64 blocks? terminates? {
+    machine malformed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        notification: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         let ignored: u64 = |kernel|::Kernel::notify_drop(gate, notification);
         blocks? failure(gate, context, index, |kernel|::IO_ERROR);
     }
 }
-machine decoded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, frame: |main|::Frame, object: u64) reaches none requires index <= 2u64 blocks? terminates? {
+machine decoded(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64,
+    frame: |main|::Frame,
+    object: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     transition frame.bytes == 64u64 && frame.id != 0u64 && frame.id == context.store.exchanges[index].id {
         true -> blocks? answered(gate, context, index, now, frame.payload, object),
         _ -> blocks? malformed(gate, context, index, object)
     }
-    machine malformed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, object: u64) reaches none requires index <= 2u64 blocks? terminates? {
+    machine malformed(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        object: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         blocks? release(gate, object);
         blocks? failure(gate, context, index, |kernel|::IO_ERROR);
     }
 }
-machine answered(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, words: [u64; 8], object: u64) reaches none requires index <= 2u64 blocks? terminates? {
+machine answered(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64,
+    words: [u64; 8],
+    object: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     transition {
         context.store.exchanges[index].cancelled -> blocks? discarded(gate, context, index, object),
         context.store.exchanges[index].phase == INFO_WAIT -> blocks? informed(gate, context, index, now, words, object),
@@ -245,91 +632,259 @@ machine answered(gate: @|kernel|::Gate, context: @mutable |shared_state|::State,
             blocks? refreshing(gate, context, index, now),
         _ -> finish(context, index, |storage|::Outcome { words: words, attachment: object })
     }
-    machine discarded(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, object: u64) reaches none requires index <= 2u64 blocks? terminates? {
-        blocks? release(gate, object); finish(context, index, failed(|kernel|::PEER_CLOSED));
+    machine discarded(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        object: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
+        blocks? release(gate, object);
+        finish(context, index, failed(|kernel|::PEER_CLOSED));
     }
-    machine refreshing(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) reaches none requires index <= 2u64 blocks? terminates? {
+    machine refreshing(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        now: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         context.store.exchanges[index].retried = true;
         context.store.exchanges[index].previous = context.store.revision;
         learning(context, index);
         blocks? sending(gate, context, index, now, true);
     }
 }
-machine informed(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64, words: [u64; 8], object: u64) reaches none requires index <= 2u64 blocks? terminates? {
+machine informed(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    now: u64,
+    words: [u64; 8],
+    object: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     blocks? release(gate, object);
     let status: u64 = |binding|::accept(context, words);
     transition {
         status != 0u64 -> finish(context, index, failed(status)),
         context.store.exchanges[index].info_only -> finish(context, index, |storage|::Outcome { words: words, attachment: 0u64 }),
-        context.store.exchanges[index].retried && context.store.revision == context.store.exchanges[index].previous -> finish(context, index, failed(|kernel|::DENIED)),
+        context.store.exchanges[index].retried && context.store.revision == context.store.exchanges[index].previous ->
+            finish(context, index, failed(|kernel|::DENIED)),
         _ -> blocks? informed_send(gate, context, index, now)
     }
-    machine informed_send(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, now: u64) reaches none requires index <= 2u64 blocks? terminates? {
+    machine informed_send(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        index: u64,
+        now: u64
+    )
+        reaches none
+        requires index <= 2u64
+        blocks?
+        terminates?
+    {
         context.store.exchanges[index].phase = SEND;
         blocks? sending(gate, context, index, now, false);
     }
 }
-machine stray(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, endpoint: u64) reaches none requires index <= 2u64 blocks? terminates? {
-    let ignored: u64 = |kernel|::Kernel::close(gate, endpoint); blocks? failure(gate, context, index, |kernel|::IO_ERROR);
+machine stray(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    endpoint: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
+    let ignored: u64 = |kernel|::Kernel::close(gate, endpoint);
+    blocks? failure(gate, context, index, |kernel|::IO_ERROR);
 }
-machine failure(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, code: u64) reaches none requires index <= 2u64 blocks? terminates? {
+machine failure(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    code: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     maybe_trace_retire(gate, context, index, code);
-    let outcome: |storage|::Outcome = blocks? |binding|::retired(gate, context, index, code); finish(context, index, outcome);
-    machine maybe_trace_retire(gate: @|kernel|::Gate, context: @|shared_state|::State, index: u64, code: u64) reaches none requires index <= 2u64 {
+    let outcome: |storage|::Outcome = blocks? |binding|::retired(gate, context, index, code);
+    finish(context, index, outcome);
+    machine maybe_trace_retire(
+        gate: @|kernel|::Gate,
+        context: @|shared_state|::State,
+        index: u64,
+        code: u64
+    )
+        reaches none
+        requires index <= 2u64
+    {
         transition |probe|::has(context.probe.flags, |probe|::FLAG_TRACE_STORAGE) {
             true -> emit_retire(gate, context, index, code),
             _ -> done()
         }
     }
-    machine emit_retire(gate: @|kernel|::Gate, context: @|shared_state|::State, index: u64, code: u64) reaches none requires index <= 2u64 {
-        let up: u64 = match context.store.root { true -> (0u64), _ -> (1u64) };
+    machine emit_retire(
+        gate: @|kernel|::Gate,
+        context: @|shared_state|::State,
+        index: u64,
+        code: u64
+    )
+        reaches none
+        requires index <= 2u64
+    {
+        let up: u64 = match context.store.root {
+            true -> (0u64),
+            _ -> (1u64)
+        };
         let op: u64 = context.store.exchanges[index].request[0] & 0xffffu64;
         let dl: u64 = context.store.exchanges[index].deadline;
         let now_tick: u64 = pick_tick(|time|::read(gate, context.clock));
         let lbl: [u8; 14] = "storage-retire";
         |probe|::sample5(gate, @lbl[..], up, op, dl, now_tick, code);
     }
-    machine pick_tick(t: |time|::Tick) -> u64 reaches none {
+    machine pick_tick(
+        t: |time|::Tick
+    ) -> u64
+        reaches none
+    {
         transition t {
             |time|::Tick::Read { value } -> (value),
             |time|::Tick::Failed { code } -> (0u64)
         }
     }
 }
-machine finish(context: @mutable |shared_state|::State, index: u64, outcome: |storage|::Outcome) requires index <= 2u64 {
+machine finish(
+    context: @mutable |shared_state|::State,
+    index: u64,
+    outcome: |storage|::Outcome
+)
+    requires index <= 2u64
+{
     context.store.exchanges[index].answer = outcome;
     context.store.exchanges[index].phase = READY;
 }
 // A failed clock cannot leave a synchronous caller's borrowed object behind.
-public machine abort(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64, code: u64) -> |storage|::Outcome
- reaches none requires index <= 2u64 blocks? terminates? {
+public machine abort(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64,
+    code: u64
+) -> |storage|::Outcome
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     blocks? release(gate, context.store.exchanges[index].answer.attachment);
     blocks? failure(gate, context, index, code);
     take(context, index)
 }
-public machine take(context: @mutable |shared_state|::State, index: u64) -> |storage|::Outcome requires index <= 2u64 {
+public machine take(
+    context: @mutable |shared_state|::State,
+    index: u64
+) -> |storage|::Outcome
+    requires index <= 2u64
+{
     let outcome: |storage|::Outcome = context.store.exchanges[index].answer;
-    let empty: |storage|::Exchange; context.store.exchanges[index] = empty; outcome
+    let empty: |storage|::Exchange;
+    context.store.exchanges[index] = empty;
+    outcome
 }
-public machine cancel(context: @mutable |shared_state|::State, index: u64, owner: u64) requires index <= 2u64 {
-    transition context.store.exchanges[index].owner == owner { true -> cancelled(context, index), _ -> done() }
-    machine cancelled(context: @mutable |shared_state|::State, index: u64) requires index <= 2u64 { context.store.exchanges[index].cancelled = true; }
+public machine cancel(
+    context: @mutable |shared_state|::State,
+    index: u64,
+    owner: u64
+)
+    requires index <= 2u64
+{
+    transition context.store.exchanges[index].owner == owner {
+        true -> cancelled(context, index),
+        _ -> done()
+    }
+    machine cancelled(
+        context: @mutable |shared_state|::State,
+        index: u64
+    )
+        requires index <= 2u64
+    {
+        context.store.exchanges[index].cancelled = true;
+    }
 }
-public machine close(gate: @|kernel|::Gate, context: @mutable |shared_state|::State, index: u64) reaches none requires index <= 2u64 blocks? terminates? {
+public machine close(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State,
+    index: u64
+)
+    reaches none
+    requires index <= 2u64
+    blocks?
+    terminates?
+{
     blocks? release(gate, context.store.exchanges[index].answer.attachment);
-    let empty: |storage|::Exchange; context.store.exchanges[index] = empty;
+    let empty: |storage|::Exchange;
+    context.store.exchanges[index] = empty;
 }
-public machine release(gate: @|kernel|::Gate, object: u64) reaches none blocks? terminates? {
-    transition object != 0u64 { true -> blocks? released(gate, object), _ -> done() }
-    machine released(gate: @|kernel|::Gate, object: u64) reaches none blocks? terminates? { let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object); }
+public machine release(
+    gate: @|kernel|::Gate,
+    object: u64
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition object != 0u64 {
+        true -> blocks? released(gate, object),
+        _ -> done()
+    }
+    machine released(
+        gate: @|kernel|::Gate,
+        object: u64
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ignored: u64 = blocks? |kernel|::Kernel::memory_release(gate, object);
+    }
 }
-public machine watch(context: @|shared_state|::State, set: @mutable |waiting|::Set, index: u64) requires index <= 2u64 {
+public machine watch(
+    context: @|shared_state|::State,
+    set: @mutable |waiting|::Set,
+    index: u64
+)
+    requires index <= 2u64
+{
     let phase: u64 = context.store.exchanges[index].phase;
     transition phase != 0u64 && phase != READY {
         true -> watched(context, set, index),
         _ -> done()
     }
-    machine watched(context: @|shared_state|::State, set: @mutable |waiting|::Set, index: u64) requires index <= 2u64 {
+    machine watched(
+        context: @|shared_state|::State,
+        set: @mutable |waiting|::Set,
+        index: u64
+    )
+        requires index <= 2u64
+    {
         |waiting|::add(set, |waiting|::IPC, context.store.links[index].receiver);
         |waiting|::add(set, |waiting|::NOTIFICATION, context.store.links[index].bell.wait);
         |waiting|::expire_by(set, context.store.exchanges[index].deadline);
@@ -340,14 +895,25 @@ public machine watch(context: @|shared_state|::State, set: @mutable |waiting|::S
         }
     }
 }
-machine retry_watch(context: @|shared_state|::State, set: @mutable |waiting|::Set, index: u64) requires index <= 2u64 {
+machine retry_watch(
+    context: @|shared_state|::State,
+    set: @mutable |waiting|::Set,
+    index: u64
+)
+    requires index <= 2u64
+{
     let phase: u64 = context.store.exchanges[index].phase;
     transition phase == SEND || phase == INFO_SEND {
         true -> |waiting|::expire_by(set, context.store.exchanges[index].retry_at),
         _ -> done()
     }
 }
-public machine failed(code: u64) -> |storage|::Outcome {
-    mutable words: [u64; 8]; words[0] = code; |storage|::Outcome { words: words, attachment: 0u64 }
+public machine failed(
+    code: u64
+) -> |storage|::Outcome {
+    mutable words: [u64; 8];
+    words[0] = code;
+    |storage|::Outcome { words: words, attachment: 0u64 }
 }
-machine done() {}
+machine done() {
+}
