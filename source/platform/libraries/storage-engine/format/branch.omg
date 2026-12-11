@@ -402,95 +402,95 @@ public machine branch_insert_sep(
         |page|::put_u64_le(out, 0u64, |page|::KIND_BRANCH);
         |page|::put_u64_le(out, 8u64, key_count + 1u64);
         |page|::put_u64_le(out, 16u64, |page|::get_u64_le(old_page, 16u64));
-        copy_prefix(out, old_page, 0u64, after_slot);
+        copy_prefix_slots(out, old_page, 0u64, after_slot);
         // Update the split slot's left child pointer.
-        update_left(out, after_slot, left_child);
+        update_left_child(out, after_slot, left_child);
         // Insert new separator at index `after_slot`.
         write_slot(out, after_slot, right_child, sep_key);
-        copy_suffix(out, old_page, after_slot, key_count);
+        copy_shifted_suffix_slots(out, old_page, after_slot, key_count);
         BranchInsertOutcome::Done
     }
-    machine update_left(
+    machine update_left_child(
         out: @mutable [u8; 4096],
-        slot: u64,
+        slot_index: u64,
         left_child: u64
     )
-        requires slot < MAX_BRANCH_KEYS
+        requires slot_index < MAX_BRANCH_KEYS
         reaches none
     {
-        transition slot == 0u64 {
+        transition slot_index == 0u64 {
             true -> (|page|::put_u64_le(out, 16u64, left_child)),
-            _ -> put_prev(out, slot - 1u64, left_child)
+            _ -> write_previous_slot_child(out, slot_index - 1u64, left_child)
         }
     }
-    machine put_prev(
+    machine write_previous_slot_child(
         out: @mutable [u8; 4096],
-        idx: u64,
+        previous_slot_index: u64,
         left_child: u64
     )
-        requires idx < MAX_BRANCH_KEYS
+        requires previous_slot_index < MAX_BRANCH_KEYS
         reaches none
     {
-        |page|::put_u64_le(out, slot_offset(idx), left_child)
+        |page|::put_u64_le(out, slot_offset(previous_slot_index), left_child)
     }
-    machine copy_prefix(
+    machine copy_prefix_slots(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
-        limit: u64
+        source_slot_index: u64,
+        prefix_end: u64
     )
-        requires i <= limit && limit < MAX_BRANCH_KEYS
+        requires source_slot_index <= prefix_end && prefix_end < MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(prefix_end)
     {
-        transition i < limit {
-            true -> step_p(out, old_page, i, limit),
+        transition source_slot_index < prefix_end {
+            true -> copy_prefix_slot(out, old_page, source_slot_index, prefix_end),
             _ -> done()
         }
     }
-    machine step_p(
+    machine copy_prefix_slot(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
-        limit: u64
+        source_slot_index: u64,
+        prefix_end: u64
     )
-        requires i < limit && limit < MAX_BRANCH_KEYS
+        requires source_slot_index < prefix_end && prefix_end < MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(prefix_end)
     {
-        let off: u64 = slot_offset(i);
-        |page|::copy_page_bytes(out, off, old_page, off, BRANCH_SLOT_BYTES);
-        copy_prefix(out, old_page, i + 1u64, limit)
+        let slot_offset_bytes: u64 = slot_offset(source_slot_index);
+        |page|::copy_page_bytes(out, slot_offset_bytes, old_page, slot_offset_bytes, BRANCH_SLOT_BYTES);
+        copy_prefix_slots(out, old_page, source_slot_index + 1u64, prefix_end)
     }
-    machine copy_suffix(
+    machine copy_shifted_suffix_slots(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
+        source_slot_index: u64,
         key_count: u64
     )
-        requires i <= key_count && key_count < MAX_BRANCH_KEYS
+        requires source_slot_index <= key_count && key_count < MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(key_count)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(key_count)
     {
-        transition i < key_count {
-            true -> step_s(out, old_page, i, key_count),
+        transition source_slot_index < key_count {
+            true -> copy_shifted_suffix_slot(out, old_page, source_slot_index, key_count),
             _ -> done()
         }
     }
-    machine step_s(
+    machine copy_shifted_suffix_slot(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
+        source_slot_index: u64,
         key_count: u64
     )
-        requires i < key_count && key_count < MAX_BRANCH_KEYS
+        requires source_slot_index < key_count && key_count < MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(key_count)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(key_count)
     {
-        let src_off: u64 = slot_offset(i);
-        let dst_off: u64 = slot_offset(i + 1u64);
-        |page|::copy_page_bytes(out, dst_off, old_page, src_off, BRANCH_SLOT_BYTES);
-        copy_suffix(out, old_page, i + 1u64, key_count)
+        let source_slot_offset: u64 = slot_offset(source_slot_index);
+        let destination_slot_offset: u64 = slot_offset(source_slot_index + 1u64);
+        |page|::copy_page_bytes(out, destination_slot_offset, old_page, source_slot_offset, BRANCH_SLOT_BYTES);
+        copy_shifted_suffix_slots(out, old_page, source_slot_index + 1u64, key_count)
     }
     machine done()
         reaches none
@@ -778,81 +778,81 @@ public machine branch_remove_child(
         reaches none
     {
         |page|::put_u64_le(out, 16u64, branch_child_at(old_page, 1u64));
-        shift_left(out, old_page, 1u64, key_count);
+        shift_suffix_slots_left(out, old_page, 1u64, key_count);
         BranchRemoveOutcome::Updated
     }
     machine remove_non_first(
         old_page: @[u8; 4096],
         key_count: u64,
-        drop_sep: u64,
+        removed_separator_index: u64,
         out: @mutable [u8; 4096]
     ) -> BranchRemoveOutcome
-        requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS && drop_sep < key_count
+        requires key_count >= 2u64 && key_count <= MAX_BRANCH_KEYS && removed_separator_index < key_count
         reaches none
     {
         |page|::put_u64_le(out, 16u64, |page|::get_u64_le(old_page, 16u64));
-        copy_same(out, old_page, 0u64, drop_sep);
-        shift_left(out, old_page, drop_sep + 1u64, key_count);
+        copy_retained_prefix_slots(out, old_page, 0u64, removed_separator_index);
+        shift_suffix_slots_left(out, old_page, removed_separator_index + 1u64, key_count);
         BranchRemoveOutcome::Updated
     }
-    machine copy_same(
+    machine copy_retained_prefix_slots(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
-        limit: u64
+        source_slot_index: u64,
+        source_end_index: u64
     )
-        requires i <= limit && limit < MAX_BRANCH_KEYS
+        requires source_slot_index <= source_end_index && source_end_index < MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(source_end_index)
     {
-        transition i < limit {
-            true -> step_same(out, old_page, i, limit),
+        transition source_slot_index < source_end_index {
+            true -> copy_retained_prefix_slot(out, old_page, source_slot_index, source_end_index),
             _ -> done()
         }
     }
-    machine step_same(
+    machine copy_retained_prefix_slot(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
-        limit: u64
+        source_slot_index: u64,
+        source_end_index: u64
     )
-        requires i < limit && limit < MAX_BRANCH_KEYS
+        requires source_slot_index < source_end_index && source_end_index < MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(source_end_index)
     {
-        let off: u64 = slot_offset(i);
-        |page|::copy_page_bytes(out, off, old_page, off, BRANCH_SLOT_BYTES);
-        copy_same(out, old_page, i + 1u64, limit)
+        let slot_offset_bytes: u64 = slot_offset(source_slot_index);
+        |page|::copy_page_bytes(out, slot_offset_bytes, old_page, slot_offset_bytes, BRANCH_SLOT_BYTES);
+        copy_retained_prefix_slots(out, old_page, source_slot_index + 1u64, source_end_index)
     }
-    machine shift_left(
+    machine shift_suffix_slots_left(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
-        limit: u64
+        source_slot_index: u64,
+        source_end_index: u64
     )
-        requires i >= 1u64 && i <= limit && limit <= MAX_BRANCH_KEYS
+        requires source_slot_index >= 1u64 && source_slot_index <= source_end_index && source_end_index <= MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(source_end_index)
     {
-        transition i < limit {
-            true -> step_shift(out, old_page, i, limit),
+        transition source_slot_index < source_end_index {
+            true -> shift_suffix_slot_left(out, old_page, source_slot_index, source_end_index),
             _ -> done()
         }
     }
-    machine step_shift(
+    machine shift_suffix_slot_left(
         out: @mutable [u8; 4096],
         old_page: @[u8; 4096],
-        i: u64,
-        limit: u64
+        source_slot_index: u64,
+        source_end_index: u64
     )
-        requires i >= 1u64 && i < limit && limit <= MAX_BRANCH_KEYS
+        requires source_slot_index >= 1u64 && source_slot_index < source_end_index && source_end_index <= MAX_BRANCH_KEYS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(limit)
+        terminates by source_slot_index -> |nat|::Nat::IncreasingTo(source_end_index)
     {
-        let src_off: u64 = slot_offset(i);
-        let dst_off: u64 = slot_offset(i - 1u64);
-        |page|::copy_page_bytes(out, dst_off, old_page, src_off, BRANCH_SLOT_BYTES);
-        shift_left(out, old_page, i + 1u64, limit)
+        let source_slot_offset: u64 = slot_offset(source_slot_index);
+        let destination_slot_offset: u64 = slot_offset(source_slot_index - 1u64);
+        |page|::copy_page_bytes(out, destination_slot_offset, old_page, source_slot_offset, BRANCH_SLOT_BYTES);
+        shift_suffix_slots_left(out, old_page, source_slot_index + 1u64, source_end_index)
     }
     machine done()
         reaches none
