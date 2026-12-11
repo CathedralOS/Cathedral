@@ -2491,13 +2491,13 @@ public machine engine_put(
     blocks?
     terminates?
 {
-    let pages: u64 = engine.staged.page_count;
+    let volume_page_count: u64 = engine.staged.page_count;
     transition {
         engine.poisoned -> (PutOutcome::Err { error: |error|::EngineError::Poisoned }),
         !engine.in_tx -> (PutOutcome::Err { error: |error|::EngineError::NoTransaction }),
         key.length > |page|::MAX_KEY_BYTES || val.length > |page|::MAX_VALUE_BYTES -> (PutOutcome::Err { error: |error|::EngineError::Invalid }),
-        pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (PutOutcome::Err { error: |error|::EngineError::Corrupt }),
-        _ -> blocks? check_backing(engine, gate, clock, vol, pages, key, val)
+        volume_page_count < |superblock|::MIN_PAGES || volume_page_count > |superblock|::MAX_PAGES -> (PutOutcome::Err { error: |error|::EngineError::Corrupt }),
+        _ -> blocks? check_backing(engine, gate, clock, vol, volume_page_count, key, val)
     }
 
     machine check_backing(
@@ -2505,59 +2505,59 @@ public machine engine_put(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8]
+        value: @[u8]
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && val.length <= |page|::MAX_VALUE_BYTES
+            && value.length <= |page|::MAX_VALUE_BYTES
         reaches none
         blocks?
         terminates?
     {
-        transition (pages <= vol.engine_pages) {
-            true -> blocks? with_snapshot(engine, gate, clock, vol, pages, key, val),
+        transition (volume_page_count <= vol.engine_pages) {
+            true -> blocks? put_with_staged_snapshot(engine, gate, clock, vol, volume_page_count, key, value),
             _ -> (PutOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
 
-    machine with_snapshot(
+    machine put_with_staged_snapshot(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8]
+        value: @[u8]
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && val.length <= |page|::MAX_VALUE_BYTES
+            && value.length <= |page|::MAX_VALUE_BYTES
         reaches none
         blocks?
         terminates?
     {
-        mutable saved: |superblock|::Superblock;
-        |superblock|::superblock_copy(@mutable saved, @engine.staged);
-        let res: PutOutcome = blocks? run_put(engine, gate, clock, vol, pages, key, val);
-        transition res {
-            PutOutcome::Err { error } -> rollback_put(engine, vol, @saved, error),
-            _ -> (res)
+        mutable staged_superblock_snapshot: |superblock|::Superblock;
+        |superblock|::superblock_copy(@mutable staged_superblock_snapshot, @engine.staged);
+        let put_result: PutOutcome = blocks? run_put(engine, gate, clock, vol, volume_page_count, key, value);
+        transition put_result {
+            PutOutcome::Err { error } -> rollback_put(engine, vol, @staged_superblock_snapshot, error),
+            _ -> (put_result)
         }
     }
 
     machine rollback_put(
         engine: @mutable Engine,
         vol: @mutable |volume|::DiskVolume,
-        saved: @|superblock|::Superblock,
+        staged_superblock_snapshot: @|superblock|::Superblock,
         error: |error|::EngineError
     ) -> PutOutcome
         reaches none
     {
-        |superblock|::superblock_copy(@mutable engine.staged, saved);
+        |superblock|::superblock_copy(@mutable engine.staged, staged_superblock_snapshot);
         |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
         PutOutcome::Err { error: error }
     }
@@ -2567,32 +2567,32 @@ public machine engine_put(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8],
-        val: @[u8]
+        value: @[u8]
     ) -> PutOutcome
-        requires pages >= |superblock|::MIN_PAGES
-            && pages <= |superblock|::MAX_PAGES
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
             && key.length <= |page|::MAX_KEY_BYTES
-            && val.length <= |page|::MAX_VALUE_BYTES
+            && value.length <= |page|::MAX_VALUE_BYTES
         reaches none
         blocks?
         terminates?
     {
-        transition val.length > |page|::INLINE_VALUE_LIMIT {
-            true -> blocks? put_overflow(engine, gate, clock, vol, pages, key, val),
+        transition value.length > |page|::INLINE_VALUE_LIMIT {
+            true -> blocks? put_overflow(engine, gate, clock, vol, volume_page_count, key, value),
             _ ->
                 blocks? put_with_desc(
                     engine,
                     gate,
                     clock,
                     vol,
-                    pages,
+                    volume_page_count,
                     key,
-                    val,
+                    value,
                     |leaf|::ValueDesc {
                         is_overflow: false,
-                        total_len: val.length,
+                        total_len: value.length,
                         overflow_page: 0u64
                     }
                 )
@@ -3136,15 +3136,16 @@ public machine engine_remove(
     blocks?
     terminates?
 {
-    let pages: u64 = engine.staged.page_count;
+    let volume_page_count: u64 = engine.staged.page_count;
     transition {
         engine.poisoned -> (RemoveOutcome::Err { error: |error|::EngineError::Poisoned }),
         !engine.in_tx -> (RemoveOutcome::Err { error: |error|::EngineError::NoTransaction }),
         key.length > |page|::MAX_KEY_BYTES -> (RemoveOutcome::Err { error: |error|::EngineError::Invalid }),
-        pages < |superblock|::MIN_PAGES || pages > |superblock|::MAX_PAGES -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt }),
+        volume_page_count < |superblock|::MIN_PAGES || volume_page_count > |superblock|::MAX_PAGES ->
+            (RemoveOutcome::Err { error: |error|::EngineError::Corrupt }),
         engine.staged.root_page == 0u64 -> (RemoveOutcome::NotFound),
         engine.staged.record_count == 0u64 -> (RemoveOutcome::Err { error: |error|::EngineError::Corrupt }),
-        _ -> blocks? check_backing(engine, gate, clock, vol, pages, key)
+        _ -> blocks? check_backing(engine, gate, clock, vol, volume_page_count, key)
     }
 
     machine check_backing(
@@ -3152,51 +3153,51 @@ public machine engine_remove(
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8]
     ) -> RemoveOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
     {
-        transition (pages <= vol.engine_pages) {
-            true -> blocks? with_snapshot(engine, gate, clock, vol, pages, key),
+        transition (volume_page_count <= vol.engine_pages) {
+            true -> blocks? remove_with_staged_snapshot(engine, gate, clock, vol, volume_page_count, key),
             _ -> (RemoveOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
 
-    machine with_snapshot(
+    machine remove_with_staged_snapshot(
         engine: @mutable Engine,
         gate: @|kernel|::Gate,
         clock: u64,
         vol: @mutable |volume|::DiskVolume,
-        pages: u64,
+        volume_page_count: u64,
         key: @[u8]
     ) -> RemoveOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && key.length <= |page|::MAX_KEY_BYTES
         reaches none
         blocks?
         terminates?
     {
-        mutable saved: |superblock|::Superblock;
-        |superblock|::superblock_copy(@mutable saved, @engine.staged);
-        let res: RemoveOutcome = blocks? run_remove(engine, gate, clock, vol, pages, key);
-        transition res {
-            RemoveOutcome::Err { error } -> rollback_rm(engine, vol, @saved, error),
-            _ -> (res)
+        mutable staged_superblock_snapshot: |superblock|::Superblock;
+        |superblock|::superblock_copy(@mutable staged_superblock_snapshot, @engine.staged);
+        let remove_result: RemoveOutcome = blocks? run_remove(engine, gate, clock, vol, volume_page_count, key);
+        transition remove_result {
+            RemoveOutcome::Err { error } -> rollback_remove(engine, vol, @staged_superblock_snapshot, error),
+            _ -> (remove_result)
         }
     }
 
-    machine rollback_rm(
+    machine rollback_remove(
         engine: @mutable Engine,
         vol: @mutable |volume|::DiskVolume,
-        saved: @|superblock|::Superblock,
+        staged_superblock_snapshot: @|superblock|::Superblock,
         error: |error|::EngineError
     ) -> RemoveOutcome
         reaches none
     {
-        |superblock|::superblock_copy(@mutable engine.staged, saved);
+        |superblock|::superblock_copy(@mutable engine.staged, staged_superblock_snapshot);
         |volume|::vol_discard_unallocated_dirty(vol, @engine.staged.bitmap);
         RemoveOutcome::Err { error: error }
     }
