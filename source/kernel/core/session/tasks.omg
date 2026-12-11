@@ -883,6 +883,7 @@ public machine session_task_op(
                 is_spawn_op(number) -> op_spawn(s, slot, idx, number, first, second, third, spawn_req, user_range_ok),
                 number == |user|::TASK_CONNECT -> op_connect(s, slot, idx, first),
                 number == |user|::TASK_CANCEL || number == |user|::TASK_CANCEL_BEGIN -> op_cancel(s, slot, idx, number, first, second, third),
+                number == |user|::TASK_SUSPEND || number == |user|::TASK_RESUME -> op_suspend(s, slot, idx, number, first, second, third),
                 number == |user|::TASK_WAIT || number == |user|::TASK_WAIT_UNTIL || number == |user|::TASK_TRY_WAIT ->
                     op_wait(s, slot, idx, number, first, second, third, user_range_ok, now),
                 _ -> |sess|::syscall_err(|user|::UNKNOWN)
@@ -1070,6 +1071,53 @@ public machine session_task_op(
         {
             |pend|::pending_insert(@mutable s.deferred, |pend|::Work::Cancel, idx);
             |sess|::syscall_ok(0u64, |sch|::Event::Continue)
+        }
+    }
+    machine op_suspend(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        idx: u64,
+        number: u64,
+        ticket: u64,
+        second: u64,
+        third: u64
+    ) -> |sess|::SyscallOutcome
+        requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+        reaches none
+    {
+        transition second != 0u64 || third != 0u64 {
+            true -> |sess|::syscall_err(|user|::INVALID_ARGUMENT),
+            _ -> validate(s, slot, idx, number, ticket)
+        }
+        machine validate(
+            s: @mutable |sess|::Session,
+            slot: u64,
+            idx: u64,
+            number: u64,
+            ticket: u64
+        ) -> |sess|::SyscallOutcome
+            requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
+            reaches none
+        {
+            transition |sup|::supervisor_wait(@s.launches[idx].model, slot, ticket) {
+                |sup|::WaitExitOutcome::Err { code } -> |sess|::syscall_err(code),
+                |sup|::WaitExitOutcome::Reaped { outcome } -> |sess|::syscall_err(|user|::PEER_CLOSED),
+                |sup|::WaitExitOutcome::Live -> apply_suspend(s, idx, number == |user|::TASK_SUSPEND)
+            }
+        }
+        machine apply_suspend(
+            s: @mutable |sess|::Session,
+            idx: u64,
+            is_suspended: bool
+        ) -> |sess|::SyscallOutcome
+            requires idx < |sess|::MAX_LAUNCHES
+            reaches none
+        {
+            let child: u64 = s.launches[idx].model.child;
+            transition |sch|::scheduler_set_suspended(@mutable s.scheduler, child, is_suspended) {
+                true -> |sess|::syscall_ok(0u64, |sch|::Event::Continue),
+                _ -> |sess|::syscall_err(|user|::PEER_CLOSED)
+            }
         }
     }
     machine op_wait(

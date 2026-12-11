@@ -1,0 +1,505 @@
+// Shared constants, IPC/shared-memory helpers, clock/budget snapshots, and
+// serial logging for the owner-controlled subtree suspension witness lab.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/memory/main.omg as mem;
+use {runtime}/notification/main.omg as notif;
+use {runtime}/task/main.omg as task;
+use {runtime}/time.omg;
+
+// Process roles passed via launch argument.
+public const ROLE_PARENT: u64 = 0u64;
+public const ROLE_CHILD: u64 = 1u64;
+public const ROLE_GRANDCHILD: u64 = 2u64;
+public const ROLE_SERVICE: u64 = 3u64;
+public const ROLE_REUSE_CHILD: u64 = 4u64;
+
+// Parent -> Child commands written into parent's shared command page (word 0).
+public const C_CMD_RUN: u64 = 0u64;
+public const C_CMD_SUSPEND_G: u64 = 1u64;
+public const C_CMD_RESUME_G: u64 = 2u64;
+public const C_CMD_PARK: u64 = 3u64;
+public const C_CMD_CHECK_IPC: u64 = 4u64;
+public const C_CMD_SNAPSHOT_CPU: u64 = 5u64;
+public const C_CMD_STOP: u64 = 6u64;
+
+// Parent -> Grandchild commands written into parent's shared command page (word 2).
+public const G_CMD_RUN: u64 = 0u64;
+public const G_CMD_WAIT_NOTIFY: u64 = 1u64;
+public const G_CMD_STOP: u64 = 2u64;
+
+// Service IPC opcodes.
+public const SVC_OP_WORK: u64 = 10u64;
+public const SVC_OP_STOP: u64 = 99u64;
+
+// Parent command page layout (words 0..4):
+//   w0 = c_cmd, w1 = c_seq, w2 = g_cmd, w3 = g_seq, w4 = c_ticket_hint.
+// Child status page layout (words 0..7):
+//   w0 = c_ticks, w1 = c_ack_seq, w2 = c_last_status, w3 = c_cpu_direct,
+//   w4 = c_ipc_ok (1=ok), w5 = c_rev_status.
+// Grandchild status page layout (words 0..7):
+//   w0 = g_ticks, w1 = g_ack_seq, w2 = g_wakes, w3 = g_unauth_susp, w4 = g_unauth_res.
+
+public data BudgetSnap [copy] {
+    priv_lim: u64;
+    shared_lim: u64;
+    chan_lim: u64;
+    priv_use: u64;
+    shared_use: u64;
+    chan_use: u64;
+    ok: bool;
+}
+
+public data PhysSnap [copy] {
+    limit: u64;
+    used: u64;
+    ok: bool;
+}
+
+public data Msg [copy] {
+    ok: bool;
+    w0: u64;
+    w1: u64;
+    w2: u64;
+    w3: u64;
+}
+
+public machine is_ok(
+    v: u64
+) -> bool
+    reaches none
+{
+    v < |kernel|::ERROR_BASE
+}
+
+public machine now_ticks(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    transition |time|::read(gate, clk) {
+        |time|::Tick::Read { value } -> (value),
+        _ -> (0u64)
+    }
+}
+
+public machine sleep_ticks(
+    gate: @|kernel|::Gate,
+    ticks: u64
+)
+    requires ticks <= 1000000u64
+    reaches none
+    blocks?
+{
+    let dl: u64 = |time|::after(now_ticks(gate), ticks);
+    let _st: u64 = blocks? |time|::park_until(gate, dl);
+}
+
+public machine read_cpu_direct(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+{
+    let clk: u64 = |kernel|::Kernel::clock(gate);
+    mutable words: [u64; 8];
+    let rc: u64 = |kernel|::Kernel::cpu_read(gate, clk, @mutable words);
+    transition rc == 0u64 {
+        true -> (words[0u64]),
+        _ -> (0u64)
+    }
+}
+
+public machine read_budget(
+    gate: @|kernel|::Gate
+) -> BudgetSnap
+    reaches none
+{
+    mutable words: [u64; 8];
+    let st: u64 = |kernel|::Kernel::resource_budget(gate, @mutable words);
+    transition st == 0u64 {
+        true ->
+            (BudgetSnap {
+                priv_lim: words[0u64],
+                shared_lim: words[1u64],
+                chan_lim: words[2u64],
+                priv_use: words[3u64],
+                shared_use: words[4u64],
+                chan_use: words[5u64],
+                ok: true
+            }),
+        _ -> (BudgetSnap { priv_lim: 0u64, shared_lim: 0u64, chan_lim: 0u64, priv_use: 0u64, shared_use: 0u64, chan_use: 0u64, ok: false })
+    }
+}
+
+public machine read_phys(
+    gate: @|kernel|::Gate
+) -> PhysSnap
+    reaches none
+{
+    mutable words: [u64; 8];
+    let st: u64 = |kernel|::Kernel::physical_budget(gate, @mutable words);
+    transition st == 0u64 {
+        true -> (PhysSnap { limit: words[0u64], used: words[1u64], ok: true }),
+        _ -> (PhysSnap { limit: 0u64, used: 0u64, ok: false })
+    }
+}
+
+public machine budget_eq(
+    a: BudgetSnap,
+    b: BudgetSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.priv_lim == b.priv_lim && a.shared_lim == b.shared_lim && a.chan_lim == b.chan_lim && a.priv_use == b.priv_use && a.shared_use == b.shared_use
+        && a.chan_use == b.chan_use
+}
+
+public machine phys_eq(
+    a: PhysSnap,
+    b: PhysSnap
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.limit == b.limit && a.used == b.used
+}
+
+public machine nbudget_eq(
+    a: |notif|::Budget,
+    b: |notif|::Budget
+) -> bool
+    reaches none
+{
+    a.ok && b.ok && a.limit == b.limit && a.charged == b.charged && a.max_handles == b.max_handles && a.handles == b.handles
+}
+
+public machine send_cmd4(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    w0: u64,
+    w1: u64,
+    w2: u64,
+    w3: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable words: [u64; 8];
+    words[0u64] = w0;
+    words[1u64] = w1;
+    words[2u64] = w2;
+    words[3u64] = w3;
+    blocks? retry(gate, tx, @words, 4096u64)
+
+    machine retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, words, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::send(gate, tx, words, 64u64);
+        transition {
+            rc == 64u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_more(gate, tx, words, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_more(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        words: @[u64; 8],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? retry(gate, tx, words, rem)
+    }
+}
+
+public machine recv_msg(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> Msg
+    reaches none
+    blocks?
+{
+    mutable words: [u64; 8];
+    let rc: u64 = blocks? |kernel|::Kernel::receive(gate, rx, @mutable words);
+    transition rc == 64u64 {
+        true -> (Msg { ok: true, w0: words[0u64], w1: words[1u64], w2: words[2u64], w3: words[3u64] }),
+        _ -> (Msg { ok: false, w0: 0u64, w1: 0u64, w2: 0u64, w3: 0u64 })
+    }
+}
+
+public machine delegate_shared_retry(
+    gate: @|kernel|::Gate,
+    handle: u64,
+    tx: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    blocks? retry(gate, handle, tx, 4096u64)
+
+    machine retry(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        tx: u64,
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, handle, tx, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        tx: u64,
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |mem|::delegate(gate, handle, tx);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_more(gate, handle, tx, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_more(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        tx: u64,
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? retry(gate, handle, tx, rem)
+    }
+}
+
+public machine send_notif_retry(
+    gate: @|kernel|::Gate,
+    tx: u64,
+    handle: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    pkt[1u64] = handle;
+    blocks? retry(gate, tx, @pkt, 4096u64)
+
+    machine retry(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        transition fuel == 0u64 {
+            true -> (false),
+            _ -> blocks? step(gate, tx, pkt, fuel)
+        }
+    }
+
+    machine step(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        fuel: u64
+    ) -> bool
+        requires fuel > 0u64
+        reaches none
+        blocks?
+        terminates by fuel
+    {
+        let rc: u64 = |kernel|::Kernel::notify_send(gate, tx, pkt);
+        transition {
+            rc == 0u64 -> (true),
+            rc == |kernel|::WOULD_BLOCK -> blocks? yield_more(gate, tx, pkt, fuel - 1u64),
+            _ -> (false)
+        }
+    }
+
+    machine yield_more(
+        gate: @|kernel|::Gate,
+        tx: u64,
+        pkt: @[u64; 10],
+        rem: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates by rem
+    {
+        let _y: u64 = blocks? |kernel|::Kernel::yield_now(gate);
+        blocks? retry(gate, tx, pkt, rem)
+    }
+}
+
+public machine recv_notif(
+    gate: @|kernel|::Gate,
+    rx: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable pkt: [u64; 10];
+    let rc: u64 = blocks? |kernel|::Kernel::notify_receive(gate, rx, @mutable pkt);
+    transition rc == 0u64 && pkt[1u64] != 0u64 {
+        true -> (pkt[1u64]),
+        _ -> (|kernel|::IO_ERROR)
+    }
+}
+
+public machine read_words(
+    gate: @|kernel|::Gate,
+    reader: @|mem|::Reader
+) -> [u64; 8]
+    reaches none
+    blocks?
+{
+    mutable words: [u64; 8];
+    let _rc: u64 = blocks? |mem|::read(gate, reader, 0u64, @mutable words, 8u64);
+    words
+}
+
+public machine write_words(
+    gate: @|kernel|::Gate,
+    writer: @|mem|::Writer,
+    words: @[u64; 8]
+) -> bool
+    reaches none
+    blocks?
+{
+    let rc: u64 = blocks? |mem|::write(gate, writer, 0u64, words, 8u64);
+    rc == 0u64
+}
+
+public machine wait_returned_zero(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition blocks? |task|::wait(gate, child) {
+        |task|::Exit::Returned { status } -> (status == 0u64),
+        _ -> (false)
+    }
+}
+
+public machine wait_cancelled(
+    gate: @|kernel|::Gate,
+    child: u64
+) -> bool
+    reaches none
+    blocks?
+{
+    transition blocks? |task|::wait(gate, child) {
+        |task|::Exit::Cancelled -> (true),
+        _ -> (false)
+    }
+}
+
+public machine write_line(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+) -> bool
+    reaches none
+{
+    let byte_count: u64 = text.length;
+    transition byte_count <= 256u64 {
+        true -> emit(gate, text, byte_count),
+        _ -> (false)
+    }
+
+    machine emit(
+        gate: @|kernel|::Gate,
+        text: @[u8],
+        byte_count: u64
+    ) -> bool
+        requires byte_count <= 256u64 && byte_count == text.length
+        reaches none
+    {
+        mutable line_buffer: [u8; 256];
+        copy(@mutable line_buffer, text, byte_count, 0u64);
+        is_ok(|kernel|::Kernel::write_bytes(gate, @line_buffer, byte_count))
+    }
+
+    machine copy(
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        byte_count: u64,
+        byte_index: u64
+    )
+        requires byte_count <= 256u64 && byte_count == source.length && byte_index <= byte_count
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
+    {
+        transition byte_index < byte_count {
+            true -> step(destination, source, byte_count, byte_index),
+            _ -> done()
+        }
+    }
+
+    machine step(
+        destination: @mutable [u8; 256],
+        source: @[u8],
+        byte_count: u64,
+        byte_index: u64
+    )
+        requires byte_count <= 256u64 && byte_count == source.length && byte_index < byte_count
+        reaches none
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
+    {
+        destination[byte_index] = source[byte_index];
+        copy(destination, source, byte_count, byte_index + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}

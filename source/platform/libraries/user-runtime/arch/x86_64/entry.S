@@ -147,6 +147,8 @@ cathedral_kernel_gate:
     .quad cathedral_legacy_spawn_tree
     .quad cathedral_matrix_install
     .quad cathedral_matrix_connector
+    .quad cathedral_task_suspend
+    .quad cathedral_task_resume
 
 .section .text.cathedral_kernel_gate,"ax",@progbits
 cathedral_yield:
@@ -2720,6 +2722,20 @@ cathedral_matrix_connector:
     xor edx, edx
     int 0x80
     finish_buffer 1
+
+cathedral_task_suspend:
+    mov eax, 95                      // TASK_SUSPEND
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
+
+cathedral_task_resume:
+    mov eax, 96                      // TASK_RESUME
+    xor esi, esi
+    xor edx, edx
+    int 0x80
+    ret
 
 
 

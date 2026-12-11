@@ -411,6 +411,7 @@ public machine scheduler_admit(
         sch.generations[slot] = next_g;
         sch.states[slot] = TaskState::Ready;
         sch.alive = sch.alive + 1u64;
+        |shares|::shares_suspend(@mutable sch.shares, slot, false);
         |shares|::shares_ready(@mutable sch.shares, slot, true);
         AdmitOutcome::Ok { id: TaskId { slot: slot, generation: next_g } }
     }
@@ -491,6 +492,7 @@ public machine scheduler_reap(
         reaches none
     {
         sch.states[slot] = TaskState::Vacant;
+        |shares|::shares_suspend(@mutable sch.shares, slot, false);
         true
     }
 }
@@ -565,9 +567,56 @@ public machine scheduler_cancel(
         sch.states[slot] = TaskState::Exited;
         sch.alive = sch.alive - 1u64;
         |shares|::shares_ready(@mutable sch.shares, slot, false);
+        |shares|::shares_suspend(@mutable sch.shares, slot, false);
         |deadlines|::deadlines_remove(@mutable sch.sleepers, slot);
         true
     }
+}
+
+public machine scheduler_set_suspended(
+    sch: @mutable Scheduler,
+    slot: u64,
+    is_suspended: bool
+) -> bool
+    reaches none
+{
+    transition slot < sch.limit && sch.limit <= MAX_SLOTS {
+        true -> check_alive(sch, slot, is_suspended),
+        _ -> (false)
+    }
+    machine check_alive(
+        sch: @mutable Scheduler,
+        slot: u64,
+        is_suspended: bool
+    ) -> bool
+        requires slot < MAX_SLOTS
+        reaches none
+    {
+        transition state_is_alive(sch.states[slot]) {
+            true -> apply(sch, slot, is_suspended),
+            _ -> (false)
+        }
+    }
+    machine apply(
+        sch: @mutable Scheduler,
+        slot: u64,
+        is_suspended: bool
+    ) -> bool
+        requires slot < MAX_SLOTS
+        reaches none
+    {
+        |shares|::shares_suspend(@mutable sch.shares, slot, is_suspended);
+        true
+    }
+}
+
+public machine scheduler_is_suspended(
+    sch: @Scheduler,
+    slot: u64
+) -> bool
+    reaches none
+{
+    |shares|::shares_is_suspended(@sch.shares, slot)
 }
 
 machine wake_sleepers(
@@ -752,6 +801,7 @@ public machine scheduler_park(
         reaches none
     {
         sch.alive = sch.alive - 1u64;
+        |shares|::shares_suspend(@mutable sch.shares, current_slot, false);
         finish_park(sch, current_slot, TaskState::Exited, false)
     }
     machine sleep_current_task(
