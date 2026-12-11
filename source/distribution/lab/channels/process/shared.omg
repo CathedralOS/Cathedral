@@ -15,27 +15,27 @@ data Mailbox [copy] {
 machine shared_store(
     gate: @|kernel|::Gate,
     handle: u64,
-    idx: u64,
-    val: u64
+    word_index: u64,
+    value: u64
 ) -> u64
     reaches none
     blocks?
 {
-    mutable w: [u64; 8];
-    w[0] = val;
-    blocks? |kernel|::Kernel::shared_write(gate, handle, idx, @w, 1u64)
+    mutable payload_words: [u64; 8];
+    payload_words[0] = value;
+    blocks? |kernel|::Kernel::shared_write(gate, handle, word_index, @payload_words, 1u64)
 }
 
 machine shared_load(
     gate: @|kernel|::Gate,
     handle: u64,
-    idx: u64,
-    out: @mutable [u64; 8]
+    word_index: u64,
+    output_words: @mutable [u64; 8]
 ) -> u64
     reaches none
     blocks?
 {
-    blocks? |kernel|::Kernel::shared_read(gate, handle, idx, out, 1u64)
+    blocks? |kernel|::Kernel::shared_read(gate, handle, word_index, output_words, 1u64)
 }
 
 machine writer_alloc(
@@ -295,14 +295,14 @@ machine mb_try_recv(
         reaches none
         blocks?
     {
-        mutable lbuf: [u64; 8];
-        let rl: u64 = blocks? shared_load(gate, mb.reader, 2u64, @mutable lbuf);
-        let n: u64 = lbuf[0];
+        mutable payload_length_words: [u64; 8];
+        let rl: u64 = blocks? shared_load(gate, mb.reader, 2u64, @mutable payload_length_words);
+        let payload_byte_count: u64 = payload_length_words[0];
         transition {
             rl != 0u64 -> rl,
-            n > 256u64 -> |kernel|::IO_ERROR,
-            n > max_bytes -> |kernel|::TOO_SMALL,
-            _ -> blocks? copy_ack(gate, mb, out, seq, n)
+            payload_byte_count > 256u64 -> |kernel|::IO_ERROR,
+            payload_byte_count > max_bytes -> |kernel|::TOO_SMALL,
+            _ -> blocks? copy_ack(gate, mb, out, seq, payload_byte_count)
         }
     }
     machine copy_ack(
@@ -310,7 +310,7 @@ machine mb_try_recv(
         mb: @mutable Mailbox,
         out: @mutable [u64; 32],
         seq: u64,
-        n: u64
+        payload_byte_count: u64
     ) -> u64
         reaches none
         blocks?
@@ -318,19 +318,19 @@ machine mb_try_recv(
         let sr: u64 = blocks? read_chunks(gate, mb.reader, out, 0u64);
         let sa: u64 = blocks? shared_store(gate, mb.writer, 1u64, seq);
         transition sr == 0u64 && sa == 0u64 {
-            true -> commit(mb, seq, n),
+            true -> commit(mb, seq, payload_byte_count),
             _ -> |kernel|::IO_ERROR
         }
     }
     machine commit(
         mb: @mutable Mailbox,
         seq: u64,
-        n: u64
+        payload_byte_count: u64
     ) -> u64
         reaches none
     {
         mb.received = seq;
-        n
+        payload_byte_count
     }
 }
 
