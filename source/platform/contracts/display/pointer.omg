@@ -51,202 +51,330 @@ public data EventOutcome [copy] {
     case Invalid;
 }
 
-public machine empty_report() -> SourceReport reaches none {
+public machine empty_report(
+) -> SourceReport
+    reaches none
+{
     SourceReport { dx: 0i16, dy: 0i16, buttons: 0u8, reset: false }
 }
 
-public machine empty_batch() -> SourceBatch reaches none {
+public machine empty_batch(
+) -> SourceBatch
+    reaches none
+{
     let r: SourceReport = empty_report();
     SourceBatch { reports: [r, r, r, r], count: 0u64 }
 }
 
-public machine is_empty(batch: @SourceBatch) -> bool reaches none {
+public machine is_empty(
+    batch: @SourceBatch
+) -> bool
+    reaches none
+{
     batch.count == 0u64
 }
 
-public machine is_full(batch: @SourceBatch) -> bool reaches none {
+public machine is_full(
+    batch: @SourceBatch
+) -> bool
+    reaches none
+{
     batch.count >= SOURCE_BATCH
 }
 
-public machine push_report(batch: @mutable SourceBatch, report: SourceReport) -> bool reaches none {
+public machine push_report(
+    batch: @mutable SourceBatch,
+    report: SourceReport
+) -> bool
+    reaches none
+{
     let c: u64 = batch.count;
     transition c >= SOURCE_BATCH || report.buttons > 7u8 {
         true -> (false),
         _ -> store(batch, c, report)
     }
-    machine store(batch: @mutable SourceBatch, c: u64, report: SourceReport) -> bool
-    requires c < SOURCE_BATCH
-    reaches none {
+    machine store(
+        batch: @mutable SourceBatch,
+        c: u64,
+        report: SourceReport
+    ) -> bool
+        requires c < SOURCE_BATCH
+        reaches none
+    {
         batch.reports[c] = report;
         batch.count = c + 1u64;
         true
     }
 }
 
-machine pack_i16_bits(v: i16) -> u64
-ensures result <= 65535u64
-reaches none {
+machine pack_i16_bits(
+    v: i16
+) -> u64
+    ensures result <= 65535u64
+    reaches none
+{
     transition v >= 0i16 {
         true -> (v as u64),
         _ -> neg_i16(v)
     }
-    machine neg_i16(v: i16) -> u64
-    requires v < 0i16
-    ensures result <= 65535u64
-    reaches none {
+    machine neg_i16(
+        v: i16
+    ) -> u64
+        requires v < 0i16
+        ensures result <= 65535u64
+        reaches none
+    {
         let wide: i64 = (v as i64) + 65536i64;
         wide as u64
     }
 }
 
-machine unpack_i16_bits(bits: u64) -> i16 reaches none {
+machine unpack_i16_bits(
+    bits: u64
+) -> i16
+    reaches none
+{
     let low: u64 = bits & 0xffffu64;
-    transition {
-        low <= 32767u64 -> pos_u16(low),
-        low >= 32768u64 && low <= 65535u64 -> neg_u16(low),
-        _ -> (0i16)
+    transition low <= 32767u64 {
+        true -> pos_u16(low),
+        _ -> neg_u16(low)
     }
-    machine pos_u16(low: u64) -> i16
-    requires low <= 32767u64
-    reaches none {
+    machine pos_u16(
+        low: u64
+    ) -> i16
+        requires low <= 32767u64
+        reaches none
+    {
         low as i16
     }
-    machine neg_u16(low: u64) -> i16
-    requires low >= 32768u64 && low <= 65535u64
-    reaches none {
+    machine neg_u16(
+        low: u64
+    ) -> i16
+        requires low >= 32768u64 && low <= 65535u64
+        reaches none
+    {
         let wide: i64 = (low as i64) - 65536i64;
         wide as i16
     }
 }
 
-machine pack_i64_bits(v: i64) -> u64 reaches none {
+machine pack_i64_bits(
+    v: i64
+) -> u64
+    reaches none
+{
     transition {
         v >= 0i64 -> (v as u64),
         v == -9223372036854775807i64 - 1i64 -> (0x8000000000000000u64),
         _ -> neg_i64(v)
     }
-    machine neg_i64(v: i64) -> u64
-    requires v >= -9223372036854775807i64 && v < 0i64
-    reaches none {
+    machine neg_i64(
+        v: i64
+    ) -> u64
+        requires v >= -9223372036854775807i64 && v < 0i64
+        reaches none
+    {
         let shifted: i64 = (v + 1i64) + 9223372036854775807i64;
         (shifted as u64) | 0x8000000000000000u64
     }
 }
 
-machine unpack_i64_bits(bits: u64) -> i64 reaches none {
+machine unpack_i64_bits(
+    bits: u64
+) -> i64
+    reaches none
+{
     transition {
         bits < 0x8000000000000000u64 -> (bits as i64),
         bits == 0x8000000000000000u64 -> (-9223372036854775807i64 - 1i64),
         _ -> neg_u64(bits)
     }
-    machine neg_u64(bits: u64) -> i64
-    requires bits > 0x8000000000000000u64
-    reaches none {
+    machine neg_u64(
+        bits: u64
+    ) -> i64
+        requires bits > 0x8000000000000000u64
+        reaches none
+    {
         let low: u64 = bits - 0x8000000000000000u64;
         ((low as i64) - 9223372036854775807i64) - 1i64
     }
 }
 
-machine reset_bit(r: bool) -> u64 reaches none {
-    transition r { true -> (1u64 << 35u64), _ -> (0u64) }
+machine reset_bit(
+    r: bool
+) -> u64
+    reaches none
+{
+    transition r {
+        true -> (1u64 << 35u64),
+        _ -> (0u64)
+    }
 }
 
-public machine batch_to_words(batch: @SourceBatch) -> [u64; 6] reaches none {
+public machine batch_to_words(
+    batch: @SourceBatch
+) -> [u64; 6]
+    reaches none
+{
     let c: u64 = clamp_count(batch.count);
     mutable words: [u64; 6] = [DEVICE_BATCH, c, 0u64, 0u64, 0u64, 0u64];
     pack_loop(batch, @mutable words, 0u64, c);
     words
-    machine clamp_count(c: u64) -> u64
-    ensures result <= 4u64
-    reaches none {
-        transition c <= 4u64 { true -> (c), _ -> (4u64) }
+    machine clamp_count(
+        c: u64
+    ) -> u64
+        ensures result <= 4u64
+        reaches none
+    {
+        transition c <= 4u64 {
+            true -> (c),
+            _ -> (4u64)
+        }
     }
-    machine pack_loop(batch: @SourceBatch, words: @mutable [u64; 6], idx: u64, count: u64)
-    requires idx <= count && count <= 4u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
-        transition idx < count { true -> pack_one(batch, words, idx, count), _ -> done() }
+    machine pack_loop(
+        batch: @SourceBatch,
+        words: @mutable [u64; 6],
+        idx: u64,
+        count: u64
+    )
+        requires idx <= count && count <= 4u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
+        transition idx < count {
+            true -> pack_one(batch, words, idx, count),
+            _ -> done()
+        }
     }
-    machine pack_one(batch: @SourceBatch, words: @mutable [u64; 6], idx: u64, count: u64)
-    requires idx < count && count <= 4u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine pack_one(
+        batch: @SourceBatch,
+        words: @mutable [u64; 6],
+        idx: u64,
+        count: u64
+    )
+        requires idx < count && count <= 4u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         let r: SourceReport = batch.reports[idx];
         let dx_bits: u64 = pack_i16_bits(r.dx);
         let dy_bits: u64 = pack_i16_bits(r.dy);
-        let packed: u64 = dx_bits
-            | (dy_bits << 16u64)
-            | ((r.buttons as u64 & 7u64) << 32u64)
-            | reset_bit(r.reset);
+        let packed: u64 = dx_bits | (dy_bits << 16u64) | ((r.buttons as u64 & 7u64) << 32u64) | reset_bit(r.reset);
         words[2u64 + idx] = packed;
         pack_loop(batch, words, idx + 1u64, count)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-public machine decode_batch(words: @[u64; 6]) -> BatchOutcome reaches none {
+public machine decode_batch(
+    words: @[u64; 6]
+) -> BatchOutcome
+    reaches none
+{
     let op: u64 = words[0];
     let count: u64 = words[1];
     transition op != DEVICE_BATCH || count < 1u64 || count > SOURCE_BATCH {
         true -> (BatchOutcome::Invalid),
         _ -> check_tail(words, count)
     }
-    machine check_tail(words: @[u64; 6], count: u64) -> BatchOutcome
-    requires count >= 1u64 && count <= 4u64
-    reaches none {
+    machine check_tail(
+        words: @[u64; 6],
+        count: u64
+    ) -> BatchOutcome
+        requires count >= 1u64 && count <= 4u64
+        reaches none
+    {
         transition tail_zero(words, 2u64 + count) {
             true -> unpack_all(words, count),
             _ -> (BatchOutcome::Invalid)
         }
     }
-    machine tail_zero(words: @[u64; 6], idx: u64) -> bool
-    requires idx <= 6u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
-        transition idx < 6u64 { true -> check_z(words, idx), _ -> (true) }
+    machine tail_zero(
+        words: @[u64; 6],
+        idx: u64
+    ) -> bool
+        requires idx <= 6u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(6u64)
+    {
+        transition idx < 6u64 {
+            true -> check_z(words, idx),
+            _ -> (true)
+        }
     }
-    machine check_z(words: @[u64; 6], idx: u64) -> bool
-    requires idx < 6u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(6u64) {
-        transition words[idx] == 0u64 { true -> tail_zero(words, idx + 1u64), _ -> (false) }
+    machine check_z(
+        words: @[u64; 6],
+        idx: u64
+    ) -> bool
+        requires idx < 6u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(6u64)
+    {
+        transition words[idx] == 0u64 {
+            true -> tail_zero(words, idx + 1u64),
+            _ -> (false)
+        }
     }
-    machine unpack_all(words: @[u64; 6], count: u64) -> BatchOutcome
-    requires count >= 1u64 && count <= 4u64
-    reaches none {
+    machine unpack_all(
+        words: @[u64; 6],
+        count: u64
+    ) -> BatchOutcome
+        requires count >= 1u64 && count <= 4u64
+        reaches none
+    {
         mutable batch: SourceBatch = empty_batch();
         unpack_loop(words, @mutable batch, 0u64, count)
     }
-    machine unpack_loop(words: @[u64; 6], batch: @mutable SourceBatch, idx: u64, count: u64) -> BatchOutcome
-    requires idx <= count && count <= 4u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine unpack_loop(
+        words: @[u64; 6],
+        batch: @mutable SourceBatch,
+        idx: u64,
+        count: u64
+    ) -> BatchOutcome
+        requires idx <= count && count <= 4u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         transition idx < count {
             true -> unpack_one(words, batch, idx, count),
-            _ -> (BatchOutcome::Valid {
-                batch: SourceBatch { reports: batch.reports, count: batch.count }
-            })
+            _ -> (BatchOutcome::Valid { batch: SourceBatch { reports: batch.reports, count: batch.count } })
         }
     }
-    machine unpack_one(words: @[u64; 6], batch: @mutable SourceBatch, idx: u64, count: u64) -> BatchOutcome
-    requires idx < count && count <= 4u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine unpack_one(
+        words: @[u64; 6],
+        batch: @mutable SourceBatch,
+        idx: u64,
+        count: u64
+    ) -> BatchOutcome
+        requires idx < count && count <= 4u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         let w: u64 = words[2u64 + idx];
         transition (w >> 36u64) != 0u64 {
             true -> (BatchOutcome::Invalid),
             _ -> push_and_next(words, batch, idx, count, w)
         }
     }
-    machine push_and_next(words: @[u64; 6], batch: @mutable SourceBatch, idx: u64, count: u64, w: u64) -> BatchOutcome
-    requires idx < count && count <= 4u64
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(count) {
+    machine push_and_next(
+        words: @[u64; 6],
+        batch: @mutable SourceBatch,
+        idx: u64,
+        count: u64,
+        w: u64
+    ) -> BatchOutcome
+        requires idx < count && count <= 4u64
+        reaches none
+        terminates by idx -> |nat|::Nat::IncreasingTo(count)
+    {
         let r: SourceReport = SourceReport {
             dx: unpack_i16_bits(w),
             dy: unpack_i16_bits(w >> 16u64),
             buttons: ((w >> 32u64) & 7u64) as u8,
-            reset: (w & (1u64 << 35u64)) != 0u64,
+            reset: (w & (1u64 << 35u64)) != 0u64
         };
         transition push_report(batch, r) {
             true -> unpack_loop(words, batch, idx + 1u64, count),
@@ -255,21 +383,37 @@ public machine decode_batch(words: @[u64; 6]) -> BatchOutcome reaches none {
     }
 }
 
-public machine event_to_words(ev: @Event) -> [u64; 6] reaches none {
-    [0u64, ev.pointer, ev.kind, pack_i64_bits(ev.x), pack_i64_bits(ev.y), ev.buttons as u64]
+public machine event_to_words(
+    ev: @Event
+) -> [u64; 6]
+    reaches none
+{
+    [
+        0u64,
+        ev.pointer,
+        ev.kind,
+        pack_i64_bits(ev.x),
+        pack_i64_bits(ev.y),
+        ev.buttons as u64
+    ]
 }
 
-public machine decode_event(words: @[u64; 6]) -> EventOutcome reaches none {
+public machine decode_event(
+    words: @[u64; 6]
+) -> EventOutcome
+    reaches none
+{
     transition words[0] != 0u64 || words[1] > 1u64 || words[2] > CANCEL || words[5] > 7u64 {
         true -> (EventOutcome::Invalid),
-        _ -> (EventOutcome::Valid {
-            event: Event {
-                pointer: words[1],
-                kind: words[2],
-                x: unpack_i64_bits(words[3]),
-                y: unpack_i64_bits(words[4]),
-                buttons: words[5] as u8,
-            }
-        })
+        _ ->
+            (EventOutcome::Valid {
+                event: Event {
+                    pointer: words[1],
+                    kind: words[2],
+                    x: unpack_i64_bits(words[3]),
+                    y: unpack_i64_bits(words[4]),
+                    buttons: words[5] as u8
+                }
+            })
     }
 }

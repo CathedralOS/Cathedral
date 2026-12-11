@@ -7,14 +7,33 @@ use server/main.omg;
 use admission/main.omg as admission_main;
 use {protocol}/services.omg;
 
-public machine reply(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, words: @[u64; 8]) -> u64 reaches none blocks? terminates? {
+public machine reply(
+    gate: @|kernel|::Gate,
+    child: @mutable |admission_main|::Admitted,
+    issued: |main|::Ticket,
+    words: @[u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let selection: |services|::Selection = |services|::select(child.granted, words);
     transition selection {
         |services|::Selection::Right { index } -> blocks? right(gate, child, issued, index as - |services|::ServiceRightIndex),
         |services|::Selection::Refused { code } -> blocks? refuse(gate, child, issued, code)
     }
 }
-machine right(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, index: u64) -> u64 requires index <= 6u64 reaches none blocks? terminates? {
+machine right(
+    gate: @|kernel|::Gate,
+    child: @mutable |admission_main|::Admitted,
+    issued: |main|::Ticket,
+    index: u64
+) -> u64
+    requires index <= 6u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition {
         index == 0u64 -> blocks? interaction(gate, child, issued),
         index == 1u64 -> blocks? storage(gate, child, issued, 0u64),
@@ -22,19 +41,35 @@ machine right(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted,
         index == 3u64 -> blocks? producer(gate, child, issued, 0u64),
         index == 4u64 -> blocks? producer(gate, child, issued, 1u64),
         index == 5u64 -> blocks? capture(gate, child, issued, 0u64),
-        index == 6u64 -> blocks? capture(gate, child, issued, 1u64),
-        _ -> blocks? refuse(gate, child, issued, |services|::UNAVAILABLE)
+        _ -> blocks? capture(gate, child, issued, 1u64)
     }
 }
 // Delegate the wait right once. Receiver escrow owns the copy after a successful
 // handoff, so the local name is dropped; a second request finds it taken.
-machine interaction(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket) -> u64 reaches none blocks? terminates? {
+machine interaction(
+    gate: @|kernel|::Gate,
+    child: @mutable |admission_main|::Admitted,
+    issued: |main|::Ticket
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let wait: u64 = child.bell.wait;
     transition wait != 0u64 {
         true -> blocks? delegate(gate, child, issued, wait),
         _ -> blocks? refuse(gate, child, issued, |services|::TAKEN)
     }
-    machine delegate(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, wait: u64) -> u64 reaches none blocks? terminates? {
+    machine delegate(
+        gate: @|kernel|::Gate,
+        child: @mutable |admission_main|::Admitted,
+        issued: |main|::Ticket,
+        wait: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable granted: [u64; 8];
         granted[1] = 1u64;
         let status: u64 = blocks? |main|::reply_notification_to(gate, @mutable child.listener, issued, @granted, wait);
@@ -43,7 +78,12 @@ machine interaction(gate: @|kernel|::Gate, child: @mutable |admission_main|::Adm
             _ -> (status)
         }
     }
-    machine handed(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted) -> u64 reaches none {
+    machine handed(
+        gate: @|kernel|::Gate,
+        child: @mutable |admission_main|::Admitted
+    ) -> u64
+        reaches none
+    {
         let wait: u64 = child.bell.wait;
         child.bell.wait = 0u64;
         let ignored: u64 = |kernel|::Kernel::notify_drop(gate, wait);
@@ -52,13 +92,34 @@ machine interaction(gate: @|kernel|::Gate, child: @mutable |admission_main|::Adm
 }
 // Move one storage endpoint. A failed transfer keeps the local name; release
 // later tolerates a name the kernel already moved.
-machine storage(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+machine storage(
+    gate: @|kernel|::Gate,
+    child: @mutable |admission_main|::Admitted,
+    issued: |main|::Ticket,
+    part: u64
+) -> u64
+    requires part <= 1u64
+    reaches none
+    blocks?
+    terminates?
+{
     let endpoint: u64 = child.offers[part];
     transition endpoint != 0u64 {
         true -> blocks? transfer(gate, child, issued, part, endpoint),
         _ -> blocks? refuse(gate, child, issued, |services|::TAKEN)
     }
-    machine transfer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64, endpoint: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+    machine transfer(
+        gate: @|kernel|::Gate,
+        child: @mutable |admission_main|::Admitted,
+        issued: |main|::Ticket,
+        part: u64,
+        endpoint: u64
+    ) -> u64
+        requires part <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable granted: [u64; 8];
         granted[1] = 1u64;
         let status: u64 = blocks? |main|::reply_endpoint_to(gate, @mutable child.listener, issued, @granted, endpoint);
@@ -67,18 +128,44 @@ machine storage(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitte
             _ -> (status)
         }
     }
-    machine moved(child: @mutable |admission_main|::Admitted, part: u64) -> u64 requires part <= 1u64 {
+    machine moved(
+        child: @mutable |admission_main|::Admitted,
+        part: u64
+    ) -> u64
+        requires part <= 1u64
+    {
         child.offers[part] = 0u64;
         0u64
     }
 }
-machine producer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+machine producer(
+    gate: @|kernel|::Gate,
+    child: @mutable |admission_main|::Admitted,
+    issued: |main|::Ticket,
+    part: u64
+) -> u64
+    requires part <= 1u64
+    reaches none
+    blocks?
+    terminates?
+{
     let endpoint: u64 = child.producer_offers[part];
     transition endpoint != 0u64 {
         true -> blocks? transfer(gate, child, issued, part, endpoint),
         _ -> blocks? refuse(gate, child, issued, |services|::TAKEN)
     }
-    machine transfer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64, endpoint: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+    machine transfer(
+        gate: @|kernel|::Gate,
+        child: @mutable |admission_main|::Admitted,
+        issued: |main|::Ticket,
+        part: u64,
+        endpoint: u64
+    ) -> u64
+        requires part <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable granted: [u64; 8];
         granted[1] = 1u64;
         let status: u64 = blocks? |main|::reply_endpoint_to(gate, @mutable child.listener, issued, @granted, endpoint);
@@ -87,18 +174,44 @@ machine producer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitt
             _ -> (status)
         }
     }
-    machine moved(child: @mutable |admission_main|::Admitted, part: u64) -> u64 requires part <= 1u64 {
+    machine moved(
+        child: @mutable |admission_main|::Admitted,
+        part: u64
+    ) -> u64
+        requires part <= 1u64
+    {
         child.producer_offers[part] = 0u64;
         0u64
     }
 }
-machine capture(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+machine capture(
+    gate: @|kernel|::Gate,
+    child: @mutable |admission_main|::Admitted,
+    issued: |main|::Ticket,
+    part: u64
+) -> u64
+    requires part <= 1u64
+    reaches none
+    blocks?
+    terminates?
+{
     let endpoint: u64 = child.capture_offers[part];
     transition endpoint != 0u64 {
         true -> blocks? transfer(gate, child, issued, part, endpoint),
         _ -> blocks? refuse(gate, child, issued, |services|::TAKEN)
     }
-    machine transfer(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, part: u64, endpoint: u64) -> u64 requires part <= 1u64 reaches none blocks? terminates? {
+    machine transfer(
+        gate: @|kernel|::Gate,
+        child: @mutable |admission_main|::Admitted,
+        issued: |main|::Ticket,
+        part: u64,
+        endpoint: u64
+    ) -> u64
+        requires part <= 1u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable granted: [u64; 8];
         granted[1] = 1u64;
         let status: u64 = blocks? |main|::reply_endpoint_to(gate, @mutable child.listener, issued, @granted, endpoint);
@@ -107,12 +220,26 @@ machine capture(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitte
             _ -> (status)
         }
     }
-    machine moved(child: @mutable |admission_main|::Admitted, part: u64) -> u64 requires part <= 1u64 {
+    machine moved(
+        child: @mutable |admission_main|::Admitted,
+        part: u64
+    ) -> u64
+        requires part <= 1u64
+    {
         child.capture_offers[part] = 0u64;
         0u64
     }
 }
-machine refuse(gate: @|kernel|::Gate, child: @mutable |admission_main|::Admitted, issued: |main|::Ticket, code: u64) -> u64 reaches none blocks? terminates? {
+machine refuse(
+    gate: @|kernel|::Gate,
+    child: @mutable |admission_main|::Admitted,
+    issued: |main|::Ticket,
+    code: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     mutable refusal: [u64; 8];
     refusal[0] = code;
     blocks? |main|::reply_to(gate, @mutable child.listener, issued, @refusal)
