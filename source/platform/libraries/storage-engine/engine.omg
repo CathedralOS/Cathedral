@@ -558,49 +558,52 @@ machine descend_to_leaf(
     }
 }
 
-// Read the full value (inline or overflow chain) for a validated LeafEntry into `out_val`.
+// Read the full value (inline or overflow chain) for a validated LeafEntry into `destination_bytes`.
 machine read_entry_value(
     backing: @[u8],
-    pages: u64,
-    leaf_buf: @[u8; 4096],
-    e: |leaf|::LeafEntry,
-    out_val: @mutable [u8]
+    volume_page_count: u64,
+    leaf_page_buffer: @[u8; 4096],
+    entry: |leaf|::LeafEntry,
+    destination_bytes: @mutable [u8]
 ) -> GetOutcome
-    requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+    requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES
     reaches none
 {
-    transition e.val_len > |page|::MAX_VALUE_BYTES {
+    transition entry.val_len > |page|::MAX_VALUE_BYTES {
         true -> (GetOutcome::Err { error: |error|::EngineError::Corrupt }),
-        _ -> check_out(backing, pages, leaf_buf, e, out_val)
+        _ -> check_destination_capacity(backing, volume_page_count, leaf_page_buffer, entry, destination_bytes)
     }
-    machine check_out(
+    machine check_destination_capacity(
         backing: @[u8],
-        pages: u64,
-        leaf_buf: @[u8; 4096],
-        e: |leaf|::LeafEntry,
-        out_val: @mutable [u8]
+        volume_page_count: u64,
+        leaf_page_buffer: @[u8; 4096],
+        entry: |leaf|::LeafEntry,
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && e.val_len <= |page|::MAX_VALUE_BYTES
+        requires volume_page_count >= |superblock|::MIN_PAGES && volume_page_count <= |superblock|::MAX_PAGES && entry.val_len <= |page|::MAX_VALUE_BYTES
         reaches none
     {
-        transition out_val.length < e.val_len {
+        transition destination_bytes.length < entry.val_len {
             true -> (GetOutcome::Err { error: |error|::EngineError::Capacity }),
-            _ -> dispatch_read(backing, pages, leaf_buf, e, out_val)
+            _ -> read_inline_or_overflow(backing, volume_page_count, leaf_page_buffer, entry, destination_bytes)
         }
     }
-    machine dispatch_read(
+    machine read_inline_or_overflow(
         backing: @[u8],
-        pages: u64,
-        leaf_buf: @[u8; 4096],
-        e: |leaf|::LeafEntry,
-        out_val: @mutable [u8]
+        volume_page_count: u64,
+        leaf_page_buffer: @[u8; 4096],
+        entry: |leaf|::LeafEntry,
+        destination_bytes: @mutable [u8]
     ) -> GetOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && e.val_len <= |page|::MAX_VALUE_BYTES && out_val.length >= e.val_len
+        requires volume_page_count >= |superblock|::MIN_PAGES
+            && volume_page_count <= |superblock|::MAX_PAGES
+            && entry.val_len <= |page|::MAX_VALUE_BYTES
+            && destination_bytes.length >= entry.val_len
         reaches none
     {
-        transition e.is_overflow {
-            true -> read_overflow_chain(backing, pages, e.overflow_page, e.val_len, out_val),
-            _ -> read_inline(leaf_buf, e.val_offset, e.val_len, out_val)
+        transition entry.is_overflow {
+            true -> read_overflow_chain(backing, volume_page_count, entry.overflow_page, entry.val_len, destination_bytes),
+            _ -> read_inline(leaf_page_buffer, entry.val_offset, entry.val_len, destination_bytes)
         }
     }
     machine read_inline(
