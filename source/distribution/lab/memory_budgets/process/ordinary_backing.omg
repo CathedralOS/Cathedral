@@ -25,46 +25,46 @@ public machine verify_local_carving(
     requires ext.length >= 4096u64
     reaches none
 {
-    let base_orig: u64 = ext.base as u64;
-    let len_orig: u64 = ext.length;
+    let original_base: u64 = ext.base as u64;
+    let original_byte_count: u64 = ext.length;
     // Split 1: carve 256-byte sub-extent + remainder, then split remainder at 512 bytes.
-    let p1: |backing|::BackingParts = |backing|::split_backing(ext, 256u64);
-    let p2: |backing|::BackingParts = |backing|::split_backing(p1.rest, 512u64);
+    let first_split: |backing|::BackingParts = |backing|::split_backing(ext, 256u64);
+    let second_split: |backing|::BackingParts = |backing|::split_backing(first_split.rest, 512u64);
     // Re-merge both pairs back into the original full extent (conserving linear ownership).
-    let m1: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(p1.taken, p2.taken);
-    let restored: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(m1, p2.rest);
+    let merged_prefix: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(first_split.taken, second_split.taken);
+    let restored_extent: |extent|::Extent in |backing|::OrdinaryBacking = |backing|::merge_backing(merged_prefix, second_split.rest);
     // Also exercise `cathedral_user_heap` fine-grained alloc/dealloc/coalesce locally.
-    mutable h: |uheap|::Heap = |uheap|::empty();
-    let _init: |uheap|::HeapOutcome = |uheap|::initialize(@mutable h, base_orig, len_orig);
-    let a1: |uheap|::AllocOutcome = |uheap|::alloc(@mutable h, 48u64, 16u64);
-    let a2: |uheap|::AllocOutcome = |uheap|::alloc(@mutable h, 192u64, 32u64);
-    let a3: |uheap|::AllocOutcome = |uheap|::alloc(@mutable h, 512u64, 64u64);
-    dealloc_if(@mutable h, a1, 48u64);
-    dealloc_if(@mutable h, a2, 192u64);
-    dealloc_if(@mutable h, a3, 512u64);
-    restored
+    mutable heap: |uheap|::Heap = |uheap|::empty();
+    let _init: |uheap|::HeapOutcome = |uheap|::initialize(@mutable heap, original_base, original_byte_count);
+    let small_allocation: |uheap|::AllocOutcome = |uheap|::alloc(@mutable heap, 48u64, 16u64);
+    let medium_allocation: |uheap|::AllocOutcome = |uheap|::alloc(@mutable heap, 192u64, 32u64);
+    let large_allocation: |uheap|::AllocOutcome = |uheap|::alloc(@mutable heap, 512u64, 64u64);
+    deallocate_if_allocated(@mutable heap, small_allocation, 48u64);
+    deallocate_if_allocated(@mutable heap, medium_allocation, 192u64);
+    deallocate_if_allocated(@mutable heap, large_allocation, 512u64);
+    restored_extent
 
-    machine dealloc_if(
-        h: @mutable |uheap|::Heap,
-        out: |uheap|::AllocOutcome,
-        sz: u64
+    machine deallocate_if_allocated(
+        heap: @mutable |uheap|::Heap,
+        allocation_result: |uheap|::AllocOutcome,
+        allocation_byte_count: u64
     )
         reaches none
     {
-        transition out {
-            |uheap|::AllocOutcome::Allocated { addr } -> drop_ok(h, addr, sz),
+        transition allocation_result {
+            |uheap|::AllocOutcome::Allocated { addr } -> deallocate_address(heap, addr, allocation_byte_count),
             |uheap|::AllocOutcome::Exhausted -> done()
         }
     }
 
-    machine drop_ok(
-        h: @mutable |uheap|::Heap,
+    machine deallocate_address(
+        heap: @mutable |uheap|::Heap,
         addr: u64,
-        sz: u64
+        allocation_byte_count: u64
     )
         reaches none
     {
-        let _r: |uheap|::HeapOutcome = |uheap|::dealloc(h, addr, sz);
+        let _r: |uheap|::HeapOutcome = |uheap|::dealloc(heap, addr, allocation_byte_count);
     }
 
     machine done()
@@ -90,8 +90,8 @@ machine check_one_request(
 {
     let initial_resource_budget: |c|::BudgetSnap = |c|::read_budget(gate);
     let initial_physical_budget: |c|::PhysSnap = |c|::read_phys(gate);
-    let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, |backing|::STANDARD_ALIGN);
-    transition res {
+    let backing_allocation_result: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, |backing|::STANDARD_ALIGN);
+    transition backing_allocation_result {
         |backing|::BackingResult::Granted { claim } ->
             blocks? verify_claim(gate, initial_resource_budget, initial_physical_budget, claim, min_bytes, expected_bytes),
         |backing|::BackingResult::Refused { code } -> (false)
@@ -176,8 +176,8 @@ machine verify_refusals(
         reaches none
         blocks?
     {
-        let res: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, align);
-        transition res {
+        let backing_allocation_result: |backing|::BackingResult = blocks? |backing|::allocate_bytes(gate, min_bytes, align);
+        transition backing_allocation_result {
             |backing|::BackingResult::Refused { code } -> (code == expected),
             |backing|::BackingResult::Granted { claim } -> blocks? unexpected_grant(gate, claim)
         }
