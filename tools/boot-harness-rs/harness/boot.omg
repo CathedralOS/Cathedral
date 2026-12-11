@@ -145,7 +145,10 @@ reaches none {
                                                                                     true -> "tools/boot-harness-rs/profiles/notes.json",
                                                                                     false -> match |u|::bytes_eq(mode, "notes-recovery-test") {
                                                                                         true -> "tools/boot-harness-rs/profiles/notes-recovery.json",
-                                                                                        false -> "source/distribution/profile.json"
+                                                                                        false -> match |u|::bytes_eq(mode, "volume-test") {
+                                                                                            true -> "tools/boot-harness-rs/profiles/volume.json",
+                                                                                            false -> "source/distribution/profile.json"
+                                                                                        }
                                                                                     }
                                                                                 }
                                                                             }
@@ -185,6 +188,7 @@ reaches none {
         || |u|::bytes_eq(mode, "smoke")
         || interactive_mode(mode)
         || |u|::bytes_eq(mode, "database-test")
+        || |u|::bytes_eq(mode, "volume-test")
         || |u|::bytes_eq(mode, "objects-test")
         || |u|::bytes_eq(mode, "objects-retention-test")
         || |u|::bytes_eq(mode, "batch-test")
@@ -696,7 +700,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                     true -> blocks? run_audio_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa),
                     false -> match protocol_marker(mode).length > 0 {
                         true -> blocks? run_protocol_mode(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
-                        false -> match |u|::bytes_eq(mode, "database-test") || |u|::bytes_eq(mode, "objects-test") || |u|::bytes_eq(mode, "objects-retention-test") || |u|::bytes_eq(mode, "batch-test") || |u|::bytes_eq(mode, "deletion-test") || |u|::bytes_eq(mode, "watch-test") || |u|::bytes_eq(mode, "update-test") {
+                        false -> match |u|::bytes_eq(mode, "database-test") || |u|::bytes_eq(mode, "volume-test") || |u|::bytes_eq(mode, "objects-test") || |u|::bytes_eq(mode, "objects-retention-test") || |u|::bytes_eq(mode, "batch-test") || |u|::bytes_eq(mode, "deletion-test") || |u|::bytes_eq(mode, "watch-test") || |u|::bytes_eq(mode, "update-test") {
                         true -> blocks? run_lab_storage_suite(
                             repo, compiler, target, qr_bin, mode, out_dir, timeout_ms,
                             memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
@@ -738,7 +742,9 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         transition blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli) {
             true -> match |u|::bytes_eq(mode, "database-test") {
                 true -> blocks? run_db_boots(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg),
-                false -> match |u|::bytes_eq(mode, "objects-test") {
+                false -> match |u|::bytes_eq(mode, "volume-test") {
+                    true -> blocks? run_volume_suite(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg),
+                    false -> match |u|::bytes_eq(mode, "objects-test") {
                     true -> blocks? run_obj_boots(repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg),
                     false -> match |u|::bytes_eq(mode, "batch-test") {
                         true -> blocks? run_three_boot_lab(
@@ -770,8 +776,92 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         }
                     }
                 }
+                }
             },
             false -> |u|::fail("boot: failed building volume-cli for storage lab suite")
+        }
+
+        machine run_volume_suite<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            staged: @|bnd|::StageResult, disk_arg: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+            mutable exp_p: |u|::PathBuf;
+            transition |u|::p_join(out_dir, "expected.raw", @mutable exp_p) {
+                true -> blocks? run_vol_steps(
+                    repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                    |u|::pslice(@staged.disk_path), |u|::pslice(@exp_p), disk_arg
+                ),
+                false -> |u|::fail("boot: failed building volume-test expected.raw path")
+            }
+
+            machine run_vol_steps<'c>(
+                repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'c [u8], timeout_ms: @'c [u8],
+                memory_mib: @'c [u8], qemu_exe: @'c [u8], oa: @'c OvmfArgs,
+                disk_p: @'c [u8], exp_p: @'c [u8], disk_arg: @'c [u8]
+            ) -> i32
+            requires oa.count == 2 || oa.count == 4
+            blocks? terminates?
+            reaches |launch_auth|::ProgramLaunch {
+                let env: [@'c [u8]; 0] = [];
+                let pre1: [@'c [u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", "Cathedral volume: flushed"];
+                let r1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, true, disk_arg, true, repo);
+                transition r1 == 0 {
+                    true -> {
+                        let p1: [@'c [u8]; 4] = ["patch-lab", "write-expect", exp_p, "4194304"];
+                        let c1: [@'c [u8]; 3] = ["compare-exact", exp_p, disk_p];
+                        let p2d: [@'c [u8]; 4] = ["patch-lab", "flip-copy0", disk_p, "4194304"];
+                        let p2e: [@'c [u8]; 4] = ["patch-lab", "flip-copy0", exp_p, "4194304"];
+                        let ok1: bool = (blocks? |u|::spawn_inherit(vcli, @p1[..], repo, @env[..])) == 0
+                            && (blocks? |u|::spawn_inherit(vcli, @c1[..], repo, @env[..])) == 0
+                            && (blocks? |u|::spawn_inherit(vcli, @p2d[..], repo, @env[..])) == 0
+                            && (blocks? |u|::spawn_inherit(vcli, @p2e[..], repo, @env[..])) == 0;
+                        transition ok1 {
+                            true -> {
+                                let pre2: [@'c [u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", "Cathedral volume: reopened"];
+                                let r2: i32 = blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, true, disk_arg, true, repo);
+                                transition r2 == 0 {
+                                    true -> {
+                                        let p3d: [@'c [u8]; 4] = ["patch-lab", "flip-copy1-gen2", disk_p, "4194304"];
+                                        let p3e: [@'c [u8]; 4] = ["patch-lab", "flip-copy1-gen2", exp_p, "4194304"];
+                                        let ok2: bool = (blocks? |u|::spawn_inherit(vcli, @c1[..], repo, @env[..])) == 0
+                                            && (blocks? |u|::spawn_inherit(vcli, @p3d[..], repo, @env[..])) == 0
+                                            && (blocks? |u|::spawn_inherit(vcli, @p3e[..], repo, @env[..])) == 0;
+                                        transition ok2 {
+                                            true -> {
+                                                let pre3: [@'c [u8]; 5] = ["--protocol", out_dir, timeout_ms, "0", "Cathedral volume: refused"];
+                                                let r3: i32 = blocks? spawn_with_qemu(qr_bin, @pre3[..], memory_mib, qemu_exe, oa, true, disk_arg, true, repo);
+                                                transition r3 == 0 {
+                                                    true -> {
+                                                        let p4d: [@'c [u8]; 4] = ["patch-lab", "restore-both", disk_p, "4194304"];
+                                                        let p4e: [@'c [u8]; 4] = ["patch-lab", "restore-both", exp_p, "4194304"];
+                                                        let vg: [@'c [u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "4194304"];
+                                                        let op: [@'c [u8]; 4] = ["open", disk_p, "4096", "4194304"];
+                                                        let ok3: bool = (blocks? |u|::spawn_inherit(vcli, @c1[..], repo, @env[..])) == 0
+                                                            && (blocks? |u|::spawn_inherit(vcli, @p4d[..], repo, @env[..])) == 0
+                                                            && (blocks? |u|::spawn_inherit(vcli, @p4e[..], repo, @env[..])) == 0
+                                                            && (blocks? |u|::spawn_inherit(vcli, @vg[..], repo, @env[..])) == 0
+                                                            && (blocks? |u|::spawn_inherit(vcli, @op[..], repo, @env[..])) == 0;
+                                                        match ok3 { true -> 0, false -> 1 }
+                                                    },
+                                                    false -> r3
+                                                }
+                                            },
+                                            false -> 1
+                                        }
+                                    },
+                                    false -> r2
+                                }
+                            },
+                            false -> 1
+                        }
+                    },
+                    false -> r1
+                }
+            }
         }
 
         machine run_one_lab_boot<'b>(
@@ -1458,6 +1548,7 @@ reaches none {
         && is_valid_boot_mode("interactive")
         && is_valid_boot_mode("interactive-stage")
         && is_valid_boot_mode("database-test")
+        && is_valid_boot_mode("volume-test")
         && is_valid_boot_mode("objects-test")
         && is_valid_boot_mode("objects-retention-test")
         && is_valid_boot_mode("batch-test")
@@ -1511,6 +1602,7 @@ reaches none {
         && |u|::bytes_eq(profile_rel_for_mode("database-recovery-test"), "tools/boot-harness-rs/profiles/matrix-database-recovery.json")
         && |u|::bytes_eq(profile_rel_for_mode("notes-test"), "tools/boot-harness-rs/profiles/notes.json")
         && |u|::bytes_eq(profile_rel_for_mode("notes-recovery-test"), "tools/boot-harness-rs/profiles/notes-recovery.json")
+        && |u|::bytes_eq(profile_rel_for_mode("volume-test"), "tools/boot-harness-rs/profiles/volume.json")
         && |u|::bytes_eq(profile_rel_for_mode("update-test"), "tools/boot-harness-rs/profiles/update.json")
         && |u|::bytes_eq(profile_rel_for_mode("ipc-test"), "tools/boot-harness-rs/profiles/channels.json")
 }
