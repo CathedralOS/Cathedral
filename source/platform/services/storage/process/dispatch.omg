@@ -8,6 +8,7 @@ use {wire}/storage.omg as wire;
 use {wire}/metadata.omg;
 use {wire}/entry.omg;
 use {wire}/watch.omg as watch_wire;
+use {wire}/deletion.omg as del_wire;
 use {db}/error.omg as db_err;
 use {db}/records.omg as db_rec;
 use {runtime}/kernel.omg;
@@ -17,6 +18,7 @@ use {disk_eng}/volume.omg;
 use {disk_eng}/engine.omg as eng;
 use store_ops.omg as db_ops;
 use store.omg as db_store;
+use crypto_keys.omg as ckeys;
 use collection.omg as db_coll;
 use batch.omg as db_batch;
 use deletion.omg as db_del;
@@ -1569,8 +1571,9 @@ machine dispatch_core(
         blocks?
         terminates?
     {
+        let valid_create_exp: bool = r.expected == 0u64 || r.expected == |del_wire|::CREATE_FLAG_CRYPTO_ERASABLE;
         transition {
-            r.op == |wire|::CREATE_NAMED && (r.object != 0u64 || r.expected != 0u64 || r.len < |metadata|::BYTES) ->
+            r.op == |wire|::CREATE_NAMED && (r.object != 0u64 || !valid_create_exp || r.len < |metadata|::BYTES) ->
                 (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Invalid }),
             r.len > |wire|::MAX_BYTES -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::TooLarge }),
             obj_handle != 0u64 -> blocks? check_attached_pub(engine, gate, clock, vol, root, wt, r, obj_handle, out_pkt, flags),
@@ -1793,7 +1796,7 @@ machine dispatch_core(
             blocks?
             terminates?
         {
-            let prep: |db_ops|::ObjectOutcome = blocks? |db_store|::store_create_named(
+            let prep: |db_ops|::ObjectOutcome = blocks? |db_store|::store_create_named_with_mode(
                 engine,
                 gate,
                 clock,
@@ -1801,6 +1804,7 @@ machine dispatch_core(
                 root,
                 r.argument,
                 val,
+                r.expected == |del_wire|::CREATE_FLAG_CRYPTO_ERASABLE,
                 obj_handle,
                 64u64,
                 r.len - 64u64
@@ -2253,9 +2257,105 @@ public machine handle_request(
     {
         transition dr {
             |db_del|::DeleteReply::Packet -> (DispatchReply::Packet),
-            |db_del|::DeleteReply::PreparedDelete { object, revision, old_parent } ->
-                finish_dispatch(out_pkt, blocks? |ws|::capture_and_commit_delete(engine, gate, clock, vol, root, wt, object, revision, old_parent)),
+            |db_del|::DeleteReply::PreparedDelete { object, revision, old_parent, crypto_erased } ->
+                blocks? commit_del_maybe_sanitize(engine, gate, clock, vol, root, wt, out_pkt, object, revision, old_parent, crypto_erased),
             |db_del|::DeleteReply::Fatal { error } -> (DispatchReply::Fatal { error: error })
+        }
+
+        machine max_u64(
+            a: u64,
+            b: u64
+        ) -> u64
+            reaches none
+        {
+            transition a >= b {
+                true -> (a),
+                _ -> (b)
+            }
+        }
+
+        machine commit_del_maybe_sanitize(
+            engine: @mutable |eng|::Engine,
+            gate: @|kernel|::Gate,
+            clock: u64,
+            vol: @mutable |volume|::DiskVolume,
+            root: u8,
+            wt: @mutable |ws|::WatchTable,
+            out_pkt: @mutable [u8; 64],
+            object: u64,
+            revision: u64,
+            old_parent: u64,
+            crypto_erased: bool
+        ) -> DispatchReply
+            reaches none
+            blocks?
+            terminates?
+        {
+            let pre_hw: u64 = |eng|::engine_high_water_page(engine);
+            let committed: |db_ops|::UnitOutcome = blocks? |ws|::capture_and_commit_delete(engine, gate, clock, vol, root, wt, object, revision, old_parent);
+            transition committed {
+                |db_ops|::UnitOutcome::Err { error } -> reply_from_error(out_pkt, error),
+                |db_ops|::UnitOutcome::Ok -> blocks? maybe_sanitize(engine, gate, clock, vol, out_pkt, pre_hw, crypto_erased)
+            }
+        }
+
+        machine maybe_sanitize(
+            engine: @mutable |eng|::Engine,
+            gate: @|kernel|::Gate,
+            clock: u64,
+            vol: @mutable |volume|::DiskVolume,
+            out_pkt: @mutable [u8; 64],
+            pre_hw: u64,
+            crypto_erased: bool
+        ) -> DispatchReply
+            reaches none
+            blocks?
+            terminates?
+        {
+            transition crypto_erased {
+                true -> blocks? load_scrub_water(engine, gate, clock, vol, out_pkt, pre_hw),
+                _ -> (DispatchReply::Packet)
+            }
+        }
+
+        machine load_scrub_water(
+            engine: @mutable |eng|::Engine,
+            gate: @|kernel|::Gate,
+            clock: u64,
+            vol: @mutable |volume|::DiskVolume,
+            out_pkt: @mutable [u8; 64],
+            pre_hw: u64
+        ) -> DispatchReply
+            reaches none
+            blocks?
+            terminates?
+        {
+            let sw: |db_ops|::U64Outcome = blocks? |ckeys|::read_scrub_water(engine, gate, clock, vol);
+            transition sw {
+                |db_ops|::U64Outcome::Err { error } -> reply_from_error(out_pkt, error),
+                |db_ops|::U64Outcome::Ok { value } -> blocks? run_sanitize(engine, gate, clock, vol, out_pkt, max_u64(value, pre_hw))
+            }
+        }
+
+        machine run_sanitize(
+            engine: @mutable |eng|::Engine,
+            gate: @|kernel|::Gate,
+            clock: u64,
+            vol: @mutable |volume|::DiskVolume,
+            out_pkt: @mutable [u8; 64],
+            base_hw: u64
+        ) -> DispatchReply
+            reaches none
+            blocks?
+            terminates?
+        {
+            let post_hw: u64 = |eng|::engine_high_water_page(engine);
+            let limit: u64 = max_u64(base_hw, post_hw);
+            let s: |eng|::TxOutcome = blocks? |eng|::engine_sanitize_after_erasure(engine, gate, clock, vol, limit);
+            transition s {
+                |eng|::TxOutcome::Ok -> (DispatchReply::Packet),
+                |eng|::TxOutcome::Err { error } -> reply_from_error(out_pkt, |db_ops|::map_engine_err(error))
+            }
         }
     }
     machine wrap_watch(

@@ -12,12 +12,13 @@ use {disk_eng}/volume.omg;
 use {disk_eng}/engine.omg as eng;
 use store_ops.omg as db_ops;
 use store.omg as db_store;
+use crypto_keys.omg as ckeys;
 
 const MAX_U64: u64 = 0xffffffffffffffffu64;
 
 public data DeleteReply [copy] {
     case Packet;
-    case PreparedDelete(object: u64, revision: u64, old_parent: u64);
+    case PreparedDelete(object: u64, revision: u64, old_parent: u64, crypto_erased: bool);
     case Fatal(error: |db_err|::StoreError);
 }
 
@@ -1220,6 +1221,18 @@ public machine handle_delete(
         }
     }
 
+    machine abort_status(
+        engine: @mutable |eng|::Engine,
+        vol: @mutable |volume|::DiskVolume,
+        out_pkt: @mutable [u8; 64],
+        status: u64
+    ) -> DeleteReply
+        reaches none
+    {
+        _ = |eng|::engine_abort(engine, vol);
+        set_err(out_pkt, status)
+    }
+
     machine guard_empty_tx(
         engine: @mutable |eng|::Engine,
         gate: @|kernel|::Gate,
@@ -1237,7 +1250,49 @@ public machine handle_delete(
     {
         transition child_count != 0u64 {
             true -> abort_reply(engine, vol, out_pkt, |db_err|::StoreError::NotEmpty),
+            _ -> blocks? check_crypto_key_tx(engine, gate, clock, vol, root, r, head, out_pkt)
+        }
+    }
+
+    machine check_crypto_key_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.argument == |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC {
+            true -> blocks? lookup_crypto_key_tx(engine, gate, clock, vol, root, r, head, out_pkt),
             _ -> blocks? check_pin_conflict(engine, gate, clock, vol, root, r, head, out_pkt)
+        }
+    }
+
+    machine lookup_crypto_key_tx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let lk: |ckeys|::RefKeyLookup = blocks? |ckeys|::lookup_ref_key(engine, gate, clock, vol, root, r.object);
+        transition lk {
+            |ckeys|::RefKeyLookup::Found { record } -> blocks? check_pin_conflict(engine, gate, clock, vol, root, r, head, out_pkt),
+            |ckeys|::RefKeyLookup::NotFound -> abort_status(engine, vol, out_pkt, |del_wire|::UNSUPPORTED_POLICY),
+            |ckeys|::RefKeyLookup::Err { error } -> abort_reply(engine, vol, out_pkt, error)
         }
     }
 
@@ -1255,7 +1310,7 @@ public machine handle_delete(
         blocks?
         terminates?
     {
-        transition r.argument == |del_wire|::DELETE_POLICY_NO_HISTORY {
+        transition r.argument == |del_wire|::DELETE_POLICY_NO_HISTORY || r.argument == |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC {
             true -> blocks? check_pinned(engine, gate, clock, vol, root, r, head, out_pkt),
             _ -> blocks? load_quota_tx(engine, gate, clock, vol, root, r, head, out_pkt)
         }
@@ -1385,7 +1440,7 @@ public machine handle_delete(
         blocks?
         terminates?
     {
-        transition r.argument == |del_wire|::DELETE_POLICY_NO_HISTORY {
+        transition r.argument == |del_wire|::DELETE_POLICY_NO_HISTORY || r.argument == |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC {
             true -> blocks? do_purge(engine, gate, clock, vol, root, r, head, charged, out_pkt),
             _ -> blocks? record_audit_tx(engine, gate, clock, vol, root, r, head, 0u64, charged, out_pkt)
         }
@@ -1409,7 +1464,52 @@ public machine handle_delete(
         let pr: |db_ops|::U64Outcome = blocks? purge_object_events(engine, gate, clock, vol, root, r.object, charged);
         transition pr {
             |db_ops|::U64Outcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
-            |db_ops|::U64Outcome::Ok { value } -> blocks? record_audit_tx(engine, gate, clock, vol, root, r, head, value, charged, out_pkt)
+            |db_ops|::U64Outcome::Ok { value } -> blocks? maybe_remove_ref_key(engine, gate, clock, vol, root, r, head, value, charged, out_pkt)
+        }
+    }
+
+    machine maybe_remove_ref_key(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        events_removed: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition r.argument == |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC {
+            true -> blocks? do_remove_ref_key(engine, gate, clock, vol, root, r, head, events_removed, charged, out_pkt),
+            _ -> blocks? record_audit_tx(engine, gate, clock, vol, root, r, head, events_removed, charged, out_pkt)
+        }
+    }
+
+    machine do_remove_ref_key(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        r: @|wire|::Request,
+        head: @|db_rec|::Head,
+        events_removed: u64,
+        charged: @mutable |db_ops|::Charged,
+        out_pkt: @mutable [u8; 64]
+    ) -> DeleteReply
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rk: |db_ops|::UnitOutcome = blocks? |ckeys|::remove_ref_key_tx(engine, gate, clock, vol, root, r.object, charged);
+        transition rk {
+            |db_ops|::UnitOutcome::Err { error } -> abort_reply(engine, vol, out_pkt, error),
+            |db_ops|::UnitOutcome::Ok -> blocks? record_audit_tx(engine, gate, clock, vol, root, r, head, events_removed, charged, out_pkt)
         }
     }
 
@@ -1542,7 +1642,8 @@ public machine handle_delete(
         DeleteReply::PreparedDelete {
             object: rec.object,
             revision: rec.revision,
-            old_parent: old_parent
+            old_parent: old_parent,
+            crypto_erased: r.argument == |del_wire|::DELETE_POLICY_CRYPTOGRAPHIC
         }
     }
 }

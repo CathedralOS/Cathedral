@@ -1,0 +1,1042 @@
+// Per-reference key lookup, allocation, scrubbing high-water bookkeeping, and
+// independent re-keyed copy helpers for the pure-Omega storage service.
+use {omega}/language/core/math/nat.omg;
+use {db}/error.omg as db_err;
+use {db}/records.omg as db_rec;
+use {db}/crypto.omg as db_crypto;
+use {layout}/layout.omg;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {disk_eng}/volume.omg;
+use {disk_eng}/engine.omg as eng;
+use store_ops.omg as db_ops;
+
+public data RefKeyLookup [copy] {
+    case Found(record: |db_crypto|::RefKeyRecord);
+    case NotFound;
+    case Err(error: |db_err|::StoreError);
+}
+
+public data ManifestDigestOutcome [copy] {
+    case Ok(digest: [u8; 32]);
+    case Err(error: |db_err|::StoreError);
+}
+
+public machine lookup_ref_key(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64
+) -> RefKeyLookup
+    reaches none
+    blocks?
+    terminates?
+{
+    let kk: [u8; 10] = |db_rec|::ref_key_key(root, id);
+    mutable kbuf: [u8; 80];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @kk[..], @mutable kbuf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (RefKeyLookup::NotFound),
+        |eng|::GetOutcome::Err { error } -> (RefKeyLookup::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> decode_found(@kbuf, len, root, id)
+    }
+
+    machine decode_found(
+        kbuf: @[u8; 80],
+        len: u64,
+        root: u8,
+        id: u64
+    ) -> RefKeyLookup
+        reaches none
+    {
+        transition len == |db_rec|::REF_KEY_SIZE {
+            true -> wrap_dec(|db_rec|::decode_ref_key(@kbuf[0..80], root, id)),
+            _ -> (RefKeyLookup::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine wrap_dec(
+        d: |db_rec|::RefKeyDecode
+    ) -> RefKeyLookup
+        reaches none
+    {
+        transition d {
+            |db_rec|::RefKeyDecode::Valid { record } -> (RefKeyLookup::Found { record: record }),
+            |db_rec|::RefKeyDecode::Err { error } -> (RefKeyLookup::Err { error: error })
+        }
+    }
+}
+
+public machine peek_next_object_id(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let nk: [u8; 2] = |db_rec|::next_id_key(root);
+    mutable buf: [u8; 8];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @nk[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 1u64 }),
+        |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> parse_next(@buf, len)
+    }
+
+    machine parse_next(
+        buf: @[u8; 8],
+        len: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+    {
+        transition len == 8u64 {
+            true -> nonzero_or_one(|db_ops|::get_u64_le_slice(@buf[..], 0u64)),
+            _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine nonzero_or_one(
+        v: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+    {
+        transition v == 0u64 {
+            true -> (|db_ops|::U64Outcome::Ok { value: 1u64 }),
+            _ -> (|db_ops|::U64Outcome::Ok { value: v })
+        }
+    }
+}
+
+public machine peek_next_key_gen(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let sk: [u8; 2] = |db_rec|::key_seq_key(root);
+    mutable buf: [u8; 8];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @sk[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 1u64 }),
+        |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> parse_seq(@buf, len)
+    }
+
+    machine parse_seq(
+        buf: @[u8; 8],
+        len: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+    {
+        transition len == 8u64 {
+            true -> bump(|db_ops|::get_u64_le_slice(@buf[..], 0u64)),
+            _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine bump(
+        cur: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+    {
+        transition cur < 0xffffffffffffffffu64 {
+            true -> (|db_ops|::U64Outcome::Ok { value: cur + 1u64 }),
+            _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Capacity })
+        }
+    }
+}
+
+public machine store_ref_key_tx(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    rec: @|db_crypto|::RefKeyRecord,
+    charged: @mutable |db_ops|::Charged
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let kk: [u8; 10] = |db_rec|::ref_key_key(root, id);
+    let encoded: [u8; 80] = |db_rec|::encode_ref_key(rec);
+    let r1: |db_ops|::UnitOutcome = blocks? |db_ops|::ensure_record(engine, gate, clock, vol, @kk[..], @encoded[..], charged);
+    transition r1 {
+        |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+        |db_ops|::UnitOutcome::Ok -> blocks? write_seq(engine, gate, clock, vol, root, rec.key_gen)
+    }
+
+    machine write_seq(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        gen: u64
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let sk: [u8; 2] = |db_rec|::key_seq_key(root);
+        mutable sbuf: [u8; 8];
+        |db_ops|::put_u64_le_slice(@mutable sbuf[..], 0u64, gen);
+        blocks? |db_ops|::put_record(engine, gate, clock, vol, @sk[..], @sbuf[..])
+    }
+}
+
+public machine remove_ref_key_tx(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    id: u64,
+    charged: @mutable |db_ops|::Charged
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let kk: [u8; 10] = |db_rec|::ref_key_key(root, id);
+    blocks? |db_ops|::remove_if_present(engine, gate, clock, vol, @kk[..], charged)
+}
+
+public machine read_scrub_water(
+    engine: @|eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume
+) -> |db_ops|::U64Outcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let zk: [u8; 2] = |db_rec|::scrub_water_key();
+    mutable buf: [u8; 8];
+    let g: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @zk[..], @mutable buf[..]);
+    transition g {
+        |eng|::GetOutcome::NotFound -> (|db_ops|::U64Outcome::Ok { value: 2u64 }),
+        |eng|::GetOutcome::Err { error } -> (|db_ops|::U64Outcome::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> parse_w(@buf, len)
+    }
+
+    machine parse_w(
+        buf: @[u8; 8],
+        len: u64
+    ) -> |db_ops|::U64Outcome
+        reaches none
+    {
+        transition len == 8u64 {
+            true -> (|db_ops|::U64Outcome::Ok { value: |db_ops|::get_u64_le_slice(@buf[..], 0u64) }),
+            _ -> (|db_ops|::U64Outcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+}
+
+public machine bump_scrub_water_tx(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume
+) -> |db_ops|::UnitOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let cur_hw: u64 = |eng|::engine_high_water_page(engine);
+    let r: |db_ops|::U64Outcome = blocks? read_scrub_water(engine, gate, clock, vol);
+    transition r {
+        |db_ops|::U64Outcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+        |db_ops|::U64Outcome::Ok { value } -> blocks? maybe_store(engine, gate, clock, vol, value, cur_hw)
+    }
+
+    machine maybe_store(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        old_w: u64,
+        cur_hw: u64
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        // Include a 64-page headroom margin for pages allocated during this commit.
+        let target: u64 = cur_hw +% 64u64;
+        transition target > old_w {
+            true -> blocks? write_w(engine, gate, clock, vol, target),
+            _ -> (|db_ops|::UnitOutcome::Ok)
+        }
+    }
+
+    machine write_w(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        w: u64
+    ) -> |db_ops|::UnitOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let zk: [u8; 2] = |db_rec|::scrub_water_key();
+        mutable buf: [u8; 8];
+        |db_ops|::put_u64_le_slice(@mutable buf[..], 0u64, w);
+        blocks? |db_ops|::put_record(engine, gate, clock, vol, @zk[..], @buf[..])
+    }
+}
+
+// Re-encrypt a key-protected source object's manifest and chunks under a fresh
+// independent destination key inside an active write transaction, so COPY and
+// COPY_TREE produce cryptographically independent copies whose keys share
+// zero material with the source reference.
+public machine rekey_copy_manifest(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    src_id: u64,
+    src_head: @|db_rec|::Head,
+    src_key: @|db_crypto|::RefKeyRecord,
+    dst_id: u64,
+    dst_key: @|db_crypto|::RefKeyRecord,
+    charged: @mutable |db_ops|::Charged
+) -> ManifestDigestOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let src_ctx: |db_crypto|::RefKeyCtx = |db_crypto|::key_ctx_for(src_key, root, src_id, src_head.revision);
+    let dst_ctx: |db_crypto|::RefKeyCtx = |db_crypto|::key_ctx_for(dst_key, root, dst_id, 1u64);
+    let mk: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_MANIFEST, @src_head.manifest);
+    mutable src_m: [u8; 16689];
+    let gm: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @mk[..], @mutable src_m[..]);
+    transition gm {
+        |eng|::GetOutcome::NotFound -> (ManifestDigestOutcome::Err { error: |db_err|::StoreError::Corrupt }),
+        |eng|::GetOutcome::Err { error } -> (ManifestDigestOutcome::Err { error: |db_ops|::map_engine_err(error) }),
+        |eng|::GetOutcome::Found { len } -> blocks? dispatch_kind(engine, gate, clock, vol, root, src_head, @src_ctx, @dst_ctx, @src_m, len, charged)
+    }
+
+    machine dispatch_kind(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_head: @|db_rec|::Head,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        mlen: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> ManifestDigestOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition mlen <= |db_rec|::MAX_MANIFEST_BYTES {
+            true -> blocks? validate_and_run(engine, gate, clock, vol, root, src_head, src_ctx, dst_ctx, src_m, mlen, charged),
+            _ -> (ManifestDigestOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine validate_and_run(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_head: @|db_rec|::Head,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        mlen: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> ManifestDigestOutcome
+        requires mlen <= |db_rec|::MAX_MANIFEST_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let kind: |db_rec|::ManifestKind = |db_rec|::validate_manifest(src_head, @src_m[0..mlen]);
+        transition kind {
+            |db_rec|::ManifestKind::Err { error } -> (ManifestDigestOutcome::Err { error: error }),
+            |db_rec|::ManifestKind::Inline { payload_offset, payload_len } ->
+                blocks? rekey_inline(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, payload_offset, payload_len, charged),
+            |db_rec|::ManifestKind::Chunks { digests_offset, chunk_count } ->
+                blocks? rekey_chunks(engine, gate, clock, vol, root, src_head.len, src_ctx, dst_ctx, src_m, digests_offset, chunk_count, charged)
+        }
+    }
+
+    machine rekey_inline(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        payload_offset: u64,
+        payload_len: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> ManifestDigestOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition payload_offset == 17u64 && payload_len <= |db_rec|::INLINE_BYTES {
+            true -> blocks? do_inline(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, payload_len, charged),
+            _ -> (ManifestDigestOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine do_inline(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        payload_len: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> ManifestDigestOutcome
+        requires payload_len <= |db_rec|::INLINE_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable buf: [u8; 128];
+        |db_ops|::copy_bytes(@mutable buf[..], 0u64, @src_m[..], 17u64, payload_len);
+        |db_crypto|::crypt_range(@src_ctx.key, @src_ctx.nonce, 0u64, @mutable buf[0..payload_len]);
+        |db_crypto|::crypt_range(@dst_ctx.key, @dst_ctx.nonce, 0u64, @mutable buf[0..payload_len]);
+        mutable dst_m: [u8; 145];
+        let dlen: u64 = |layout|::encode_inline(4032u32, @buf[0..payload_len], @mutable dst_m[..]);
+        |db_crypto|::zero_bytes(@mutable buf[..]);
+        transition dlen <= 145u64 {
+            true -> blocks? store_new_manifest(engine, gate, clock, vol, root, @dst_m[0..dlen], charged),
+            _ -> (ManifestDigestOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine rekey_chunks(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        total_len: u64,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        digests_offset: u64,
+        chunk_count: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> ManifestDigestOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition total_len <= |db_rec|::MAX_BYTES && digests_offset == 17u64 && chunk_count >= 1u64 && chunk_count <= 521u64 {
+            true -> blocks? run_chunk_rekey(engine, gate, clock, vol, root, total_len, src_ctx, dst_ctx, src_m, chunk_count, charged),
+            _ -> (ManifestDigestOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine run_chunk_rekey(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        total_len: u64,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        chunk_count: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> ManifestDigestOutcome
+        requires total_len <= |db_rec|::MAX_BYTES && chunk_count >= 1u64 && chunk_count <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable dst_m: [u8; 16689];
+        // Copy 17-byte chunk manifest header (mode, total_len, chunk_bytes, chunk_count).
+        |db_ops|::copy_bytes(@mutable dst_m[..], 0u64, @src_m[..], 0u64, 17u64);
+        mutable cbuf: [u8; 4032];
+        mutable scratch: [u8; 4032];
+        let r: |db_ops|::UnitOutcome = blocks? loop_rekey(
+            engine,
+            gate,
+            clock,
+            vol,
+            root,
+            src_ctx,
+            dst_ctx,
+            src_m,
+            @mutable dst_m,
+            0u64,
+            chunk_count,
+            @mutable cbuf,
+            @mutable scratch,
+            charged
+        );
+        |db_crypto|::zero_bytes(@mutable cbuf[..]);
+        |db_crypto|::zero_bytes(@mutable scratch[..]);
+        transition r {
+            |db_ops|::UnitOutcome::Err { error } -> (ManifestDigestOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? store_new_manifest(engine, gate, clock, vol, root, @dst_m[0..(17u64 + chunk_count * 32u64)], charged)
+        }
+    }
+
+    machine loop_rekey(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        dst_m: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64,
+        cbuf: @mutable [u8; 4032],
+        scratch: @mutable [u8; 4032],
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires idx <= cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition idx < cc {
+            true -> blocks? step_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, cbuf, scratch, charged),
+            _ -> (|db_ops|::UnitOutcome::Ok)
+        }
+    }
+
+    machine step_rekey(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        dst_m: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64,
+        cbuf: @mutable [u8; 4032],
+        scratch: @mutable [u8; 4032],
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires idx < cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let src_d: [u8; 32] = read_digest(src_m, 17u64 + idx * 32u64);
+        let ck: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK, @src_d);
+        let gc: |eng|::GetOutcome = blocks? |eng|::engine_get(engine, gate, clock, vol, @ck[..], @mutable cbuf[..]);
+        transition gc {
+            |eng|::GetOutcome::NotFound -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt }),
+            |eng|::GetOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: |db_ops|::map_engine_err(error) }),
+            |eng|::GetOutcome::Found { len } ->
+                blocks? verify_and_put(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, @src_d, len, cbuf, scratch, charged)
+        }
+    }
+
+    machine verify_and_put(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        dst_m: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64,
+        src_d: @[u8; 32],
+        clen: u64,
+        cbuf: @mutable [u8; 4032],
+        scratch: @mutable [u8; 4032],
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires idx < cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition clen <= |db_rec|::CHUNK_BYTES {
+            true -> blocks? check_hash_and_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, src_d, clen, cbuf, scratch, charged),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine check_hash_and_rekey(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        dst_m: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64,
+        src_d: @[u8; 32],
+        clen: u64,
+        cbuf: @mutable [u8; 4032],
+        scratch: @mutable [u8; 4032],
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires idx < cc && cc <= 521u64 && clen <= |db_rec|::CHUNK_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let got_d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @cbuf[0..clen]);
+        transition |db_rec|::digest_equal(@got_d, src_d) {
+            true -> blocks? crypt_and_store_chunk(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, clen, cbuf, scratch, charged),
+            _ -> (|db_ops|::UnitOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine crypt_and_store_chunk(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        dst_m: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64,
+        clen: u64,
+        cbuf: @mutable [u8; 4032],
+        scratch: @mutable [u8; 4032],
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires idx < cc && cc <= 521u64 && clen <= |db_rec|::CHUNK_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let base: u64 = idx * |db_rec|::CHUNK_BYTES;
+        |db_crypto|::crypt_range(@src_ctx.key, @src_ctx.nonce, base, @mutable cbuf[0..clen]);
+        |db_crypto|::crypt_range(@dst_ctx.key, @dst_ctx.nonce, base, @mutable cbuf[0..clen]);
+        let dst_d: [u8; 32] = |layout|::digest(@|layout|::CHUNK_DOMAIN[..], @cbuf[0..clen]);
+        write_digest(dst_m, 17u64 + idx * 32u64, @dst_d);
+        let dck: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK, @dst_d);
+        let rc: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_record(engine, gate, clock, vol, @dck[..], @cbuf[0..clen], charged, @mutable scratch[..]);
+        transition rc {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? store_idx(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx, cc, @dst_d, cbuf, scratch, charged)
+        }
+    }
+
+    machine store_idx(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_ctx: @|db_crypto|::RefKeyCtx,
+        dst_ctx: @|db_crypto|::RefKeyCtx,
+        src_m: @[u8; 16689],
+        dst_m: @mutable [u8; 16689],
+        idx: u64,
+        cc: u64,
+        dst_d: @[u8; 32],
+        cbuf: @mutable [u8; 4032],
+        scratch: @mutable [u8; 4032],
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::UnitOutcome
+        requires idx < cc && cc <= 521u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let kk: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_CHUNK_INDEX, dst_d);
+        let empty: [u8; 0] = [];
+        let rk: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_small(engine, gate, clock, vol, @kk[..], @empty[..], charged);
+        transition rk {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::UnitOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok ->
+                blocks? loop_rekey(engine, gate, clock, vol, root, src_ctx, dst_ctx, src_m, dst_m, idx + 1u64, cc, cbuf, scratch, charged)
+        }
+    }
+
+    machine store_new_manifest(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        mbytes: @[u8],
+        charged: @mutable |db_ops|::Charged
+    ) -> ManifestDigestOutcome
+        requires mbytes.length <= |db_rec|::MAX_MANIFEST_BYTES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let md: [u8; 32] = |layout|::digest(@|layout|::MANIFEST_DOMAIN[..], mbytes);
+        let mk: [u8; 34] = |db_rec|::digest_key(root, |db_rec|::KIND_MANIFEST, @md);
+        mutable mscratch: [u8; 16689];
+        let rm: |db_ops|::UnitOutcome = blocks? |db_ops|::retain_record(engine, gate, clock, vol, @mk[..], mbytes, charged, @mutable mscratch[..]);
+        transition rm {
+            |db_ops|::UnitOutcome::Err { error } -> (ManifestDigestOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> (ManifestDigestOutcome::Ok { digest: md })
+        }
+    }
+
+    machine read_digest(
+        buf: @[u8; 16689],
+        off: u64
+    ) -> [u8; 32]
+        requires off <= 16657u64
+        reaches none
+    {
+        mutable out: [u8; 32];
+        step_rd(buf, off, @mutable out, 0u64);
+        out
+
+        machine step_rd(
+            buf: @[u8; 16689],
+            off: u64,
+            out: @mutable [u8; 32],
+            i: u64
+        )
+            requires off <= 16657u64 && i <= 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            transition i < 32u64 {
+                true -> put_rd(buf, off, out, i),
+                _ -> done_d()
+            }
+        }
+
+        machine put_rd(
+            buf: @[u8; 16689],
+            off: u64,
+            out: @mutable [u8; 32],
+            i: u64
+        )
+            requires off <= 16657u64 && i < 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            out[i] = buf[off + i];
+            step_rd(buf, off, out, i + 1u64)
+        }
+
+        machine done_d()
+            reaches none
+        {
+        }
+    }
+
+    machine write_digest(
+        buf: @mutable [u8; 16689],
+        off: u64,
+        d: @[u8; 32]
+    )
+        requires off <= 16657u64
+        reaches none
+    {
+        step_wd(buf, off, d, 0u64)
+
+        machine step_wd(
+            buf: @mutable [u8; 16689],
+            off: u64,
+            d: @[u8; 32],
+            i: u64
+        )
+            requires off <= 16657u64 && i <= 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            transition i < 32u64 {
+                true -> put_wd(buf, off, d, i),
+                _ -> done_w()
+            }
+        }
+
+        machine put_wd(
+            buf: @mutable [u8; 16689],
+            off: u64,
+            d: @[u8; 32],
+            i: u64
+        )
+            requires off <= 16657u64 && i < 32u64
+            reaches none
+            terminates by i -> |nat|::Nat::IncreasingTo(32u64)
+        {
+            buf[off + i] = d[i];
+            step_wd(buf, off, d, i + 1u64)
+        }
+
+        machine done_w()
+            reaches none
+        {
+        }
+    }
+}
+
+public machine read_tick_or_zero(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> u64
+    reaches none
+{
+    transition |time|::read(gate, clock) {
+        |time|::Tick::Read { value } -> (value),
+        _ -> (0u64)
+    }
+}
+
+// Place a copied object inside an active write transaction. If the source
+// reference carries a per-reference key, allocates a fresh independent key
+// for the destination reference and stream-re-encrypts its content before
+// placing it, ensuring zero shared key material between source and copy.
+public machine place_copied_object(
+    engine: @mutable |eng|::Engine,
+    gate: @|kernel|::Gate,
+    clock: u64,
+    vol: @mutable |volume|::DiskVolume,
+    root: u8,
+    src_id: u64,
+    src_head: @|db_rec|::Head,
+    new_parent: u64,
+    charged: @mutable |db_ops|::Charged
+) -> |db_ops|::ObjectOutcome
+    reaches none
+    blocks?
+    terminates?
+{
+    let lk: RefKeyLookup = blocks? lookup_ref_key(engine, gate, clock, vol, root, src_id);
+    transition lk {
+        RefKeyLookup::Err { error } -> (|db_ops|::ObjectOutcome::Err { error: error }),
+        RefKeyLookup::NotFound -> blocks? place_plain(engine, gate, clock, vol, root, src_head, new_parent, charged),
+        RefKeyLookup::Found { record } -> blocks? peek_id(engine, gate, clock, vol, root, src_id, src_head, @record, new_parent, charged)
+    }
+
+    machine place_plain(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_head: @|db_rec|::Head,
+        new_parent: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let new_head: |db_rec|::Head = |db_rec|::Head {
+            revision: 1u64,
+            manifest: src_head.manifest,
+            len: src_head.len,
+            parent: new_parent
+        };
+        blocks? |db_ops|::place_object(engine, gate, clock, vol, root, @new_head, charged)
+    }
+
+    machine peek_id(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_id: u64,
+        src_head: @|db_rec|::Head,
+        src_key: @|db_crypto|::RefKeyRecord,
+        new_parent: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let nid: |db_ops|::U64Outcome = blocks? peek_next_object_id(engine, gate, clock, vol, root);
+        transition nid {
+            |db_ops|::U64Outcome::Err { error } -> (|db_ops|::ObjectOutcome::Err { error: error }),
+            |db_ops|::U64Outcome::Ok { value } -> blocks? peek_gen(engine, gate, clock, vol, root, src_id, src_head, src_key, value, new_parent, charged)
+        }
+    }
+
+    machine peek_gen(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_id: u64,
+        src_head: @|db_rec|::Head,
+        src_key: @|db_crypto|::RefKeyRecord,
+        dst_id: u64,
+        new_parent: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let ng: |db_ops|::U64Outcome = blocks? peek_next_key_gen(engine, gate, clock, vol, root);
+        transition ng {
+            |db_ops|::U64Outcome::Err { error } -> (|db_ops|::ObjectOutcome::Err { error: error }),
+            |db_ops|::U64Outcome::Ok { value } ->
+                blocks? rekey_and_place(engine, gate, clock, vol, root, src_id, src_head, src_key, dst_id, value, new_parent, charged)
+        }
+    }
+
+    machine rekey_and_place(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        src_id: u64,
+        src_head: @|db_rec|::Head,
+        src_key: @|db_crypto|::RefKeyRecord,
+        dst_id: u64,
+        dst_gen: u64,
+        new_parent: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let tick: u64 = read_tick_or_zero(gate, clock);
+        let dst_key: |db_crypto|::RefKeyRecord = |db_crypto|::make_ref_key_record(@vol.volume_id, root, dst_id, dst_gen, tick);
+        let md: ManifestDigestOutcome = blocks? rekey_copy_manifest(engine, gate, clock, vol, root, src_id, src_head, src_key, dst_id, @dst_key, charged);
+        transition md {
+            ManifestDigestOutcome::Err { error } -> (|db_ops|::ObjectOutcome::Err { error: error }),
+            ManifestDigestOutcome::Ok { digest } ->
+                blocks? place_enc(engine, gate, clock, vol, root, src_head.len, digest, dst_id, @dst_key, new_parent, charged)
+        }
+    }
+
+    machine place_enc(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        len: u64,
+        manifest_digest: [u8; 32],
+        expected_dst_id: u64,
+        dst_key: @|db_crypto|::RefKeyRecord,
+        new_parent: u64,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let new_head: |db_rec|::Head = |db_rec|::Head {
+            revision: 1u64,
+            manifest: manifest_digest,
+            len: len,
+            parent: new_parent
+        };
+        let pr: |db_ops|::ObjectOutcome = blocks? |db_ops|::place_object(engine, gate, clock, vol, root, @new_head, charged);
+        transition pr {
+            |db_ops|::ObjectOutcome::Err { error } -> (|db_ops|::ObjectOutcome::Err { error: error }),
+            |db_ops|::ObjectOutcome::Ok { object } -> blocks? store_key_and_water(engine, gate, clock, vol, root, expected_dst_id, object, dst_key, charged)
+        }
+    }
+
+    machine store_key_and_water(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        expected_dst_id: u64,
+        object: |db_ops|::ObjectSummary,
+        dst_key: @|db_crypto|::RefKeyRecord,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition object.id == expected_dst_id {
+            true -> blocks? write_k(engine, gate, clock, vol, root, object, dst_key, charged),
+            _ -> (|db_ops|::ObjectOutcome::Err { error: |db_err|::StoreError::Corrupt })
+        }
+    }
+
+    machine write_k(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        root: u8,
+        object: |db_ops|::ObjectSummary,
+        dst_key: @|db_crypto|::RefKeyRecord,
+        charged: @mutable |db_ops|::Charged
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let rk: |db_ops|::UnitOutcome = blocks? store_ref_key_tx(engine, gate, clock, vol, root, object.id, dst_key, charged);
+        transition rk {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::ObjectOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> blocks? bump_w(engine, gate, clock, vol, object)
+        }
+    }
+
+    machine bump_w(
+        engine: @mutable |eng|::Engine,
+        gate: @|kernel|::Gate,
+        clock: u64,
+        vol: @mutable |volume|::DiskVolume,
+        object: |db_ops|::ObjectSummary
+    ) -> |db_ops|::ObjectOutcome
+        reaches none
+        blocks?
+        terminates?
+    {
+        let bw: |db_ops|::UnitOutcome = blocks? bump_scrub_water_tx(engine, gate, clock, vol);
+        transition bw {
+            |db_ops|::UnitOutcome::Err { error } -> (|db_ops|::ObjectOutcome::Err { error: error }),
+            |db_ops|::UnitOutcome::Ok -> (|db_ops|::ObjectOutcome::Ok { object: object })
+        }
+    }
+}

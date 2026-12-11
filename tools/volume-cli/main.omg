@@ -25,6 +25,7 @@
 //   volume-cli seed <IMAGE> <OFFSET> <BYTES> <PARENT0> <FILE0> ...
 
 use cli.omg as cli;
+use erasure.omg as erasure;
 use fixtures.omg as fixtures;
 use io.omg as io;
 use lab.omg as lab;
@@ -42,6 +43,7 @@ use {system}/stderr.omg as stderr;
 use {vol}/header.omg as vol_hdr;
 use {eng}/superblock.omg as superblock;
 use {db_fmt}/records.omg as db_rec;
+use {db_fmt}/crypto.omg as db_crypto;
 use {storage_c}/batch.omg as batch_wire;
 use {storage_c}/deletion.omg as del_wire;
 use {storage_c}/watch.omg as watch_wire;
@@ -864,7 +866,7 @@ terminates? {
         pos_desc && neg_req && neg_flags && neg_dup && neg_big && pos_out && neg_out_trunc && pos_ring && neg_ring
     }
 
-    machine deletion_codec_self_test() -> bool reaches none {
+    machine deletion_codec_self_test() -> bool reaches none terminates? {
         // 5a. Deletion policy & guarantee contract checks (positive + negative twins).
         let pol_ok: bool = |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_ORDINARY)
             && |del_wire|::is_known_policy(|del_wire|::DELETE_POLICY_NO_HISTORY)
@@ -872,11 +874,13 @@ terminates? {
             && !|del_wire|::is_known_policy(3u64)
             && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_ORDINARY)
             && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_NO_HISTORY)
-            && !|del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC)
+            && |del_wire|::is_supported_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC)
+            && !|del_wire|::is_supported_policy(3u64)
             && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_ORDINARY) == |del_wire|::ORDINARY_GUARANTEES
             && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_NO_HISTORY) == |del_wire|::NO_HISTORY_GUARANTEES
-            && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC) == 0u64
-            && |del_wire|::PROVIDER_SUPPORTED_POLICIES == 3u64;
+            && |del_wire|::guarantees_for_policy(|del_wire|::DELETE_POLICY_CRYPTOGRAPHIC) == |del_wire|::CRYPTOGRAPHIC_GUARANTEES
+            && |del_wire|::PROVIDER_SUPPORTED_POLICIES == 7u64
+            && |del_wire|::CRYPTOGRAPHIC_GUARANTEES == 15u64;
 
         // 5b. DeleteOutcomeRecord codec (positive + negative twins).
         let drec: |db_rec|::DeleteOutcomeRecord = |db_rec|::DeleteOutcomeRecord {
@@ -948,13 +952,63 @@ terminates? {
         let sk: [u8; 2] = |db_rec|::delete_seq_key(0u8);
         let ak: [u8; 3] = |db_rec|::delete_audit_key(0u8, 1u8);
         let ask: [u8; 2] = |db_rec|::delete_audit_seq_key(0u8);
+        let rkk: [u8; 10] = |db_rec|::ref_key_key(0u8, 8u64);
+        let ksk: [u8; 2] = |db_rec|::key_seq_key(0u8);
+        let swk: [u8; 2] = |db_rec|::scrub_water_key();
         let keys_ok: bool = dk[1] == |db_rec|::KIND_DELETE_OUTCOME
             && rk[1] == |db_rec|::KIND_DELETE_RING && rk[2] == 7u8
             && sk[1] == |db_rec|::KIND_DELETE_SEQ
             && ak[1] == |db_rec|::KIND_DELETE_AUDIT && ak[2] == 1u8
-            && ask[1] == |db_rec|::KIND_DELETE_AUDIT_SEQ;
+            && ask[1] == |db_rec|::KIND_DELETE_AUDIT_SEQ
+            && rkk[1] == |db_rec|::KIND_REF_KEY
+            && ksk[1] == |db_rec|::KIND_KEY_SEQ
+            && swk[1] == |db_rec|::KIND_SCRUB_WATER;
+
+        // 5e. Per-reference cryptographic key record & BLAKE3-CTR round-trip (positive + negative twins).
+        let vid: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8];
+        let k1: [u8; 32] = |db_crypto|::derive_ref_key(@vid, 0u8, 8u64, 1u64, 42u64);
+        let kr1: |db_crypto|::RefKeyRecord = |db_crypto|::make_ref_key_record(@vid, 0u8, 8u64, 1u64, 42u64);
+        let kr2: |db_crypto|::RefKeyRecord = |db_crypto|::make_ref_key_record(@vid, 0u8, 9u64, 2u64, 42u64);
+        let kbytes: [u8; 80] = |db_rec|::encode_ref_key(@kr1);
+        let pos_ref_key: bool = match |db_rec|::decode_ref_key(@kbytes[..], 0u8, 8u64) {
+            |db_rec|::RefKeyDecode::Valid { record } -> (
+                record.version == |db_crypto|::REF_KEY_VERSION
+                    && record.flags == |db_crypto|::REF_KEY_FLAG_ACTIVE
+                    && record.key_gen == 1u64
+                    && record.key[0] == k1[0]
+                    && record.key[31] == k1[31]
+            ),
+            _ -> false
+        };
+        let neg_ref_wrong_obj: bool = match |db_rec|::decode_ref_key(@kbytes[..], 0u8, 9u64) {
+            |db_rec|::RefKeyDecode::Err { error } -> true,
+            _ -> false
+        };
+        let neg_ref_trunc: bool = match |db_rec|::decode_ref_key(@kbytes[0..79], 0u8, 8u64) {
+            |db_rec|::RefKeyDecode::Err { error } -> true,
+            _ -> false
+        };
+        mutable kbytes_bad: [u8; 80] = kbytes;
+        kbytes_bad[79] = kbytes_bad[79] ^ 1u8;
+        let neg_ref_chk: bool = match |db_rec|::decode_ref_key(@kbytes_bad[..], 0u8, 8u64) {
+            |db_rec|::RefKeyDecode::Err { error } -> true,
+            _ -> false
+        };
+        let plain: [u8; 40] = "CATHEDRAL-CRYPTO-SELF-TEST-UNALIGNED-00!";
+        mutable buf: [u8; 40] = plain;
+        let ctx1: |db_crypto|::RefKeyCtx = |db_crypto|::key_ctx_for(@kr1, 0u8, 8u64, 3u64);
+        let ctx2: |db_crypto|::RefKeyCtx = |db_crypto|::key_ctx_for(@kr2, 0u8, 9u64, 1u64);
+        |db_crypto|::crypt_range(@ctx1.key, @ctx1.nonce, 37u64, @mutable buf[..]);
+        let changed: bool = !|cli|::slice_eq(@buf[..], @plain[..]);
+        mutable wrong_dec: [u8; 40] = buf;
+        |db_crypto|::crypt_range(@ctx2.key, @ctx2.nonce, 37u64, @mutable wrong_dec[..]);
+        let wrong_key_diff: bool = !|cli|::slice_eq(@wrong_dec[..], @plain[..]);
+        |db_crypto|::crypt_range(@ctx1.key, @ctx1.nonce, 37u64, @mutable buf[..]);
+        let roundtrip_ok: bool = |cli|::slice_eq(@buf[..], @plain[..]);
 
         pol_ok && pos_del_out && neg_del_trunc && neg_del_pol && pos_aud && neg_aud_trunc && neg_aud_zero && keys_ok
+            && pos_ref_key && neg_ref_wrong_obj && neg_ref_trunc && neg_ref_chk
+            && changed && wrong_key_diff && roundtrip_ok
     }
 
     machine watch_codec_self_test() -> bool reaches none {
@@ -1287,7 +1341,25 @@ reaches |process_auth|::StandardOutput
             |cli|::slice_eq(cmd, "open") -> blocks? cmd_inspect_or_open(a1, a2, a3, true),
             |cli|::slice_eq(cmd, "compact") -> blocks? run_compact(a1, a2, a3),
             |cli|::slice_eq(cmd, "capacity-fixture") -> blocks? run_capacity(a1, a2, a3),
+            |cli|::slice_eq(cmd, "verify-erasure") -> blocks? run_verify_erasure(a1, a2, a3),
             _ -> fail("unknown 4-argument command")
+        }
+    }
+
+    machine run_verify_erasure(path: @[u8], off_s: @[u8], bytes_s: @[u8]) -> i32
+    blocks?
+    terminates?
+    reaches |process_auth|::StandardOutput
+          + |process_auth|::StandardError
+          + |authority|::FilesystemContentRead
+          + |authority|::FilesystemContentWrite
+          + |authority|::FilesystemMetadataMutation
+          + |authority|::FilesystemNamespaceMutation {
+        let po: |cli|::ParseU64Result = |cli|::parse_u64_dec(off_s);
+        let pb: |cli|::ParseU64Result = |cli|::parse_u64_dec(bytes_s);
+        transition po.ok && pb.ok {
+            true -> blocks? |erasure|::cmd_verify_erasure(path, po.value, pb.value),
+            _ -> fail("verify-erasure: invalid offset or byte count")
         }
     }
 

@@ -716,11 +716,8 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                             "Cathedral batch: verified\nCathedral kernel: initial program stopped: Returned(0)"
                         ),
                         false -> match |u|::bytes_eq(mode, "deletion-test") {
-                            true -> blocks? run_three_boot_lab(
-                                repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg,
-                                "Cathedral deletion: stalled before commit",
-                                "Cathedral deletion: stalled after commit",
-                                "Cathedral deletion: verified\nCathedral kernel: initial program stopped: Returned(0)"
+                            true -> blocks? run_deletion_suite(
+                                repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg
                             ),
                             false -> match |u|::bytes_eq(mode, "watch-test") {
                                 true -> blocks? run_three_boot_lab(
@@ -954,6 +951,38 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                 },
                 false -> r1
             }
+        }
+
+        machine run_deletion_suite<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            staged: @|bnd|::StageResult, disk_arg: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+              + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+              + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+            let r: i32 = blocks? run_three_boot_lab(
+                repo, qr_bin, vcli, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged, disk_arg,
+                "Cathedral deletion: stalled before commit",
+                "Cathedral deletion: stalled after commit",
+                "Cathedral deletion: verified\nCathedral kernel: initial program stopped: Returned(0)"
+            );
+            transition r == 0 {
+                true -> blocks? verify_erasure_disk(repo, vcli, |u|::pslice(@staged.disk_path)),
+                false -> r
+            }
+        }
+
+        machine verify_erasure_disk<'c>(
+            repo: @[u8], vcli: @[u8], disk_p: @'c [u8]
+        ) -> i32
+        blocks? terminates?
+        reaches |launch_auth|::ProgramLaunch {
+            let env: [@'c [u8]; 0] = [];
+            let av: [@'c [u8]; 4] = ["verify-erasure", disk_p, "4096", "33554432"];
+            blocks? |u|::spawn_inherit(vcli, @av[..], repo, @env[..])
         }
 
         machine run_two_boot_lab<'b>(

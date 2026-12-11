@@ -1,0 +1,509 @@
+// Pure-Omega per-reference cryptographic key derivation, key-binding check,
+// and BLAKE3-CTR stream cipher for scoped cryptographic erasure matching
+// wiki/spec/storage/deletion_and_erasure.md.
+use {omega}/language/core/math/nat.omg;
+use {blake3}/blake3.omg;
+
+public const REF_KEY_VERSION: u32 = 1u32;
+public const REF_KEY_FLAG_ACTIVE: u32 = 1u32;
+public const REF_KEY_SIZE: u64 = 80u64;
+
+// "cathedral.storage.refkey.v1\0" (28 bytes)
+const REFKEY_DOMAIN: [u8; 28] = [
+    99u8,
+    97u8,
+    116u8,
+    104u8,
+    101u8,
+    100u8,
+    114u8,
+    97u8,
+    108u8,
+    46u8,
+    115u8,
+    116u8,
+    111u8,
+    114u8,
+    97u8,
+    103u8,
+    101u8,
+    46u8,
+    114u8,
+    101u8,
+    102u8,
+    107u8,
+    101u8,
+    121u8,
+    46u8,
+    118u8,
+    49u8,
+    0u8
+];
+
+// "cathedral.storage.keycheck.v1\0" (30 bytes)
+const KEYCHECK_DOMAIN: [u8; 30] = [
+    99u8,
+    97u8,
+    116u8,
+    104u8,
+    101u8,
+    100u8,
+    114u8,
+    97u8,
+    108u8,
+    46u8,
+    115u8,
+    116u8,
+    111u8,
+    114u8,
+    97u8,
+    103u8,
+    101u8,
+    46u8,
+    107u8,
+    101u8,
+    121u8,
+    99u8,
+    104u8,
+    101u8,
+    99u8,
+    107u8,
+    46u8,
+    118u8,
+    49u8,
+    0u8
+];
+
+// "cathedral.storage.stream.v1\0" (28 bytes)
+const STREAM_DOMAIN: [u8; 28] = [
+    99u8,
+    97u8,
+    116u8,
+    104u8,
+    101u8,
+    100u8,
+    114u8,
+    97u8,
+    108u8,
+    46u8,
+    115u8,
+    116u8,
+    111u8,
+    114u8,
+    97u8,
+    103u8,
+    101u8,
+    46u8,
+    115u8,
+    116u8,
+    114u8,
+    101u8,
+    97u8,
+    109u8,
+    46u8,
+    118u8,
+    49u8,
+    0u8
+];
+
+public data RefKeyRecord [copy] {
+    version: u32;
+    flags: u32;
+    key_gen: u64;
+    key: [u8; 32];
+    key_check: [u8; 32];
+}
+
+public data RefKeyCtx [copy] {
+    active: bool;
+    key_gen: u64;
+    key: [u8; 32];
+    nonce: [u8; 25];
+}
+
+public machine empty_key_ctx(
+) -> RefKeyCtx
+    reaches none
+{
+    let zero_key: [u8; 32];
+    let zero_nonce: [u8; 25];
+    RefKeyCtx {
+        active: false,
+        key_gen: 0u64,
+        key: zero_key,
+        nonce: zero_nonce
+    }
+}
+
+machine put_u64_le_buf(
+    dst: @mutable [u8],
+    off: u64,
+    v: u64
+)
+    requires dst.length >= 8u64 && off <= dst.length - 8u64 && off <= 0xfffffffffffffff7u64
+    reaches none
+{
+    dst[off] = (v & 0xffu64) as u8;
+    dst[off + 1u64] = ((v >> 8u64) & 0xffu64) as u8;
+    dst[off + 2u64] = ((v >> 16u64) & 0xffu64) as u8;
+    dst[off + 3u64] = ((v >> 24u64) & 0xffu64) as u8;
+    dst[off + 4u64] = ((v >> 32u64) & 0xffu64) as u8;
+    dst[off + 5u64] = ((v >> 40u64) & 0xffu64) as u8;
+    dst[off + 6u64] = ((v >> 48u64) & 0xffu64) as u8;
+    dst[off + 7u64] = ((v >> 56u64) & 0xffu64) as u8;
+}
+
+machine copy_fixed(
+    dst: @mutable [u8],
+    dst_off: u64,
+    src: @[u8],
+    n: u64
+)
+    requires n <= src.length && dst_off <= dst.length && n <= dst.length - dst_off && dst_off <= 0x0000ffffffffffffu64
+    reaches none
+{
+    step(dst, dst_off, src, 0u64, n)
+
+    machine step(
+        dst: @mutable [u8],
+        dst_off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires n <= src.length && dst_off <= dst.length && n <= dst.length - dst_off && dst_off <= 0x0000ffffffffffffu64 && i <= n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> put(dst, dst_off, src, i, n),
+            _ -> done()
+        }
+    }
+
+    machine put(
+        dst: @mutable [u8],
+        dst_off: u64,
+        src: @[u8],
+        i: u64,
+        n: u64
+    )
+        requires n <= src.length && dst_off <= dst.length && n <= dst.length - dst_off && dst_off <= 0x0000ffffffffffffu64 && i < n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        dst[dst_off + i] = src[i];
+        step(dst, dst_off, src, i + 1u64, n)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+machine blake3_domain_hash(
+    domain: @[u8],
+    body: @[u8]
+) -> [u8; 32]
+    reaches none
+{
+    mutable hasher: |blake3|::Hasher = |blake3|::init();
+    |blake3|::update_slice(@mutable hasher, domain);
+    transition hasher.block_len <= 64u64 && hasher.blocks_compressed < 16u64 && hasher.stack_len < 33u64 && hasher.chunk_counter < 0xffffffffu64 {
+        true -> finish(@mutable hasher, body),
+        _ -> zero32()
+    }
+    machine finish(
+        hasher: @mutable |blake3|::Hasher,
+        body: @[u8]
+    ) -> [u8; 32]
+        requires hasher.block_len <= 64u64 && hasher.blocks_compressed < 16u64 && hasher.stack_len < 33u64 && hasher.chunk_counter < 0xffffffffu64
+        reaches none
+    {
+        |blake3|::update_slice(hasher, body);
+        transition hasher.block_len <= 64u64 && hasher.stack_len <= 33u64 {
+            true -> (|blake3|::finalize(hasher)),
+            _ -> zero32()
+        }
+    }
+    machine zero32(
+    ) -> [u8; 32]
+        reaches none
+    {
+        let z: [u8; 32];
+        z
+    }
+}
+
+public machine derive_ref_key(
+    volume_id: @[u8; 16],
+    root: u8,
+    object_id: u64,
+    key_gen: u64,
+    clock_ticks: u64
+) -> [u8; 32]
+    reaches none
+{
+    mutable material: [u8; 41];
+    copy_fixed(@mutable material[..], 0u64, @volume_id[..], 16u64);
+    material[16u64] = root;
+    put_u64_le_buf(@mutable material[..], 17u64, object_id);
+    put_u64_le_buf(@mutable material[..], 25u64, key_gen);
+    put_u64_le_buf(@mutable material[..], 33u64, clock_ticks);
+    blake3_domain_hash(@REFKEY_DOMAIN[..], @material[..])
+}
+
+public machine compute_key_check(
+    key: @[u8; 32],
+    root: u8,
+    object_id: u64,
+    key_gen: u64
+) -> [u8; 32]
+    reaches none
+{
+    mutable material: [u8; 49];
+    copy_fixed(@mutable material[..], 0u64, @key[..], 32u64);
+    material[32u64] = root;
+    put_u64_le_buf(@mutable material[..], 33u64, object_id);
+    put_u64_le_buf(@mutable material[..], 41u64, key_gen);
+    blake3_domain_hash(@KEYCHECK_DOMAIN[..], @material[..])
+}
+
+public machine make_ref_key_record(
+    volume_id: @[u8; 16],
+    root: u8,
+    object_id: u64,
+    key_gen: u64,
+    clock_ticks: u64
+) -> RefKeyRecord
+    reaches none
+{
+    let k: [u8; 32] = derive_ref_key(volume_id, root, object_id, key_gen, clock_ticks);
+    let chk: [u8; 32] = compute_key_check(@k, root, object_id, key_gen);
+    RefKeyRecord {
+        version: REF_KEY_VERSION,
+        flags: REF_KEY_FLAG_ACTIVE,
+        key_gen: key_gen,
+        key: k,
+        key_check: chk
+    }
+}
+
+public machine ref_nonce(
+    root: u8,
+    object_id: u64,
+    key_gen: u64,
+    revision: u64
+) -> [u8; 25]
+    reaches none
+{
+    mutable n: [u8; 25];
+    n[0u64] = root;
+    put_u64_le_buf(@mutable n[..], 1u64, object_id);
+    put_u64_le_buf(@mutable n[..], 9u64, key_gen);
+    put_u64_le_buf(@mutable n[..], 17u64, revision);
+    n
+}
+
+public machine key_ctx_for(
+    rec: @RefKeyRecord,
+    root: u8,
+    object_id: u64,
+    revision: u64
+) -> RefKeyCtx
+    reaches none
+{
+    RefKeyCtx {
+        active: true,
+        key_gen: rec.key_gen,
+        key: rec.key,
+        nonce: ref_nonce(root, object_id, rec.key_gen, revision)
+    }
+}
+
+machine keystream_block(
+    key: @[u8; 32],
+    nonce: @[u8; 25],
+    block_index: u64
+) -> [u8; 32]
+    reaches none
+{
+    mutable input: [u8; 65];
+    copy_fixed(@mutable input[..], 0u64, @key[..], 32u64);
+    copy_fixed(@mutable input[..], 32u64, @nonce[..], 25u64);
+    put_u64_le_buf(@mutable input[..], 57u64, block_index);
+    blake3_domain_hash(@STREAM_DOMAIN[..], @input[..])
+}
+
+// Symmetric BLAKE3-CTR XOR over `data` positioned at `start_offset` within
+// the object's plaintext/ciphertext byte stream.
+public machine crypt_range(
+    key: @[u8; 32],
+    nonce: @[u8; 25],
+    start_offset: u64,
+    data: @mutable [u8]
+)
+    requires data.length <= 4096u64 && start_offset <= 0x0000ffffffffffffu64
+    reaches none
+{
+    loop_pos(key, nonce, start_offset, data, 0u64)
+
+    machine loop_pos(
+        key: @[u8; 32],
+        nonce: @[u8; 25],
+        start_offset: u64,
+        data: @mutable [u8],
+        pos: u64
+    )
+        requires data.length <= 4096u64 && start_offset <= 0x0000ffffffffffffu64 && pos <= data.length
+        reaches none
+        terminates by pos -> |nat|::Nat::IncreasingTo(data.length)
+    {
+        transition pos < data.length {
+            true -> step_block(key, nonce, start_offset, data, pos),
+            _ -> done()
+        }
+    }
+
+    machine step_block(
+        key: @[u8; 32],
+        nonce: @[u8; 25],
+        start_offset: u64,
+        data: @mutable [u8],
+        pos: u64
+    )
+        requires data.length <= 4096u64 && start_offset <= 0x0000ffffffffffffu64 && pos < data.length
+        reaches none
+        terminates by pos -> |nat|::Nat::IncreasingTo(data.length)
+    {
+        let abs_off: u64 = start_offset + pos;
+        let block_idx: u64 = abs_off / 32u64;
+        let in_block: u64 = abs_off % 32u64;
+        let rem_data: u64 = data.length - pos;
+        transition in_block < 32u64 && rem_data >= 1u64 {
+            true -> apply_block(key, nonce, start_offset, data, pos, block_idx, in_block, 32u64 - in_block, rem_data),
+            _ -> done()
+        }
+    }
+
+    machine apply_block(
+        key: @[u8; 32],
+        nonce: @[u8; 25],
+        start_offset: u64,
+        data: @mutable [u8],
+        pos: u64,
+        block_idx: u64,
+        in_block: u64,
+        rem_block: u64,
+        rem_data: u64
+    )
+        requires data.length <= 4096u64
+            && start_offset <= 0x0000ffffffffffffu64
+            && pos < data.length
+            && in_block < 32u64
+            && rem_block == 32u64 - in_block
+            && rem_data == data.length - pos
+            && rem_data >= 1u64
+        reaches none
+        terminates by pos -> |nat|::Nat::IncreasingTo(data.length)
+    {
+        let take: u64 = min_take(rem_block, rem_data);
+        let ks: [u8; 32] = keystream_block(key, nonce, block_idx);
+        xor_slice(data, pos, @ks, in_block, 0u64, take);
+        loop_pos(key, nonce, start_offset, data, pos + take)
+    }
+
+    machine min_take(
+        a: u64,
+        b: u64
+    ) -> u64
+        requires a >= 1u64 && a <= 32u64 && b >= 1u64
+        ensures result >= 1u64 && result <= a && result <= b
+        reaches none
+    {
+        transition a <= b {
+            true -> (a),
+            _ -> (b)
+        }
+    }
+
+    machine xor_slice(
+        data: @mutable [u8],
+        data_off: u64,
+        ks: @[u8; 32],
+        ks_off: u64,
+        j: u64,
+        n: u64
+    )
+        requires data.length <= 4096u64 && data_off <= data.length && n <= data.length - data_off && ks_off <= 32u64 && n <= 32u64 - ks_off && j <= n
+        reaches none
+        terminates by j -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition j < n {
+            true -> xor_one(data, data_off, ks, ks_off, j, n),
+            _ -> done()
+        }
+    }
+
+    machine xor_one(
+        data: @mutable [u8],
+        data_off: u64,
+        ks: @[u8; 32],
+        ks_off: u64,
+        j: u64,
+        n: u64
+    )
+        requires data.length <= 4096u64 && data_off <= data.length && n <= data.length - data_off && ks_off <= 32u64 && n <= 32u64 - ks_off && j < n
+        reaches none
+        terminates by j -> |nat|::Nat::IncreasingTo(n)
+    {
+        data [data_off + j] = data [data_off + j] ^ ks[ks_off + j];
+        xor_slice(data, data_off, ks, ks_off, j + 1u64, n)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
+
+public machine zero_bytes(
+    buf: @mutable [u8]
+)
+    requires buf.length <= 16689u64
+    reaches none
+{
+    step(buf, 0u64)
+
+    machine step(
+        buf: @mutable [u8],
+        i: u64
+    )
+        requires buf.length <= 16689u64 && i <= buf.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(buf.length)
+    {
+        transition i < buf.length {
+            true -> put(buf, i),
+            _ -> done()
+        }
+    }
+
+    machine put(
+        buf: @mutable [u8],
+        i: u64
+    )
+        requires buf.length <= 16689u64 && i < buf.length
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(buf.length)
+    {
+        buf[i] = 0u8;
+        step(buf, i + 1u64)
+    }
+
+    machine done()
+        reaches none
+    {
+    }
+}
