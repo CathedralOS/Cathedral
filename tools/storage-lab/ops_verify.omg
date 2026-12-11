@@ -628,13 +628,13 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
             && match bw { |heng|::TxOutcome::Ok -> true, _ -> false };
         transition {
             !ok_init -> fail("verify-colors/notes: open failed"),
-            seed.length > 0u64 && !(blocks? notes_seed(@eeng, @mutable evol)) -> fail("verify-stored-notes: expected the two installed programs and a fresh sibling root"),
+            seed.length > 0u64 && !(blocks? desktop_seed(@eeng, @mutable evol)) -> fail("expected the two installed desktop programs and a fresh sibling root"),
             _ -> blocks? pop_and_cmp(@aeng, @mutable avol, @mutable eeng, @mutable evol, last0, last1, is_notes, seed.length > 0u64)
         }
     }
-    // The installer has allocated Matrix object 1 and Notes object 2 on
+    // The installer has allocated Matrix object 1 and application object 2 on
     // source zero. Neither source has received its first guest save yet.
-    machine notes_seed(eng: @|heng|::Engine, vol: @mutable |hvol|::HostVolume) -> bool
+    machine desktop_seed(eng: @|heng|::Engine, vol: @mutable |hvol|::HostVolume) -> bool
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let k0: [u8; 2] = |records|::next_id_key(0u8);
@@ -678,30 +678,31 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
             _ -> false
         }
     }
-    machine pop_colors_root(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, last: u64) -> bool
+    machine pop_colors_root(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, id: u64, parent: u64, last: u64) -> bool
+    requires id < 0xffffffffffffffffu64
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
-        let ok_r: bool = blocks? loop_c(eng, vol, root, 1u64, last);
-        let ok_f: bool = blocks? finalize_single_object_root(eng, vol, root);
+        let ok_r: bool = blocks? loop_c(eng, vol, root, id, parent, 1u64, last);
+        let ok_f: bool = blocks? finalize_object_root(eng, vol, root, id, parent);
         ok_r && ok_f
     }
-    machine loop_c(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, rev: u64, last: u64) -> bool
+    machine loop_c(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, id: u64, parent: u64, rev: u64, last: u64) -> bool
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition rev <= last {
-            true -> blocks? step_c(eng, vol, root, rev, last),
+            true -> blocks? step_c(eng, vol, root, id, parent, rev, last),
             _ -> (true)
         }
     }
-    machine step_c(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, rev: u64, last: u64) -> bool
+    machine step_c(eng: @mutable |heng|::Engine, vol: @mutable |hvol|::HostVolume, root: u8, id: u64, parent: u64, rev: u64, last: u64) -> bool
     requires rev <= last
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         let bit: u8 = match (rev & 1u64) == 0u64 { true -> 1u8, false -> 0u8 };
         let payload: [u8; 6] = [77u8, 67u8, 48u8, 49u8, root, bit]; // "MC01" + root + bit
-        let ok: bool = blocks? put_object_revision(eng, vol, root, 1u64, 0u64, rev, @payload[..], rev == last, true);
+        let ok: bool = blocks? put_object_revision(eng, vol, root, id, parent, rev, @payload[..], rev == last, true);
         transition ok && rev < 0xffffffffffffffffu64 {
-            true -> blocks? loop_c(eng, vol, root, rev + 1u64, last),
+            true -> blocks? loop_c(eng, vol, root, id, parent, rev + 1u64, last),
             _ -> (false)
         }
     }
@@ -748,14 +749,16 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
         transition is_notes {
             true -> blocks? pop_notes(eeng, evol, seeded),
-            _ -> blocks? pop_both_colors(eeng, evol, last0, last1)
+            _ -> blocks? pop_both_colors(eeng, evol, last0, last1, seeded)
         }
     }
-    machine pop_both_colors(eeng: @mutable |heng|::Engine, evol: @mutable |hvol|::HostVolume, last0: u64, last1: u64) -> bool
+    machine pop_both_colors(eeng: @mutable |heng|::Engine, evol: @mutable |hvol|::HostVolume, last0: u64, last1: u64, seeded: bool) -> bool
     blocks? terminates?
     reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite {
-        let ok0: bool = blocks? pop_colors_root(eeng, evol, 0u8, last0);
-        let ok1: bool = blocks? pop_colors_root(eeng, evol, 1u8, last1);
+        let id: u64 = match seeded { true -> 3u64, false -> 1u64 };
+        let parent: u64 = match seeded { true -> 2u64, false -> 0u64 };
+        let ok0: bool = blocks? pop_colors_root(eeng, evol, 0u8, id, parent, last0);
+        let ok1: bool = blocks? pop_colors_root(eeng, evol, 1u8, 1u64, 0u64, last1);
         ok0 && ok1
     }
     machine print_ok(last0: u64, last1: u64, is_notes: bool, count: u64) -> bool reaches |proc_auth|::StandardOutput {

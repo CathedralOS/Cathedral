@@ -9,28 +9,35 @@ use {runtime}/kernel.omg;
 public machine exercise(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, cfg: @|protocol|::LabConfig, pressure: bool) -> bool
 reaches none blocks? terminates? {
     let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
-    // Enough frames for the inner matrix's own load, stack and tables, while
-    // leaving fewer than one child slot (256) free so nested admission fails.
+    // Give the inner Matrix room to start. A stored launch can request
+    // additional frames from its parent when it gets the default allowance.
     let o1: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::RUN_MEMORY, 0u64, 576u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
     let l1: bool = blocks? |setup|::launch_inner(gate, matrix, clock, cfg, pressure);
     let nm1: bool = blocks? fail_nomem(gate, matrix, clock);
     let nm2: bool = blocks? fail_nomem(gate, matrix, clock);
-    let busy: bool = blocks? expect_inner_err(gate, matrix, clock, [|matrix|::RUN, 0u64, 1u64, 0u64, |protocol|::APP_CHANNELS, 0u64, 0u64, 0u64], |kernel|::BUSY);
+    let pages: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route([|matrix|::RUN_PAGES, 0u64, 5u64, 4u64, 0u64, 0u64, 0u64, 0u64], 0u64));
+    let resumed: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route(stored_app(), 0u64));
+    let busy: bool = blocks? expect_inner_err(gate, matrix, clock, stored_app(), |kernel|::BUSY);
     let s1: bool = blocks? app_sib_ok(gate, matrix, clock, 1u64);
     let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 540u64, 225u64, |protocol|::RIGHT);
     let s2: bool = blocks? app_sib_ok(gate, matrix, clock, 2u64);
     let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 540u64, 225u64, |protocol|::ACCENT);
     let st: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::STOP, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    transition p0 && o1 && l1 && nm1 && nm2 && busy && s1 && p1 && s2 && p2 && st {
+    transition p0 && o1 && l1 && nm1 && nm2 && pages && resumed && busy && s1 && p1 && s2 && p2 && st {
         true -> announce(gate),
         _ -> (false)
     }
 
+    machine stored_app() -> [u64;8] reaches none {
+        [|matrix|::RUN_OBJECT, 0u64, |protocol|::STORED_APP, |protocol|::STORED_APP, 0u64, |protocol|::APP_CHANNELS, 0u64, 0u64]
+    }
+
     machine fail_nomem(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64) -> bool
     reaches none blocks? terminates? {
+        let pages: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route([|matrix|::RUN_PAGES, 0u64, 5u64, 4u64, 0u64, 0u64, 0u64, 0u64], 0u64));
         let m: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route([|matrix|::RUN_MEMORY, 0u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64));
-        let e: bool = blocks? expect_inner_err(gate, matrix, clock, [|matrix|::RUN, 0u64, 1u64, 0u64, |protocol|::APP_CHANNELS, 0u64, 0u64, 0u64], |kernel|::NO_MEMORY);
-        m && e
+        let e: bool = blocks? expect_inner_err(gate, matrix, clock, stored_app(), |kernel|::NO_MEMORY);
+        pages && m && e
     }
 
     machine expect_inner_err(gate: @|kernel|::Gate, matrix: @mutable |conn|::Peer, clock: u64, req: [u64; 8], expected_code: u64) -> bool

@@ -1902,13 +1902,16 @@ reaches none terminates? {
 machine transform_pressure_startup(mode: u8, s: @[u8], st_s: u64, st_e: u64, out: @mutable OutBuf) -> u8
 requires st_s <= st_e && st_e <= s.length
 reaches none terminates? {
+    // Mode 2 installs the spinner beside the stored app under the nested Matrix.
+    let programs: Span = obj_lookup(s, st_s, st_e, "programs");
+    let layout: u8 = match mode == 0 && programs.ok { true -> 2, false -> mode };
     let p: u64 = skip_ws(@s[0..st_e], st_s);
     transition p < st_e && s[p] == 123 {
         true -> {
             out_slice(out, "{\n");
             let q: u64 = skip_ws(@s[0..st_e], p + 1);
             transition q < st_e && s[q] != 125 {
-                true -> walk(mode, s, q, st_e, 0, false, false, false, false, false, out),
+                true -> walk(layout, s, q, st_e, 0, false, false, false, false, false, out),
                 false -> 1
             }
         },
@@ -1968,21 +1971,31 @@ reaches none terminates? {
         out_slice(out, "    \"");
         out_slice(out, @s[ks..ke]);
         out_slice(out, "\": ");
-        let is_dt: bool = mode == 0 && range_eq(s, ks, ke, "dynamic_tasks");
-        let is_exec: bool = mode == 0 && range_eq(s, ks, ke, "executables");
-        let is_init: bool = mode == 1 && range_eq(s, ks, ke, "initial");
+        let is_dt: bool = mode != 1 && range_eq(s, ks, ke, "dynamic_tasks");
+        let is_exec: bool = (mode == 0 && range_eq(s, ks, ke, "executables")) || (mode == 2 && range_eq(s, ks, ke, "programs"));
+        let is_init: bool = mode != 0 && range_eq(s, ks, ke, "initial");
         let is_l: bool = mode == 1 && range_eq(s, ks, ke, "launches");
         let is_links: bool = mode == 1 && range_eq(s, ks, ke, "links");
         let err: u8 = match is_dt {
-            true -> { out_slice(out, "4"); 0 },
+            true -> { match mode == 2 { true -> out_slice(out, "5"), false -> out_slice(out, "4") }; 0 },
             false -> match is_exec {
-                true -> rewrite_array_append(
+                true -> match mode == 2 {
+                    true -> rewrite_array_append(
+                    s, v.start, v.end_pos, false,
+                    "{\"package\": \"cathedral-desktop\", \"entry\": \"distribution/desktop/lab/spinner/native/main.omg\", \"target\": \"x86_64-unknown-none\", \"inside\": 0}",
+                    out
+                ),
+                    false -> rewrite_array_append(
                     s, v.start, v.end_pos, false,
                     "{\"package\": \"cathedral-desktop\", \"entry\": \"distribution/desktop/lab/spinner/native/main.omg\", \"target\": \"x86_64-unknown-none\", \"argument\": 3}",
                     out
-                ),
+                )
+                },
                 false -> match is_init {
-                    true -> rewrite_bump_budget_obj(s, v.start, v.end_pos, out),
+                    true -> match mode == 2 {
+                        true -> stored_initial(s, v.start, v.end_pos, out),
+                        false -> rewrite_bump_budget_obj(s, v.start, v.end_pos, out)
+                    },
                     false -> match is_l {
                         true -> rewrite_array_append(
                             s, v.start, v.end_pos, true,
@@ -2005,6 +2018,20 @@ reaches none terminates? {
                 out
             ),
             false -> err
+        }
+    }
+    machine stored_initial(s: @[u8], start: u64, end: u64, out: @mutable OutBuf) -> u8
+    requires start <= end && end <= s.length
+    terminates? {
+        let arg: Span = obj_lookup(s, start, end, "entry");
+        transition arg.ok && start <= arg.start && arg.end_pos <= end && range_eq(s,arg.start,arg.end_pos,"\"distribution/desktop/lab/desktop/native-desktop/main.omg\"") {
+            true -> {
+                out_slice(out, @s[start..arg.start]);
+                out_slice(out,"\"distribution/desktop/lab/desktop/native-desktop-pressure/main.omg\"");
+                out_slice(out, @s[arg.end_pos..end]);
+                0
+            },
+            false -> 1
         }
     }
     machine after_f(
@@ -2034,9 +2061,10 @@ reaches none terminates? {
                         false -> {}
                     };
                     out_slice(out, "\n  }");
-                    let ok_req: bool = match mode == 0 {
-                        true -> saw_exec,
-                        false -> saw_init && saw_l && saw_links
+                    let ok_req: bool = match mode {
+                        0 -> saw_exec,
+                        2 -> saw_dt && saw_exec && saw_init,
+                        _ -> saw_init && saw_l && saw_links
                     };
                     match ok_req { true -> 0, false -> 1 }
                 },
@@ -2213,7 +2241,31 @@ public machine run_self_tests() -> bool reaches none terminates? {
         let st_v: Span = obj_lookup(res_s, 0, n, "startup");
         let ok_dt: bool = st_v.ok && check_dt(res_s, st_v.start, st_v.end_pos);
         let bad_r: ComposeResult = apply_pressure_json(0, "{\"name\": \"m\", \"startup\": {}}", out);
-        r.ok && ok_dt && !bad_r.ok
+        let stored: ComposeResult = apply_pressure_json(0, "{\"startup\":{\"initial\":{\"entry\":\"distribution/desktop/lab/desktop/native-desktop/main.omg\"},\"programs\":[],\"dynamic_tasks\":5}}",out);
+        let length:u64=clamp_u64(out.len,BUF_CAP);
+        let result:@[u8]=@out.bytes[0..length];
+        let startup:Span=obj_lookup(result,0,length,"startup");
+        let correct:bool=startup.ok && stored_fields(result,startup.start,startup.end_pos);
+        let occupied:ComposeResult=apply_pressure_json(0,"{\"startup\":{\"initial\":{\"entry\":\"unrelated/main.omg\"},\"programs\":[],\"dynamic_tasks\":5}}",out);
+        r.ok && ok_dt && !bad_r.ok && stored.ok && correct && !occupied.ok
+    }
+    machine stored_fields(s:@[u8],start:u64,end:u64)->bool
+    requires start<=end && end<=s.length
+    terminates? {
+        let tasks:Span=obj_lookup(s,start,end,"dynamic_tasks");
+        let init:Span=obj_lookup(s,start,end,"initial");
+        let programs:Span=obj_lookup(s,start,end,"programs");
+        let arg:Span=obj_lookup(s,init.start,init.end_pos,"entry");
+        transition init.ok && programs.ok && programs.start<programs.end_pos && arg.ok && tasks.ok && range_eq(s,arg.start,arg.end_pos,"\"distribution/desktop/lab/desktop/native-desktop-pressure/main.omg\"") && range_eq(s,tasks.start,tasks.end_pos,"5") {
+            true -> {
+                let entry:Span=parse_jval_span(s,skip_ws(s,programs.start+1));
+                let parent:Span=obj_lookup(s,entry.start,entry.end_pos,"inside");
+                let source:Span=obj_lookup(s,entry.start,entry.end_pos,"entry");
+                entry.ok && parent.ok && source.ok && range_eq(s,parent.start,parent.end_pos,"0")
+                    && range_eq(s,source.start,source.end_pos,"\"distribution/desktop/lab/spinner/native/main.omg\"")
+            },
+            false -> false
+        }
     }
     machine check_dt(s: @[u8], a: u64, b: u64) -> bool
     requires a <= b && b <= s.length
