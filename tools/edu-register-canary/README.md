@@ -148,3 +148,30 @@ readl 0x80000024
 QMP `{"execute":"quit"}` closes the emulator. Repeat with slots 02 and 03,
 using their corresponding configuration addresses. Register semantics are
 defined by the [QEMU EDU specification](https://www.qemu.org/docs/master/specs/edu.html).
+
+## Firmware BAR discovery
+
+The [UEFI probe](firmware/main.omg) scans function zero of all 32 bus-zero
+slots. It calls the boot platform's actual PCI configuration code before a
+driver takes the device. The platform reads the BAR0 sizing mask with address
+decoding, bus mastering and INTx disabled, restores and reads back BAR0, and
+restores the original command word with bus mastering clear. Config writes
+touch only the low 16 bits of command/status.
+
+Build the guest from the repository root and copy it into an empty ESP directory.
+
+```sh
+omega build --target uefi_x86_64 --build-dir build/edu-firmware tools/edu-register-canary/firmware/build.omg
+mkdir -p build/edu-esp/EFI/BOOT
+cp build/edu-firmware/omega-program.exe build/edu-esp/EFI/BOOT/BOOTX64.EFI
+qemu-system-x86_64 -machine q35,accel=tcg -cpu Haswell -m 256M -smp 1 -nodefaults -no-reboot \
+  -display none -serial none -monitor none -bios "$OVMF" \
+  -drive format=raw,file=fat:rw:build/edu-esp -device isa-debug-exit,iobase=0xf4,iosize=4 -device edu,addr=01.0
+```
+
+Set `OVMF` to a combined x86-64 OVMF firmware image. QEMU 8.2.2 returned
+status 67 with EDU at 01.0, 69 at 02.0, 71 at 03.0 and 33 with the EDU
+device omitted. Each positive result checks the 1 MiB size, base and retained
+command against the original config values inside the guest. Status 35 means
+the guest observed a restoration mismatch. Userspace admission and interrupt
+waiter retirement still require the dedicated Cathedral guest profile.

@@ -1,0 +1,89 @@
+// Before a driver holds a lease, the boot platform owns the config selector,
+// the function and its command register. Size BAR0 while decoding is disabled.
+use pci_config.omg as config;
+use {arch}/board/pci/edu.omg;
+use {arch}/board/pci/pci.omg;
+use {omega}/language/core/hardware/assembly.omg;
+
+public machine inspect(
+    bus: u8,
+    device: u8,
+    function: u8
+) -> |edu|::Bar
+    requires device < 32u8 && function < 8u8
+    reaches |assembly|::PortIo
+{
+    let id: u32 = |config|::read32(bus, device, function, |pci|::REG_VENDOR_DEVICE);
+    transition |edu|::is_edu(id) {
+        true -> size_bar(bus, device, function, id),
+        false -> |edu|::Bar::Unavailable
+    }
+
+    machine size_bar(
+        bus: u8,
+        device: u8,
+        function: u8,
+        id: u32
+    ) -> |edu|::Bar
+        requires device < 32u8 && function < 8u8
+        reaches |assembly|::PortIo
+    {
+        let command: u16 = |config|::read16(bus, device, function, |pci|::REG_COMMAND_STATUS);
+        let raw: u32 = |config|::read32(bus, device, function, |pci|::REG_BAR0);
+        let disabled: u16 = (command & (0xffffu16 ^ (|pci|::CMD_IO_SPACE | |pci|::CMD_MEMORY_SPACE | |pci|::CMD_BUS_MASTER))) | |pci|::CMD_INTERRUPT_DISABLE;
+        |config|::write16(bus, device, function, |pci|::REG_COMMAND_STATUS, disabled);
+        let observed: u16 = |config|::read16(bus, device, function, |pci|::REG_COMMAND_STATUS);
+        transition observed == disabled {
+            true -> measure(bus, device, function, id, raw, command),
+            false -> {
+                // BAR0 still contains its original address. Undo any partial
+                // command change without re-enabling bus mastering.
+                |config|::write16(bus, device, function, |pci|::REG_COMMAND_STATUS, command & (0xffffu16 ^ |pci|::CMD_BUS_MASTER));
+                |edu|::Bar::Unavailable
+            }
+        }
+    }
+
+    machine measure(
+        bus: u8,
+        device: u8,
+        function: u8,
+        id: u32,
+        raw: u32,
+        command: u16
+    ) -> |edu|::Bar
+        requires device < 32u8 && function < 8u8
+        reaches |assembly|::PortIo
+    {
+        |config|::write32(bus, device, function, |pci|::REG_BAR0, 0xffffffffu32);
+        let mask: u32 = |config|::read32(bus, device, function, |pci|::REG_BAR0);
+        |config|::write32(bus, device, function, |pci|::REG_BAR0, raw);
+        let restored: u32 = |config|::read32(bus, device, function, |pci|::REG_BAR0);
+        transition restored == raw {
+            true -> finish(bus, device, function, id, raw, mask, command),
+            false -> |edu|::Bar::Unavailable
+        }
+    }
+
+    machine finish(
+        bus: u8,
+        device: u8,
+        function: u8,
+        id: u32,
+        raw: u32,
+        mask: u32,
+        command: u16
+    ) -> |edu|::Bar
+        requires device < 32u8 && function < 8u8
+        reaches |assembly|::PortIo
+    {
+        // Restore firmware decoding after BAR readback, retaining the lab's no-DMA policy.
+        let retained: u16 = command & (0xffffu16 ^ |pci|::CMD_BUS_MASTER);
+        |config|::write16(bus, device, function, |pci|::REG_COMMAND_STATUS, retained);
+        let observed: u16 = |config|::read16(bus, device, function, |pci|::REG_COMMAND_STATUS);
+        transition observed == retained && (mask & 0x0fu32) == 0u32 {
+            true -> |edu|::bar0(id, raw, 0x100000000u64 - (mask as u64)),
+            false -> |edu|::Bar::Unavailable
+        }
+    }
+}

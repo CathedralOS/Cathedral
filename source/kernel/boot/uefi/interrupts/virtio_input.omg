@@ -4,8 +4,8 @@
 // `ram_pool` synchronized with explicit x86-64 `lfence`/`sfence`/`mfence`).
 
 use address_space.omg as aspace;
-use hw_io.omg as hw;
-use {arch}/board/pci/pci.omg as pci;
+use pci_config.omg as config;
+use {arch}/board/pci/pci.omg;
 use {arch}/board/virtio/input.omg as vinput;
 use {kernel_contracts}/user.omg as uabi;
 use {omega}/language/core/hardware/assembly.omg;
@@ -29,7 +29,10 @@ public data VptrReply [copy] {
     case Err(code: u64);
 }
 
-public machine empty_driver() -> VirtioInputDriver reaches none {
+public machine empty_driver(
+) -> VirtioInputDriver
+    reaches none
+{
     VirtioInputDriver {
         active: false,
         pci_bus: 0u8,
@@ -40,126 +43,155 @@ public machine empty_driver() -> VirtioInputDriver reaches none {
         qsize: 0u16,
         last_used_idx: 0u16,
         avail_idx: 0u16,
-        tablet: |vinput|::tablet_state_new(|vinput|::DEFAULT_ABS_MAX, |vinput|::DEFAULT_ABS_MAX),
+        tablet: |vinput|::tablet_state_new(|vinput|::DEFAULT_ABS_MAX, |vinput|::DEFAULT_ABS_MAX)
     }
-}
-
-// --- PCI Configuration Mechanism #1 (`0xCF8`/`0xCFC`) -----------------------
-
-machine pci_read32(bus: u8, dev: u8, func: u8, offset: u8) -> u32
-requires dev < 32u8 && func < 8u8
-reaches |assembly|::PortIo {
-    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
-    |hw|::port_in32(|pci|::CONFIG_DATA_PORT)
-}
-
-machine pci_write32(bus: u8, dev: u8, func: u8, offset: u8, value: u32)
-requires dev < 32u8 && func < 8u8
-reaches |assembly|::PortIo {
-    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
-    |hw|::port_out32(|pci|::CONFIG_DATA_PORT, value);
-}
-
-machine pci_read16(bus: u8, dev: u8, func: u8, offset: u8) -> u16
-requires dev < 32u8 && func < 8u8
-reaches |assembly|::PortIo {
-    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
-    |hw|::port_in16(|pci|::CONFIG_DATA_PORT + ((offset & 2u8) as u16))
-}
-
-machine pci_write16(bus: u8, dev: u8, func: u8, offset: u8, value: u16)
-requires dev < 32u8 && func < 8u8
-reaches |assembly|::PortIo {
-    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
-    |hw|::port_out16(|pci|::CONFIG_DATA_PORT + ((offset & 2u8) as u16), value);
-}
-
-machine pci_read8(bus: u8, dev: u8, func: u8, offset: u8) -> u8
-requires dev < 32u8 && func < 8u8
-reaches |assembly|::PortIo {
-    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
-    |hw|::port_in8(|pci|::CONFIG_DATA_PORT + ((offset & 3u8) as u16))
-}
-
-machine pci_write8(bus: u8, dev: u8, func: u8, offset: u8, value: u8)
-requires dev < 32u8 && func < 8u8
-reaches |assembly|::PortIo {
-    |hw|::port_out32(|pci|::CONFIG_ADDRESS_PORT, |pci|::config_address(bus, dev, func, offset));
-    |hw|::port_out8(|pci|::CONFIG_DATA_PORT + ((offset & 3u8) as u16), value);
 }
 
 // --- VirtIO 1.0 §4.1.4.7 PCI_CFG window helpers -----------------------------
 
-machine cfg_select(bus: u8, dev: u8, func: u8, cfg_off: u8, bar: u8, bar_off: u32, len: u32)
-requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
-reaches |assembly|::PortIo {
-    pci_write8(bus, dev, func, cfg_off + 4u8, bar);
-    pci_write32(bus, dev, func, cfg_off + 8u8, bar_off);
-    pci_write32(bus, dev, func, cfg_off + 12u8, len);
+machine cfg_select(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    len: u32
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
+    |config|::write8(bus, dev, func, cfg_off + 4u8, bar);
+    |config|::write32(bus, dev, func, cfg_off + 8u8, bar_off);
+    |config|::write32(bus, dev, func, cfg_off + 12u8, len);
 }
 
-machine virtio_read8(bus: u8, dev: u8, func: u8, cfg_off: u8, bar: u8, bar_off: u32) -> u8
-requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
-reaches |assembly|::PortIo {
+machine virtio_read8(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32
+) -> u8
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
     cfg_select(bus, dev, func, cfg_off, bar, bar_off, 1u32);
-    pci_read8(bus, dev, func, cfg_off + 16u8)
+    |config|::read8(bus, dev, func, cfg_off + 16u8)
 }
 
-machine virtio_write8(bus: u8, dev: u8, func: u8, cfg_off: u8, bar: u8, bar_off: u32, val: u8)
-requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
-reaches |assembly|::PortIo {
+machine virtio_write8(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    val: u8
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
     cfg_select(bus, dev, func, cfg_off, bar, bar_off, 1u32);
-    pci_write8(bus, dev, func, cfg_off + 16u8, val);
+    |config|::write8(bus, dev, func, cfg_off + 16u8, val);
 }
 
-machine virtio_read16(bus: u8, dev: u8, func: u8, cfg_off: u8, bar: u8, bar_off: u32) -> u16
-requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
-reaches |assembly|::PortIo {
+machine virtio_read16(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32
+) -> u16
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
     cfg_select(bus, dev, func, cfg_off, bar, bar_off, 2u32);
-    pci_read16(bus, dev, func, cfg_off + 16u8)
+    |config|::read16(bus, dev, func, cfg_off + 16u8)
 }
 
-machine virtio_write16(bus: u8, dev: u8, func: u8, cfg_off: u8, bar: u8, bar_off: u32, val: u16)
-requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
-reaches |assembly|::PortIo {
+machine virtio_write16(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    val: u16
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
     cfg_select(bus, dev, func, cfg_off, bar, bar_off, 2u32);
-    pci_write16(bus, dev, func, cfg_off + 16u8, val);
+    |config|::write16(bus, dev, func, cfg_off + 16u8, val);
 }
 
-machine virtio_read32(bus: u8, dev: u8, func: u8, cfg_off: u8, bar: u8, bar_off: u32) -> u32
-requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
-reaches |assembly|::PortIo {
+machine virtio_read32(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32
+) -> u32
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
     cfg_select(bus, dev, func, cfg_off, bar, bar_off, 4u32);
-    pci_read32(bus, dev, func, cfg_off + 16u8)
+    |config|::read32(bus, dev, func, cfg_off + 16u8)
 }
 
-machine virtio_write32(bus: u8, dev: u8, func: u8, cfg_off: u8, bar: u8, bar_off: u32, val: u32)
-requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
-reaches |assembly|::PortIo {
+machine virtio_write32(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    cfg_off: u8,
+    bar: u8,
+    bar_off: u32,
+    val: u32
+)
+    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8
+    reaches |assembly|::PortIo
+{
     cfg_select(bus, dev, func, cfg_off, bar, bar_off, 4u32);
-    pci_write32(bus, dev, func, cfg_off + 16u8, val);
+    |config|::write32(bus, dev, func, cfg_off + 16u8, val);
 }
 
 // --- Little-endian DMA ring accessors over `ram_pool` -----------------------
 
-machine read_u16_le(pool: @[u8], off: u64) -> u16
-requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 2u64
-reaches none {
+machine read_u16_le(
+    pool: @[u8],
+    off: u64
+) -> u16
+    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 2u64
+    reaches none
+{
     let b0: u16 = pool[off] as u16;
     let b1: u16 = pool[off + 1u64] as u16;
     b0 | (b1 << 8u16)
 }
 
-machine write_u16_le(pool: @mutable [u8], off: u64, val: u16)
-requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 2u64
-reaches none {
+machine write_u16_le(
+    pool: @mutable [u8],
+    off: u64,
+    val: u16
+)
+    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 2u64
+    reaches none
+{
     pool[off] = (val & 0xffu16) as u8;
     pool[off + 1u64] = ((val >> 8u16) & 0xffu16) as u8;
 }
 
-machine read_u32_le(pool: @[u8], off: u64) -> u32
-requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 4u64
-reaches none {
+machine read_u32_le(
+    pool: @[u8],
+    off: u64
+) -> u32
+    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 4u64
+    reaches none
+{
     let b0: u32 = pool[off] as u32;
     let b1: u32 = pool[off + 1u64] as u32;
     let b2: u32 = pool[off + 2u64] as u32;
@@ -167,9 +199,14 @@ reaches none {
     b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
 }
 
-machine write_u32_le(pool: @mutable [u8], off: u64, val: u32)
-requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 4u64
-reaches none {
+machine write_u32_le(
+    pool: @mutable [u8],
+    off: u64,
+    val: u32
+)
+    requires pool.length == |aspace|::RAM_POOL_BYTES && off <= |aspace|::RAM_POOL_BYTES - 4u64
+    reaches none
+{
     pool[off] = (val & 0xffu32) as u8;
     pool[off + 1u64] = ((val >> 8u32) & 0xffu32) as u8;
     pool[off + 2u64] = ((val >> 16u32) & 0xffu32) as u8;
@@ -188,9 +225,16 @@ data FoundTablet [copy] {
     case Found(bus: u8, dev: u8, func: u8, caps: |vinput|::VirtioPciCaps, max_x: u32, max_y: u32);
 }
 
-machine query_abs_axis(bus: u8, dev: u8, func: u8, caps: @|vinput|::VirtioPciCaps, axis: u8) -> AbsQuery
-requires dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
-reaches |assembly|::PortIo {
+machine query_abs_axis(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    caps: @|vinput|::VirtioPciCaps,
+    axis: u8
+) -> AbsQuery
+    requires dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
+    reaches |assembly|::PortIo
+{
     let cfg_off: u8 = caps.pci_cfg_cap_offset;
     let dbar: u8 = caps.device_bar;
     let doff: u32 = caps.device_offset;
@@ -199,9 +243,18 @@ reaches |assembly|::PortIo {
         _ -> (AbsQuery { ok: false, max_val: |vinput|::DEFAULT_ABS_MAX })
     }
 
-    machine run_query(bus: u8, dev: u8, func: u8, cfg_off: u8, dbar: u8, doff: u32, axis: u8) -> AbsQuery
-    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8 && doff <= 0xffffffe0u32
-    reaches |assembly|::PortIo {
+    machine run_query(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        cfg_off: u8,
+        dbar: u8,
+        doff: u32,
+        axis: u8
+    ) -> AbsQuery
+        requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8 && doff <= 0xffffffe0u32
+        reaches |assembly|::PortIo
+    {
         virtio_write8(bus, dev, func, cfg_off, dbar, doff + |vinput|::INPUT_CFG_SELECT, |vinput|::INPUT_CFG_SELECT_ABS_INFO);
         virtio_write8(bus, dev, func, cfg_off, dbar, doff + |vinput|::INPUT_CFG_SUBSEL, axis);
         let sz: u8 = virtio_read8(bus, dev, func, cfg_off, dbar, doff + |vinput|::INPUT_CFG_SIZE);
@@ -209,33 +262,55 @@ reaches |assembly|::PortIo {
         let amax: u32 = virtio_read32(bus, dev, func, cfg_off, dbar, doff + |vinput|::INPUT_CFG_ABS_MAX);
         AbsQuery {
             ok: sz >= 8u8,
-            max_val: |vinput|::sanitize_abs_max(sz, amin, amax),
+            max_val: |vinput|::sanitize_abs_max(sz, amin, amax)
         }
     }
 }
 
-machine scan_pci_caps(bus: u8, dev: u8, func: u8, start_ptr: u8) -> |vinput|::VirtioPciCaps
-requires dev < 32u8 && func < 8u8
-reaches |assembly|::PortIo {
+machine scan_pci_caps(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    start_ptr: u8
+) -> |vinput|::VirtioPciCaps
+    requires dev < 32u8 && func < 8u8
+    reaches |assembly|::PortIo
+{
     mutable caps: |vinput|::VirtioPciCaps = |vinput|::empty_caps();
     step(bus, dev, func, @mutable caps, start_ptr, 0u64);
     caps
 
-    machine step(bus: u8, dev: u8, func: u8, caps: @mutable |vinput|::VirtioPciCaps, ptr: u8, count: u64)
-    requires dev < 32u8 && func < 8u8 && count <= 48u64
-    reaches |assembly|::PortIo
-    terminates by count -> |nat|::Nat::IncreasingTo(48u64) {
+    machine step(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |vinput|::VirtioPciCaps,
+        ptr: u8,
+        count: u64
+    )
+        requires dev < 32u8 && func < 8u8 && count <= 48u64
+        reaches |assembly|::PortIo
+        terminates by count -> |nat|::Nat::IncreasingTo(48u64)
+    {
         transition count < 48u64 && ptr >= 0x40u8 && ptr <= 0xFCu8 {
             true -> inspect(bus, dev, func, caps, ptr, count),
             _ -> done()
         }
     }
 
-    machine inspect(bus: u8, dev: u8, func: u8, caps: @mutable |vinput|::VirtioPciCaps, ptr: u8, count: u64)
-    requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xFCu8 && count < 48u64
-    reaches |assembly|::PortIo
-    terminates by count -> |nat|::Nat::IncreasingTo(48u64) {
-        let d0: u32 = pci_read32(bus, dev, func, ptr);
+    machine inspect(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |vinput|::VirtioPciCaps,
+        ptr: u8,
+        count: u64
+    )
+        requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xFCu8 && count < 48u64
+        reaches |assembly|::PortIo
+        terminates by count -> |nat|::Nat::IncreasingTo(48u64)
+    {
+        let d0: u32 = |config|::read32(bus, dev, func, ptr);
         let id: u8 = |pci|::cap_id(d0);
         let next: u8 = |pci|::cap_next(d0);
         let clen: u8 = |pci|::cap_len(d0);
@@ -244,68 +319,111 @@ reaches |assembly|::PortIo {
         step(bus, dev, func, caps, next, count + 1u64)
     }
 
-    machine maybe_record(bus: u8, dev: u8, func: u8, caps: @mutable |vinput|::VirtioPciCaps, ptr: u8, id: u8, clen: u8, ctype: u8)
-    requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xFCu8
-    reaches |assembly|::PortIo {
+    machine maybe_record(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |vinput|::VirtioPciCaps,
+        ptr: u8,
+        id: u8,
+        clen: u8,
+        ctype: u8
+    )
+        requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xFCu8
+        reaches |assembly|::PortIo
+    {
         transition id == |pci|::CAP_ID_VENDOR_SPECIFIC && ptr <= 0xF0u8 {
             true -> read_fields(bus, dev, func, caps, ptr, clen, ctype),
             _ -> done()
         }
     }
 
-    machine read_fields(bus: u8, dev: u8, func: u8, caps: @mutable |vinput|::VirtioPciCaps, ptr: u8, clen: u8, ctype: u8)
-    requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xF0u8
-    reaches |assembly|::PortIo {
-        let d1: u32 = pci_read32(bus, dev, func, ptr + 4u8);
-        let d2: u32 = pci_read32(bus, dev, func, ptr + 8u8);
-        let d3: u32 = pci_read32(bus, dev, func, ptr + 12u8);
+    machine read_fields(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @mutable |vinput|::VirtioPciCaps,
+        ptr: u8,
+        clen: u8,
+        ctype: u8
+    )
+        requires dev < 32u8 && func < 8u8 && ptr >= 0x40u8 && ptr <= 0xF0u8
+        reaches |assembly|::PortIo
+    {
+        let d1: u32 = |config|::read32(bus, dev, func, ptr + 4u8);
+        let d2: u32 = |config|::read32(bus, dev, func, ptr + 8u8);
+        let d3: u32 = |config|::read32(bus, dev, func, ptr + 12u8);
         let d4: u32 = read_extra(bus, dev, func, ptr, clen);
         |vinput|::record_pci_cap(caps, ptr, ctype, clen, |pci|::cap_bar(d1), d2, d3, d4);
     }
 
-    machine read_extra(bus: u8, dev: u8, func: u8, ptr: u8, clen: u8) -> u32
-    requires dev < 32u8 && func < 8u8
-    reaches |assembly|::PortIo {
+    machine read_extra(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        ptr: u8,
+        clen: u8
+    ) -> u32
+        requires dev < 32u8 && func < 8u8
+        reaches |assembly|::PortIo
+    {
         transition clen >= 20u8 && ptr <= 0xECu8 {
-            true -> pci_read32(bus, dev, func, ptr + 16u8),
+            true -> |config|::read32(bus, dev, func, ptr + 16u8),
             _ -> (0u32)
         }
     }
 
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine discover_virtio_tablet() -> FoundTablet
-reaches |assembly|::PortIo {
+machine discover_virtio_tablet(
+) -> FoundTablet
+    reaches |assembly|::PortIo
+{
     scan_dev(0u8)
 
-    machine scan_dev(dev: u8) -> FoundTablet
-    requires dev <= 32u8
-    reaches |assembly|::PortIo
-    terminates by dev -> |nat|::Nat::IncreasingTo(32u8) {
+    machine scan_dev(
+        dev: u8
+    ) -> FoundTablet
+        requires dev <= 32u8
+        reaches |assembly|::PortIo
+        terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
+    {
         transition dev < 32u8 {
             true -> check_dev(dev),
             _ -> (FoundTablet::None)
         }
     }
 
-    machine check_dev(dev: u8) -> FoundTablet
-    requires dev < 32u8
-    reaches |assembly|::PortIo
-    terminates by dev -> |nat|::Nat::IncreasingTo(32u8) {
-        let vd0: u32 = pci_read32(0u8, dev, 0u8, |pci|::REG_VENDOR_DEVICE);
+    machine check_dev(
+        dev: u8
+    ) -> FoundTablet
+        requires dev < 32u8
+        reaches |assembly|::PortIo
+        terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
+    {
+        let vd0: u32 = |config|::read32(0u8, dev, 0u8, |pci|::REG_VENDOR_DEVICE);
         transition |pci|::vendor_id(vd0) == |pci|::VENDOR_NONE {
             true -> scan_dev(dev + 1u8),
             _ -> scan_funcs_of_dev(dev)
         }
     }
 
-    machine scan_funcs_of_dev(dev: u8) -> FoundTablet
-    requires dev < 32u8
-    reaches |assembly|::PortIo
-    terminates by dev -> |nat|::Nat::IncreasingTo(32u8) {
-        let hdr: u32 = pci_read32(0u8, dev, 0u8, |pci|::REG_HEADER_TYPE);
-        let max_fn: u8 = match |pci|::is_multifunction(hdr) { true -> (8u8), _ -> (1u8) };
+    machine scan_funcs_of_dev(
+        dev: u8
+    ) -> FoundTablet
+        requires dev < 32u8
+        reaches |assembly|::PortIo
+        terminates by dev -> |nat|::Nat::IncreasingTo(32u8)
+    {
+        let hdr: u32 = |config|::read32(0u8, dev, 0u8, |pci|::REG_HEADER_TYPE);
+        let max_fn: u8 = match |pci|::is_multifunction(hdr) {
+            true -> (8u8),
+            _ -> (1u8)
+        };
         transition scan_func(dev, 0u8, max_fn) {
             FoundTablet::Found { bus, dev as fdev, func, caps, max_x, max_y } ->
                 (FoundTablet::Found { bus: bus, dev: fdev, func: func, caps: caps, max_x: max_x, max_y: max_y }),
@@ -313,33 +431,48 @@ reaches |assembly|::PortIo {
         }
     }
 
-    machine scan_func(dev: u8, func: u8, max_fn: u8) -> FoundTablet
-    requires dev < 32u8 && func <= max_fn && max_fn <= 8u8
-    reaches |assembly|::PortIo
-    terminates by func -> |nat|::Nat::IncreasingTo(max_fn) {
+    machine scan_func(
+        dev: u8,
+        func: u8,
+        max_fn: u8
+    ) -> FoundTablet
+        requires dev < 32u8 && func <= max_fn && max_fn <= 8u8
+        reaches |assembly|::PortIo
+        terminates by func -> |nat|::Nat::IncreasingTo(max_fn)
+    {
         transition func < max_fn {
             true -> probe_func(dev, func, max_fn),
             _ -> (FoundTablet::None)
         }
     }
 
-    machine probe_func(dev: u8, func: u8, max_fn: u8) -> FoundTablet
-    requires dev < 32u8 && func < max_fn && max_fn <= 8u8
-    reaches |assembly|::PortIo
-    terminates by func -> |nat|::Nat::IncreasingTo(max_fn) {
-        let vd: u32 = pci_read32(0u8, dev, func, |pci|::REG_VENDOR_DEVICE);
-        let cs: u32 = pci_read32(0u8, dev, func, |pci|::REG_COMMAND_STATUS);
+    machine probe_func(
+        dev: u8,
+        func: u8,
+        max_fn: u8
+    ) -> FoundTablet
+        requires dev < 32u8 && func < max_fn && max_fn <= 8u8
+        reaches |assembly|::PortIo
+        terminates by func -> |nat|::Nat::IncreasingTo(max_fn)
+    {
+        let vd: u32 = |config|::read32(0u8, dev, func, |pci|::REG_VENDOR_DEVICE);
+        let cs: u32 = |config|::read32(0u8, dev, func, |pci|::REG_COMMAND_STATUS);
         transition |pci|::is_virtio_input_modern(vd) && |pci|::has_capabilities(cs) {
             true -> check_tablet(dev, func, max_fn),
             _ -> scan_func(dev, func + 1u8, max_fn)
         }
     }
 
-    machine check_tablet(dev: u8, func: u8, max_fn: u8) -> FoundTablet
-    requires dev < 32u8 && func < max_fn && max_fn <= 8u8
-    reaches |assembly|::PortIo
-    terminates by func -> |nat|::Nat::IncreasingTo(max_fn) {
-        let cptr: u8 = |pci|::first_cap_offset(pci_read32(0u8, dev, func, |pci|::REG_CAP_PTR));
+    machine check_tablet(
+        dev: u8,
+        func: u8,
+        max_fn: u8
+    ) -> FoundTablet
+        requires dev < 32u8 && func < max_fn && max_fn <= 8u8
+        reaches |assembly|::PortIo
+        terminates by func -> |nat|::Nat::IncreasingTo(max_fn)
+    {
+        let cptr: u8 = |pci|::first_cap_offset(|config|::read32(0u8, dev, func, |pci|::REG_CAP_PTR));
         let caps: |vinput|::VirtioPciCaps = scan_pci_caps(0u8, dev, func, cptr);
         transition |vinput|::caps_complete(@caps) && caps.pci_cfg_cap_offset <= 0xECu8 {
             true -> check_abs(dev, func, max_fn, caps),
@@ -347,10 +480,16 @@ reaches |assembly|::PortIo {
         }
     }
 
-    machine check_abs(dev: u8, func: u8, max_fn: u8, caps: |vinput|::VirtioPciCaps) -> FoundTablet
-    requires dev < 32u8 && func < max_fn && max_fn <= 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
-    reaches |assembly|::PortIo
-    terminates by func -> |nat|::Nat::IncreasingTo(max_fn) {
+    machine check_abs(
+        dev: u8,
+        func: u8,
+        max_fn: u8,
+        caps: |vinput|::VirtioPciCaps
+    ) -> FoundTablet
+        requires dev < 32u8 && func < max_fn && max_fn <= 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
+        reaches |assembly|::PortIo
+        terminates by func -> |nat|::Nat::IncreasingTo(max_fn)
+    {
         let ax: AbsQuery = query_abs_axis(0u8, dev, func, @caps, 0u8);
         let ay: AbsQuery = query_abs_axis(0u8, dev, func, @caps, 1u8);
         transition ax.ok && ay.ok {
@@ -362,30 +501,47 @@ reaches |assembly|::PortIo {
 
 // --- Open / Close / Poll lifecycle ------------------------------------------
 
-machine kick_eventq(drv: @VirtioInputDriver)
-requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-reaches |assembly|::PortIo {
+machine kick_eventq(
+    drv: @VirtioInputDriver
+)
+    requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
+    reaches |assembly|::PortIo
+{
     asm { mfence }
-    virtio_write16(
-        drv.pci_bus, drv.pci_dev, drv.pci_func,
-        drv.caps.pci_cfg_cap_offset, drv.caps.notify_bar, drv.notify_bar_off, 0u16
-    );
+    virtio_write16(drv.pci_bus, drv.pci_dev, drv.pci_func, drv.caps.pci_cfg_cap_offset, drv.caps.notify_bar, drv.notify_bar_off, 0u16);
 }
 
-machine reset_device(bus: u8, dev: u8, func: u8, caps: @|vinput|::VirtioPciCaps)
-requires dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
-reaches |assembly|::PortIo {
+machine reset_device(
+    bus: u8,
+    dev: u8,
+    func: u8,
+    caps: @|vinput|::VirtioPciCaps
+)
+    requires dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
+    reaches |assembly|::PortIo
+{
     transition caps.common_offset <= 0xffffffc0u32 {
         true -> do_reset(bus, dev, func, caps.pci_cfg_cap_offset, caps.common_bar, caps.common_offset),
         _ -> done_r()
     }
-    machine do_reset(bus: u8, dev: u8, func: u8, cfg_off: u8, cbar: u8, coff: u32)
-    requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8 && coff <= 0xffffffc0u32
-    reaches |assembly|::PortIo {
+    machine do_reset(
+        bus: u8,
+        dev: u8,
+        func: u8,
+        cfg_off: u8,
+        cbar: u8,
+        coff: u32
+    )
+        requires dev < 32u8 && func < 8u8 && cfg_off <= 0xECu8 && coff <= 0xffffffc0u32
+        reaches |assembly|::PortIo
+    {
         virtio_write8(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_STATUS, |vinput|::STATUS_RESET);
         let _st: u8 = virtio_read8(bus, dev, func, cfg_off, cbar, coff + |vinput|::COMMON_DEVICE_STATUS);
     }
-    machine done_r() reaches none {}
+    machine done_r()
+        reaches none
+    {
+    }
 }
 
 public machine open_tablet(
@@ -394,8 +550,9 @@ public machine open_tablet(
     pool_base: u64,
     vq_frame: u64
 ) -> VptrReply
-requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-reaches |assembly|::PortIo {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+    reaches |assembly|::PortIo
+{
     transition vq_frame < |aspace|::RAM_POOL_FRAMES {
         true -> probe_and_init(drv, pool, pool_base, vq_frame),
         _ -> (VptrReply::Err { code: |uabi|::IO_ERROR })
@@ -407,14 +564,12 @@ reaches |assembly|::PortIo {
         pool_base: u64,
         vq_frame: u64
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && vq_frame < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && vq_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
         transition discover_virtio_tablet() {
             FoundTablet::None -> (VptrReply::Err { code: |uabi|::DENIED }),
-            FoundTablet::Found { bus, dev, func, caps, max_x, max_y } ->
-                init_found(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y)
+            FoundTablet::Found { bus, dev, func, caps, max_x, max_y } -> init_found(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y)
         }
     }
 
@@ -430,14 +585,11 @@ reaches |assembly|::PortIo {
         max_x: u32,
         max_y: u32
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && vq_frame < |aspace|::RAM_POOL_FRAMES
-    reaches |assembly|::PortIo {
-        transition dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
-            && caps.common_offset <= 0xffffffc0u32
-            && max_x >= 1u32 && max_x <= 65535u32
-            && max_y >= 1u32 && max_y <= 65535u32 {
+        requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE && vq_frame < |aspace|::RAM_POOL_FRAMES
+        reaches |assembly|::PortIo
+    {
+        transition dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8 && caps.common_offset <= 0xffffffc0u32 && max_x >= 1u32 && max_x <= 65535u32
+                && max_y >= 1u32 && max_y <= 65535u32 {
             true -> configure_device(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y),
             _ -> (VptrReply::Err { code: |uabi|::IO_ERROR })
         }
@@ -455,22 +607,26 @@ reaches |assembly|::PortIo {
         max_x: u32,
         max_y: u32
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && vq_frame < |aspace|::RAM_POOL_FRAMES
-        && dev < 32u8 && func < 8u8
-        && caps.pci_cfg_cap_offset <= 0xECu8
-        && caps.common_offset <= 0xffffffc0u32
-        && max_x >= 1u32 && max_x <= 65535u32
-        && max_y >= 1u32 && max_y <= 65535u32
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && vq_frame < |aspace|::RAM_POOL_FRAMES
+            && dev < 32u8
+            && func < 8u8
+            && caps.pci_cfg_cap_offset <= 0xECu8
+            && caps.common_offset <= 0xffffffc0u32
+            && max_x >= 1u32
+            && max_x <= 65535u32
+            && max_y >= 1u32
+            && max_y <= 65535u32
+        reaches |assembly|::PortIo
+    {
         let cfg_off: u8 = caps.pci_cfg_cap_offset;
         let cbar: u8 = caps.common_bar;
         let coff: u32 = caps.common_offset;
 
         // 1. Enable PCI Memory Space + Bus Master + Interrupt Disable (polled).
-        let cs: u32 = pci_read32(bus, dev, func, |pci|::REG_COMMAND_STATUS);
-        pci_write32(bus, dev, func, |pci|::REG_COMMAND_STATUS, |pci|::command_polled_mmio_dma(cs));
+        let cs: u32 = |config|::read32(bus, dev, func, |pci|::REG_COMMAND_STATUS);
+        |config|::write32(bus, dev, func, |pci|::REG_COMMAND_STATUS, |pci|::command_polled_mmio_dma(cs));
 
         // 2. VirtIO 1.0 reset -> ACKNOWLEDGE -> DRIVER.
         reset_device(bus, dev, func, @caps);
@@ -500,15 +656,19 @@ reaches |assembly|::PortIo {
         max_y: u32,
         st_drv: u8
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && vq_frame < |aspace|::RAM_POOL_FRAMES
-        && dev < 32u8 && func < 8u8
-        && caps.pci_cfg_cap_offset <= 0xECu8
-        && caps.common_offset <= 0xffffffc0u32
-        && max_x >= 1u32 && max_x <= 65535u32
-        && max_y >= 1u32 && max_y <= 65535u32
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && vq_frame < |aspace|::RAM_POOL_FRAMES
+            && dev < 32u8
+            && func < 8u8
+            && caps.pci_cfg_cap_offset <= 0xECu8
+            && caps.common_offset <= 0xffffffc0u32
+            && max_x >= 1u32
+            && max_x <= 65535u32
+            && max_y >= 1u32
+            && max_y <= 65535u32
+        reaches |assembly|::PortIo
+    {
         let cfg_off: u8 = caps.pci_cfg_cap_offset;
         let cbar: u8 = caps.common_bar;
         let coff: u32 = caps.common_offset;
@@ -540,15 +700,19 @@ reaches |assembly|::PortIo {
         max_y: u32,
         st_feat: u8
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && vq_frame < |aspace|::RAM_POOL_FRAMES
-        && dev < 32u8 && func < 8u8
-        && caps.pci_cfg_cap_offset <= 0xECu8
-        && caps.common_offset <= 0xffffffc0u32
-        && max_x >= 1u32 && max_x <= 65535u32
-        && max_y >= 1u32 && max_y <= 65535u32
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && vq_frame < |aspace|::RAM_POOL_FRAMES
+            && dev < 32u8
+            && func < 8u8
+            && caps.pci_cfg_cap_offset <= 0xECu8
+            && caps.common_offset <= 0xffffffc0u32
+            && max_x >= 1u32
+            && max_x <= 65535u32
+            && max_y >= 1u32
+            && max_y <= 65535u32
+        reaches |assembly|::PortIo
+    {
         let cfg_off: u8 = caps.pci_cfg_cap_offset;
         let cbar: u8 = caps.common_bar;
         let coff: u32 = caps.common_offset;
@@ -579,15 +743,19 @@ reaches |assembly|::PortIo {
         qsize: u16,
         notify_bar_off: u32
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && vq_frame < |aspace|::RAM_POOL_FRAMES
-        && dev < 32u8 && func < 8u8
-        && caps.pci_cfg_cap_offset <= 0xECu8
-        && caps.common_offset <= 0xffffffc0u32
-        && max_x >= 1u32 && max_x <= 65535u32
-        && max_y >= 1u32 && max_y <= 65535u32
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && vq_frame < |aspace|::RAM_POOL_FRAMES
+            && dev < 32u8
+            && func < 8u8
+            && caps.pci_cfg_cap_offset <= 0xECu8
+            && caps.common_offset <= 0xffffffc0u32
+            && max_x >= 1u32
+            && max_x <= 65535u32
+            && max_y >= 1u32
+            && max_y <= 65535u32
+        reaches |assembly|::PortIo
+    {
         transition qsize >= |vinput|::MIN_QUEUE_SIZE && qsize <= |vinput|::MAX_QUEUE_SIZE {
             true -> program_rings(drv, pool, pool_base, vq_frame, bus, dev, func, caps, max_x, max_y, st_feat, qsize, notify_bar_off),
             _ -> fail_reset(drv, bus, dev, func, @caps)
@@ -609,16 +777,21 @@ reaches |assembly|::PortIo {
         qsize: u16,
         notify_bar_off: u32
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-        && vq_frame < |aspace|::RAM_POOL_FRAMES
-        && dev < 32u8 && func < 8u8
-        && caps.pci_cfg_cap_offset <= 0xECu8
-        && caps.common_offset <= 0xffffffc0u32
-        && max_x >= 1u32 && max_x <= 65535u32
-        && max_y >= 1u32 && max_y <= 65535u32
-        && qsize >= |vinput|::MIN_QUEUE_SIZE && qsize <= |vinput|::MAX_QUEUE_SIZE
-    reaches |assembly|::PortIo {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+            && vq_frame < |aspace|::RAM_POOL_FRAMES
+            && dev < 32u8
+            && func < 8u8
+            && caps.pci_cfg_cap_offset <= 0xECu8
+            && caps.common_offset <= 0xffffffc0u32
+            && max_x >= 1u32
+            && max_x <= 65535u32
+            && max_y >= 1u32
+            && max_y <= 65535u32
+            && qsize >= |vinput|::MIN_QUEUE_SIZE
+            && qsize <= |vinput|::MAX_QUEUE_SIZE
+        reaches |assembly|::PortIo
+    {
         |aspace|::zero_frame(pool, vq_frame);
         let vq_off: u64 = vq_frame * |aspace|::PAGE_SIZE;
         let vq_phys: u64 = pool_base + vq_off;
@@ -659,26 +832,42 @@ reaches |assembly|::PortIo {
         VptrReply::Ok { words: [max_x, max_y, 0u32, 0u32] }
     }
 
-    machine populate_descs(pool: @mutable [u8], vq_off: u64, vq_phys: u64, n: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
-        && vq_phys <= 0x000ffffffffff000u64
-        && n <= 32u64 && i <= n
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    machine populate_descs(
+        pool: @mutable [u8],
+        vq_off: u64,
+        vq_phys: u64,
+        n: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
+            && vq_phys <= 0x000ffffffffff000u64
+            && n <= 32u64
+            && i <= n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
         transition i < n {
             true -> fill_one(pool, vq_off, vq_phys, n, i),
             _ -> done_p()
         }
     }
 
-    machine fill_one(pool: @mutable [u8], vq_off: u64, vq_phys: u64, n: u64, i: u64)
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
-        && vq_phys <= 0x000ffffffffff000u64
-        && n <= 32u64 && i < n
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    machine fill_one(
+        pool: @mutable [u8],
+        vq_off: u64,
+        vq_phys: u64,
+        n: u64,
+        i: u64
+    )
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
+            && vq_phys <= 0x000ffffffffff000u64
+            && n <= 32u64
+            && i < n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
         let d_off: u64 = vq_off + |vinput|::VQ_DESC_OFFSET + i * 16u64;
         let ev_phys: u64 = vq_phys + |vinput|::VQ_EVENTS_OFFSET + i * |vinput|::EVENT_BYTES;
         |aspace|::write_u64_le(pool, d_off, ev_phys);
@@ -689,31 +878,50 @@ reaches |assembly|::PortIo {
         populate_descs(pool, vq_off, vq_phys, n, i + 1u64)
     }
 
-    machine fail_reset(drv: @mutable VirtioInputDriver, bus: u8, dev: u8, func: u8, caps: @|vinput|::VirtioPciCaps) -> VptrReply
-    requires dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
-    reaches |assembly|::PortIo {
+    machine fail_reset(
+        drv: @mutable VirtioInputDriver,
+        bus: u8,
+        dev: u8,
+        func: u8,
+        caps: @|vinput|::VirtioPciCaps
+    ) -> VptrReply
+        requires dev < 32u8 && func < 8u8 && caps.pci_cfg_cap_offset <= 0xECu8
+        reaches |assembly|::PortIo
+    {
         drv.active = false;
         reset_device(bus, dev, func, caps);
         VptrReply::Err { code: |uabi|::IO_ERROR }
     }
 
-    machine done_p() reaches none {}
+    machine done_p()
+        reaches none
+    {
+    }
 }
 
-public machine close_tablet(drv: @mutable VirtioInputDriver) -> VptrReply
-reaches |assembly|::PortIo {
+public machine close_tablet(
+    drv: @mutable VirtioInputDriver
+) -> VptrReply
+    reaches |assembly|::PortIo
+{
     transition drv.active && drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8 {
         true -> do_close(drv),
         _ -> ok_zero()
     }
-    machine do_close(drv: @mutable VirtioInputDriver) -> VptrReply
-    requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-    reaches |assembly|::PortIo {
+    machine do_close(
+        drv: @mutable VirtioInputDriver
+    ) -> VptrReply
+        requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
+        reaches |assembly|::PortIo
+    {
         drv.active = false;
         reset_device(drv.pci_bus, drv.pci_dev, drv.pci_func, @drv.caps);
         ok_zero()
     }
-    machine ok_zero() -> VptrReply reaches none {
+    machine ok_zero(
+    ) -> VptrReply
+        reaches none
+    {
         VptrReply::Ok { words: [0u32, 0u32, 0u32, 0u32] }
     }
 }
@@ -723,11 +931,11 @@ public machine poll_tablet(
     pool: @mutable [u8],
     vq_frame: u64
 ) -> VptrReply
-requires pool.length == |aspace|::RAM_POOL_BYTES
-reaches |assembly|::PortIo {
-    transition drv.active && vq_frame < |aspace|::RAM_POOL_FRAMES
-        && drv.qsize >= |vinput|::MIN_QUEUE_SIZE && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
-        && drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8 {
+    requires pool.length == |aspace|::RAM_POOL_BYTES
+    reaches |assembly|::PortIo
+{
+    transition drv.active && vq_frame < |aspace|::RAM_POOL_FRAMES && drv.qsize >= |vinput|::MIN_QUEUE_SIZE && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
+            && drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8 {
         true -> drain_used(drv, pool, vq_frame * |aspace|::PAGE_SIZE, 0u64, false),
         _ -> (VptrReply::Err { code: |uabi|::DENIED })
     }
@@ -739,13 +947,17 @@ reaches |assembly|::PortIo {
         steps: u64,
         replenished: bool
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
-        && drv.qsize >= |vinput|::MIN_QUEUE_SIZE && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
-        && drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-        && steps <= 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
+            && drv.qsize >= |vinput|::MIN_QUEUE_SIZE
+            && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
+            && drv.pci_dev < 32u8
+            && drv.pci_func < 8u8
+            && drv.caps.pci_cfg_cap_offset <= 0xECu8
+            && steps <= 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         transition steps < 64u64 {
             true -> check_one(drv, pool, vq_off, steps, replenished),
             _ -> finish_empty(drv, replenished)
@@ -759,13 +971,17 @@ reaches |assembly|::PortIo {
         steps: u64,
         replenished: bool
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
-        && drv.qsize >= |vinput|::MIN_QUEUE_SIZE && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
-        && drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-        && steps < 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
+            && drv.qsize >= |vinput|::MIN_QUEUE_SIZE
+            && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
+            && drv.pci_dev < 32u8
+            && drv.pci_func < 8u8
+            && drv.caps.pci_cfg_cap_offset <= 0xECu8
+            && steps < 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         asm { lfence }
         let used_idx: u16 = read_u16_le(@pool[..], vq_off + |vinput|::VQ_USED_OFFSET + 2u64);
         transition used_idx == drv.last_used_idx {
@@ -780,13 +996,17 @@ reaches |assembly|::PortIo {
         vq_off: u64,
         steps: u64
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
-        && drv.qsize >= |vinput|::MIN_QUEUE_SIZE && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
-        && drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-        && steps < 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
+            && drv.qsize >= |vinput|::MIN_QUEUE_SIZE
+            && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
+            && drv.pci_dev < 32u8
+            && drv.pci_func < 8u8
+            && drv.caps.pci_cfg_cap_offset <= 0xECu8
+            && steps < 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         asm { lfence }
         let qn: u64 = drv.qsize as u64;
         let used_slot: u64 = (drv.last_used_idx as u64) % qn;
@@ -806,14 +1026,20 @@ reaches |assembly|::PortIo {
         desc_id: u64,
         steps: u64
     ) -> VptrReply
-    requires pool.length == |aspace|::RAM_POOL_BYTES
-        && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
-        && drv.qsize >= |vinput|::MIN_QUEUE_SIZE && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
-        && qn >= 8u64 && qn <= 32u64 && desc_id < qn
-        && drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-        && steps < 64u64
-    reaches |assembly|::PortIo
-    terminates by steps -> |nat|::Nat::IncreasingTo(64u64) {
+        requires pool.length == |aspace|::RAM_POOL_BYTES
+            && vq_off <= |aspace|::RAM_POOL_BYTES - |aspace|::PAGE_SIZE
+            && drv.qsize >= |vinput|::MIN_QUEUE_SIZE
+            && drv.qsize <= |vinput|::MAX_QUEUE_SIZE
+            && qn >= 8u64
+            && qn <= 32u64
+            && desc_id < qn
+            && drv.pci_dev < 32u8
+            && drv.pci_func < 8u8
+            && drv.caps.pci_cfg_cap_offset <= 0xECu8
+            && steps < 64u64
+        reaches |assembly|::PortIo
+        terminates by steps -> |nat|::Nat::IncreasingTo(64u64)
+    {
         let ev_off: u64 = vq_off + |vinput|::VQ_EVENTS_OFFSET + desc_id * |vinput|::EVENT_BYTES;
         let ev_type: u16 = read_u16_le(@pool[..], ev_off);
         let ev_code: u16 = read_u16_le(@pool[..], ev_off + 2u64);
@@ -832,28 +1058,43 @@ reaches |assembly|::PortIo {
         }
     }
 
-    machine finish_sample(drv: @VirtioInputDriver, s: |vinput|::TabletSample) -> VptrReply
-    requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-    reaches |assembly|::PortIo {
+    machine finish_sample(
+        drv: @VirtioInputDriver,
+        s: |vinput|::TabletSample
+    ) -> VptrReply
+        requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
+        reaches |assembly|::PortIo
+    {
         kick_eventq(drv);
         VptrReply::Ok { words: [1u32, s.x, s.y, s.buttons] }
     }
 
-    machine finish_empty(drv: @VirtioInputDriver, replenished: bool) -> VptrReply
-    requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-    reaches |assembly|::PortIo {
+    machine finish_empty(
+        drv: @VirtioInputDriver,
+        replenished: bool
+    ) -> VptrReply
+        requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
+        reaches |assembly|::PortIo
+    {
         maybe_kick(drv, replenished);
         VptrReply::Ok { words: [0u32, 0u32, 0u32, 0u32] }
     }
 
-    machine maybe_kick(drv: @VirtioInputDriver, do_it: bool)
-    requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
-    reaches |assembly|::PortIo {
+    machine maybe_kick(
+        drv: @VirtioInputDriver,
+        do_it: bool
+    )
+        requires drv.pci_dev < 32u8 && drv.pci_func < 8u8 && drv.caps.pci_cfg_cap_offset <= 0xECu8
+        reaches |assembly|::PortIo
+    {
         transition do_it {
             true -> kick_eventq(drv),
             _ -> done_k()
         }
-        machine done_k() reaches none {}
+        machine done_k()
+            reaches none
+        {
+        }
     }
 }
 
@@ -865,8 +1106,9 @@ public machine dispatch_virtual_pointer(
     command: u64,
     param: u64
 ) -> VptrReply
-requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
-reaches |assembly|::PortIo {
+    requires pool.length == |aspace|::RAM_POOL_BYTES && pool_base <= |aspace|::MAX_RAM_POOL_BASE
+    reaches |assembly|::PortIo
+{
     transition {
         command == |uabi|::VPTR_CMD_OPEN && param == 0u64 -> open_tablet(drv, pool, pool_base, vq_frame),
         command == |uabi|::VPTR_CMD_POLL && param == 0u64 -> poll_tablet(drv, pool, vq_frame),
