@@ -6,36 +6,80 @@ use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task_main;
 use probe.omg;
 
-machine write_msg(gate: @|kernel|::Gate, bytes: @[u8]) reaches none {
+machine write_msg(
+    gate: @|kernel|::Gate,
+    bytes: @[u8]
+)
+    reaches none
+{
     mutable buf: [u8; 256];
     let n: u64 = min_u64(bytes.length, 256u64);
     copy_bytes(@mutable buf, bytes, n, 0u64);
     let ignored: u64 = |kernel|::Kernel::write_bytes(gate, @buf, n);
-    machine min_u64(a: u64, b: u64) -> u64 ensures result <= a && result <= b reaches none {
-        transition a <= b { true -> (a), _ -> (b) }
+    machine min_u64(
+        a: u64,
+        b: u64
+    ) -> u64
+        ensures result <= a && result <= b
+        reaches none
+    {
+        transition a <= b {
+            true -> (a),
+            _ -> (b)
+        }
     }
-    machine copy_bytes(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
-    requires n <= 256u64 && n <= src.length && i <= n
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
-        transition i < n { true -> step(dst, src, n, i), _ -> done() }
+    machine copy_bytes(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n <= src.length && i <= n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
+        transition i < n {
+            true -> step(dst, src, n, i),
+            _ -> done()
+        }
     }
-    machine step(dst: @mutable [u8; 256], src: @[u8], n: u64, i: u64)
-    requires n <= 256u64 && n <= src.length && i < n
-    reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n) {
+    machine step(
+        dst: @mutable [u8; 256],
+        src: @[u8],
+        n: u64,
+        i: u64
+    )
+        requires n <= 256u64 && n <= src.length && i < n
+        reaches none
+        terminates by i -> |nat|::Nat::IncreasingTo(n)
+    {
         dst[i] = src[i];
         copy_bytes(dst, src, n, i + 1u64)
     }
-    machine done() reaches none {}
+    machine done()
+        reaches none
+    {
+    }
 }
 
-machine idle_forever(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+machine idle_forever(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
     blocks? idle_forever(gate)
 }
 
-machine run_supervisor(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+machine run_supervisor(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     // Supervisor must NOT have disk grant.
     let disk_status: u64 = |kernel|::Kernel::disk_register_read(gate, 8u64);
     transition disk_status >= |kernel|::ERROR_BASE {
@@ -43,7 +87,13 @@ machine run_supervisor(gate: @|kernel|::Gate) -> u64 reaches none blocks? termin
         _ -> (1u64)
     }
 
-    machine launch_child(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    machine launch_child(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let launch: u64 = |task_main|::launch(gate, 0u64);
         transition launch < |kernel|::ERROR_BASE {
             true -> blocks? spawn_child(gate, launch),
@@ -51,7 +101,14 @@ machine run_supervisor(gate: @|kernel|::Gate) -> u64 reaches none blocks? termin
         }
     }
 
-    machine spawn_child(gate: @|kernel|::Gate, launch: u64) -> u64 reaches none blocks? terminates? {
+    machine spawn_child(
+        gate: @|kernel|::Gate,
+        launch: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let eps: [u64; 5];
         let loans: [u64; 14];
         let child: u64 = blocks? |task_main|::spawn(gate, launch, 0u64, @eps, 0u64, @loans, 0u64);
@@ -61,7 +118,14 @@ machine run_supervisor(gate: @|kernel|::Gate) -> u64 reaches none blocks? termin
         }
     }
 
-    machine wait_child(gate: @|kernel|::Gate, child: u64) -> u64 reaches none blocks? terminates? {
+    machine wait_child(
+        gate: @|kernel|::Gate,
+        child: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let outcome: |task_main|::Exit = blocks? |task_main|::wait(gate, child);
         transition outcome {
             |task_main|::Exit::Returned { status } -> blocks? report(gate, status),
@@ -69,7 +133,14 @@ machine run_supervisor(gate: @|kernel|::Gate) -> u64 reaches none blocks? termin
         }
     }
 
-    machine report(gate: @|kernel|::Gate, status: u64) -> u64 reaches none blocks? terminates? {
+    machine report(
+        gate: @|kernel|::Gate,
+        status: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition status {
             0u64 -> blocks? emit_flushed(gate),
             1u64 -> blocks? emit_reopened(gate),
@@ -78,19 +149,37 @@ machine run_supervisor(gate: @|kernel|::Gate) -> u64 reaches none blocks? termin
         }
     }
 
-    machine emit_flushed(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    machine emit_flushed(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let msg: [u8; 26] = "Cathedral volume: flushed\n";
         write_msg(gate, @msg[..]);
         blocks? idle_forever(gate)
     }
 
-    machine emit_reopened(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    machine emit_reopened(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let msg: [u8; 27] = "Cathedral volume: reopened\n";
         write_msg(gate, @msg[..]);
         blocks? idle_forever(gate)
     }
 
-    machine emit_refused(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+    machine emit_refused(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let msg: [u8; 26] = "Cathedral volume: refused\n";
         write_msg(gate, @msg[..]);
         blocks? idle_forever(gate)
@@ -98,8 +187,15 @@ machine run_supervisor(gate: @|kernel|::Gate) -> u64 reaches none blocks? termin
 }
 
 public ProgramProvider satisfies |entry|::Program {
-    machine run(gate: @|kernel|::Gate, role: u64, argument: u64) -> u64
-    reaches none blocks? terminates? {
+    machine run(
+        gate: @|kernel|::Gate,
+        role: u64,
+        argument: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition role == 1u64 {
             true -> blocks? |probe|::run(gate),
             _ -> blocks? run_supervisor(gate)
