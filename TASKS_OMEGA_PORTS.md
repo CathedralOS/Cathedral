@@ -439,6 +439,8 @@ attenuation, complete transfer/page footprints, mediated versus placed lifetimes
 and teardown/rejection obligations. This is a specification milestone; no grants,
 provider integration or adapter execution tests are claimed.
 
+ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
+
 ACPI-005 partial evidence: [integer/byte helpers](source/platform/libraries/acpi/interpreter/PORT.md)
 pass 150 Omega scenarios and three body controls, including five translated
 upstream object-test scenarios. Width-aware arithmetic, BCD, bit copying and
@@ -531,6 +533,8 @@ limits, source identity and 32/64-bit BufferSize normalization. Its 75 checked
 pairs, three constant pairs and 47 actual public Rust observations retain exact
 source hashes. It allocates no caller object and does not yet wire executor
 decode/retirement, dynamic BufferSize or Package evaluation.
+
+ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
 
 ACPI-004 partial evidence: [static AML syntax and namespace](source/platform/libraries/acpi/aml/PORT.md)
 passes 27 Omega scenarios with 27 body mutations and an 18-file source check.

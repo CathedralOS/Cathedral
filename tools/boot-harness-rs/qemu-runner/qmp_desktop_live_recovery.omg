@@ -1,0 +1,223 @@
+// Exercise live-session recovery for input, display, and root matrix loss on
+// the ordinary F5 desktop:
+// - input-live / input-cold: live input crash during unsaved Notes draft,
+//   automatic REBIND_SOURCE + input restart without app restart or draft loss,
+//   post-recovery pointer + keyboard input + F1 save, and cold-reboot persistence.
+// - display-live / display-cold: live display compositor crash during unsaved
+//   Notes draft, automatic REBIND_SCENE + display restart + full retained tile
+//   replay without app restart or draft loss, post-recovery edit + save, and
+//   cold-reboot persistence.
+// - root-live: live root Matrix crash during active session, clean teardown of
+//   admitted services, and display-only static "SESSION ENDED" / "PLEASE RESTART"
+//   screen verified pixel-exact via QMP screendump.
+use qmp.omg as qmp;
+use qmp_suites.omg as qs;
+use qmp_omega_desktop.omg as desktop;
+use qmp_pointer_session.omg as input;
+use query.omg as qry;
+use {omega}/language/core/authority/filesystem_authority.omg as fa;
+use {omega}/language/core/authority/network_authority.omg as na;
+use {omega}/language/core/authority/process_authority.omg as pa;
+use {system}/console.omg as console;
+use {system}/network.omg as net;
+use {system}/stderr.omg as stderr;
+use {system}/time_host.omg as clock;
+
+public machine run(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    dir: @[u8],
+    extra: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    let sep: u64 = |qmp|::find_bytes(extra, 0, "|");
+    transition sep != |qmp|::NOT_FOUND && sep + 1 < extra.length {
+        true -> {
+            let phase: @[u8] = @extra[0..sep];
+            let font: @[u8] = @extra[sep + 1..extra.length];
+            mutable path: |qmp|::SmallBuf;
+            let valid: bool = |qs|::join_suite_path(dir, "desktop-live-recovery.ppm", @mutable path);
+            let ppm: @[u8] = @path.bytes[0..|qmp|::clamp_u64(path.len, 1024)];
+            match valid {
+                true -> match |qmp|::bytes_eq(phase, "input-live") {
+                    true -> blocks? input_live(flow, qb, serial, ppm, font, sbuf),
+                    false -> match |qmp|::bytes_eq(phase, "input-cold") {
+                        true -> blocks? cold_check(flow, qb, serial, ppm, font, sbuf, "note:18,28,1,keep ok", "input-cold"),
+                        false -> match |qmp|::bytes_eq(phase, "display-live") {
+                            true -> blocks? display_live(flow, qb, serial, ppm, font, sbuf),
+                            false -> match |qmp|::bytes_eq(phase, "display-cold") {
+                                true -> blocks? cold_check(flow, qb, serial, ppm, font, sbuf, "note:18,28,1,disp ok", "display-cold"),
+                                false -> match |qmp|::bytes_eq(phase, "root-live") {
+                                    true -> blocks? root_live(flow, qb, serial, ppm, font, sbuf),
+                                    false -> {
+                                        |stderr|::ErrorConsole::write_line("desktop-live-recovery: unknown phase");
+                                        false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                false -> false
+            }
+        },
+        false -> {
+            |stderr|::ErrorConsole::write_line("desktop-live-recovery: expected extra <phase>|<font.hex>");
+            false
+        }
+    }
+}
+
+machine check2(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    op1: @[u8],
+    op2: @[u8],
+    desc: @[u8]
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    let ok: bool = |qry|::query_push_op(@mutable q, op1)
+        && match op2.length > 0 { true -> |qry|::query_push_op(@mutable q, op2), false -> true };
+    ok && blocks? |desktop|::expect_query(flow, qb, serial, ppm, font, "-", @q, desc, 40000)
+}
+
+machine input_live(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    let ok: bool = blocks? |desktop|::phase_picker_and_launcher(flow, qb, serial, ppm, font, sbuf)
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes open clean before input loss")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "k", 80)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: live input lost", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: live input recovered", 30000, sbuf)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "", "Notes still open and dirty immediately after live input recovery")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,k", "Unsaved draft retained after live input recovery")
+        && blocks? |input|::tap_key(flow, qb, "e", 80)
+        && blocks? |input|::tap_key(flow, qb, "e", 80)
+        && blocks? |input|::tap_key(flow, qb, "p", 80)
+        && blocks? |input|::tap_key(flow, qb, "spc", 80)
+        && blocks? |input|::tap_key(flow, qb, "o", 80)
+        && blocks? |input|::tap_key(flow, qb, "k", 80)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,keep ok", "Recovered input edits retained note")
+        && blocks? |input|::tap_key(flow, qb, "f1", 80)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "note:18,28,1,keep ok", "Post-input-recovery save clean");
+    match ok {
+        true -> { |console|::Console::write_line("PASS: desktop-live-recovery input-live (live input loss recovered without draft/app loss + F1 save)"); true },
+        false -> false
+    }
+}
+
+machine display_live(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    let ok: bool = blocks? |desktop|::phase_picker_and_launcher(flow, qb, serial, ppm, font, sbuf)
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes open clean before display loss")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "d", 80)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: live display lost", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: live display recovered", 30000, sbuf)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,d", "Retained draft repainted pixel-exact on replacement display")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "i", 80)
+        && blocks? |input|::tap_key(flow, qb, "s", 80)
+        && blocks? |input|::tap_key(flow, qb, "p", 80)
+        && blocks? |input|::tap_key(flow, qb, "spc", 80)
+        && blocks? |input|::tap_key(flow, qb, "o", 80)
+        && blocks? |input|::tap_key(flow, qb, "k", 80)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,9b7028", "note:18,28,1,disp ok", "Post-display-recovery edits visible")
+        && blocks? |input|::tap_key(flow, qb, "f1", 80)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "note:18,28,1,disp ok", "Post-display-recovery save clean");
+    match ok {
+        true -> { |console|::Console::write_line("PASS: desktop-live-recovery display-live (live display loss recovered + scene replayed without draft/app loss + F1 save)"); true },
+        false -> false
+    }
+}
+
+machine cold_check(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf,
+    expected_note: @[u8],
+    label: @[u8]
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    let ok: bool = blocks? check2(flow, qb, serial, ppm, font, "text:400,412,ffffff,USER 1", "", "Picker shows USER 1 on cold boot")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 436, 384)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: user matrix furnished", 60000, sbuf)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:74,698,202d43", "px:4,4,101827", "Launcher visible on cold boot")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", expected_note, "Saved note persisted across cold reboot");
+    match ok {
+        true -> {
+            |console|::Console::write("PASS: desktop-live-recovery ");
+            |console|::Console::write_line(label);
+            true
+        },
+        false -> false
+    }
+}
+
+machine root_live(
+    flow: @|net|::ConnectedFlow,
+    qb: @mutable |qs|::QmpConnBuf,
+    serial: @[u8],
+    ppm: @[u8],
+    font: @[u8],
+    sbuf: @mutable |qmp|::SerialBuf
+) -> bool
+blocks? terminates?
+reaches |pa|::StandardOutput + |pa|::StandardError + |fa|::FilesystemContentRead + |fa|::FilesystemContentWrite
+    + |fa|::FilesystemMetadataMutation + |fa|::FilesystemNamespaceMutation + |na|::NetworkSend + |na|::NetworkReceive + |clock|::TimeHost {
+    let ok: bool = blocks? |desktop|::phase_picker_and_launcher(flow, qb, serial, ppm, font, sbuf)
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 32, 720)
+        && blocks? check2(flow, qb, serial, ppm, font, "px:13,18,27664a", "", "Notes open clean before root loss")
+        && blocks? |desktop|::qmp_abs_click(flow, qb, 208, 138)
+        && blocks? |input|::tap_key(flow, qb, "r", 80)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: live root matrix lost", 30000, sbuf)
+        && blocks? |desktop|::wait_marker_checked(serial, "Cathedral desktop: restart screen visible", 30000, sbuf)
+        && blocks? check2(
+            flow, qb, serial, ppm, font,
+            "text:434,360,ffffff,SESSION ENDED",
+            "text:428,396,ffffff,PLEASE RESTART",
+            "Live root loss shows static SESSION ENDED / PLEASE RESTART screen"
+        );
+    match ok {
+        true -> { |console|::Console::write_line("PASS: desktop-live-recovery root-live (live root matrix loss tore down cleanly and painted SESSION ENDED / PLEASE RESTART)"); true },
+        false -> false
+    }
+}

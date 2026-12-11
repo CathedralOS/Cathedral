@@ -13,47 +13,120 @@ use transfers/backing.omg;
 use transfers/maintenance.omg;
 use presentation.omg as presentation_file;
 
-public machine step(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
-    let child: bool = context.presentation_work.active && context.presentation_work.maintenance == |presentation|::Maintenance::None;
-    blocks? advance(gate, context);
-    transition child && !context.presentation_work.active { true -> |maintenance|::pointer(context), _ -> done() }
+public machine step(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition !context.has_parent && context.scene_root && !context.has_scene {
+        true -> blocks? offline_display(gate, context),
+        _ -> blocks? online_step(gate, context)
+    }
+    machine offline_display(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition context.presentation_work.active && context.presentation_work.maintenance != |presentation|::Maintenance::None {
+            true -> blocks? discard(gate, context),
+            _ -> done()
+        }
+    }
+    machine online_step(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
+        let child: bool = context.presentation_work.active && context.presentation_work.maintenance == |presentation|::Maintenance::None;
+        blocks? advance(gate, context);
+        transition child && !context.presentation_work.active {
+            true -> |maintenance|::pointer(context),
+            _ -> done()
+        }
+    }
 }
-machine advance(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+machine advance(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.presentation_work.operation != |presentation|::SceneOperation::Content {
         true -> done(),
         _ -> blocks? rendering(gate, context)
     }
 }
-machine rendering(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+machine rendering(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.presentation_work.maintenance != |presentation|::Maintenance::None {
         true -> blocks? |maintenance|::step(gate, context),
         _ -> blocks? publication(gate, context)
     }
 }
-machine publication(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+machine publication(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.presentation_work.batch {
         true -> blocks? |transaction|::step(gate, context),
         _ -> blocks? |forwarded|::step(gate, context)
     }
 }
-public machine current(context: @|shared_state|::State) -> bool {
+public machine current(
+    context: @|shared_state|::State
+) -> bool {
     let slot: u64 = |bounds|::child_slot(context.presentation_work.slot);
-    |deferred|::matches(@context.slots[slot].listener, context.presentation_work.ticket)
-        && !context.retire_after_present[slot]
-        && |level|::binding_matches(@context.world, slot, context.presentation_work.ticket.incarnation,
-            context.presentation_work.frame.payload[1])
-        && context.world.parent.epoch == context.presentation_work.parent_epoch
-        && (context.has_parent || context.has_scene)
+    |deferred|::matches(@context.slots[slot].listener, context.presentation_work.ticket) && !context.retire_after_present[slot] && |level|::binding_matches(
+        @context.world,
+        slot,
+        context.presentation_work.ticket.incarnation,
+        context.presentation_work.frame.payload[1]
+    ) && context.world.parent.epoch == context.presentation_work.parent_epoch && (context.has_parent || context.has_scene)
 }
 // Shutdown abandons the link, never reuses it for another publication. Batch
 // payloads still staged remain in their slot for child reclamation. Detached
 // predecessors/discards belong to the transfer and must be drained here.
-public machine discard(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+public machine discard(
+    gate: @|kernel|::Gate,
+    context: @mutable |shared_state|::State
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.presentation_work.active {
         true -> blocks? abandoned(gate, context),
         _ -> done()
     }
-    machine abandoned(gate: @|kernel|::Gate, context: @mutable |shared_state|::State) reaches none blocks? terminates? {
+    machine abandoned(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State
+    )
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |backing|::close(gate, context);
         blocks? |presentation_file|::release(gate, context.presentation_work.object);
         blocks? |retirement|::drain(gate, context);
@@ -61,4 +134,5 @@ public machine discard(gate: @|kernel|::Gate, context: @mutable |shared_state|::
         context.presentation_work = empty;
     }
 }
-machine done() {}
+machine done() {
+}
