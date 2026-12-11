@@ -20,76 +20,86 @@ public data CapturedWalk [copy] {
 // parent link where traversal actually needs that table. Numeric equality is
 // not proof that a snapshot came from physical memory at that address.
 public machine walk_captured(
-    va: u64,
-    p4: @[|x86_page_table_entry|::X86PageTableEntry; 512],
-    p3: @[|x86_page_table_entry|::X86PageTableEntry; 512],
-    p2: @[|x86_page_table_entry|::X86PageTableEntry; 512],
-    p1: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    virtual_address: u64,
+    level_4_table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    level_3_table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    level_2_table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
+    level_1_table: @[|x86_page_table_entry|::X86PageTableEntry; 512],
     p3_address: u64,
     p2_address: u64,
     p1_address: u64
 ) -> CapturedWalk {
-    let a: u64 = (va >> 39) & 511;
-    let b: u64 = (va >> 30) & 511;
-    let c: u64 = (va >> 21) & 511;
-    let d: u64 = (va >> 12) & 511;
-    let w4: u64 = captured_word(p4, a);
-    let w3: u64 = captured_word(p3, b);
-    let w2: u64 = captured_word(p2, c);
-    let w1: u64 = captured_word(p1, d);
-    let valid: bool = |addresses|::virtual_valid(va);
+    let level_4_index: u64 = (virtual_address >> 39) & 511;
+    let level_3_index: u64 = (virtual_address >> 30) & 511;
+    let level_2_index: u64 = (virtual_address >> 21) & 511;
+    let level_1_index: u64 = (virtual_address >> 12) & 511;
+    let level_4_word: u64 = captured_word(level_4_table, level_4_index);
+    let level_3_word: u64 = captured_word(level_3_table, level_3_index);
+    let level_2_word: u64 = captured_word(level_2_table, level_2_index);
+    let level_1_word: u64 = captured_word(level_1_table, level_1_index);
+    let valid: bool = |addresses|::virtual_valid(virtual_address);
     transition valid {
-        true -> root_link(va, w4, w3, w2, w1, p3_address, p2_address, p1_address),
+        true -> root_link(virtual_address, level_4_word, level_3_word, level_2_word, level_1_word, p3_address, p2_address, p1_address),
         _ -> (CapturedWalk::Result { value: Translation::InvalidVirtual })
     }
     machine root_link(
-        va: u64,
-        w4: u64,
-        w3: u64,
-        w2: u64,
-        w1: u64,
-        p3: u64,
-        p2: u64,
-        p1: u64
+        virtual_address: u64,
+        level_4_word: u64,
+        level_3_word: u64,
+        level_2_word: u64,
+        level_1_word: u64,
+        supplied_level_3_address: u64,
+        supplied_level_2_address: u64,
+        supplied_level_1_address: u64
     ) -> CapturedWalk {
-        let need: bool = (w4 & 129) == 1;
-        let expected: u64 = |page_entries|::address(w4);
-        transition need && expected != p3 {
-            true -> (CapturedWalk::MismatchedTable { level: 3, expected_address: expected, supplied_address: p3 }),
-            _ -> third_link(va, w4, w3, w2, w1, p2, p1, need)
+        let needs_child_table: bool = (level_4_word & 129) == 1;
+        let expected_child_address: u64 = |page_entries|::address(level_4_word);
+        transition needs_child_table && expected_child_address != supplied_level_3_address {
+            true -> (CapturedWalk::MismatchedTable { level: 3, expected_address: expected_child_address, supplied_address: supplied_level_3_address }),
+            _ ->
+                third_link(
+                    virtual_address,
+                    level_4_word,
+                    level_3_word,
+                    level_2_word,
+                    level_1_word,
+                    supplied_level_2_address,
+                    supplied_level_1_address,
+                    needs_child_table
+                )
         }
     }
     machine third_link(
-        va: u64,
-        w4: u64,
-        w3: u64,
-        w2: u64,
-        w1: u64,
-        p2: u64,
-        p1: u64,
+        virtual_address: u64,
+        level_4_word: u64,
+        level_3_word: u64,
+        level_2_word: u64,
+        level_1_word: u64,
+        supplied_level_2_address: u64,
+        supplied_level_1_address: u64,
         needed: bool
     ) -> CapturedWalk {
-        let need: bool = needed && (w3 & 129) == 1;
-        let expected: u64 = |page_entries|::address(w3);
-        transition need && expected != p2 {
-            true -> (CapturedWalk::MismatchedTable { level: 2, expected_address: expected, supplied_address: p2 }),
-            _ -> second_link(va, w4, w3, w2, w1, p1, need)
+        let needs_child_table: bool = needed && (level_3_word & 129) == 1;
+        let expected_child_address: u64 = |page_entries|::address(level_3_word);
+        transition needs_child_table && expected_child_address != supplied_level_2_address {
+            true -> (CapturedWalk::MismatchedTable { level: 2, expected_address: expected_child_address, supplied_address: supplied_level_2_address }),
+            _ -> second_link(virtual_address, level_4_word, level_3_word, level_2_word, level_1_word, supplied_level_1_address, needs_child_table)
         }
     }
     machine second_link(
-        va: u64,
-        w4: u64,
-        w3: u64,
-        w2: u64,
-        w1: u64,
-        p1: u64,
+        virtual_address: u64,
+        level_4_word: u64,
+        level_3_word: u64,
+        level_2_word: u64,
+        level_1_word: u64,
+        supplied_level_1_address: u64,
         needed: bool
     ) -> CapturedWalk {
-        let need: bool = needed && (w2 & 129) == 1;
-        let expected: u64 = |page_entries|::address(w2);
-        transition need && expected != p1 {
-            true -> (CapturedWalk::MismatchedTable { level: 1, expected_address: expected, supplied_address: p1 }),
-            _ -> (CapturedWalk::Result { value: translate_words(va, w4, w3, w2, w1) })
+        let needs_child_table: bool = needed && (level_2_word & 129) == 1;
+        let expected_child_address: u64 = |page_entries|::address(level_2_word);
+        transition needs_child_table && expected_child_address != supplied_level_1_address {
+            true -> (CapturedWalk::MismatchedTable { level: 1, expected_address: expected_child_address, supplied_address: supplied_level_1_address }),
+            _ -> (CapturedWalk::Result { value: translate_words(virtual_address, level_4_word, level_3_word, level_2_word, level_1_word) })
         }
     }
 }
