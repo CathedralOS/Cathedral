@@ -74,12 +74,12 @@ public machine grant(
     ) -> u64
         requires slot < 5u64
     {
-        let held: bool = whole(scopes, source, 0u64);
-        let next: u64 = (scopes.revisions[slot] +% 1u64);
+        let whole_source_is_held: bool = whole(scopes, source, 0u64);
+        let next_revision: u64 = (scopes.revisions[slot] +% 1u64);
         transition {
-            scopes.bindings[slot].live || (subtree == 0u64 && held) -> (|main|::BUSY),
-            next == 0u64 || next > |scope|::MAX_REVISION -> (|main|::NO_MEMORY),
-            _ -> bound(scopes, slot, incarnation, source, subtree, next)
+            scopes.bindings[slot].live || (subtree == 0u64 && whole_source_is_held) -> (|main|::BUSY),
+            next_revision == 0u64 || next_revision > |scope|::MAX_REVISION -> (|main|::NO_MEMORY),
+            _ -> bound(scopes, slot, incarnation, source, subtree, next_revision)
         }
     }
     machine bound(
@@ -88,7 +88,7 @@ public machine grant(
         incarnation: u64,
         source: u64,
         subtree: u64,
-        next: u64
+        next_revision: u64
     ) -> u64
         requires slot < 5u64
     {
@@ -97,7 +97,7 @@ public machine grant(
         binding.incarnation = incarnation;
         binding.source = source;
         binding.scope = subtree;
-        scopes.revisions[slot] = next;
+        scopes.revisions[slot] = next_revision;
         scopes.bindings[slot] = binding;
         0u64
     }
@@ -353,36 +353,36 @@ public machine confirm(
 ) -> u64 {
     let bound: Bound = authorize(scopes, proof.slot, proof.incarnation, proof.revision);
     transition bound.status == 0u64 && proof.slot < 5u64 {
-        true -> remembered(scopes, proof.slot, proof),
+        true -> check_remembered_proof(scopes, proof.slot, proof),
         _ -> (|main|::DENIED)
     }
-    machine remembered(
+    machine check_remembered_proof(
         scopes: @mutable Scopes,
         slot: u64,
         proof: Proof
     ) -> u64
         requires slot < 5u64
     {
-        let known: bool = proven(@scopes.bindings[slot], proof.first, proof.second, 0u64);
-        let next: u64 = scopes.bindings[slot].next_proof;
+        let proof_is_remembered: bool = proven(@scopes.bindings[slot], proof.first, proof.second, 0u64);
+        let proof_slot_index: u64 = scopes.bindings[slot].next_proof;
         transition {
-            known -> (0u64),
-            next < 4u64 -> stored(scopes, slot, proof, next),
-            _ -> stored(scopes, slot, proof, 0u64)
+            proof_is_remembered -> (0u64),
+            proof_slot_index < 4u64 -> store_proof(scopes, slot, proof, proof_slot_index),
+            _ -> store_proof(scopes, slot, proof, 0u64)
         }
     }
-    machine stored(
+    machine store_proof(
         scopes: @mutable Scopes,
         slot: u64,
         proof: Proof,
-        next: u64
+        proof_slot_index: u64
     ) -> u64
-        requires slot < 5u64 && next < 4u64
+        requires slot < 5u64 && proof_slot_index < 4u64
     {
-        scopes.bindings[slot].proofs[next * 2u64] = proof.first;
-        scopes.bindings[slot].proofs[next * 2u64 + 1u64] = proof.second;
-        scopes.bindings[slot].proven[next] = true;
-        scopes.bindings[slot].next_proof = (next + 1u64) % 4u64;
+        scopes.bindings[slot].proofs[proof_slot_index * 2u64] = proof.first;
+        scopes.bindings[slot].proofs[proof_slot_index * 2u64 + 1u64] = proof.second;
+        scopes.bindings[slot].proven[proof_slot_index] = true;
+        scopes.bindings[slot].next_proof = (proof_slot_index + 1u64) % 4u64;
         0u64
     }
 }
