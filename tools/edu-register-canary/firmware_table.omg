@@ -1,4 +1,5 @@
 use {tables}/headers.omg;
+use {tables}/bytes.omg as wire;
 use {tables}/parser.omg;
 use {tables}/sdt.omg;
 use routing_table.omg;
@@ -47,6 +48,41 @@ public machine check(
     let signature: |headers|::SdtResult = |sdt|::parse(@table[..], |headers|::SIGNATURE_XSDT);
     mutable small: [u8; 4096];
     let too_large: |headers|::SdtResult = |parser|::parse_sdt(@small, 4097, |headers|::SIGNATURE_DSDT);
-    valid.error == 0 && valid.value.length == 4097 && truncated.error == |headers|::ERROR_TRUNCATED && damaged.error == |headers|::ERROR_CHECKSUM
+    checksum_extents() && valid.error == 0 && valid.value.length == 4097 && truncated.error == |headers|::ERROR_TRUNCATED && damaged.error == |headers|::ERROR_CHECKSUM
         && damaged.value.length == 0 && signature.error == |headers|::ERROR_SIGNATURE && too_large.error == |headers|::ERROR_INPUT_CAPACITY
+}
+
+// Exercise the native eight-byte checksum loop, all tail lengths and the capacity edge.
+machine checksum_extents(
+) -> bool {
+    mutable bytes: [u8; 4096];
+    bytes[0] = 1;
+    bytes[1] = 2;
+    bytes[2] = 3;
+    bytes[3] = 4;
+    bytes[4] = 5;
+    bytes[5] = 6;
+    bytes[6] = 7;
+    bytes[7] = 8;
+    bytes[4095] = 255;
+    let full: |headers|::ChecksumResult = |wire|::checksum(@bytes, 4096);
+    let cut: |headers|::ChecksumResult = |wire|::checksum(@bytes, 4095);
+    let over: |headers|::ChecksumResult = |wire|::checksum(@bytes, 4097);
+    tails(@bytes, 0, 0) && full.error == 0 && full.sum == 35 && cut.error == 0 && cut.sum == 36 && over.error == |headers|::ERROR_INPUT_CAPACITY
+}
+
+machine tails(
+    bytes: @[u8; 4096],
+    length: u64,
+    expected: u8
+) -> bool
+    requires length <= 8
+    terminates by 8 - length
+{
+    let checked: |headers|::ChecksumResult = |wire|::checksum(bytes, length);
+    transition {
+        checked.error != 0 || checked.sum != expected -> false,
+        length >= 8 -> true,
+        _ -> tails(bytes, length + 1, expected +% ((length + 1) as u8))
+    }
 }

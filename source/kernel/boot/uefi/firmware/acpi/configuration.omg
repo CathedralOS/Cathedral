@@ -1,0 +1,159 @@
+// UEFI 2.11 section 4.6, x86-64 EFI_CONFIGURATION_TABLE.
+// The firmware supplies the entry count and base before ExitBootServices.
+// Only the inert vendor address escapes the read-only entry view.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {system}/targets/uefi_x86_64/integrity.omg;
+use {system}/targets/uefi_x86_64/session.omg;
+use {system}/targets/uefi_x86_64/tables.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
+use {uefi_raw}/tables.omg as raw;
+use {uefi_raw}/scalars.omg;
+
+public data Candidate [copy] {
+    case Missing;
+    case Invalid;
+    case Found(physical: u64);
+}
+
+data Entry {
+    data1: u32;
+    data2: u16;
+    data3: u16;
+    data4: u64;
+    vendor_table: u64;
+}
+
+domain Entry::Readable access ReadAccess;
+ReadAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readable(|reflect|::field(Entry::data1));
+        plan.fields[1] = readable(|reflect|::field(Entry::data2));
+        plan.fields[2] = readable(|reflect|::field(Entry::data3));
+        plan.fields[3] = readable(|reflect|::field(Entry::data4));
+        plan.fields[4] = readable(|reflect|::field(Entry::vendor_table));
+        plan.field_count = 5;
+        plan
+    }
+}
+
+machine readable<'t>(
+    field: |reflect|::FieldInfo<'t>
+) -> |layout|::AccessFieldEntry<'t> {
+    |layout|::AccessFieldEntry {
+        field: field,
+        access: |layout|::FieldAccess::Stable {
+            read: true,
+            take: false,
+            write: false,
+            swap: false,
+            exposure: |layout|::Exposure::Exported
+        }
+    }
+}
+
+public machine acpi2(
+    boot: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival
+) -> Candidate
+    requires address::Bound == 18446744073709551616
+    reaches |extent|::ExtentRootProvider
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    crashes? Trap
+    crashes? Abort
+{
+    let count: u64 = system_table.number_of_table_entries;
+    let base: u64 = system_table.configuration_table;
+    transition {
+        !|integrity|::validate_system_table(system_table as - |session|::FirmwareArrival, 0x00020000) -> Candidate::Invalid,
+        count == 0 -> Candidate::Missing,
+        count > 256 || base == 0 || (base & 7) != 0 -> Candidate::Invalid,
+        base > 0xffffffffffffffff - count * 24 -> Candidate::Invalid,
+        _ -> scan(base, count, 0)
+    }
+}
+
+machine scan(
+    base: u64,
+    remaining: u64,
+    found: u64
+) -> Candidate
+    requires address::Bound == 18446744073709551616
+    terminates by remaining
+    crashes? Trap
+    crashes? Abort
+{
+    transition {
+        remaining == 0 && found == 0 -> Candidate::Missing,
+        remaining == 0 -> Candidate::Found { physical: found },
+        base > 0xffffffffffffffe7 -> Candidate::Invalid,
+        _ -> {
+            let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: base as address,
+                length: 24
+            }) as + |extent|::Extent::Granted;
+            let row: Candidate = inspect(@storage);
+            release(storage);
+            transition row {
+                Candidate::Missing -> scan(base + 24, remaining - 1, found),
+                Candidate::Found { physical } ->
+                    match found == 0 {
+                        true -> scan(base + 24, remaining - 1, physical),
+                        false -> Candidate::Invalid
+                    },
+                Candidate::Invalid -> Candidate::Invalid
+            }
+        }
+    }
+}
+
+machine inspect(
+    storage: @|extent|::Extent in |extent|::Extent::Granted
+) -> Candidate
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+{
+    transition |access|::view_extent::<|c_layout|::CLayout<Entry> in Readable, |table_views|::EfiFirmwareTableRole>(storage) {
+        |layout|::AccessOutcome::Ready { view } -> {
+            let guid: |scalars|::Guid = |raw|::ACPI2_GUID;
+            transition {
+                view.data1 != guid.data1 || view.data2 != guid.data2 || view.data3 != guid.data3 || view.data4 != guid_tail(guid.data4, 0, 0) ->
+                    Candidate::Missing,
+                view.vendor_table == 0 -> Candidate::Invalid,
+                _ -> Candidate::Found { physical: view.vendor_table }
+            }
+        },
+        |layout|::AccessOutcome::Rejected { returned, reason } -> Candidate::Invalid
+    }
+}
+
+machine guid_tail(
+    bytes: [u8; 8],
+    index: u64,
+    result_bits: u64
+) -> u64
+    requires index <= 8
+    terminates by 8 - index
+{
+    transition {
+        index >= 8 -> result_bits,
+        _ -> guid_tail(bytes, index + 1, result_bits | ((bytes[index] as u64) << (index * 8)))
+    }
+}
+
+machine release(
+    storage: |extent|::Extent in |extent|::Extent::Granted
+) {
+    let raw_extent: |extent|::Extent = storage as - |extent|::Extent::Granted;
+    let { base, length } = raw_extent;
+    let _base: address = base;
+    let _length: u64 = length;
+}

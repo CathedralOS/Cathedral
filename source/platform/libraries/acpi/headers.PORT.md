@@ -68,7 +68,9 @@ not marked translated merely because its pure suboperation has been extracted.
 `bytes.omg` provides explicit little-endian decoding and bounded modulo 256
 checksums. Eight-byte checksum blocks reduce evaluator work; a checked
 `Nat::BoundedDistance` ranking bounds both block and remainder scans. Reader
-helper preconditions and explicit offset guards establish array-index bounds.
+helper preconditions bound the block count and the starting index before the
+eight sequential loads. The native EDU canary exercises checksum lengths 0
+through 8, 4095, 4096 and 4097. Its [EFI guest](../../../../tools/edu-register-canary/README.md#firmware-bar-discovery) verifies the two checksums against the RSDP furnished by OVMF.
 
 ## Deliberate differences and limits
 

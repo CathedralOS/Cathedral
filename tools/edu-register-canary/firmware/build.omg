@@ -1,8 +1,14 @@
 use {omega}/build/dependency.omg;
 use {omega}/language/core/hardware/assembly.omg;
 use main.omg as app;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
+use {core_memory}/extent.omg as roots;
 
-machine build(builder: @mutable BuildPlan) {
+machine build(
+    builder: @mutable BuildPlan
+) {
     builder.product = BuildProduct::Application { name: "cathedral_edu_pci_probe" };
     builder.subsystem = Subsystem::EfiApplication;
     _ = Build::dependency(builder, |dependency|::from_source(Source::Bundled { name: "system" }));
@@ -13,5 +19,21 @@ machine build(builder: @mutable BuildPlan) {
     mutable arch: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../source/kernel/arch" });
     |dependency|::with_alias(@mutable arch, "arch");
     _ = Build::dependency(builder, arch);
+    mutable memory: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../source/kernel/core/memory" });
+    |dependency|::with_alias(@mutable memory, "core_memory");
+    _ = Build::dependency(builder, memory);
+    mutable discovery: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../source/kernel/boot/uefi/firmware/acpi" });
+    |dependency|::with_alias(@mutable discovery, "acpi");
+    let firmware_read: [BoundaryServiceReference; 1] = [Build::service::<|extent|::ExtentRootProvider>(builder)];
+    _ = |dependency|::add(builder, discovery, @firmware_read[..]);
+    Build::accept_boundary::<|roots|::CathedralExtentRootProvider>(builder);
+    Build::select_provider::<|extent|::ExtentRootProvider, |roots|::CathedralExtentRootProvider>(builder, uefi_x86_64);
+    Build::select_provider::<|layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>, |table_views|::EfiFirmwareTableProfileSupply>(
+        builder,
+        uefi_x86_64
+    );
+    mutable tables: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../source/platform/libraries/acpi" });
+    |dependency|::with_alias(@mutable tables, "tables");
+    _ = Build::dependency(builder, tables);
     Build::bind(builder, uefi_x86_64::PhysicalEntry, |app|::efi_main);
 }
