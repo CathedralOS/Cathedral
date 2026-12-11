@@ -10777,6 +10777,7 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   aligned 32-bit operations on identification, liveness, IRQ status, raise and
   acknowledge registers individually. DMA control shares the first BAR page,
   so mapping that whole page into the driver would exceed the grant.
+  The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255.
   The live witness must verify the inverted liveness value, interrupt wake and
   acknowledge, cancellation of a blocked waiter on driver retirement, and
   fresh authority on relaunch. Keep DMA buffer isolation as a separate design.

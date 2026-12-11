@@ -1,0 +1,51 @@
+use {arch}/board/pci/edu.omg;
+use {facts}/qemu_edu.omg as device;
+use {omega}/language/core/math/nat.omg;
+
+public machine entry()
+    crashes? Trap
+{
+    let base: bool = match |edu|::bar0(0x11e81234, 0x80000000, 0x100000) {
+        |edu|::Bar::Assigned { base } -> base == 0x80000000,
+        _ -> false
+    };
+    let valid: bool = base && absent(0x123411e8, 0x80000000, 0x100000) && absent(0x11e81234, 0, 0x100000) && absent(0x11e81234, 0x80080000, 0x100000)
+        && absent(0x11e81234, 0x80000004, 0x100000) && absent(0x11e81234, 0x80000001, 0x100000) && absent(0x11e81234, 0x80000000, 4096) && |edu|::intx_command(0x0545) == 0x0142
+        && |edu|::intx_command(0) == 2 && |device|::identifies(0x010000ed) && !|device|::identifies(0x010001ed) && page_matches(0) && !|edu|::permits_read(4, 1)
+        && !|edu|::permits_write(4, 2) && !|edu|::permits_read(0, 8) && !|edu|::permits_write(0x60, 8) && !|edu|::permits_read(0x100004, 4) && !|edu|::permits_write(
+        0xffffffffffffffff,
+        4
+    );
+    transition valid {
+        true -> {
+        },
+        false -> {
+            crash Trap;
+        }
+    }
+}
+
+machine absent(
+    id: u32,
+    bar: u32,
+    size: u64
+) -> bool {
+    match |edu|::bar0(id, bar, size) {
+        |edu|::Bar::Unavailable -> true,
+        _ -> false
+    }
+}
+
+machine page_matches(
+    offset: u64
+) -> bool
+    terminates by (offset, 4096u64) -> |nat|::Nat::BoundedDistance
+{
+    let read: bool = offset == 0 || offset == 4 || offset == 0x24;
+    let write: bool = offset == 4 || offset == 0x60 || offset == 0x64;
+    transition {
+        offset >= 4096 -> true,
+        |edu|::permits_read(offset, 4) != read || |edu|::permits_write(offset, 4) != write -> false,
+        _ -> page_matches(offset + 1)
+    }
+}
