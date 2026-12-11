@@ -1285,14 +1285,14 @@ public machine deliver_batch_live(
         wt: @mutable WatchTable,
         root: u8,
         batch: @PendingBatch,
-        si: u64
+        live_slot_index: u64
     )
-        requires si <= 8u64 && batch.count >= 1u64 && batch.count <= 8u64
+        requires live_slot_index <= 8u64 && batch.count >= 1u64 && batch.count <= 8u64
         reaches none
-        terminates by si -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by live_slot_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        transition si < 8u64 {
-            true -> step_slot(wt, root, batch, si),
+        transition live_slot_index < 8u64 {
+            true -> step_slot(wt, root, batch, live_slot_index),
             _ -> done()
         }
     }
@@ -1301,27 +1301,27 @@ public machine deliver_batch_live(
         wt: @mutable WatchTable,
         root: u8,
         batch: @PendingBatch,
-        si: u64
+        live_slot_index: u64
     )
-        requires si < 8u64 && batch.count >= 1u64 && batch.count <= 8u64
+        requires live_slot_index < 8u64 && batch.count >= 1u64 && batch.count <= 8u64
         reaches none
-        terminates by si -> |nat|::Nat::IncreasingTo(8u64)
+        terminates by live_slot_index -> |nat|::Nat::IncreasingTo(8u64)
     {
-        maybe_deliver_slot(wt, root, batch, si);
-        loop_slots(wt, root, batch, si + 1u64)
+        maybe_deliver_slot(wt, root, batch, live_slot_index);
+        loop_slots(wt, root, batch, live_slot_index + 1u64)
     }
 
     machine maybe_deliver_slot(
         wt: @mutable WatchTable,
         root: u8,
         batch: @PendingBatch,
-        si: u64
+        live_slot_index: u64
     )
-        requires si < 8u64 && batch.count >= 1u64 && batch.count <= 8u64
+        requires live_slot_index < 8u64 && batch.count >= 1u64 && batch.count <= 8u64
         reaches none
     {
-        transition wt.slots[si].active && wt.slots[si].root == root {
-            true -> deliver_to_slot(@mutable wt.slots[si], batch),
+        transition wt.slots[live_slot_index].active && wt.slots[live_slot_index].root == root {
+            true -> deliver_to_slot(@mutable wt.slots[live_slot_index], batch),
             _ -> done()
         }
     }
@@ -1341,15 +1341,15 @@ public machine deliver_batch_live(
         slot: @mutable LiveWatchSlot,
         batch: @PendingBatch,
         group: u64,
-        ci: u64,
+        change_index: u64,
         bumped: bool
     )
-        requires ci <= batch.count && batch.count <= 8u64
+        requires change_index <= batch.count && batch.count <= 8u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(batch.count)
+        terminates by change_index -> |nat|::Nat::IncreasingTo(batch.count)
     {
-        transition ci < batch.count {
-            true -> step_ev(slot, batch, group, ci, bumped),
+        transition change_index < batch.count {
+            true -> step_ev(slot, batch, group, change_index, bumped),
             _ -> finish_group(slot, group, bumped)
         }
     }
@@ -1358,18 +1358,18 @@ public machine deliver_batch_live(
         slot: @mutable LiveWatchSlot,
         batch: @PendingBatch,
         group: u64,
-        ci: u64,
+        change_index: u64,
         bumped: bool
     )
-        requires ci < batch.count && batch.count <= 8u64
+        requires change_index < batch.count && batch.count <= 8u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(batch.count)
+        terminates by change_index -> |nat|::Nat::IncreasingTo(batch.count)
     {
         let rec: bool = (slot.flags & |watch_wire|::WATCH_FLAG_RECURSIVE) != 0u64;
-        let m: MatchOutcome = match_change(slot.target, rec, slot.scope0, slot.scope1, @batch.changes[ci]);
+        let m: MatchOutcome = match_change(slot.target, rec, slot.scope0, slot.scope1, @batch.changes[change_index]);
         transition m {
-            MatchOutcome::None -> loop_ev(slot, batch, group, ci + 1u64, bumped),
-            MatchOutcome::Emit { kind_flags, old_parent, new_parent } -> push_one(slot, batch, group, ci, kind_flags, old_parent, new_parent)
+            MatchOutcome::None -> loop_ev(slot, batch, group, change_index + 1u64, bumped),
+            MatchOutcome::Emit { kind_flags, old_parent, new_parent } -> push_one(slot, batch, group, change_index, kind_flags, old_parent, new_parent)
         }
     }
 
@@ -1377,21 +1377,21 @@ public machine deliver_batch_live(
         slot: @mutable LiveWatchSlot,
         batch: @PendingBatch,
         group: u64,
-        ci: u64,
+        change_index: u64,
         kind_flags: u64,
         old_parent: u64,
         new_parent: u64
     )
-        requires ci < batch.count && batch.count <= 8u64
+        requires change_index < batch.count && batch.count <= 8u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(batch.count)
+        terminates by change_index -> |nat|::Nat::IncreasingTo(batch.count)
     {
         let unread: u64 = slot.producer_seq -% slot.consumer_head;
         let cap: u64 = clamp_cap(slot.ring_cap);
         transition {
-            slot.overflow -> loop_ev(slot, batch, group, ci + 1u64, false),
-            unread >= cap -> mark_ovf(slot, batch, group, ci),
-            _ -> store_ev(slot, batch, group, ci, kind_flags, old_parent, new_parent)
+            slot.overflow -> loop_ev(slot, batch, group, change_index + 1u64, false),
+            unread >= cap -> mark_ovf(slot, batch, group, change_index),
+            _ -> store_ev(slot, batch, group, change_index, kind_flags, old_parent, new_parent)
         }
     }
 
@@ -1412,44 +1412,44 @@ public machine deliver_batch_live(
         slot: @mutable LiveWatchSlot,
         batch: @PendingBatch,
         group: u64,
-        ci: u64
+        change_index: u64
     )
-        requires ci < batch.count && batch.count <= 8u64
+        requires change_index < batch.count && batch.count <= 8u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(batch.count)
+        terminates by change_index -> |nat|::Nat::IncreasingTo(batch.count)
     {
         slot.overflow = true;
         slot.overflow_at_seq = slot.producer_seq +% 1u64;
-        loop_ev(slot, batch, group, ci + 1u64, false)
+        loop_ev(slot, batch, group, change_index + 1u64, false)
     }
 
     machine store_ev(
         slot: @mutable LiveWatchSlot,
         batch: @PendingBatch,
         group: u64,
-        ci: u64,
+        change_index: u64,
         kind_flags: u64,
         old_parent: u64,
         new_parent: u64
     )
-        requires ci < batch.count && batch.count <= 8u64
+        requires change_index < batch.count && batch.count <= 8u64
         reaches none
-        terminates by ci -> |nat|::Nat::IncreasingTo(batch.count)
+        terminates by change_index -> |nat|::Nat::IncreasingTo(batch.count)
     {
-        let eid: u64 = slot.producer_seq +% 1u64;
-        slot.producer_seq = eid;
-        let idx: u64 = (eid -% 1u64) % 8u64;
-        slot.ring[idx] = |watch_wire|::WatchEvent {
-            event_id: eid,
+        let next_event_id: u64 = slot.producer_seq +% 1u64;
+        slot.producer_seq = next_event_id;
+        let ring_entry_index: u64 = (next_event_id -% 1u64) % 8u64;
+        slot.ring[ring_entry_index] = |watch_wire|::WatchEvent {
+            event_id: next_event_id,
             commit_group: group,
             kind_flags: kind_flags,
-            subject: batch.changes[ci].subject,
-            revision: batch.changes[ci].revision,
+            subject: batch.changes[change_index].subject,
+            revision: batch.changes[change_index].revision,
             old_parent: old_parent,
             new_parent: new_parent,
-            aux: batch.changes[ci].aux
+            aux: batch.changes[change_index].aux
         };
-        loop_ev(slot, batch, group, ci + 1u64, true)
+        loop_ev(slot, batch, group, change_index + 1u64, true)
     }
 
     machine finish_group(
