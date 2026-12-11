@@ -32,4 +32,25 @@ standard.
 
 ## Open questions
 
-None.
+### How should the seat recover after the live root Matrix exits?
+
+The interactive shell needs a user-visible transition when its admitted root
+exits after sign-in. A replacement can reopen persisted state, but drafts held
+only by the exited process may already be lost. The [seat
+specification](wiki/spec/human_surface/compositor_and_seat.md) requires a
+protected recovery path and explicitly leaves restart policy open.
+[Admission](source/distribution/desktop/shell/process/admission.omg) records
+the display, input and root task handles. The [session
+loop](source/distribution/desktop/shell/process/session.omg) uses the admitted
+root peer. Neither contract chooses the post-exit user experience.
+
+- **Recommended:** Present protected recovery controls, disclose possible
+  draft loss, and offer an explicit return to sign-in. Starting a new session
+  then requires a user action.
+- Automatically relaunch once. This restores access with less interaction,
+  but must disclose the new session and define what happens on a second exit.
+- Keep the seat on a terminal recovery screen until an explicit restart.
+  This preserves the failure state for inspection and delays interactive use.
+
+Detecting exit, retiring stale handles, and keeping recovery input independent
+of the failed root can proceed separately from this policy choice.
