@@ -13,8 +13,8 @@ public machine confinement(
     blocks?
     terminates?
 {
-    let vres: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
-    transition vres {
+    let view_reply: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
+    transition view_reply {
         |fix|::PacketResult::Ok { words } -> blocks? check_view(gate, f, words),
         |fix|::PacketResult::Failed { code } -> (false)
     }
@@ -67,12 +67,12 @@ public machine confinement(
         let placed: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::PLACE, 0u64, x, 100u64, 200u64, 160u64, |matrix|::KEY_MASK, 0u64]);
         let v2: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
         transition placed {
-            true -> match_v(v2, v),
+            true -> matches_view_words(v2, v),
             _ -> (false)
         }
     }
 
-    machine match_v(
+    machine matches_view_words(
         res: |fix|::PacketResult,
         expected: [u64; 8]
     ) -> bool
@@ -96,7 +96,7 @@ public machine confinement(
         let ok1: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::REVOKE, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         let ok2: bool = blocks? |fix|::owner(gate, f, 0u64, [|matrix|::PLACE, 1u64, 600u64, 300u64, 120u64, 90u64, |matrix|::KEY_MASK, 0u64]);
         let v2: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
-        let ok3: bool = match_v(v2, v);
+        let ok3: bool = matches_view_words(v2, v);
         let ok4: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, v[1], |matrix|::NONE);
         transition ok1 && ok2 && ok3 && ok4 {
             true -> blocks? check_denied_ops(gate, f),
@@ -188,8 +188,8 @@ public machine input(
     blocks?
     terminates?
 {
-    let vres: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
-    transition vres {
+    let view_reply: |fix|::PacketResult = blocks? |helpers|::view(gate, f, 2u64);
+    transition view_reply {
         |fix|::PacketResult::Ok { words } -> blocks? run_input(gate, f, words[1]),
         |fix|::PacketResult::Failed { code } -> (false)
     }
@@ -203,40 +203,54 @@ public machine input(
         blocks?
         terminates?
     {
-        let p1: bool = blocks? |helpers|::pointer(gate, f, 115u64, 127u64, 1u64);
-        let e1: bool = blocks? expect_ev6(gate, f, epoch, |matrix|::POINTER, 5u64, 7u64, 1u64, 1u64, 1u64);
-        let p2: bool = blocks? |helpers|::pointer(gate, f, 799u64, 599u64, 1u64);
-        let e2: bool = blocks? expect_ev6(gate, f, epoch, |matrix|::POINTER, 59u64, 39u64, 1u64, 1u64, 1u64);
-        let p3: bool = blocks? |helpers|::pointer(gate, f, 799u64, 599u64, 0u64);
-        let e3: bool = blocks? expect_ev6(gate, f, epoch, |matrix|::POINTER, 59u64, 39u64, 0u64, 1u64, 1u64);
-        let k1: bool = blocks? |helpers|::key(gate, f, |inp|::UP as u64, |inp|::PRESS as u64);
-        let k2: bool = blocks? |helpers|::key(gate, f, |inp|::UP as u64, |inp|::RELEASE as u64);
-        let e4: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, epoch, |matrix|::NONE);
-        let k3: bool = blocks? |helpers|::key(gate, f, |inp|::ENTER as u64, |inp|::PRESS as u64);
-        let e5: bool = blocks? expect_ev6(gate, f, epoch, |matrix|::KEY, |inp|::ENTER as u64, |inp|::PRESS as u64, 0u64, 1u64, 1u64);
-        let k4: bool = blocks? |helpers|::key(gate, f, |inp|::ENTER as u64, |inp|::RELEASE as u64);
-        let e6: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, epoch, |matrix|::KEY);
-        p1 && e1 && p2 && e2 && p3 && e3 && k1 && k2 && e4 && k3 && e5 && k4 && e6
+        let initial_pointer_sent: bool = blocks? |helpers|::pointer(gate, f, 115u64, 127u64, 1u64);
+        let initial_pointer_matches: bool = blocks? expect_input_event_words(gate, f, epoch, |matrix|::POINTER, 5u64, 7u64, 1u64, 1u64, 1u64);
+        let edge_pointer_sent: bool = blocks? |helpers|::pointer(gate, f, 799u64, 599u64, 1u64);
+        let edge_position_matches: bool = blocks? expect_input_event_words(gate, f, epoch, |matrix|::POINTER, 59u64, 39u64, 1u64, 1u64, 1u64);
+        let pointer_release_sent: bool = blocks? |helpers|::pointer(gate, f, 799u64, 599u64, 0u64);
+        let pointer_release_matches: bool = blocks? expect_input_event_words(gate, f, epoch, |matrix|::POINTER, 59u64, 39u64, 0u64, 1u64, 1u64);
+        let up_key_press_sent: bool = blocks? |helpers|::key(gate, f, |inp|::UP as u64, |inp|::PRESS as u64);
+        let up_key_release_sent: bool = blocks? |helpers|::key(gate, f, |inp|::UP as u64, |inp|::RELEASE as u64);
+        let no_up_key_event: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, epoch, |matrix|::NONE);
+        let enter_key_press_sent: bool = blocks? |helpers|::key(gate, f, |inp|::ENTER as u64, |inp|::PRESS as u64);
+        let enter_key_press_matches: bool = blocks? expect_input_event_words(
+            gate,
+            f,
+            epoch,
+            |matrix|::KEY,
+            |inp|::ENTER as u64,
+            |inp|::PRESS as u64,
+            0u64,
+            1u64,
+            1u64
+        );
+        let enter_key_release_sent: bool = blocks? |helpers|::key(gate, f, |inp|::ENTER as u64, |inp|::RELEASE as u64);
+        let enter_key_release_received: bool = blocks? |helpers|::expect_next_kind(gate, f, 2u64, epoch, |matrix|::KEY);
+        initial_pointer_sent && initial_pointer_matches && edge_pointer_sent && edge_position_matches && pointer_release_sent && pointer_release_matches
+            && up_key_press_sent && up_key_release_sent && no_up_key_event && enter_key_press_sent && enter_key_press_matches && enter_key_release_sent
+            && enter_key_release_received
     }
 
-    machine expect_ev6(
+    machine expect_input_event_words(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
         epoch: u64,
-        w2: u64,
-        w3: u64,
-        w4: u64,
-        w5: u64,
-        w6: u64,
-        w7: u64
+        expected_kind: u64,
+        expected_first_payload_word: u64,
+        expected_second_payload_word: u64,
+        expected_third_payload_word: u64,
+        expected_channel_id: u64,
+        expected_group_id: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let res: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
-        transition res {
-            |fix|::PacketResult::Ok { words } -> (words[2] == w2 && words[3] == w3 && words[4] == w4 && words[5] == w5 && words[6] == w6 && words[7] == w7),
+        let event_reply: |fix|::PacketResult = blocks? |helpers|::next_event(gate, f, 2u64, epoch);
+        transition event_reply {
+            |fix|::PacketResult::Ok { words } ->
+                (words[2] == expected_kind && words[3] == expected_first_payload_word && words[4] == expected_second_payload_word && words[5] == expected_third_payload_word
+                    && words[6] == expected_channel_id && words[7] == expected_group_id),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }

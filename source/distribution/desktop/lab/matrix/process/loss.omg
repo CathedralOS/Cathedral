@@ -100,31 +100,31 @@ public machine exercise(
     machine nonzero_times(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
-        n: u64
+        probes_remaining: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        transition n == 0u64 {
+        transition probes_remaining == 0u64 {
             true -> (true),
-            _ -> blocks? step_nz(gate, f, n)
+            _ -> blocks? check_nonzero_probe(gate, f, probes_remaining)
         }
     }
 
-    machine step_nz(
+    machine check_nonzero_probe(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
-        n: u64
+        probes_remaining: u64
     ) -> bool
-        requires n > 0u64
+        requires probes_remaining > 0u64
         reaches none
         blocks?
         terminates?
     {
         let ok: bool = blocks? query_nonzero(gate, f, 0u64, [|matrix|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
         transition ok {
-            true -> blocks? nonzero_times(gate, f, n - 1u64),
+            true -> blocks? nonzero_times(gate, f, probes_remaining - 1u64),
             _ -> (false)
         }
     }
@@ -142,16 +142,16 @@ public machine exercise(
     machine query_nonzero(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
-        index: u64,
-        req: [u64; 8]
+        fixture_leaf_index: u64,
+        request_words: [u64; 8]
     ) -> bool
-        requires index <= 3u64
+        requires fixture_leaf_index <= 3u64
         reaches none
         blocks?
         terminates?
     {
-        let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, index, req);
-        transition res {
+        let reply_result: |fix|::PacketResult = blocks? |fix|::query(gate, f, fixture_leaf_index, request_words);
+        transition reply_result {
             |fix|::PacketResult::Ok { words } -> (!|fix|::words_all_zero(@words)),
             |fix|::PacketResult::Failed { code } -> (false)
         }
@@ -167,8 +167,8 @@ public machine exercise(
         blocks?
         terminates?
     {
-        let res: |fix|::PacketResult = blocks? |helpers|::view(gate, f, leaf);
-        transition res {
+        let reply_result: |fix|::PacketResult = blocks? |helpers|::view(gate, f, leaf);
+        transition reply_result {
             |fix|::PacketResult::Ok { words } -> (words[0] == 0u64),
             |fix|::PacketResult::Failed { code } -> (false)
         }
@@ -210,15 +210,15 @@ public machine exercise(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
         expected: u64,
-        until: u64
+        probe_deadline: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        let res: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-        transition res {
-            |fix|::PacketResult::Ok { words } -> blocks? check_last(gate, f, expected, until, words[0]),
+        let reply_result: |fix|::PacketResult = blocks? |fix|::query(gate, f, 3u64, [|fix|::LAST_PROBE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+        transition reply_result {
+            |fix|::PacketResult::Ok { words } -> blocks? check_last(gate, f, expected, probe_deadline, words[0]),
             |fix|::PacketResult::Failed { code } -> (false)
         }
     }
@@ -227,16 +227,16 @@ public machine exercise(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
         expected: u64,
-        until: u64,
-        st: u64
+        probe_deadline: u64,
+        last_probe_status: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        transition st != |kernel|::WOULD_BLOCK {
-            true -> (st == expected),
-            _ -> blocks? check_timeout(gate, f, expected, until)
+        transition last_probe_status != |kernel|::WOULD_BLOCK {
+            true -> (last_probe_status == expected),
+            _ -> blocks? check_timeout(gate, f, expected, probe_deadline)
         }
     }
 
@@ -244,7 +244,7 @@ public machine exercise(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
         expected: u64,
-        until: u64
+        probe_deadline: u64
     ) -> bool
         reaches none
         blocks?
@@ -252,7 +252,7 @@ public machine exercise(
     {
         let tick: |time|::Tick = |time|::read(gate, f.clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? maybe_retry(gate, f, expected, until, value),
+            |time|::Tick::Read { value } -> blocks? maybe_retry(gate, f, expected, probe_deadline, value),
             |time|::Tick::Failed { code } -> (false)
         }
     }
@@ -261,16 +261,16 @@ public machine exercise(
         gate: @|kernel|::Gate,
         f: @mutable |fix|::Fixture,
         expected: u64,
-        until: u64,
+        probe_deadline: u64,
         now: u64
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        transition |time|::reached(now, until) {
+        transition |time|::reached(now, probe_deadline) {
             true -> (false),
-            _ -> blocks? poll_last(gate, f, expected, until)
+            _ -> blocks? poll_last(gate, f, expected, probe_deadline)
         }
     }
 }
