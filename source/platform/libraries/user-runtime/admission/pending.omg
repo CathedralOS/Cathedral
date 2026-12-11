@@ -14,30 +14,82 @@ public data Progress [copy] {
     case Failed(code: u64);
 }
 
-public machine begin(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, launch: u64, argument: u64,
-    loans: @[u64; 14], loan_count: u64, granted: u64) -> u64 requires loan_count <= 14u64 reaches none blocks? terminates? {
+public machine begin(
+    gate: @|kernel|::Gate,
+    child: @mutable |main|::Admitted,
+    launch: u64,
+    argument: u64,
+    loans: @[u64; 14],
+    loan_count: u64,
+    granted: u64
+) -> u64
+    requires loan_count <= 14u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |main|::prepare_bundle(gate, child, granted);
     transition status == 0u64 {
         true -> blocks? submit(gate, child, launch, argument, loans, loan_count),
         _ -> (status)
     }
 }
-machine submit(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, launch: u64, argument: u64,
-    loans: @[u64; 14], loan_count: u64) -> u64 requires loan_count <= 14u64 reaches none blocks? terminates? {
-    mutable endpoints: [u64; 5];
-    endpoints[0] = child.handoff[0];
-    endpoints[1] = child.handoff[1];
-    let receipt: u64 = |task_main|::begin_spawn(gate, launch, argument, @endpoints, 2u64, loans, loan_count);
-    transition receipt != 0u64 && receipt < |kernel|::ERROR_BASE {
-        true -> retain(child, launch, receipt),
-        _ -> blocks? failed(gate, child, receipt)
+machine submit(
+    gate: @|kernel|::Gate,
+    child: @mutable |main|::Admitted,
+    launch: u64,
+    argument: u64,
+    loans: @[u64; 14],
+    loan_count: u64
+) -> u64
+    requires loan_count <= 14u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let installed: u64 = |main|::install_connector(gate, child, launch);
+    transition installed == 0u64 {
+        true -> blocks? begin_task(gate, child, launch, argument, loans, loan_count),
+        _ -> blocks? failed(gate, child, installed)
     }
-    machine retain(child: @mutable |main|::Admitted, launch: u64, receipt: u64) -> u64 {
+    machine begin_task(
+        gate: @|kernel|::Gate,
+        child: @mutable |main|::Admitted,
+        launch: u64,
+        argument: u64,
+        loans: @[u64; 14],
+        loan_count: u64
+    ) -> u64
+        requires loan_count <= 14u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        mutable endpoints: [u64; 5];
+        let receipt: u64 = |task_main|::begin_spawn(gate, launch, argument, @endpoints, 0u64, loans, loan_count);
+        transition receipt != 0u64 && receipt < |kernel|::ERROR_BASE {
+            true -> retain(child, launch, receipt),
+            _ -> blocks? failed(gate, child, receipt)
+        }
+    }
+    machine retain(
+        child: @mutable |main|::Admitted,
+        launch: u64,
+        receipt: u64
+    ) -> u64 {
         child.pending = receipt;
         child.launch = launch;
         0u64
     }
-    machine failed(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, code: u64) -> u64 reaches none blocks? terminates? {
+    machine failed(
+        gate: @|kernel|::Gate,
+        child: @mutable |main|::Admitted,
+        code: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |main|::release(gate, child);
         code
     }
@@ -45,13 +97,35 @@ machine submit(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, launch: 
 
 // Failed can retain a published child or an unconsumed receipt. Retire it across
 // turns and release its bundle before reusing this Admitted value.
-public machine poll(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, clock: u64, window: u64, objects: bool) -> Progress requires window <= 9223372036854775807u64 reaches none blocks? terminates? {
+public machine poll(
+    gate: @|kernel|::Gate,
+    child: @mutable |main|::Admitted,
+    clock: u64,
+    window: u64,
+    objects: bool
+) -> Progress
+    requires window <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition child.pending != 0u64 {
         true -> blocks? observe(gate, child, clock, window, objects),
         _ -> (Progress::Failed { code: |kernel|::INVALID_ARGUMENT })
     }
 }
-machine observe(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, clock: u64, window: u64, objects: bool) -> Progress requires window <= 9223372036854775807u64 reaches none blocks? terminates? {
+machine observe(
+    gate: @|kernel|::Gate,
+    child: @mutable |main|::Admitted,
+    clock: u64,
+    window: u64,
+    objects: bool
+) -> Progress
+    requires window <= 9223372036854775807u64
+    reaches none
+    blocks?
+    terminates?
+{
     let result: |task_main|::Admission = |task_main|::poll_spawn(gate, child.pending, false);
     transition result {
         |task_main|::Admission::Pending -> (Progress::Pending),
@@ -59,7 +133,17 @@ machine observe(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, clock: 
         |task_main|::Admission::Failed { code } -> blocks? failed(gate, child, code),
         |task_main|::Admission::Rejected { code } -> (Progress::Failed { code: code })
     }
-    machine published(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, ticket: u64, clock: u64, window: u64, objects: bool) -> Progress requires window <= 9223372036854775807u64 reaches none {
+    machine published(
+        gate: @|kernel|::Gate,
+        child: @mutable |main|::Admitted,
+        ticket: u64,
+        clock: u64,
+        window: u64,
+        objects: bool
+    ) -> Progress
+        requires window <= 9223372036854775807u64
+        reaches none
+    {
         child.pending = 0u64;
         let launch: u64 = child.launch;
         let status: u64 = |publication|::finish(gate, child, launch, ticket, clock, window, objects);
@@ -68,7 +152,15 @@ machine observe(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, clock: 
             _ -> (Progress::Failed { code: status })
         }
     }
-    machine failed(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, code: u64) -> Progress reaches none blocks? terminates? {
+    machine failed(
+        gate: @|kernel|::Gate,
+        child: @mutable |main|::Admitted,
+        code: u64
+    ) -> Progress
+        reaches none
+        blocks?
+        terminates?
+    {
         child.pending = 0u64;
         blocks? |main|::release(gate, child);
         Progress::Failed { code: code }
@@ -77,13 +169,28 @@ machine observe(gate: @|kernel|::Gate, child: @mutable |main|::Admitted, clock: 
 
 // release must drain submitted work before dropping bundle names. If publication
 // already won, collect that child as well; never orphan it on a cancellation race.
-public machine drain(gate: @|kernel|::Gate, child: @mutable |main|::Admitted) reaches none blocks? terminates? {
+public machine drain(
+    gate: @|kernel|::Gate,
+    child: @mutable |main|::Admitted
+)
+    reaches none
+    blocks?
+    terminates?
+{
     transition child.pending != 0u64 {
         true -> blocks? cancel(gate, child),
         _ -> done()
     }
 }
-machine cancel(gate: @|kernel|::Gate, child: @mutable |main|::Admitted) reaches none blocks? terminates? {
+machine cancel(
+    gate: @|kernel|::Gate,
+    child: @mutable |main|::Admitted
+)
+    reaches none
+    blocks?
+    terminates?
+{
     let result: |retirement|::Retirement = blocks? |retirement|::wait(gate, child);
 }
-machine done() {}
+machine done() {
+}

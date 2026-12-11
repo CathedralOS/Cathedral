@@ -131,6 +131,47 @@ public machine connect_pipeline(
     peer.pipeline = true;
     blocks? connect(gate, peer, sender, receiver, deadline)
 }
+// Bind a peer directly to launch-established Matrix connector resources
+// retrieved via Kernel::matrix_connector without child-side allocation or IPC
+// handshake. Takes ownership of all six handles; closes them on invalid args.
+public machine connect_installed(
+    gate: @|kernel|::Gate,
+    peer: @mutable Peer,
+    sender: u64,
+    receiver: u64,
+    writer: u64,
+    reader: u64,
+    wait: u64,
+    signal: u64,
+    pipeline: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    peer.sender = sender;
+    peer.receiver = receiver;
+    peer.writer = |main|::Writer { handle: writer };
+    peer.reader = |main|::Reader { handle: reader };
+    peer.bell = |notification_main|::Bell { wait: wait, signal: 0u64, control: 0u64 };
+    peer.signal = signal;
+    peer.sent = 0u64;
+    peer.received = 0u64;
+    peer.next_id = 0u64;
+    |requests|::clear(@mutable peer.requests);
+    peer.fault = 0u64;
+    peer.has_frame = false;
+    peer.grant = 0u64;
+    peer.grant_kind = 0u64;
+    peer.grant_id = 0u64;
+    peer.pipeline = pipeline;
+    peer.partial = false;
+    peer.partial_deadline = 0u64;
+    transition sender != 0u64 && receiver != 0u64 && writer != 0u64 && reader != 0u64 && wait != 0u64 && signal != 0u64 {
+        true -> (0u64),
+        _ -> blocks? fail(gate, peer, |kernel|::INVALID_ARGUMENT)
+    }
+}
 // Pipelined send (at most two in flight). Backpressure sends nothing and late
 // requests are never retried; reply frame IDs match out-of-order completions.
 public data Submission {

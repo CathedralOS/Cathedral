@@ -18,7 +18,14 @@ use {runtime}/server/owner.omg;
 use rollback.omg;
 use upstream.omg;
 
-public machine open(gate: @|kernel|::Gate, context: @mutable |main_file|::State) -> u64 reaches none blocks? terminates? {
+public machine open(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     context.clock = |kernel|::Kernel::clock(gate);
     context.world.slots = 3u64;
     let startup: |runtime_main|::Startup = |runtime_main|::start(gate);
@@ -28,7 +35,15 @@ public machine open(gate: @|kernel|::Gate, context: @mutable |main_file|::State)
         |runtime_main|::Startup::InvalidEnvironment -> (|kernel|::INVALID_ARGUMENT)
     }
 }
-machine timed(gate: @|kernel|::Gate, context: @mutable |main_file|::State, environment: |runtime_main|::Environment) -> u64 reaches none blocks? terminates? {
+machine timed(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    environment: |runtime_main|::Environment
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? control(gate, context, environment, value),
@@ -38,7 +53,16 @@ machine timed(gate: @|kernel|::Gate, context: @mutable |main_file|::State, envir
 // Accept owner control first. A supplied parent connects it right after admission
 // and only then serves this broker, so the handshake cannot wait behind a poll.
 // Its wake bell is also charged before the rollback probes count what is left.
-machine control(gate: @|kernel|::Gate, context: @mutable |main_file|::State, environment: |runtime_main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
+machine control(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    environment: |runtime_main|::Environment,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     context.deadline = |time|::after(now, 30000u64);
     let handshake: u64 = |time|::after(now, 300u64);
     let status: u64 = blocks? |owner|::open(gate, @mutable context.owner, handshake);
@@ -47,22 +71,64 @@ machine control(gate: @|kernel|::Gate, context: @mutable |main_file|::State, env
         _ -> (status)
     }
 }
-machine area(gate: @|kernel|::Gate, context: @mutable |main_file|::State, environment: |runtime_main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
-    transition environment.count {
-        0u64 -> blocks? fixed(gate, context, now),
-        2u64 -> blocks? supplied(gate, context, environment, now),
+machine area(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    environment: |runtime_main|::Environment,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition environment.count == 0u64 {
+        true -> blocks? by_connector(gate, context, environment, now),
         _ -> (|kernel|::INVALID_ARGUMENT)
+    }
+    machine by_connector(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        environment: |runtime_main|::Environment,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |services_main|::has_connector(gate) {
+            true -> blocks? supplied(gate, context, environment, now),
+            _ -> blocks? fixed(gate, context, now)
+        }
     }
 }
 // The top-level proof owns a virtual 300 by 600 area with the navigation keys.
-machine fixed(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64) -> u64 reaches none blocks? terminates? {
+machine fixed(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     |level|::inherit(@mutable context.world, |geometry|::Grant { epoch: 1u64, width: 300u64, height: 600u64, keys: |main|::KEY_MASK });
     // Virtual backing for twelve surfaces; there is no display behind them.
     |surfaces|::capacity(@mutable context.world, 12u64);
     let grant: |geometry|::Grant = context.world.parent;
-    transition { _ -> blocks? layout(gate, context, now, grant) }
+    transition {
+        _ -> blocks? layout(gate, context, now, grant)
+    }
 }
-machine supplied(gate: @|kernel|::Gate, context: @mutable |main_file|::State, environment: |runtime_main|::Environment, now: u64) -> u64 reaches none blocks? terminates? {
+machine supplied(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    environment: |runtime_main|::Environment,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     context.has_parent = true;
     let status: u64 = blocks? |services_main|::open(gate, @mutable context.parent, @environment, |time|::after(now, 300u64));
     transition status == 0u64 {
@@ -70,14 +136,30 @@ machine supplied(gate: @|kernel|::Gate, context: @mutable |main_file|::State, en
         _ -> (status)
     }
 }
-machine acquired(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64) -> u64 reaches none blocks? terminates? {
+machine acquired(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |services_main|::interaction(gate, @mutable context.parent, context.clock, 1u64, 1u64);
     transition status == 0u64 {
         true -> blocks? polled(gate, context, now),
         _ -> (status)
     }
 }
-machine polled(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64) -> u64 reaches none blocks? terminates? {
+machine polled(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    now: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |upstream|::refresh(gate, context);
     let grant: |geometry|::Grant = context.world.parent;
     transition status == 0u64 {
@@ -86,46 +168,120 @@ machine polled(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now:
     }
 }
 // Three equal horizontal regions; every peer receives the whole granted key set.
-machine layout(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, grant: |geometry|::Grant) -> u64 reaches none blocks? terminates? {
+machine layout(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    now: u64,
+    grant: |geometry|::Grant
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition grant.epoch != 0u64 && grant.width > 0u64 && grant.width <= 4096u64 && grant.height >= 3u64 && grant.height <= 4096u64 {
         true -> blocks? measured(gate, context, now, grant),
         _ -> (|kernel|::DENIED)
     }
-    machine measured(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, grant: |geometry|::Grant) -> u64 reaches none requires grant.height >= 3u64 blocks? terminates? {
+    machine measured(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        now: u64,
+        grant: |geometry|::Grant
+    ) -> u64
+        reaches none
+        requires grant.height >= 3u64
+        blocks?
+        terminates?
+    {
         context.width = grant.width;
         context.height = grant.height / 3u64;
         context.keys = grant.keys;
-        transition { _ -> blocks? admit(gate, context, now, 0u64) }
+        transition {
+            _ -> blocks? admit(gate, context, now, 0u64)
+        }
     }
 }
-machine admit(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, slot: u64) -> u64 reaches none requires slot <= 3u64 blocks? terminates? {
+machine admit(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    now: u64,
+    slot: u64
+) -> u64
+    reaches none
+    requires slot <= 3u64
+    blocks?
+    terminates?
+{
     transition slot < 3u64 {
         true -> blocks? starting(gate, context, now, slot),
         _ -> armed(context)
     }
-    machine armed(context: @mutable |main_file|::State) -> u64 {
+    machine armed(
+        context: @mutable |main_file|::State
+    ) -> u64 {
         context.probe_rollback = true;
         0u64
     }
-    machine starting(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, slot: u64) -> u64 reaches none requires slot < 3u64 blocks? terminates? {
+    machine starting(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        now: u64,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot < 3u64
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? start(gate, context, now, slot, 0u64);
         transition status == 0u64 {
             true -> blocks? placing(gate, context, now, slot),
             _ -> (status)
         }
     }
-    machine placing(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, slot: u64) -> u64 reaches none requires slot < 3u64 blocks? terminates? {
+    machine placing(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        now: u64,
+        slot: u64
+    ) -> u64
+        reaches none
+        requires slot < 3u64
+        blocks?
+        terminates?
+    {
         let status: u64 = place(context, slot);
-        transition { _ -> blocks? admitted(gate, context, now, slot, status) }
+        transition {
+            _ -> blocks? admitted(gate, context, now, slot, status)
+        }
     }
-    machine admitted(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, slot: u64, status: u64) -> u64 reaches none requires slot < 3u64 blocks? terminates? {
+    machine admitted(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        now: u64,
+        slot: u64,
+        status: u64
+    ) -> u64
+        reaches none
+        requires slot < 3u64
+        blocks?
+        terminates?
+    {
         transition {
             status != 0u64 -> (status),
             slot == 0u64 -> blocks? first(gate, context, now),
             _ -> blocks? admit(gate, context, now, slot + 1u64)
         }
     }
-    machine first(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64) -> u64 reaches none blocks? terminates? {
+    machine first(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        now: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? |rollback|::check(gate, context, now, |kernel|::BUSY);
         transition status == 0u64 {
             true -> blocks? admit(gate, context, now, 1u64),
@@ -137,36 +293,91 @@ machine admit(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: 
 // starts the slot's ordinary program; modes one and two start its interrupted-
 // handoff variants (arguments three and four). A replacement is not placed:
 // the owner places it, so a new occupant never inherits the old view.
-public machine start(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, slot: u64, mode: u64) -> u64 reaches none blocks? terminates? requires slot <= 2u64 && mode <= 2u64 {
+public machine start(
+    gate: @|kernel|::Gate,
+    context: @mutable |main_file|::State,
+    now: u64,
+    slot: u64,
+    mode: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+    requires slot <= 2u64 && mode <= 2u64
+{
     transition context.slots[slot].live {
         true -> (|kernel|::BUSY),
         _ -> blocks? launching(gate, context, now, slot, mode)
     }
-    machine launching(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, slot: u64, mode: u64) -> u64 reaches none requires slot <= 2u64 && mode <= 2u64 blocks? terminates? {
+    machine launching(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        now: u64,
+        slot: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        requires slot <= 2u64 && mode <= 2u64
+        blocks?
+        terminates?
+    {
         let launch: u64 = |task_main|::launch(gate, slot);
         transition launch < |kernel|::ERROR_BASE {
             true -> blocks? spawned(gate, context, now, slot, launch, argument(slot, mode)),
             _ -> (launch)
         }
     }
-    machine spawned(gate: @|kernel|::Gate, context: @mutable |main_file|::State, now: u64, slot: u64, launch: u64, argument: u64) -> u64 reaches none requires slot <= 2u64 blocks? terminates? {
+    machine spawned(
+        gate: @|kernel|::Gate,
+        context: @mutable |main_file|::State,
+        now: u64,
+        slot: u64,
+        launch: u64,
+        argument: u64
+    ) -> u64
+        reaches none
+        requires slot <= 2u64
+        blocks?
+        terminates?
+    {
         let loans: [u64; 14];
         |level|::disconnected(@mutable context.world, slot);
- blocks? |admission_main|::admit(gate, @mutable context.slots[slot], launch, argument,
-            @loans, 0u64, services(slot), context.clock, 300u64, false)
+        blocks? |admission_main|::admit(gate, @mutable context.slots[slot], launch, argument, @loans, 0u64, services(slot), context.clock, 300u64, false)
     }
 }
 // Each slot owns a third of the area, stacked vertically, with the full key set.
-machine place(context: @mutable |main_file|::State, slot: u64) -> u64 requires slot <= 2u64 {
-    let region: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: (slot *% context.height),
-        width: context.width, height: context.height };
+machine place(
+    context: @mutable |main_file|::State,
+    slot: u64
+) -> u64
+    requires slot <= 2u64
+{
+    let region: |geometry|::Rect = |geometry|::Rect {
+        x: 0u64,
+        y: (slot *% context.height),
+        width: context.width,
+        height: context.height
+    };
     let keys: u64 = context.keys;
     |level|::place(@mutable context.world, slot, region, keys)
 }
-machine argument(slot: u64, mode: u64) -> u64 requires slot <= 2u64 && mode <= 2u64 {
-    transition mode == 0u64 { true -> (slot), _ -> (mode + 2u64) }
+machine argument(
+    slot: u64,
+    mode: u64
+) -> u64
+    requires slot <= 2u64 && mode <= 2u64
+{
+    transition mode == 0u64 {
+        true -> (slot),
+        _ -> (mode + 2u64)
+    }
 }
 // Slot two alone is offered storage as well as interaction.
-public machine services(slot: u64) -> u64 {
-    transition slot == 2u64 { true -> (|services|::INTERACTION | |services|::STORAGE), _ -> (|services|::INTERACTION) }
+public machine services(
+    slot: u64
+) -> u64 {
+    transition slot == 2u64 {
+        true -> (|services|::INTERACTION | |services|::STORAGE),
+        _ -> (|services|::INTERACTION)
+    }
 }
