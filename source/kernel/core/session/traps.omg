@@ -99,11 +99,11 @@ machine cause_is_yield(
 }
 
 machine event_is_exit(
-    ev: |sch|::Event
+    scheduler_event: |sch|::Event
 ) -> bool
     reaches none
 {
-    transition ev {
+    transition scheduler_event {
         |sch|::Event::Exit -> (true),
         _ -> (false)
     }
@@ -121,18 +121,18 @@ public machine session_trap_schedule(
     now: u64,
     cpu_time_us: u64,
     irq_mask: u32,
-    kbd_lost: bool,
-    kbd_bytes: @[u16],
+    keyboard_input_lost: bool,
+    keyboard_bytes: @[u16],
     writable_mask: u32
 ) -> TrapDecision
     reaches none
 {
-    let prev_o: |shares|::SlotOutcome = |sch|::scheduler_current(@s.scheduler);
-    let has_prev: bool = slot_has(prev_o);
-    let prev: u64 = slot_get(prev_o);
-    let ev: |sch|::Event = handle_prev(s, has_prev, prev, cause, syscall_event);
-    maybe_irq_work(s, cause, now, irq_mask, kbd_lost, kbd_bytes, writable_mask);
-    choose_next(s, has_prev, prev, cause, ev, now, cpu_time_us)
+    let previous_slot_outcome: |shares|::SlotOutcome = |sch|::scheduler_current(@s.scheduler);
+    let has_previous_slot: bool = slot_has(previous_slot_outcome);
+    let previous_slot: u64 = slot_get(previous_slot_outcome);
+    let scheduler_event: |sch|::Event = handle_previous_task(s, has_previous_slot, previous_slot, cause, syscall_event);
+    maybe_irq_work(s, cause, now, irq_mask, keyboard_input_lost, keyboard_bytes, writable_mask);
+    choose_next(s, has_previous_slot, previous_slot, cause, scheduler_event, now, cpu_time_us)
 
     machine slot_has(
         o: |shares|::SlotOutcome
@@ -165,19 +165,19 @@ public machine session_trap_schedule(
             _ -> (|sch|::Event::Yield)
         }
     }
-    machine handle_prev(
+    machine handle_previous_task(
         s: @mutable |sess|::Session,
-        has_prev: bool,
-        prev: u64,
+        has_previous_slot: bool,
+        previous_slot: u64,
         cause: SwitchCause,
         syscall_event: |sch|::Event
     ) -> |sch|::Event
         reaches none
     {
         transition {
-            !has_prev -> base_event(cause),
-            prev >= |sess|::MAX_TASKS -> base_event(cause),
-            _ -> match_cause(s, prev, cause, syscall_event)
+            !has_previous_slot -> base_event(cause),
+            previous_slot >= |sess|::MAX_TASKS -> base_event(cause),
+            _ -> match_cause(s, previous_slot, cause, syscall_event)
         }
         machine match_cause(
             s: @mutable |sess|::Session,
@@ -214,56 +214,57 @@ public machine session_trap_schedule(
         cause: SwitchCause,
         now: u64,
         irq_mask: u32,
-        kbd_lost: bool,
-        kbd_bytes: @[u16],
-        wmask: u32
+        keyboard_input_lost: bool,
+        keyboard_bytes: @[u16],
+        writable_slot_mask: u32
     )
         reaches none
     {
         transition cause {
-            SwitchCause::Timer -> do_irq(s, now, irq_mask, kbd_lost, kbd_bytes, wmask),
-            SwitchCause::Device -> do_irq(s, now, irq_mask, kbd_lost, kbd_bytes, wmask),
-            SwitchCause::Syscall -> |iops|::session_wake_waits(s, now, wmask),
+            SwitchCause::Timer -> do_irq(s, now, irq_mask, keyboard_input_lost, keyboard_bytes, writable_slot_mask),
+            SwitchCause::Device -> do_irq(s, now, irq_mask, keyboard_input_lost, keyboard_bytes, writable_slot_mask),
+            SwitchCause::Syscall -> |iops|::session_wake_waits(s, now, writable_slot_mask),
             _ -> done()
         }
         machine do_irq(
             s: @mutable |sess|::Session,
             now: u64,
             irq_mask: u32,
-            kbd_lost: bool,
-            kbd_bytes: @[u16],
-            wmask: u32
+            keyboard_input_lost: bool,
+            keyboard_bytes: @[u16],
+            writable_slot_mask: u32
         )
             reaches none
         {
             |mdev|::session_device_interrupts(s, irq_mask);
-            |mdev|::session_keyboard_poll(s, now, kbd_lost, kbd_bytes);
-            |iops|::session_wake_waits(s, now, wmask);
+            |mdev|::session_keyboard_poll(s, now, keyboard_input_lost, keyboard_bytes);
+            |iops|::session_wake_waits(s, now, writable_slot_mask);
         }
     }
     machine choose_next(
         s: @mutable |sess|::Session,
-        has_prev: bool,
-        prev: u64,
+        has_previous_slot: bool,
+        previous_slot: u64,
         cause: SwitchCause,
-        ev: |sch|::Event,
+        scheduler_event: |sch|::Event,
         now: u64,
-        cpu_us: u64
+        accounted_cpu_time_us: u64
     ) -> TrapDecision
         reaches none
     {
-        let pend_work: bool = session_deferred_pending(s);
+        let pending_work: bool = session_deferred_pending(s);
         transition {
-            event_is_exit(ev) && has_prev && prev < |sess|::MAX_TASKS -> do_exit(s, prev, ev, now, cpu_us),
-            |pend|::return_to_boot(pend_work, has_prev, cause_is_yield(cause)) -> do_boot(s, ev, now, cpu_us),
-            _ -> do_advance(s, has_prev, prev, cause, ev, now, cpu_us)
+            event_is_exit(scheduler_event) && has_previous_slot && previous_slot < |sess|::MAX_TASKS ->
+                do_exit(s, previous_slot, scheduler_event, now, accounted_cpu_time_us),
+            |pend|::return_to_boot(pending_work, has_previous_slot, cause_is_yield(cause)) -> do_boot(s, scheduler_event, now, accounted_cpu_time_us),
+            _ -> do_advance(s, has_previous_slot, previous_slot, cause, scheduler_event, now, accounted_cpu_time_us)
         }
         machine do_exit(
             s: @mutable |sess|::Session,
             slot: u64,
-            ev: |sch|::Event,
+            scheduler_event: |sch|::Event,
             now: u64,
-            cpu_us: u64
+            accounted_cpu_time_us: u64
         ) -> TrapDecision
             requires slot < |sess|::MAX_TASKS
             reaches none
@@ -271,8 +272,8 @@ public machine session_trap_schedule(
             |life|::lifecycle_withdraw_task(s, slot);
             s.completed = s.completed +% 1u64;
             s.tasks[slot].report.completion_order = s.completed;
-            _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, cpu_us);
-            _ = |sch|::scheduler_park(@mutable s.scheduler, ev, now);
+            _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, accounted_cpu_time_us);
+            _ = |sch|::scheduler_park(@mutable s.scheduler, scheduler_event, now);
             TrapDecision {
                 has_next: false,
                 next: 0u64,
@@ -282,14 +283,14 @@ public machine session_trap_schedule(
         }
         machine do_boot(
             s: @mutable |sess|::Session,
-            ev: |sch|::Event,
+            scheduler_event: |sch|::Event,
             now: u64,
-            cpu_us: u64
+            accounted_cpu_time_us: u64
         ) -> TrapDecision
             reaches none
         {
-            _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, cpu_us);
-            _ = |sch|::scheduler_park(@mutable s.scheduler, ev, now);
+            _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, accounted_cpu_time_us);
+            _ = |sch|::scheduler_park(@mutable s.scheduler, scheduler_event, now);
             TrapDecision {
                 has_next: false,
                 next: 0u64,
@@ -299,22 +300,22 @@ public machine session_trap_schedule(
         }
         machine do_advance(
             s: @mutable |sess|::Session,
-            has_prev: bool,
-            prev: u64,
+            has_previous_slot: bool,
+            previous_slot: u64,
             cause: SwitchCause,
-            ev: |sch|::Event,
+            scheduler_event: |sch|::Event,
             now: u64,
-            cpu_us: u64
+            accounted_cpu_time_us: u64
         ) -> TrapDecision
             reaches none
         {
-            _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, cpu_us);
-            let selected_slot_outcome: |shares|::SlotOutcome = |sch|::scheduler_advance(@mutable s.scheduler, ev, now, true);
+            _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, accounted_cpu_time_us);
+            let selected_slot_outcome: |shares|::SlotOutcome = |sch|::scheduler_advance(@mutable s.scheduler, scheduler_event, now, true);
             let has_selected_slot: bool = slot_has(selected_slot_outcome);
             let selected_slot: u64 = slot_get(selected_slot_outcome);
-            let preempted: bool = cause_is_timer(cause) && has_prev && prev < |sess|::MAX_TASKS && (!has_selected_slot || selected_slot != prev);
-            maybe_preempt(s, preempted, prev);
-            maybe_record_selection_timing(s, has_selected_slot, selected_slot, cpu_us);
+            let preempted: bool = cause_is_timer(cause) && has_previous_slot && previous_slot < |sess|::MAX_TASKS && (!has_selected_slot || selected_slot != previous_slot);
+            maybe_preempt(s, preempted, previous_slot);
+            maybe_record_selection_timing(s, has_selected_slot, selected_slot, accounted_cpu_time_us);
             TrapDecision {
                 has_next: has_selected_slot,
                 next: selected_slot,
@@ -330,10 +331,10 @@ public machine session_trap_schedule(
             reaches none
         {
             transition {
-                hit && slot < |sess|::MAX_TASKS -> inc_p(s, slot),
+                hit && slot < |sess|::MAX_TASKS -> increment_preemptions(s, slot),
                 _ -> done()
             }
-            machine inc_p(
+            machine increment_preemptions(
                 s: @mutable |sess|::Session,
                 slot: u64
             )
@@ -347,22 +348,22 @@ public machine session_trap_schedule(
             s: @mutable |sess|::Session,
             has_selected_slot: bool,
             selected_slot: u64,
-            cpu_us: u64
+            accounted_cpu_time_us: u64
         )
             reaches none
         {
             transition has_selected_slot {
-                true -> record_selection_timing(s, selected_slot, cpu_us),
+                true -> record_selection_timing(s, selected_slot, accounted_cpu_time_us),
                 _ -> done()
             }
             machine record_selection_timing(
                 s: @mutable |sess|::Session,
                 selected_slot: u64,
-                cpu_us: u64
+                accounted_cpu_time_us: u64
             )
                 reaches none
             {
-                |tel|::timing_wait_selected(@mutable s.timing, selected_slot, cpu_us);
+                |tel|::timing_wait_selected(@mutable s.timing, selected_slot, accounted_cpu_time_us);
             }
         }
     }
