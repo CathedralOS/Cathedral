@@ -366,19 +366,25 @@ public machine run_participant(
         reaches none
         blocks?
     {
-        mutable out_w: [u64; 8];
-        out_w[0u64] = turn_val;
-        out_w[1u64] = turn_val ^ 0xcafe0000u64;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, link.writer_h, 0u64, @out_w, 2u64);
-        let psig: |notif|::Signal = |notif|::Signal { handle: link.peer_sig_h };
-        let sw: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(gate, @psig, @link.bell, |c|::deadline_in(gate, 200u64), 1u64);
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, link.peer_rd, 0u64, @mutable in_w, 2u64);
-        let got: bool = match sw {
-            |notif|::SignalWaitOutcome::Committed { outcome } -> is_sig_o(outcome),
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = turn_val;
+        outgoing_words[1u64] = turn_val ^ 0xcafe0000u64;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, link.writer_h, 0u64, @outgoing_words, 2u64);
+        let peer_signal: |notif|::Signal = |notif|::Signal { handle: link.peer_sig_h };
+        let signal_and_wait_outcome: |notif|::SignalWaitOutcome = blocks? |notif|::signal_and_wait(
+            gate,
+            @peer_signal,
+            @link.bell,
+            |c|::deadline_in(gate, 200u64),
+            1u64
+        );
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, link.peer_rd, 0u64, @mutable incoming_words, 2u64);
+        let peer_signaled: bool = match signal_and_wait_outcome {
+            |notif|::SignalWaitOutcome::Committed { outcome } -> is_signaled(outcome),
             |notif|::SignalWaitOutcome::BeforeSignal { code } -> false
         };
-        w_rc == 0u64 && got && r_rc == 0u64 && in_w[0u64] == turn_val && in_w[1u64] == (turn_val ^ 0xbeef0000u64)
+        shared_write_status == 0u64 && peer_signaled && shared_read_status == 0u64 && incoming_words[0u64] == turn_val && incoming_words[1u64] == (turn_val ^ 0xbeef0000u64)
     }
 
     machine round_resp(
@@ -389,19 +395,20 @@ public machine run_participant(
         reaches none
         blocks?
     {
-        let w: |notif|::Outcome = blocks? |notif|::wait(gate, @link.bell, |c|::deadline_in(gate, 200u64), 1u64);
-        mutable in_w: [u64; 8];
-        let r_rc: u64 = blocks? |kernel|::Kernel::shared_read(gate, link.peer_rd, 0u64, @mutable in_w, 2u64);
-        mutable out_w: [u64; 8];
-        out_w[0u64] = turn_val;
-        out_w[1u64] = turn_val ^ 0xbeef0000u64;
-        let w_rc: u64 = blocks? |kernel|::Kernel::shared_write(gate, link.writer_h, 0u64, @out_w, 2u64);
-        let psig: |notif|::Signal = |notif|::Signal { handle: link.peer_sig_h };
-        let s_rc: u64 = |notif|::signal(gate, @psig);
-        is_sig_o(w) && r_rc == 0u64 && in_w[0u64] == turn_val && in_w[1u64] == (turn_val ^ 0xcafe0000u64) && w_rc == 0u64 && s_rc == 0u64
+        let notification_outcome: |notif|::Outcome = blocks? |notif|::wait(gate, @link.bell, |c|::deadline_in(gate, 200u64), 1u64);
+        mutable incoming_words: [u64; 8];
+        let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, link.peer_rd, 0u64, @mutable incoming_words, 2u64);
+        mutable outgoing_words: [u64; 8];
+        outgoing_words[0u64] = turn_val;
+        outgoing_words[1u64] = turn_val ^ 0xbeef0000u64;
+        let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, link.writer_h, 0u64, @outgoing_words, 2u64);
+        let peer_signal: |notif|::Signal = |notif|::Signal { handle: link.peer_sig_h };
+        let notification_signal_status: u64 = |notif|::signal(gate, @peer_signal);
+        is_signaled(notification_outcome) && shared_read_status == 0u64 && incoming_words[0u64] == turn_val && incoming_words[1u64] == (turn_val ^ 0xcafe0000u64)
+            && shared_write_status == 0u64 && notification_signal_status == 0u64
     }
 
-    machine is_sig_o(
+    machine is_signaled(
         o: |notif|::Outcome
     ) -> bool
         reaches none

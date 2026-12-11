@@ -292,20 +292,21 @@ public machine run_peer(
         blocks?
     {
         // Wait for coordinator's control barrier AFTER coordinator already signaled.
-        let m: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let coordinator_barrier: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
         blocks? |c|::sleep_ticks(gate, 2u64);
-        let w: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
+        let notification_outcome: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
         mutable incoming_words: [u64; 8];
         let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable incoming_words, 2u64);
-        let ok1: bool = m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && shared_read_status == 0u64 && incoming_words[0u64] == 101u64 && incoming_words[1u64] == 0x10101u64;
+        let early_request_valid: bool = coordinator_barrier.ok && coordinator_barrier.w0 == |c|::OP_READY && is_signaled(notification_outcome)
+            && shared_read_status == 0u64 && incoming_words[0u64] == 101u64 && incoming_words[1u64] == 0x10101u64;
         // Write early reply and signal coordinator BEFORE sending control barrier.
         mutable outgoing_words: [u64; 8];
         outgoing_words[0u64] = 101u64;
         outgoing_words[1u64] = 0x20202u64;
         let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
         let notification_signal_status: u64 = |notif|::signal(gate, coord_sig);
-        let ack: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, 101u64, 0u64, 0u64);
-        ok1 && shared_write_status == 0u64 && notification_signal_status == 0u64 && ack
+        let reply_barrier_sent: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, 101u64, 0u64, 0u64);
+        early_request_valid && shared_write_status == 0u64 && notification_signal_status == 0u64 && reply_barrier_sent
     }
 
     machine peer_races(
@@ -321,14 +322,14 @@ public machine run_peer(
         blocks?
     {
         // Race A: coordinator calls signal_and_wait with bad wait handle -> peer MUST NOT wake.
-        let m1: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
-        let w_bad: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 8u64), 1u64);
-        let timed_out: bool = is_timed_out(w_bad);
-        let ack1: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, iso_ok_u64(timed_out), 0u64, 0u64);
+        let first_barrier: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let first_wait_outcome: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 8u64), 1u64);
+        let timed_out: bool = is_timed_out(first_wait_outcome);
+        let timeout_report_sent: bool = blocks? |c|::send_cmd(gate, tx, |c|::OP_READY, iso_ok_u64(timed_out), 0u64, 0u64);
 
         // Race B: coordinator calls signal_and_wait with short timeout -> peer wakes, delays, replies.
-        let m2: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
-        let w_late: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 200u64), 1u64);
+        let second_barrier: |c|::Msg = blocks? |c|::recv_msg(gate, rx);
+        let second_wait_outcome: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 200u64), 1u64);
         mutable incoming_words: [u64; 8];
         let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, coord_rd, 0u64, @mutable incoming_words, 2u64);
         blocks? |c|::sleep_ticks(gate, 12u64);
@@ -337,8 +338,8 @@ public machine run_peer(
         outgoing_words[1u64] = 0x30303u64;
         let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
         let notification_signal_status: u64 = |notif|::signal(gate, coord_sig);
-        m1.ok && timed_out && ack1 && m2.ok && is_signaled(w_late) && shared_read_status == 0u64 && incoming_words[0u64] == 202u64 && incoming_words[1u64] == 0x30303u64
-            && shared_write_status == 0u64 && notification_signal_status == 0u64
+        first_barrier.ok && timed_out && timeout_report_sent && second_barrier.ok && is_signaled(second_wait_outcome) && shared_read_status == 0u64
+            && incoming_words[0u64] == 202u64 && incoming_words[1u64] == 0x30303u64 && shared_write_status == 0u64 && notification_signal_status == 0u64
     }
 
     machine cleanup_peer(
@@ -600,15 +601,15 @@ public machine run_phase1(
         outgoing_words[1u64] = 0x10101u64;
         let shared_write_status: u64 = blocks? |kernel|::Kernel::shared_write(gate, writer.handle, 0u64, @outgoing_words, 2u64);
         let notification_signal_status: u64 = |notif|::signal(gate, peer_sig);
-        let go: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 101u64, 0u64, 0u64);
+        let request_barrier_sent: bool = blocks? |c|::send_cmd(gate, ch.sender, |c|::OP_READY, 101u64, 0u64, 0u64);
         // Receive peer's barrier AFTER peer already signaled early reply.
-        let m: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
+        let peer_barrier: |c|::Msg = blocks? |c|::recv_msg(gate, ch.receiver);
         blocks? |c|::sleep_ticks(gate, 2u64);
-        let w: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
+        let notification_outcome: |notif|::Outcome = blocks? |notif|::wait(gate, bell, |c|::deadline_in(gate, 100u64), 1u64);
         mutable incoming_words: [u64; 8];
         let shared_read_status: u64 = blocks? |kernel|::Kernel::shared_read(gate, peer_rd, 0u64, @mutable incoming_words, 2u64);
-        shared_write_status == 0u64 && notification_signal_status == 0u64 && go && m.ok && m.w0 == |c|::OP_READY && is_signaled(w) && shared_read_status == 0u64
-            && incoming_words[0u64] == 101u64 && incoming_words[1u64] == 0x20202u64
+        shared_write_status == 0u64 && notification_signal_status == 0u64 && request_barrier_sent && peer_barrier.ok && peer_barrier.w0 == |c|::OP_READY
+            && is_signaled(notification_outcome) && shared_read_status == 0u64 && incoming_words[0u64] == 101u64 && incoming_words[1u64] == 0x20202u64
     }
 
     machine coord_races(
