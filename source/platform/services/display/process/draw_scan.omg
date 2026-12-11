@@ -1099,12 +1099,12 @@ public machine paint_draw_tile(
             reaches none
             blocks?
         {
-            let pos0: u64 = s0 - x;
+            let row_start_pixel_index: u64 = s0 - x;
             let span: u64 = s1 - s0;
             let dy: u64 = y - dst.y;
             let dx0: u64 = s0 - dst.x;
-            transition dy < MAX_DIM && dx0 < MAX_DIM && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 {
-                true -> blocks? checked_src(gate, slot.stride, slot.handle, src_y, dy, src_x, dx0, pos0, span, row_buf, img_buf),
+            transition dy < MAX_DIM && dx0 < MAX_DIM && row_start_pixel_index <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - row_start_pixel_index {
+                true -> blocks? checked_src(gate, slot.stride, slot.handle, src_y, dy, src_x, dx0, row_start_pixel_index, span, row_buf, img_buf),
                 _ -> done()
             }
         }
@@ -1117,7 +1117,7 @@ public machine paint_draw_tile(
             dy: u64,
             src_x: u64,
             dx0: u64,
-            pos0: u64,
+            row_start_pixel_index: u64,
             span: u64,
             row_buf: @mutable [u32; 512],
             img_buf: @mutable [u32; 512]
@@ -1127,16 +1127,16 @@ public machine paint_draw_tile(
                 && dy < MAX_DIM
                 && src_x <= MAX_DIM
                 && dx0 < MAX_DIM
-                && pos0 <= ROW_CHUNK
+                && row_start_pixel_index <= ROW_CHUNK
                 && span <= ROW_CHUNK
-                && span <= ROW_CHUNK - pos0
+                && span <= ROW_CHUNK - row_start_pixel_index
             reaches none
             blocks?
         {
             let sy: u64 = src_y + dy;
             let sx: u64 = src_x + dx0;
             transition sy < MAX_DIM && sx < MAX_DIM {
-                true -> blocks? do_read(gate, stride, handle, sy, sx, pos0, span, row_buf, img_buf),
+                true -> blocks? do_read(gate, stride, handle, sy, sx, row_start_pixel_index, span, row_buf, img_buf),
                 _ -> done()
             }
         }
@@ -1147,19 +1147,24 @@ public machine paint_draw_tile(
             handle: u64,
             sy: u64,
             sx: u64,
-            pos0: u64,
+            row_start_pixel_index: u64,
             span: u64,
             row_buf: @mutable [u32; 512],
             img_buf: @mutable [u32; 512]
         )
-            requires stride <= MAX_DIM && sy < MAX_DIM && sx < MAX_DIM && pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0
+            requires stride <= MAX_DIM
+                && sy < MAX_DIM
+                && sx < MAX_DIM
+                && row_start_pixel_index <= ROW_CHUNK
+                && span <= ROW_CHUNK
+                && span <= ROW_CHUNK - row_start_pixel_index
             reaches none
             blocks?
         {
             let pixel_byte_offset: u64 = (sy * stride + sx) * 4u64;
             let pixel_read_status: u64 = blocks? |kernel|::Kernel::object_read_pixels(gate, handle, pixel_byte_offset, img_buf, span);
             transition pixel_read_status == 0u64 {
-                true -> copy_px(row_buf, img_buf, pos0, 0u64, span),
+                true -> copy_px(row_buf, img_buf, row_start_pixel_index, 0u64, span),
                 _ -> done()
             }
         }
@@ -1167,16 +1172,19 @@ public machine paint_draw_tile(
         machine copy_px(
             row_buf: @mutable [u32; 512],
             img_buf: @[u32; 512],
-            pos0: u64,
-            i: u64,
-            span: u64
+            row_start_pixel_index: u64,
+            source_pixel_index: u64,
+            pixel_count: u64
         )
-            requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i <= span
+            requires row_start_pixel_index <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK - row_start_pixel_index
+                && source_pixel_index <= pixel_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
+            terminates by source_pixel_index -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
         {
-            transition i < span {
-                true -> step_px(row_buf, img_buf, pos0, i, span),
+            transition source_pixel_index < pixel_count {
+                true -> step_px(row_buf, img_buf, row_start_pixel_index, source_pixel_index, pixel_count),
                 _ -> done()
             }
         }
@@ -1184,16 +1192,19 @@ public machine paint_draw_tile(
         machine step_px(
             row_buf: @mutable [u32; 512],
             img_buf: @[u32; 512],
-            pos0: u64,
-            i: u64,
-            span: u64
+            row_start_pixel_index: u64,
+            source_pixel_index: u64,
+            pixel_count: u64
         )
-            requires pos0 <= ROW_CHUNK && span <= ROW_CHUNK && span <= ROW_CHUNK - pos0 && i < span
+            requires row_start_pixel_index <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK
+                && pixel_count <= ROW_CHUNK - row_start_pixel_index
+                && source_pixel_index < pixel_count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
+            terminates by source_pixel_index -> |nat|::Nat::IncreasingTo(ROW_CHUNK)
         {
-            row_buf[pos0 + i] = img_buf[i] & 0x00ffffffu32;
-            copy_px(row_buf, img_buf, pos0, i + 1u64, span)
+            row_buf[row_start_pixel_index + source_pixel_index] = img_buf[source_pixel_index] & 0x00ffffffu32;
+            copy_px(row_buf, img_buf, row_start_pixel_index, source_pixel_index + 1u64, pixel_count)
         }
     }
 
