@@ -176,13 +176,18 @@ public machine engine_format(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
         reaches none
     {
-        let sb: |superblock|::Superblock = |superblock|::superblock_new(volume_id, pages);
-        mutable buf: [u8; 4096];
-        |superblock|::superblock_encode(@sb, @mutable buf);
-        |page|::store_page_to_backing(backing, 0u64, @buf);
-        |page|::store_page_to_backing(backing, 1u64, @buf);
+        let initial_superblock: |superblock|::Superblock = |superblock|::superblock_new(volume_id, pages);
+        mutable superblock_page_buffer: [u8; 4096];
+        |superblock|::superblock_encode(@initial_superblock, @mutable superblock_page_buffer);
+        |page|::store_page_to_backing(backing, 0u64, @superblock_page_buffer);
+        |page|::store_page_to_backing(backing, 1u64, @superblock_page_buffer);
         EngineOutcome::Ready {
-            engine: Engine { committed: sb, staged: sb, in_tx: false, poisoned: false }
+            engine: Engine {
+                committed: initial_superblock,
+                staged: initial_superblock,
+                in_tx: false,
+                poisoned: false
+            }
         }
     }
 }
@@ -268,12 +273,12 @@ public machine engine_open(
         requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES && sb.root_page >= 2u64 && sb.root_page < pages
         reaches none
     {
-        mutable rbuf: [u8; 4096];
-        |page|::load_page_from_backing(backing, sb.root_page, @mutable rbuf);
-        let kind: u64 = |page|::get_u64_le(@rbuf, 0u64);
+        mutable root_page_buffer: [u8; 4096];
+        |page|::load_page_from_backing(backing, sb.root_page, @mutable root_page_buffer);
+        let root_page_kind: u64 = |page|::get_u64_le(@root_page_buffer, 0u64);
         transition {
-            kind == |page|::KIND_LEAF -> finish_leaf(sb, |leaf|::leaf_validate(@rbuf, pages)),
-            kind == |page|::KIND_BRANCH -> finish_branch(sb, |branch|::branch_validate(@rbuf, pages)),
+            root_page_kind == |page|::KIND_LEAF -> finish_leaf(sb, |leaf|::leaf_validate(@root_page_buffer, pages)),
+            root_page_kind == |page|::KIND_BRANCH -> finish_branch(sb, |branch|::branch_validate(@root_page_buffer, pages)),
             _ -> (EngineOutcome::Err { error: |error|::EngineError::Corrupt })
         }
     }
@@ -379,12 +384,12 @@ public machine engine_commit(
         requires engine.committed.generation < 0xfffffffffffffffeu64
         reaches none
     {
-        let next_gen: u64 = engine.committed.generation + 1u64;
-        engine.staged.generation = next_gen;
-        let slot: u64 = |superblock|::superblock_slot(next_gen);
-        mutable buf: [u8; 4096];
-        |superblock|::superblock_encode(@engine.staged, @mutable buf);
-        |page|::store_page_to_backing(backing, slot, @buf);
+        let next_generation: u64 = engine.committed.generation + 1u64;
+        engine.staged.generation = next_generation;
+        let superblock_slot_index: u64 = |superblock|::superblock_slot(next_generation);
+        mutable superblock_page_buffer: [u8; 4096];
+        |superblock|::superblock_encode(@engine.staged, @mutable superblock_page_buffer);
+        |page|::store_page_to_backing(backing, superblock_slot_index, @superblock_page_buffer);
         engine.committed = engine.staged;
         engine.in_tx = false;
         TxOutcome::Ok
