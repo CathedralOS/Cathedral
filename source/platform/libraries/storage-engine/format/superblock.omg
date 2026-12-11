@@ -439,66 +439,67 @@ public machine superblock_select_into(
 ) -> u64
     reaches none
 {
-    mutable sb1: Superblock;
-    let d0: u64 = superblock_decode_into(slot0, out);
-    let d1: u64 = superblock_decode_into(slot1, @mutable sb1);
+    mutable second_slot_superblock: Superblock;
+    let first_slot_decode_status: u64 = superblock_decode_into(slot0, out);
+    let second_slot_decode_status: u64 = superblock_decode_into(slot1, @mutable second_slot_superblock);
     transition {
-        d0 == 2u64 || d1 == 2u64 -> (2u64),
-        d0 == 1u64 && d1 == 1u64 -> (2u64),
-        d0 == 1u64 -> use_second(@sb1, expected_volume_id, expected_pages, out),
-        d1 == 1u64 -> validate_one(out, expected_volume_id, expected_pages),
-        _ -> pick_both(out, @sb1, expected_volume_id, expected_pages)
+        first_slot_decode_status == 2u64 || second_slot_decode_status == 2u64 -> (2u64),
+        first_slot_decode_status == 1u64 && second_slot_decode_status == 1u64 -> (2u64),
+        first_slot_decode_status == 1u64 -> select_second_slot(@second_slot_superblock, expected_volume_id, expected_pages, out),
+        second_slot_decode_status == 1u64 -> validate_selected_superblock(out, expected_volume_id, expected_pages),
+        _ -> select_from_both_slots(out, @second_slot_superblock, expected_volume_id, expected_pages)
     }
-    machine use_second(
-        b: @Superblock,
-        vid: @[u8; 16],
-        pages: u64,
+    machine select_second_slot(
+        second_slot_superblock: @Superblock,
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64,
         out: @mutable Superblock
     ) -> u64
         reaches none
     {
-        superblock_copy(out, b);
-        validate_one(out, vid, pages)
+        superblock_copy(out, second_slot_superblock);
+        validate_selected_superblock(out, expected_volume_id, expected_page_count)
     }
-    machine validate_one(
-        sb: @mutable Superblock,
-        vid: @[u8; 16],
-        pages: u64
+    machine validate_selected_superblock(
+        selected_superblock: @mutable Superblock,
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64
     ) -> u64
         reaches none
     {
         transition {
-            !bytes16_equal(@sb.volume_id, vid) -> (1u64),
-            sb.page_count != pages -> (2u64),
+            !bytes16_equal(@selected_superblock.volume_id, expected_volume_id) -> (1u64),
+            selected_superblock.page_count != expected_page_count -> (2u64),
             _ -> (0u64)
         }
     }
-    machine pick_both(
-        a: @mutable Superblock,
-        b: @Superblock,
-        vid: @[u8; 16],
-        pages: u64
+    machine select_from_both_slots(
+        first_slot_superblock: @mutable Superblock,
+        second_slot_superblock: @Superblock,
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64
     ) -> u64
         reaches none
     {
-        let same_id: bool = bytes16_equal(@a.volume_id, @b.volume_id);
-        let id_ok: bool = bytes16_equal(@a.volume_id, vid);
-        let conflict: bool = !same_id || a.page_count != pages || b.page_count != pages || (a.generation == b.generation && (a.root_page != b.root_page
-            || a.record_count != b.record_count));
+        let slot_volume_ids_match: bool = bytes16_equal(@first_slot_superblock.volume_id, @second_slot_superblock.volume_id);
+        let expected_volume_id_matches: bool = bytes16_equal(@first_slot_superblock.volume_id, expected_volume_id);
+        let slot_metadata_conflicts: bool = !slot_volume_ids_match || first_slot_superblock.page_count != expected_page_count || second_slot_superblock.page_count != expected_page_count
+            || (first_slot_superblock.generation == second_slot_superblock.generation && (first_slot_superblock.root_page != second_slot_superblock.root_page
+            || first_slot_superblock.record_count != second_slot_superblock.record_count));
         transition {
-            !id_ok -> (1u64),
-            conflict -> (2u64),
-            a.generation >= b.generation -> (0u64),
-            _ -> take_b(a, b)
+            !expected_volume_id_matches -> (1u64),
+            slot_metadata_conflicts -> (2u64),
+            first_slot_superblock.generation >= second_slot_superblock.generation -> (0u64),
+            _ -> copy_second_slot_selection(first_slot_superblock, second_slot_superblock)
         }
     }
-    machine take_b(
-        a: @mutable Superblock,
-        b: @Superblock
+    machine copy_second_slot_selection(
+        first_slot_superblock: @mutable Superblock,
+        second_slot_superblock: @Superblock
     ) -> u64
         reaches none
     {
-        superblock_copy(a, b);
+        superblock_copy(first_slot_superblock, second_slot_superblock);
         0u64
     }
 }

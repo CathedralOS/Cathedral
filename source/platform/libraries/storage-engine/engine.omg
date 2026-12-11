@@ -200,33 +200,38 @@ public machine engine_open(
     }
     machine check_backing(
         backing: @[u8],
-        vid: @[u8; 16],
-        pages: u64
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64
     ) -> EngineOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
     {
-        transition backing_covers(backing.length, pages) {
-            true -> read_supers(backing, vid, pages),
+        transition backing_covers(backing.length, expected_page_count) {
+            true -> read_superblock_slots(backing, expected_volume_id, expected_page_count),
             _ -> (EngineOutcome::Err { error: |error|::EngineError::Invalid })
         }
     }
-    machine read_supers(
+    machine read_superblock_slots(
         backing: @[u8],
-        vid: @[u8; 16],
-        pages: u64
+        expected_volume_id: @[u8; 16],
+        expected_page_count: u64
     ) -> EngineOutcome
-        requires pages >= |superblock|::MIN_PAGES && pages <= |superblock|::MAX_PAGES
+        requires expected_page_count >= |superblock|::MIN_PAGES && expected_page_count <= |superblock|::MAX_PAGES
         reaches none
     {
-        mutable s0: [u8; 4096];
-        mutable s1: [u8; 4096];
-        |page|::load_page_from_backing(backing, 0u64, @mutable s0);
-        |page|::load_page_from_backing(backing, 1u64, @mutable s1);
-        let sel: |superblock|::SuperSelectOutcome = |superblock|::superblock_select(@s0, @s1, vid, pages);
-        transition sel {
+        mutable first_slot_page: [u8; 4096];
+        mutable second_slot_page: [u8; 4096];
+        |page|::load_page_from_backing(backing, 0u64, @mutable first_slot_page);
+        |page|::load_page_from_backing(backing, 1u64, @mutable second_slot_page);
+        let selection_result: |superblock|::SuperSelectOutcome = |superblock|::superblock_select(
+            @first_slot_page,
+            @second_slot_page,
+            expected_volume_id,
+            expected_page_count
+        );
+        transition selection_result {
             |superblock|::SuperSelectOutcome::Err { error } -> (EngineOutcome::Err { error: error }),
-            |superblock|::SuperSelectOutcome::Selected { sb } -> verify_root(backing, sb, pages)
+            |superblock|::SuperSelectOutcome::Selected { sb } -> verify_root(backing, sb, expected_page_count)
         }
     }
     machine verify_root(
