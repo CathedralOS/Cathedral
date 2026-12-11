@@ -27,7 +27,7 @@ public machine refusals(
     blocks?
     terminates?
 {
-    let bad_begin: [u64; 8] = [
+    let invalid_begin_request_words: [u64; 8] = [
         |capture_wire|::BEGIN,
         99u64,
         0u64,
@@ -37,12 +37,12 @@ public machine refusals(
         0u64,
         0u64
     ];
-    let r0: |capture|::RequestReply = blocks? |capture|::request(gate, peer, clock, @bad_begin);
-    transition r0 {
-        |capture|::RequestReply::Ok { words } -> blocks? check_first(gate, peer, clock, words),
+    let invalid_begin_reply: |capture|::RequestReply = blocks? |capture|::request(gate, peer, clock, @invalid_begin_request_words);
+    transition invalid_begin_reply {
+        |capture|::RequestReply::Ok { words } -> blocks? check_begin_refusal(gate, peer, clock, words),
         |capture|::RequestReply::Err { code } -> (code)
     }
-    machine check_first(
+    machine check_begin_refusal(
         gate: @|kernel|::Gate,
         peer: @mutable |connection_main|::Peer,
         clock: u64,
@@ -66,14 +66,14 @@ public machine refusals(
         blocks?
         terminates?
     {
-        let storage_req: [u64; 8] = |service_wire|::request(|service_wire|::STORAGE, 1u64, 1u64, 0u64);
-        let r1: |capture|::RequestReply = blocks? |capture|::request(gate, peer, clock, @storage_req);
-        transition r1 {
-            |capture|::RequestReply::Ok { words } -> check_second(words),
+        let storage_request_words: [u64; 8] = |service_wire|::request(|service_wire|::STORAGE, 1u64, 1u64, 0u64);
+        let storage_request_reply: |capture|::RequestReply = blocks? |capture|::request(gate, peer, clock, @storage_request_words);
+        transition storage_request_reply {
+            |capture|::RequestReply::Ok { words } -> check_storage_refusal(words),
             |capture|::RequestReply::Err { code } -> (code)
         }
     }
-    machine check_second(
+    machine check_storage_refusal(
         words: [u64; 8]
     ) -> u64
         reaches none
@@ -181,8 +181,8 @@ public machine verify_image(
         reaches none
         blocks?
     {
-        mutable cur: |object|::Object = object;
-        let ignored: u64 = blocks? |object|::release(gate, @mutable cur);
+        mutable received_object: |object|::Object = object;
+        let ignored: u64 = blocks? |object|::release(gate, @mutable received_object);
         |kernel|::IO_ERROR
     }
     machine check_denied(
@@ -240,9 +240,9 @@ machine check_chunk(
             reaches none
             terminates by offset -> |nat|::Nat::IncreasingTo(8u64)
         {
-            let word_idx: u64 = base_word + offset;
-            let val: u64 = words[offset];
-            transition check_word(word_idx, val) {
+            let word_index: u64 = base_word + offset;
+            let word_value: u64 = words[offset];
+            transition check_word(word_index, word_value) {
                 true -> check_word_loop(words, base_word, offset + 1u64),
                 _ -> (false)
             }
@@ -251,40 +251,40 @@ machine check_chunk(
 }
 
 machine check_word(
-    word_idx: u64,
-    val: u64
+    word_index: u64,
+    word_value: u64
 ) -> bool
-    requires word_idx <= 16383u64
+    requires word_index <= 16383u64
     reaches none
 {
-    transition word_idx >= 10400u64 {
-        true -> (val == 0u64),
-        _ -> check_two_pixels(word_idx, val)
+    transition word_index >= 10400u64 {
+        true -> (word_value == 0u64),
+        _ -> check_two_pixels(word_index, word_value)
     }
     machine check_two_pixels(
-        word_idx: u64,
-        val: u64
+        word_index: u64,
+        word_value: u64
     ) -> bool
-        requires word_idx < 10400u64
+        requires word_index < 10400u64
         reaches none
     {
-        let p0: u64 = val & 0xffffffffu64;
-        let p1: u64 = val >> 32u64;
-        let first_ok: bool = word_idx != 0u64 || p0 == 0x009b7028u64;
-        first_ok && check_pixel(word_idx * 2u64, p0) && check_pixel(word_idx * 2u64 + 1u64, p1)
+        let low_pixel: u64 = word_value & 0xffffffffu64;
+        let high_pixel: u64 = word_value >> 32u64;
+        let first_ok: bool = word_index != 0u64 || low_pixel == 0x009b7028u64;
+        first_ok && check_pixel(word_index * 2u64, low_pixel) && check_pixel(word_index * 2u64 + 1u64, high_pixel)
     }
 }
 
 machine check_pixel(
-    px_idx: u64,
+    pixel_index: u64,
     pixel: u64
 ) -> bool
-    requires px_idx < 20800u64
+    requires pixel_index < 20800u64
     reaches none
 {
     let alpha_zero: bool = (pixel >> 24u64) == 0u64;
-    let y: u64 = px_idx / 200u64;
-    let x: u64 = px_idx % 200u64;
-    let in_mask: bool = y >= 20u64 && y < 84u64 && x >= 10u64 && x < 190u64;
+    let pixel_row: u64 = pixel_index / 200u64;
+    let pixel_column: u64 = pixel_index % 200u64;
+    let in_mask: bool = pixel_row >= 20u64 && pixel_row < 84u64 && pixel_column >= 10u64 && pixel_column < 190u64;
     alpha_zero && (!in_mask || pixel == 0u64)
 }

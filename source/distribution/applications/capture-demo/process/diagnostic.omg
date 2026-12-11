@@ -10,9 +10,9 @@ public machine write_line(
     reaches none
 {
     mutable buffer: [u8; 256];
-    let len: u64 = text.length;
-    copy_bytes(@mutable buffer, 0u64, text, 0u64, len);
-    |kernel|::Kernel::write_bytes(gate, @buffer, len)
+    let text_byte_count: u64 = text.length;
+    copy_bytes(@mutable buffer, 0u64, text, 0u64, text_byte_count);
+    |kernel|::Kernel::write_bytes(gate, @buffer, text_byte_count)
 }
 
 public machine storage_sample(
@@ -25,51 +25,51 @@ public machine storage_sample(
 {
     mutable buffer: [u8; 256];
     let prefix: [u8; 14] = "STORAGE_TRACE ";
-    let label_len: u64 = label.length;
+    let label_byte_count: u64 = label.length;
     copy_bytes(@mutable buffer, 0u64, @prefix[..], 0u64, 14u64);
-    copy_bytes(@mutable buffer, 14u64, label, 0u64, label_len);
-    let after_label: u64 = 14u64 + label_len;
+    copy_bytes(@mutable buffer, 14u64, label, 0u64, label_byte_count);
+    let after_label: u64 = 14u64 + label_byte_count;
     buffer[after_label] = 32u8;
     let digits_start: u64 = after_label + 1u64;
     let digit_count: u64 = write_decimal(@mutable buffer, digits_start, value);
-    let end_pos: u64 = digits_start + digit_count;
-    buffer[end_pos] = 10u8;
-    |kernel|::Kernel::write_bytes(gate, @buffer, end_pos + 1u64)
+    let newline_byte_index: u64 = digits_start + digit_count;
+    buffer[newline_byte_index] = 10u8;
+    |kernel|::Kernel::write_bytes(gate, @buffer, newline_byte_index + 1u64)
 }
 
 machine copy_bytes(
-    dst: @mutable [u8; 256],
+    destination_bytes: @mutable [u8; 256],
     offset: u64,
-    src: @[u8],
+    source_bytes: @[u8],
     index: u64,
     total: u64
 )
-    requires offset <= 256u64 && total == src.length && total <= 256u64 - offset && index <= total
+    requires offset <= 256u64 && total == source_bytes.length && total <= 256u64 - offset && index <= total
     reaches none
     terminates by index -> |nat|::Nat::IncreasingTo(total)
 {
     transition index < total {
-        true -> step(dst, offset, src, index, total),
+        true -> step(destination_bytes, offset, source_bytes, index, total),
         _ -> done()
     }
     machine step(
-        dst: @mutable [u8; 256],
+        destination_bytes: @mutable [u8; 256],
         offset: u64,
-        src: @[u8],
+        source_bytes: @[u8],
         index: u64,
         total: u64
     )
-        requires offset <= 256u64 && total == src.length && total <= 256u64 - offset && index < total
+        requires offset <= 256u64 && total == source_bytes.length && total <= 256u64 - offset && index < total
         reaches none
         terminates by index -> |nat|::Nat::IncreasingTo(total)
     {
-        dst[offset + index] = src[index];
-        copy_bytes(dst, offset, src, index + 1u64, total)
+        destination_bytes[offset + index] = source_bytes[index];
+        copy_bytes(destination_bytes, offset, source_bytes, index + 1u64, total)
     }
 }
 
 machine write_decimal(
-    dst: @mutable [u8; 256],
+    destination_bytes: @mutable [u8; 256],
     start: u64,
     value: u64
 ) -> u64
@@ -79,12 +79,12 @@ machine write_decimal(
 {
     mutable digits: [u8; 20];
     let count: u64 = extract(@mutable digits, value, 0u64);
-    emit(dst, start, @digits, count, 0u64);
+    emit(destination_bytes, start, @digits, count, 0u64);
     count
 
     machine extract(
         digits: @mutable [u8; 20],
-        rem: u64,
+        remaining_value: u64,
         count: u64
     ) -> u64
         requires count < 20u64
@@ -92,44 +92,44 @@ machine write_decimal(
         reaches none
         terminates by count -> |nat|::Nat::IncreasingTo(20u64)
     {
-        let digit: u8 = 48u8 + ((rem % 10u64) as u8);
+        let digit: u8 = 48u8 + ((remaining_value % 10u64) as u8);
         digits[count] = digit;
-        let next_rem: u64 = rem / 10u64;
+        let next_remaining_value: u64 = remaining_value / 10u64;
         let next_count: u64 = count + 1u64;
-        transition next_rem == 0u64 || next_count == 20u64 {
+        transition next_remaining_value == 0u64 || next_count == 20u64 {
             true -> (next_count),
-            _ -> extract(digits, next_rem, next_count)
+            _ -> extract(digits, next_remaining_value, next_count)
         }
     }
 
     machine emit(
-        dst: @mutable [u8; 256],
+        destination_bytes: @mutable [u8; 256],
         start: u64,
         digits: @[u8; 20],
         count: u64,
-        i: u64
+        digit_index: u64
     )
-        requires start <= 230u64 && count >= 1u64 && count <= 20u64 && i <= count
+        requires start <= 230u64 && count >= 1u64 && count <= 20u64 && digit_index <= count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(count)
+        terminates by digit_index -> |nat|::Nat::IncreasingTo(count)
     {
-        transition i < count {
-            true -> emit_one(dst, start, digits, count, i),
+        transition digit_index < count {
+            true -> emit_one(destination_bytes, start, digits, count, digit_index),
             _ -> done()
         }
         machine emit_one(
-            dst: @mutable [u8; 256],
+            destination_bytes: @mutable [u8; 256],
             start: u64,
             digits: @[u8; 20],
             count: u64,
-            i: u64
+            digit_index: u64
         )
-            requires start <= 230u64 && count >= 1u64 && count <= 20u64 && i < count
+            requires start <= 230u64 && count >= 1u64 && count <= 20u64 && digit_index < count
             reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(count)
+            terminates by digit_index -> |nat|::Nat::IncreasingTo(count)
         {
-            dst[start + i] = digits[count - 1u64 - i];
-            emit(dst, start, digits, count, i + 1u64)
+            destination_bytes[start + digit_index] = digits[count - 1u64 - digit_index];
+            emit(destination_bytes, start, digits, count, digit_index + 1u64)
         }
     }
 }
