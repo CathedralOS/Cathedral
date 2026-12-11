@@ -87,10 +87,11 @@ and route the selected GSI to an interrupt waiter.
 
 The disassembly identifies `\_SB.PCI0.PRTA` as the static package returned
 by the APIC-mode branch of `_PRT`. In the DSDT with the hash above its
-1,852-byte AML initializer starts at byte 2,673. Run the native canary on
-that exact capture after verifying the DSDT hash. Passing the whole DSDT checks
-its table signature, length, checksum, revision and creator before querying the
-package. The canary also accepts the extracted initializer.
+1,852-byte AML initializer starts at byte 2,673. Given the whole DSDT, the
+canary validates the signature, length, checksum, revision and creator, walks
+its declaration scopes and looks up the initializer by absolute path. The
+capture offset below is only needed to reproduce the raw-package test. The
+command accepts up to 16 KiB on standard input.
 
 ```sh
 build/edu-register-canary/omega-program - < dsdt.aml
@@ -100,9 +101,11 @@ dd if=dsdt.aml bs=1 skip=2673 count=1852 status=none | build/edu-register-canary
 The extracted package has SHA-256
 `4a4921794c368dd0c1c9e42a7fd66cd41d92064c7f2fae38aab88df8c2386f1b`.
 The canary parses the entire package for each query and compares all 128
-selected rows and link paths with the independent ACPICA evaluations. The offsets identify
-this fixture only. Firmware discovery must supply the initializer and its
-declared namespace to the production selector.
+selected rows and link paths with the independent ACPICA evaluations. Inserting
+`Name (TST0, One)` at the start of the DSDT payload and repairing the length
+and checksum moves the package six bytes. The same full-table command covers
+all rows in the relocated capture. Guest integration still needs to discover
+the DSDT and execute the PCI root method in its live namespace.
 
 ### Reproduce the first row
 
@@ -158,7 +161,21 @@ decoding, bus mastering and INTx disabled, restores and reads back BAR0, and
 restores the original command word with bus mastering clear. Config writes
 touch only the low 16 bits of command/status.
 
+Before scanning PCI, the guest follows the ACPI 2.0 GUID in the EFI
+configuration table. The [boot reader](../../source/kernel/boot/uefi/firmware/acpi/configuration.omg)
+checks the EFI system table header and CRC, bounds the scan to 256 entries,
+and rejects a null or duplicate match. The active firmware session authorizes
+read-only views of the entries and the 36-byte RSDP prefix. The guest passes
+a copy to the platform parser and requires a revision-2 RSDP with a nonzero
+XSDT address. Two modified copies exercise the checksums independently,
+including a bad legacy checksum compensated in the extended checksum. Status
+37 signals a failed ACPI check. XSDT and child-table reads are still pending.
+
 Build the guest from the repository root and copy it into an empty ESP directory.
+The four boots with the RSDP checks passed with stock Omega `ab36a529ac6`.
+On the same OVMF image, Omega `3b822fb2e60` generated an EFI binary that
+stopped on an invalid-opcode exception at image offset `0x1033` in a
+`vpxor` instruction with CR4.OSXSAVE clear.
 
 ```sh
 omega build --target uefi_x86_64 --build-dir build/edu-firmware tools/edu-register-canary/firmware/build.omg

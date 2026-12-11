@@ -5,21 +5,58 @@ use {hardware}/edu_pci.omg;
 use {hardware}/hw_io.omg;
 use {hardware}/pci_config.omg as config;
 use {arch}/board/pci/pci.omg;
+use {acpi}/rsdp.omg;
+use {tables}/parser.omg;
+use {tables}/headers.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
 use {arch}/board/pci/edu.omg;
 
 public machine efi_main(
     session: |firmware|::EfiBootSession in |session|::EfiBootSession::Active,
     system_table: @|firmware|::EfiSystemTable in |session|::FirmwareArrival
 ) -> |firmware|::EfiReturn in |session|::EfiReturn::PreExitReturn
-reaches |assembly|::PortIo {
-    scan(0u8);
+    requires address::Bound == 18446744073709551616
+    reaches |assembly|::PortIo + |extent|::ExtentRootProvider + |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    crashes? Trap
+    crashes? Abort
+{
+    mutable prefix: [u8; 4096];
+    let read: bool = |rsdp|::snapshot(@session, system_table, @mutable prefix[0..36]);
+    probe(read, @mutable prefix);
     |firmware|::return_to_firmware(session, 0u64)
 }
 
-machine scan(device: u8)
-requires device <= 32u8
-terminates by 32u8 - device
-reaches |assembly|::PortIo {
+machine probe(
+    read: bool,
+    prefix: @mutable [u8; 4096]
+)
+    reaches |assembly|::PortIo
+{
+    let checked: |headers|::RsdpResult = |parser|::parse_rsdp(prefix, 36);
+    // Repair the extended sum after damaging the first 20 bytes.
+    prefix[8] = prefix[8] +% 1;
+    prefix[32] = prefix[32] -% 1;
+    let legacy: |headers|::RsdpResult = |parser|::parse_rsdp(prefix, 36);
+    prefix[8] = prefix[8] -% 1;
+    let extended: |headers|::RsdpResult = |parser|::parse_rsdp(prefix, 36);
+    transition read && checked.error == |headers|::ERROR_OK && checked.value.revision >= 2 && checked.value.xsdt_address != 0 && legacy.error == |headers|::ERROR_CHECKSUM
+            && extended.error == |headers|::ERROR_CHECKSUM {
+        true -> scan(0u8),
+        false -> |hw_io|::qemu_debug_exit(0x12u32)
+    }
+}
+
+machine scan(
+    device: u8
+)
+    requires device <= 32u8
+    terminates by 32u8 - device
+    reaches |assembly|::PortIo
+{
     transition device < 32u8 {
         true -> {
             let original: u32 = |config|::read32(0u8, device, 0u8, |pci|::REG_BAR0);

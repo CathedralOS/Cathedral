@@ -10755,11 +10755,33 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   handoffs reclaim retained rights. Optional/undeclared/incompatible imports and
   cached bindings have host, real-IPC and disposable desktop coverage. This does
   not yet start providers lazily or grant new services after launch.
-- [ ] **Bring storage write latency down.** Collection scans metadata before
-  each write and durable commit writes through ATA PIO. Use explicit tick-to-time
-  conversion and separate CPU time from elapsed time. Measure with
-  `--trace-storage` before changing either; the small sample below is not a
-  benchmark or a latency guarantee.
+- [ ] **Bring storage write latency down.** Measure a Notes save on fresh and
+  cold boots with `desktop-storage-latency`. The provider reads the quota
+  ledger before eligible writes. In the ordinary profile automatic collection
+  starts at 4 MiB charged against an 8 MiB root quota. Check the
+  `collect-pass` sample before attributing a collection span to a scan. Compare
+  monotonic elapsed time, provider CPU, sectors and flushes for the collection
+  and durable commit phases. [Collection policy](source/platform/libraries/database-objects/format/window.omg)
+  and [provider trace](source/platform/services/storage/process/dispatch.omg).
+  The traced q35/OVMF guest completed 43 fresh-boot and 39 cold-boot steps at
+  `1e8a300a` with QEMU 8.2.2, one Haswell vCPU, TCG and 256 MiB RAM. Each
+  depth contributed one Notes PUBLISH on each boot. Provider elapsed time
+  uses the guest monotonic clock. CPU time uses the provider account.
+
+  | Notes depth | Fresh elapsed / CPU (ms) | Cold elapsed / CPU (ms) | Fresh / cold sectors written |
+  | --- | ---: | ---: | ---: |
+  | 0 | 65.0 / 61.8 | 106.0 / 94.3 | 48 / 64 |
+  | 1 | 51.5 / 47.4 | 177.7 / 140.1 | 48 / 56 |
+  | 2 | 84.5 / 71.1 | 89.9 / 78.9 | 64 / 56 |
+  | 3 | 204.6 / 166.6 | 157.9 / 126.9 | 64 / 56 |
+
+  All eight saves issued two flushes. Cold-boot commit spans took 48.7,
+  107.3, 64.5 and 112.8 ms in depth order. The four cold collection checks
+  took 0.6–6.0 ms and emitted zero `collect-pass` markers. These eight
+  observations establish the baseline for a write-path comparison. The guest
+  kernel used Omega `c7cc604068e` with a local fix that verifies the exact
+  alignment padding in installed handler symbols. The runner retained both
+  per-step JSON reports and the cold serial log.
 - [ ] **Let the lab desktops run from the store too.** The probe desktop and
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store
@@ -10777,14 +10799,17 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   aligned 32-bit operations on identification, liveness, IRQ status, raise and
   acknowledge registers individually. DMA control shares the first BAR page,
   so mapping that whole page into the driver would exceed the grant.
-  The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255. The native ACPI resource decoder resolves the captured link buffers to the same GSIs. The native row decoder and selector now resolve all 128 captured four-field q35 packages by device and pin through their declared link scope. The literal selector also parses the 1,852-byte APIC-mode package directly from the captured DSDT. Evaluating the guest firmware method to choose its result remains open.
+  The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255. The native ACPI resource decoder resolves the captured link buffers to the same GSIs. The native row decoder and selector now resolve all 128 captured four-field q35 packages by device and pin through their declared link scope. The native declaration walker finds the 1,852-byte APIC-mode package by its absolute path in the complete DSDT. The same 128 queries pass after inserting another declaration ahead of the routing packages. Evaluating the guest firmware method to choose its result remains open.
   A stopped-VM qtest also verified level-triggered delivery to CPU 0's local APIC in all three slots, including remote IRR and acknowledgement. The native board encoder covers the corresponding redirection entries.
   The live witness must verify the inverted liveness value, interrupt wake and
   acknowledge, cancellation of a blocked waiter on driver retirement, and
   fresh authority on relaunch. Keep DMA buffer isolation as a separate design.
   The [EFI discovery witness](tools/edu-register-canary/README.md#firmware-bar-discovery)
   now sizes and restores BAR0 through the platform code in four OVMF boots
-  (slots 01.0, 02.0, 03.0 and device absent).
+  (slots 01.0, 02.0, 03.0 and device absent). The same guest now locates the
+  ACPI 2.0 root pointer through the EFI configuration table, validates both
+  RSDP checksums and reads a nonzero XSDT address before scanning PCI. Reading
+  the XSDT and its child tables in the live guest remains open.
 
 An intermittent ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a
