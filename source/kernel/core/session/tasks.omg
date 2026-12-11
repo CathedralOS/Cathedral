@@ -343,30 +343,30 @@ machine copy_40_to_80(
 machine finish_child_wait(
     s: @mutable |sess|::Session,
     slot: u64,
-    w: |sess|::ChildWait,
+    child_wait_state: |sess|::ChildWait,
     now: u64,
     writable_out: bool
 ) -> FinishWaitOutcome
     reaches none
 {
-    transition w.launch < |sess|::MAX_LAUNCHES {
-        true -> check_sup(s, slot, w, now, writable_out),
+    transition child_wait_state.launch < |sess|::MAX_LAUNCHES {
+        true -> check_sup(s, slot, child_wait_state, now, writable_out),
         _ -> (FinishWaitOutcome::Err { code: |user|::BAD_HANDLE })
     }
     machine check_sup(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ChildWait,
+        child_wait_state: |sess|::ChildWait,
         now: u64,
         writable_out: bool
     ) -> FinishWaitOutcome
-        requires w.launch < |sess|::MAX_LAUNCHES
+        requires child_wait_state.launch < |sess|::MAX_LAUNCHES
         reaches none
     {
-        transition |sup|::supervisor_wait(@s.launches[w.launch].model, slot, w.ticket) {
+        transition |sup|::supervisor_wait(@s.launches[child_wait_state.launch].model, slot, child_wait_state.ticket) {
             |sup|::WaitExitOutcome::Err { code } -> (FinishWaitOutcome::Err { code: code }),
-            |sup|::WaitExitOutcome::Live -> check_live_timeout(now, w.has_deadline, w.deadline),
-            |sup|::WaitExitOutcome::Reaped { outcome } -> deliver(s, w.launch, outcome, writable_out)
+            |sup|::WaitExitOutcome::Live -> check_live_timeout(now, child_wait_state.has_deadline, child_wait_state.deadline),
+            |sup|::WaitExitOutcome::Reaped { outcome } -> deliver(s, child_wait_state.launch, outcome, writable_out)
         }
     }
     machine check_live_timeout(
@@ -1120,17 +1120,17 @@ public machine session_task_op(
             requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
             reaches none
         {
-            let w: |sess|::ChildWait = |sess|::ChildWait {
+            let child_wait_state: |sess|::ChildWait = |sess|::ChildWait {
                 launch: idx,
                 ticket: ticket,
                 address: addr,
                 has_deadline: has_dl,
                 deadline: dl
             };
-            transition finish_child_wait(s, slot, w, now, writable_out) {
+            transition finish_child_wait(s, slot, child_wait_state, now, writable_out) {
                 FinishWaitOutcome::Err { code } -> |sess|::syscall_err(code),
                 FinishWaitOutcome::Completed { out } -> |sess|::syscall_out(0u64, |sch|::Event::Continue, |user|::EXIT_BYTES, out),
-                FinishWaitOutcome::Pending -> park_wait(s, slot, idx, number, w, now)
+                FinishWaitOutcome::Pending -> park_wait(s, slot, idx, number, child_wait_state, now)
             }
         }
         machine park_wait(
@@ -1138,7 +1138,7 @@ public machine session_task_op(
             slot: u64,
             idx: u64,
             number: u64,
-            w: |sess|::ChildWait,
+            child_wait_state: |sess|::ChildWait,
             now: u64
         ) -> |sess|::SyscallOutcome
             requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
@@ -1146,22 +1146,22 @@ public machine session_task_op(
         {
             transition number == |user|::TASK_TRY_WAIT {
                 true -> |sess|::syscall_err(|user|::WOULD_BLOCK),
-                _ -> register_wait(s, slot, idx, w, now)
+                _ -> register_wait(s, slot, idx, child_wait_state, now)
             }
         }
         machine register_wait(
             s: @mutable |sess|::Session,
             slot: u64,
             idx: u64,
-            w: |sess|::ChildWait,
+            child_wait_state: |sess|::ChildWait,
             now: u64
         ) -> |sess|::SyscallOutcome
             requires slot < |sess|::MAX_TASKS && idx < |sess|::MAX_LAUNCHES
             reaches none
         {
             s.tasks[slot].has_wait = true;
-            s.tasks[slot].child_wait = w;
-            _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Child, w.has_deadline, w.deadline, now);
+            s.tasks[slot].child_wait = child_wait_state;
+            _ = |waits|::registry_register(@mutable s.waits, slot, |waits|::WaitKind::Child, child_wait_state.has_deadline, child_wait_state.deadline, now);
             _ = |waits|::registry_watch_child(@mutable s.waits, slot, idx);
             s.tasks[slot].report.waits_blocked = s.tasks[slot].report.waits_blocked +% 1u64;
             |sess|::syscall_ok(0u64, |sch|::Event::Block)
@@ -1191,32 +1191,32 @@ public machine session_wake_child(
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        let w: |sess|::ChildWait = s.tasks[slot].child_wait;
+        let child_wait_state: |sess|::ChildWait = s.tasks[slot].child_wait;
         transition s.tasks[slot].has_wait {
-            true -> try_finish(s, slot, w, now, writable_out),
+            true -> try_finish(s, slot, child_wait_state, now, writable_out),
             _ -> done()
         }
     }
     machine try_finish(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ChildWait,
+        child_wait_state: |sess|::ChildWait,
         now: u64,
         writable_out: bool
     )
         requires slot < |sess|::MAX_TASKS
         reaches none
     {
-        transition finish_child_wait(s, slot, w, now, writable_out) {
+        transition finish_child_wait(s, slot, child_wait_state, now, writable_out) {
             FinishWaitOutcome::Pending -> done(),
-            FinishWaitOutcome::Completed { out } -> finish_ok(s, slot, w, now, out),
-            FinishWaitOutcome::Err { code } -> finish_err(s, slot, w, now, code)
+            FinishWaitOutcome::Completed { out } -> finish_ok(s, slot, child_wait_state, now, out),
+            FinishWaitOutcome::Err { code } -> finish_err(s, slot, child_wait_state, now, code)
         }
     }
     machine finish_ok(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ChildWait,
+        child_wait_state: |sess|::ChildWait,
         now: u64,
         out: [u8; 80]
     )
@@ -1225,14 +1225,14 @@ public machine session_wake_child(
     {
         s.tasks[slot].has_wait = false;
         |waits|::registry_remove(@mutable s.waits, slot);
-        |sess|::session_complete_copyout(s, slot, true, 0u64, w.address, |user|::EXIT_BYTES, out);
+        |sess|::session_complete_copyout(s, slot, true, 0u64, child_wait_state.address, |user|::EXIT_BYTES, out);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
-        maybe_timing(s, slot, w.has_deadline, w.deadline, now);
+        maybe_timing(s, slot, child_wait_state.has_deadline, child_wait_state.deadline, now);
     }
     machine finish_err(
         s: @mutable |sess|::Session,
         slot: u64,
-        w: |sess|::ChildWait,
+        child_wait_state: |sess|::ChildWait,
         now: u64,
         code: u64
     )
@@ -1243,7 +1243,7 @@ public machine session_wake_child(
         |waits|::registry_remove(@mutable s.waits, slot);
         |sess|::session_complete(s, slot, false, code);
         |sch|::scheduler_unblock(@mutable s.scheduler, slot);
-        maybe_timing(s, slot, w.has_deadline, w.deadline, now);
+        maybe_timing(s, slot, child_wait_state.has_deadline, child_wait_state.deadline, now);
     }
     machine maybe_timing(
         s: @mutable |sess|::Session,
