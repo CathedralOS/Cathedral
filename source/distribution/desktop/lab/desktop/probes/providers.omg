@@ -117,31 +117,51 @@ public machine exercise(
     {
         let display_cancel_status: u64 = blocks? |task|::cancel(gate, session.display_task);
         let display_exit: |task|::Exit = blocks? |task|::wait(gate, session.display_task);
-        let cancelled:bool=match display_exit { |task|::Exit::Cancelled -> true, _ -> false };
-        let root:|task|::Completion=|task|::try_wait(gate,session.root);
-        let retained:bool=match root { |task|::Completion::Pending -> true, _ -> false };
+        let cancelled: bool = match display_exit {
+            |task|::Exit::Cancelled -> true,
+            _ -> false
+        };
+        let root: |task|::Completion = |task|::try_wait(gate, session.root);
+        let retained: bool = match root {
+            |task|::Completion::Pending -> true,
+            _ -> false
+        };
         // The owner can still reach the original root and its two stored apps
         // while the display endpoint is closed. The cycle retires them explicitly.
-        let nested:bool=blocks? app_health(gate,session,true);
-        let sibling:bool=blocks? app_health(gate,session,false);
+        let nested: bool = blocks? app_health(gate, session, true);
+        let sibling: bool = blocks? app_health(gate, session, false);
         transition {
-            display_cancel_status!=0u64 -> failed(gate,"display cancel failed\n"),
-            !cancelled -> failed(gate,"display exit was not cancellation\n"),
-            !retained -> failed(gate,"root exited with the display\n"),
-            !nested -> failed(gate,"nested app unavailable after display loss\n"),
-            !sibling -> failed(gate,"sibling unavailable after display loss\n"),
+            display_cancel_status != 0u64 -> failed(gate, "display cancel failed\n"),
+            !cancelled -> failed(gate, "display exit was not cancellation\n"),
+            !retained -> failed(gate, "root exited with the display\n"),
+            !nested -> failed(gate, "nested app unavailable after display loss\n"),
+            !sibling -> failed(gate, "sibling unavailable after display loss\n"),
             _ -> true
         }
     }
-    machine failed(gate:@|kernel|::Gate,msg:@[u8]) -> bool reaches none {
-        |protocol|::write_line(gate,msg);
+    machine failed(
+        gate: @|kernel|::Gate,
+        msg: @[u8]
+    ) -> bool
+        reaches none
+    {
+        |protocol|::write_line(gate, msg);
         false
     }
-    machine app_health(gate:@|kernel|::Gate,session:@mutable |admission|::Session,nested:bool)->bool
-    reaches none blocks? terminates? {
-        let answer:|control|::PacketResult=blocks? |setup|::app_call(gate,@mutable session.matrix,session.clock,nested,|matrix|::HEALTH);
-        match answer { |control|::PacketResult::Ok {words} -> words[0]==0u64 && words[4]==1u64, _ -> false }
-
+    machine app_health(
+        gate: @|kernel|::Gate,
+        session: @mutable |admission|::Session,
+        nested: bool
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let answer: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, nested, |matrix|::HEALTH);
+        match answer {
+            |control|::PacketResult::Ok { words } -> words[0] == 0u64 && words[4] == 1u64,
+            _ -> false
+        }
     }
 
     machine do_input_loss(
