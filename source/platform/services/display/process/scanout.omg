@@ -75,10 +75,10 @@ public machine redraw_list(
         surf: @|fb|::HardwareSurface,
         comp: @mutable |compositor|::CompositorState,
         list: @|geometry|::DamageList,
-        count: u64,
+        damage_rect_count: u64,
         draw_buf: @mutable [u8; 4096]
     )
-        requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && count <= |geometry|::MAX_DAMAGE_RECTS
+        requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && damage_rect_count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
         blocks?
     {
@@ -86,7 +86,7 @@ public machine redraw_list(
         mutable row_buf: [u32; 512];
         mutable img_buf: [u32; 512];
         mutable cached_handle: |draw_scan|::CachedHandle = |draw_scan|::CachedHandle { handle: 0u64 };
-        blocks? rect_loop(gate, surf, comp, list, @mutable row_buf, @mutable img_buf, draw_buf, @mutable cached_handle, 0u64, count)
+        blocks? rect_loop(gate, surf, comp, list, @mutable row_buf, @mutable img_buf, draw_buf, @mutable cached_handle, 0u64, damage_rect_count)
     }
 
     machine rect_loop(
@@ -98,16 +98,20 @@ public machine redraw_list(
         img_buf: @mutable [u32; 512],
         draw_buf: @mutable [u8; 4096],
         cached_handle: @mutable |draw_scan|::CachedHandle,
-        idx: u64,
-        count: u64
+        damage_rect_index: u64,
+        damage_rect_count: u64
     )
-        requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && idx <= count && count <= |geometry|::MAX_DAMAGE_RECTS
+        requires surf.width <= MAX_DIM
+            && surf.height <= MAX_DIM
+            && surf.stride <= MAX_DIM
+            && damage_rect_index <= damage_rect_count
+            && damage_rect_count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
         blocks?
-        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        terminates by damage_rect_index -> |nat|::Nat::IncreasingTo(16u64)
     {
-        transition idx < count {
-            true -> blocks? rect_step(gate, surf, comp, list, row_buf, img_buf, draw_buf, cached_handle, idx, count),
+        transition damage_rect_index < damage_rect_count {
+            true -> blocks? rect_step(gate, surf, comp, list, row_buf, img_buf, draw_buf, cached_handle, damage_rect_index, damage_rect_count),
             _ -> done()
         }
     }
@@ -121,19 +125,23 @@ public machine redraw_list(
         img_buf: @mutable [u32; 512],
         draw_buf: @mutable [u8; 4096],
         cached_handle: @mutable |draw_scan|::CachedHandle,
-        idx: u64,
-        count: u64
+        damage_rect_index: u64,
+        damage_rect_count: u64
     )
-        requires surf.width <= MAX_DIM && surf.height <= MAX_DIM && surf.stride <= MAX_DIM && idx < count && count <= |geometry|::MAX_DAMAGE_RECTS
+        requires surf.width <= MAX_DIM
+            && surf.height <= MAX_DIM
+            && surf.stride <= MAX_DIM
+            && damage_rect_index < damage_rect_count
+            && damage_rect_count <= |geometry|::MAX_DAMAGE_RECTS
         reaches none
         blocks?
-        terminates by idx -> |nat|::Nat::IncreasingTo(16u64)
+        terminates by damage_rect_index -> |nat|::Nat::IncreasingTo(16u64)
     {
-        let r: |geometry|::Rect = list.rects[idx];
-        let screen: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: surf.width, h: surf.height };
-        let clipped: |geometry|::Rect = |geometry|::rect_intersect(r, screen);
-        blocks? paint_rect(gate, surf, comp, clipped, row_buf, img_buf, draw_buf, cached_handle);
-        blocks? rect_loop(gate, surf, comp, list, row_buf, img_buf, draw_buf, cached_handle, idx + 1u64, count)
+        let damage_rect: |geometry|::Rect = list.rects[damage_rect_index];
+        let screen_rect: |geometry|::Rect = |geometry|::Rect { x: 0u64, y: 0u64, w: surf.width, h: surf.height };
+        let clipped_damage_rect: |geometry|::Rect = |geometry|::rect_intersect(damage_rect, screen_rect);
+        blocks? paint_rect(gate, surf, comp, clipped_damage_rect, row_buf, img_buf, draw_buf, cached_handle);
+        blocks? rect_loop(gate, surf, comp, list, row_buf, img_buf, draw_buf, cached_handle, damage_rect_index + 1u64, damage_rect_count)
     }
 
     machine paint_rect(
