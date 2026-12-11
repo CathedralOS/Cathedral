@@ -9,8 +9,19 @@ use {runtime}/connection/main.omg as connection_main;
 use {runtime}/connection/call.omg;
 use control.omg;
 
-public machine request(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, storage: bool,
-    words: @[u64; 8], object: u64, deadline: u64) -> |call|::CallReply reaches none blocks? terminates? {
+public machine request(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State,
+    storage: bool,
+    words: @[u64; 8],
+    object: u64,
+    deadline: u64
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
     context.pending_storage = storage;
     context.pending_deadline = deadline;
     let status: u64 = blocks? begin(gate, context, words, object);
@@ -19,20 +30,46 @@ public machine request(gate: @|kernel|::Gate, context: @mutable |main|::Context,
         _ -> (|call|::CallReply::Failed { code: status })
     }
 }
-machine begin(gate: @|kernel|::Gate, context: @mutable |main|::Context, words: @[u64; 8], object: u64) -> u64 reaches none blocks? terminates? {
+machine begin(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    words: @[u64; 8],
+    object: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.pending_storage {
         true -> blocks? |connection_main|::begin_object(gate, @mutable context.storage.peer, words, object),
         _ -> blocks? |connection_main|::begin_object(gate, @mutable context.services.broker, words, object)
     }
 }
-machine poll(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State) -> |call|::CallReply reaches none blocks? terminates? {
+machine poll(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, context.clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? owner(gate, context, state, value),
         |time|::Tick::Failed { code } -> blocks? failed(gate, context, code)
     }
 }
-machine owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, now: u64) -> |call|::CallReply reaches none blocks? terminates? {
+machine owner(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State,
+    now: u64
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
     blocks? |control|::poll(gate, context, state, now);
     let reply: |connection_main|::Reply = blocks? receive(gate, context, now);
     transition reply {
@@ -43,72 +80,172 @@ machine owner(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @
         |connection_main|::Reply::Pending -> blocks? pending(gate, context, state, now)
     }
 }
-machine receive(gate: @|kernel|::Gate, context: @mutable |main|::Context, now: u64) -> |connection_main|::Reply reaches none blocks? terminates? {
+machine receive(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    now: u64
+) -> |connection_main|::Reply
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.pending_storage {
         true -> blocks? |connection_main|::poll(gate, @mutable context.storage.peer, now),
         _ -> blocks? |connection_main|::poll(gate, @mutable context.services.broker, now)
     }
 }
-machine pending(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, now: u64) -> |call|::CallReply reaches none blocks? terminates? {
+machine pending(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State,
+    now: u64
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.pending_deadline != 0u64 && |time|::reached(now, context.pending_deadline) {
         true -> blocks? failed(gate, context, |kernel|::TIMED_OUT),
         _ -> blocks? prepare(gate, context, state, now)
     }
 }
-machine prepare(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, now: u64) -> |call|::CallReply reaches none blocks? terminates? {
+machine prepare(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State,
+    now: u64
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
     mutable interests: [u64; 8];
     let deadline: u64 = selected(context, @mutable interests, |time|::after(now, 300u64));
     transition context.owner.peer.fault == 0u64 {
-        true -> blocks? combined(gate, context, state, interests, deadline),
+        true -> blocks? wait_with_owner_interests(gate, context, state, interests, deadline),
         _ -> blocks? wait(gate, context, state, interests, 2u64, deadline)
     }
 }
-machine selected(context: @|main|::Context, interests: @mutable [u64; 8], deadline: u64) -> u64 {
+machine selected(
+    context: @|main|::Context,
+    interests: @mutable [u64; 8],
+    deadline: u64
+) -> u64 {
     transition context.pending_storage {
         true -> peer(@context.storage.peer, interests, deadline, context.pending_deadline),
         _ -> peer(@context.services.broker, interests, deadline, context.pending_deadline)
     }
 }
-machine peer(peer: @|connection_main|::Peer, interests: @mutable [u64; 8], deadline: u64, expiry: u64) -> u64 {
-    interests[0] = 2u64; interests[1] = peer.bell.wait; interests[3] = peer.receiver;
+machine peer(
+    peer: @|connection_main|::Peer,
+    interests: @mutable [u64; 8],
+    deadline: u64,
+    expiry: u64
+) -> u64 {
+    interests[0] = 2u64;
+    interests[1] = peer.bell.wait;
+    interests[3] = peer.receiver;
     transition peer.partial && |time|::reached(deadline, peer.partial_deadline) {
         true -> bounded(peer.partial_deadline, expiry),
         _ -> bounded(deadline, expiry)
     }
 }
-machine bounded(deadline: u64, expiry: u64) -> u64 {
+machine bounded(
+    deadline: u64,
+    expiry: u64
+) -> u64 {
     transition expiry != 0u64 && |time|::reached(deadline, expiry) {
         true -> (expiry),
         _ -> (deadline)
     }
 }
-machine combined(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, interests: [u64; 8], deadline: u64) -> |call|::CallReply reaches none blocks? terminates? {
-    mutable cur: [u64; 8] = interests;
-    cur[4] = 2u64; cur[5] = context.owner.peer.bell.wait; cur[7] = context.owner.peer.receiver;
-    transition { _ -> (blocks? wait(gate, context, state, cur, 4u64, deadline)) }
+machine wait_with_owner_interests(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State,
+    interests: [u64; 8],
+    deadline: u64
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable combined_wait_interests: [u64; 8] = interests;
+    combined_wait_interests[4] = 2u64;
+    combined_wait_interests[5] = context.owner.peer.bell.wait;
+    combined_wait_interests[7] = context.owner.peer.receiver;
+    transition {
+        _ -> (blocks? wait(gate, context, state, combined_wait_interests, 4u64, deadline))
+    }
 }
-machine wait(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, interests: [u64; 8], count: u64, deadline: u64) -> |call|::CallReply requires count <= 4u64 reaches none blocks? terminates? {
+machine wait(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State,
+    interests: [u64; 8],
+    count: u64,
+    deadline: u64
+) -> |call|::CallReply
+    requires count <= 4u64
+    reaches none
+    blocks?
+    terminates?
+{
     let status: u64 = blocks? |kernel|::Kernel::wait(gate, @interests, count, deadline);
     transition status < count || status == |kernel|::TIMED_OUT || status == |kernel|::PEER_CLOSED {
         true -> (blocks? poll(gate, context, state)),
         _ -> blocks? interrupted(gate, context, state, status)
     }
 }
-machine interrupted(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State, code: u64) -> |call|::CallReply reaches none blocks? terminates? {
+machine interrupted(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    state: @|app_state|::State,
+    code: u64
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.owner.peer.fault == 0u64 {
         true -> blocks? detach(gate, context, state),
         _ -> blocks? failed(gate, context, code)
     }
-    machine detach(gate: @|kernel|::Gate, context: @mutable |main|::Context, state: @|app_state|::State) -> |call|::CallReply reaches none blocks? terminates? {
+    machine detach(
+        gate: @|kernel|::Gate,
+        context: @mutable |main|::Context,
+        state: @|app_state|::State
+    ) -> |call|::CallReply
+        reaches none
+        blocks?
+        terminates?
+    {
         blocks? |server_main|::close(gate, @mutable context.owner);
-        transition { _ -> (blocks? poll(gate, context, state)) }
+        transition {
+            _ -> (blocks? poll(gate, context, state))
+        }
     }
 }
-machine failed(gate: @|kernel|::Gate, context: @mutable |main|::Context, code: u64) -> |call|::CallReply reaches none blocks? terminates? {
+machine failed(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    code: u64
+) -> |call|::CallReply
+    reaches none
+    blocks?
+    terminates?
+{
     let ignored: u64 = blocks? close(gate, context);
     |call|::CallReply::Failed { code: code }
 }
-machine close(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
+machine close(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition context.pending_storage {
         true -> blocks? |connection_main|::close(gate, @mutable context.storage.peer),
         _ -> blocks? |connection_main|::close(gate, @mutable context.services.broker)
