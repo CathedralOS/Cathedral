@@ -583,6 +583,9 @@ machine run_one_policy(
     target: @[u8],
     tmp_dir: @[u8],
     env_entry: @[u8],
+    home_entry: @[u8],
+    user_entry: @[u8],
+    local_entry: @[u8],
     name: @[u8]
 ) -> bool
     blocks?
@@ -614,8 +617,10 @@ machine run_one_policy(
                 repo_root,
                 target,
                 env_entry,
+                home_entry,
+                user_entry,
+                local_entry,
                 name,
-                @project_dir.bytes[0..clamp_u64(project_dir.len, 4096)],
                 @entry_path.bytes[0..clamp_u64(entry_path.len, 4096)],
                 @native_dir.bytes[0..clamp_u64(native_dir.len, 4096)],
                 @native_exe.bytes[0..clamp_u64(native_exe.len, 4096)]
@@ -628,8 +633,10 @@ machine run_one_policy(
         repo_root: @[u8],
         target: @'a[u8],
         env_entry: @'a[u8],
+        home_entry: @'a[u8],
+        user_entry: @'a[u8],
+        local_entry: @'a[u8],
         name: @[u8],
-        proj: @'a[u8],
         entry: @'a[u8],
         ndir: @'a[u8],
         nexe: @[u8]
@@ -638,17 +645,14 @@ machine run_one_policy(
         reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
         terminates?
     {
-        let env_arr: [@'a[u8]; 1] = [env_entry];
+        let env_arr: [@'a[u8]; 4] = [env_entry, home_entry, user_entry, local_entry];
         let env_slice: @[@'a[u8]] = match env_entry.length > 0 {
-            true -> @env_arr[0..1],
+            true -> @env_arr[0..4],
             false -> @env_arr[0..0]
         };
 
-        let upd_args: [@'a[u8]; 6] = ["packages", "update", "--target", target, "--project", proj];
-        let ok1: bool = blocks? spawn_and_wait_ok(compiler, @upd_args[..], repo_root, env_slice);
-
         let run_args: [@'a[u8]; 4] = ["run", "--target", target, entry];
-        let ok2: bool = ok1 && blocks? spawn_and_wait_ok(compiler, @run_args[..], repo_root, env_slice);
+        let ok2: bool = blocks? spawn_and_wait_ok(compiler, @run_args[..], repo_root, env_slice);
 
         let bld_args: [@'a[u8]; 6] = ["build", "--target", target, "--build-dir", ndir, entry];
         let ok3: bool = ok2 && blocks? spawn_and_wait_ok(compiler, @bld_args[..], repo_root, env_slice);
@@ -682,13 +686,35 @@ machine run_all_policies(
 ) -> i32
     blocks?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
     terminates?
 {
     mutable env_buf: PathBuf;
-    let has_env: bool = lib_root.length > 0 && append_bytes(@mutable env_buf, "OMEGA_LIBRARY_ROOT=") && append_bytes(@mutable env_buf, lib_root);
-    transition has_env {
-        true -> blocks? walk(compiler, repo_root, target, tmp_dir, @env_buf.bytes[0..clamp_u64(env_buf.len, 4096)], 0),
-        false -> blocks? walk(compiler, repo_root, target, tmp_dir, "", 0)
+    mutable home_buf: PathBuf;
+    mutable user_buf: PathBuf;
+    mutable local_buf: PathBuf;
+    let ok_dir: bool = blocks? ensure_dir(tmp_dir);
+    let has_env: bool = ok_dir && lib_root.length > 0 && !|ms|::bytes_eq(lib_root, "-")
+        && append_bytes(@mutable env_buf, "OMEGA_LIBRARY_ROOT=") && append_bytes(@mutable env_buf, lib_root)
+        && append_bytes(@mutable home_buf, "HOME=") && append_bytes(@mutable home_buf, tmp_dir)
+        && append_bytes(@mutable user_buf, "USERPROFILE=") && append_bytes(@mutable user_buf, tmp_dir)
+        && append_bytes(@mutable local_buf, "LOCALAPPDATA=") && append_bytes(@mutable local_buf, tmp_dir);
+    transition ok_dir {
+        false -> {
+            |stderr|::ErrorConsole::write_line("harness-cli --run-policies: failed to prepare tmp dir");
+            1
+        },
+        true -> match has_env {
+            true -> blocks? walk(
+                compiler, repo_root, target, tmp_dir,
+                @env_buf.bytes[0..clamp_u64(env_buf.len, 4096)],
+                @home_buf.bytes[0..clamp_u64(home_buf.len, 4096)],
+                @user_buf.bytes[0..clamp_u64(user_buf.len, 4096)],
+                @local_buf.bytes[0..clamp_u64(local_buf.len, 4096)],
+                0
+            ),
+            false -> blocks? walk(compiler, repo_root, target, tmp_dir, "", "", "", "", 0)
+        }
     }
 
     machine walk(
@@ -697,6 +723,9 @@ machine run_all_policies(
         target: @[u8],
         tmp_dir: @[u8],
         env_entry: @[u8],
+        home_entry: @[u8],
+        user_entry: @[u8],
+        local_entry: @[u8],
         idx: u64
     ) -> i32
         blocks?
@@ -705,8 +734,8 @@ machine run_all_policies(
     {
         transition idx < 8 {
             true ->
-                match blocks? run_one_policy(compiler, repo_root, target, tmp_dir, env_entry, fixture_name(idx)) {
-                    true -> blocks? walk(compiler, repo_root, target, tmp_dir, env_entry, idx + 1),
+                match blocks? run_one_policy(compiler, repo_root, target, tmp_dir, env_entry, home_entry, user_entry, local_entry, fixture_name(idx)) {
+                    true -> blocks? walk(compiler, repo_root, target, tmp_dir, env_entry, home_entry, user_entry, local_entry, idx + 1),
                     false -> 1
                 },
             false -> 0
@@ -1360,6 +1389,7 @@ public machine main()
     ) -> i32
         blocks?
         reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+            + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation
         terminates?
     {
         mutable a2: ArgBuf;
