@@ -1402,10 +1402,10 @@ public machine lifecycle_withdraw_canceled(
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
     {
-        let st: |sch|::TaskState = s.scheduler.states[child];
-        transition st {
+        let child_state: |sch|::TaskState = s.scheduler.states[child];
+        transition child_state {
             |sch|::TaskState::Exited -> loop (s, changed, steps + 1u64),
-            _ -> apply_cancel(s, steps, child, owner, st)
+            _ -> apply_cancel(s, steps, child, owner, child_state)
         }
     }
     machine apply_cancel(
@@ -1413,13 +1413,13 @@ public machine lifecycle_withdraw_canceled(
         steps: u64,
         child: u64,
         owner: u64,
-        st: |sch|::TaskState
+        child_state: |sch|::TaskState
     ) -> bool
         requires steps < |sess|::MAX_LAUNCHES && child < |sess|::MAX_TASKS && owner < |sess|::MAX_TASKS
         reaches none
         terminates by steps -> |nat|::Nat::IncreasingTo(|sess|::MAX_LAUNCHES)
     {
-        bump_state_stat(s, owner, st);
+        bump_state_stat(s, owner, child_state);
         _ = |sch|::scheduler_cancel(@mutable s.scheduler, child);
         s.tasks[child].report.exit = |sess|::ExitOutcome::Cancelled;
         s.completed = s.completed +% 1u64;
@@ -1431,12 +1431,12 @@ public machine lifecycle_withdraw_canceled(
     machine bump_state_stat(
         s: @mutable |sess|::Session,
         owner: u64,
-        st: |sch|::TaskState
+        child_state: |sch|::TaskState
     )
         requires owner < |sess|::MAX_TASKS
         reaches none
     {
-        transition st {
+        transition child_state {
             |sch|::TaskState::Ready -> inc_r(s, owner),
             |sch|::TaskState::Blocked -> inc_b(s, owner),
             _ -> done()
@@ -1476,11 +1476,11 @@ public machine lifecycle_collect(
 {
     drain_collect(s, now_us, 0u64);
     drain_return(s, 0u64);
-    let req: u32 = s.cancel_waiters;
+    let cancel_waiter_mask: u32 = s.cancel_waiters;
     s.cancel_waiters = 0u32;
-    let t_cnt: u64 = clamp_tasks(s.tasks_count);
-    unblock_waiters(s, req, 0u64, t_cnt);
-    req
+    let task_count: u64 = clamp_tasks(s.tasks_count);
+    unblock_waiters(s, cancel_waiter_mask, 0u64, task_count);
+    cancel_waiter_mask
     machine drain_collect(
         s: @mutable |sess|::Session,
         now_us: u64,
@@ -1613,8 +1613,8 @@ public machine lifecycle_collect(
             requires slot < |sess|::MAX_TASKS && lidx < |sess|::MAX_LAUNCHES
             reaches none
         {
-            let out: [u8; 40] = |sess|::encode_exit(s.tasks[slot].report.exit);
-            _ = |sup|::supervisor_reaped(@mutable s.launches[lidx].model, out);
+            let exit_report_bytes: [u8; 40] = |sess|::encode_exit(s.tasks[slot].report.exit);
+            _ = |sup|::supervisor_reaped(@mutable s.launches[lidx].model, exit_report_bytes);
             let owner: u64 = s.launches[lidx].model.owner;
             bump_reaped(s, owner);
             |waits|::registry_child_changed(@mutable s.waits, lidx);
