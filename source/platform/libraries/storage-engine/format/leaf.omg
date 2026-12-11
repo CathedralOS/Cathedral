@@ -191,56 +191,63 @@ machine extract_key(
 }
 
 machine write_entry(
-    dst: @mutable [u8; 4096],
-    off: u64,
+    destination_page: @mutable [u8; 4096],
+    entry_byte_offset: u64,
     key: @[u8],
-    desc: ValueDesc,
-    inline_val: @[u8],
-    entry_sz: u64
+    value_descriptor: ValueDesc,
+    inline_value_bytes: @[u8],
+    entry_byte_count: u64
 ) -> u64
     requires key.length <= |page|::MAX_KEY_BYTES
-        && desc.total_len <= |page|::MAX_VALUE_BYTES
-        && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-        && entry_sz >= 4u64
-        && entry_sz <= 324u64
-        && off >= LEAF_HEADER_BYTES
-        && off <= |page|::PAGE_USABLE
+        && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+        && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= inline_value_bytes.length))
+        && entry_byte_count >= 4u64
+        && entry_byte_count <= 324u64
+        && entry_byte_offset >= LEAF_HEADER_BYTES
+        && entry_byte_offset <= |page|::PAGE_USABLE
     ensures result <= |page|::PAGE_USABLE
     reaches none
 {
-    let next_off: u64 = off + entry_sz;
-    transition off <= 4060u64 && next_off <= |page|::PAGE_USABLE {
-        true -> do_write(dst, off, key, desc, inline_val, next_off),
+    let next_entry_offset: u64 = entry_byte_offset + entry_byte_count;
+    transition entry_byte_offset <= 4060u64 && next_entry_offset <= |page|::PAGE_USABLE {
+        true -> write_entry_header_and_value(destination_page, entry_byte_offset, key, value_descriptor, inline_value_bytes, next_entry_offset),
         _ -> (|page|::PAGE_USABLE)
     }
-    machine do_write(
-        dst: @mutable [u8; 4096],
-        off: u64,
+    machine write_entry_header_and_value(
+        destination_page: @mutable [u8; 4096],
+        entry_byte_offset: u64,
         key: @[u8],
-        desc: ValueDesc,
-        inline_val: @[u8],
-        next_off: u64
+        value_descriptor: ValueDesc,
+        inline_value_bytes: @[u8],
+        next_entry_offset: u64
     ) -> u64
         requires key.length <= |page|::MAX_KEY_BYTES
-            && desc.total_len <= |page|::MAX_VALUE_BYTES
-            && (desc.is_overflow || (desc.total_len <= |page|::INLINE_VALUE_LIMIT && desc.total_len <= inline_val.length))
-            && off >= LEAF_HEADER_BYTES
-            && off <= 4060u64
-            && next_off <= |page|::PAGE_USABLE
-        ensures result == next_off
+            && value_descriptor.total_len <= |page|::MAX_VALUE_BYTES
+            && (value_descriptor.is_overflow || (value_descriptor.total_len <= |page|::INLINE_VALUE_LIMIT && value_descriptor.total_len <= inline_value_bytes.length))
+            && entry_byte_offset >= LEAF_HEADER_BYTES
+            && entry_byte_offset <= 4060u64
+            && next_entry_offset <= |page|::PAGE_USABLE
+        ensures result == next_entry_offset
         reaches none
     {
-        let ilen: u64 = entry_inline_bytes(desc);
-        dst[off] = key.length as u8;
-        let flag: u8 = entry_flag(desc.is_overflow);
-        dst[off + 1u64] = flag;
-        |page|::put_u16_le(dst, off + 2u64, ilen as u16);
-        let koff: u64 = off + ENTRY_HEADER_BYTES;
-        |page|::copy_slice_to_page(dst, koff, key, key.length);
-        let voff: u64 = koff + key.length;
-        transition desc.is_overflow {
-            true -> check_ov(dst, voff, desc.total_len, desc.overflow_page, next_off),
-            _ -> check_in(dst, voff, inline_val, ilen, next_off)
+        let stored_value_byte_count: u64 = entry_inline_bytes(value_descriptor);
+        destination_page[entry_byte_offset] = key.length as u8;
+        let entry_flag_byte: u8 = entry_flag(value_descriptor.is_overflow);
+        destination_page[entry_byte_offset + 1u64] = entry_flag_byte;
+        |page|::put_u16_le(destination_page, entry_byte_offset + 2u64, stored_value_byte_count as u16);
+        let key_start_offset: u64 = entry_byte_offset + ENTRY_HEADER_BYTES;
+        |page|::copy_slice_to_page(destination_page, key_start_offset, key, key.length);
+        let value_start_offset: u64 = key_start_offset + key.length;
+        transition value_descriptor.is_overflow {
+            true ->
+                check_overflow_descriptor_bounds(
+                    destination_page,
+                    value_start_offset,
+                    value_descriptor.total_len,
+                    value_descriptor.overflow_page,
+                    next_entry_offset
+                ),
+            _ -> check_inline_value_bounds(destination_page, value_start_offset, inline_value_bytes, stored_value_byte_count, next_entry_offset)
         }
     }
     machine entry_flag(
@@ -253,66 +260,69 @@ machine write_entry(
             _ -> (ENTRY_FLAG_INLINE)
         }
     }
-    machine check_ov(
-        dst: @mutable [u8; 4096],
-        voff: u64,
+    machine check_overflow_descriptor_bounds(
+        destination_page: @mutable [u8; 4096],
+        value_start_offset: u64,
         total: u64,
         ov_page: u64,
-        next_off: u64
+        next_entry_offset: u64
     ) -> u64
-        requires next_off <= |page|::PAGE_USABLE
-        ensures result == next_off
+        requires next_entry_offset <= |page|::PAGE_USABLE
+        ensures result == next_entry_offset
         reaches none
     {
-        transition voff <= 4048u64 {
-            true -> write_ov(dst, voff, total, ov_page, next_off),
-            _ -> (next_off)
+        transition value_start_offset <= 4048u64 {
+            true -> write_overflow_descriptor(destination_page, value_start_offset, total, ov_page, next_entry_offset),
+            _ -> (next_entry_offset)
         }
     }
-    machine write_ov(
-        dst: @mutable [u8; 4096],
-        voff: u64,
+    machine write_overflow_descriptor(
+        destination_page: @mutable [u8; 4096],
+        value_start_offset: u64,
         total: u64,
         ov_page: u64,
-        next_off: u64
+        next_entry_offset: u64
     ) -> u64
-        requires voff <= 4048u64 && next_off <= |page|::PAGE_USABLE
-        ensures result == next_off
+        requires value_start_offset <= 4048u64 && next_entry_offset <= |page|::PAGE_USABLE
+        ensures result == next_entry_offset
         reaches none
     {
-        |page|::put_u64_le(dst, voff, total);
-        |page|::put_u64_le(dst, voff + 8u64, ov_page);
-        next_off
+        |page|::put_u64_le(destination_page, value_start_offset, total);
+        |page|::put_u64_le(destination_page, value_start_offset + 8u64, ov_page);
+        next_entry_offset
     }
-    machine check_in(
-        dst: @mutable [u8; 4096],
-        voff: u64,
+    machine check_inline_value_bounds(
+        destination_page: @mutable [u8; 4096],
+        value_start_offset: u64,
         val: @[u8],
-        ilen: u64,
-        next_off: u64
+        stored_value_byte_count: u64,
+        next_entry_offset: u64
     ) -> u64
-        requires ilen <= |page|::INLINE_VALUE_LIMIT && next_off <= |page|::PAGE_USABLE
-        ensures result == next_off
+        requires stored_value_byte_count <= |page|::INLINE_VALUE_LIMIT && next_entry_offset <= |page|::PAGE_USABLE
+        ensures result == next_entry_offset
         reaches none
     {
-        transition ilen <= val.length && voff <= |page|::PAGE_USABLE {
-            true -> write_in(dst, voff, val, ilen, next_off),
-            _ -> (next_off)
+        transition stored_value_byte_count <= val.length && value_start_offset <= |page|::PAGE_USABLE {
+            true -> write_inline_value(destination_page, value_start_offset, val, stored_value_byte_count, next_entry_offset),
+            _ -> (next_entry_offset)
         }
     }
-    machine write_in(
-        dst: @mutable [u8; 4096],
-        voff: u64,
+    machine write_inline_value(
+        destination_page: @mutable [u8; 4096],
+        value_start_offset: u64,
         val: @[u8],
-        ilen: u64,
-        next_off: u64
+        stored_value_byte_count: u64,
+        next_entry_offset: u64
     ) -> u64
-        requires ilen <= |page|::INLINE_VALUE_LIMIT && ilen <= val.length && voff <= |page|::PAGE_USABLE && next_off <= |page|::PAGE_USABLE
-        ensures result == next_off
+        requires stored_value_byte_count <= |page|::INLINE_VALUE_LIMIT
+            && stored_value_byte_count <= val.length
+            && value_start_offset <= |page|::PAGE_USABLE
+            && next_entry_offset <= |page|::PAGE_USABLE
+        ensures result == next_entry_offset
         reaches none
     {
-        |page|::copy_slice_to_page(dst, voff, val, ilen);
-        next_off
+        |page|::copy_slice_to_page(destination_page, value_start_offset, val, stored_value_byte_count);
+        next_entry_offset
     }
 }
 

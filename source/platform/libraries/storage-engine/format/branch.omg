@@ -124,74 +124,74 @@ public machine branch_key_at(
 
 machine write_slot(
     page: @mutable [u8; 4096],
-    idx: u64,
+    separator_slot_index: u64,
     child_page: u64,
     key: @|page|::KeyBuf
 )
-    requires idx < MAX_BRANCH_KEYS && key.len <= |page|::MAX_KEY_BYTES
+    requires separator_slot_index < MAX_BRANCH_KEYS && key.len <= |page|::MAX_KEY_BYTES
     reaches none
 {
-    let off: u64 = slot_offset(idx);
-    |page|::put_u64_le(page, off, child_page);
-    |page|::put_u64_le(page, off + 8u64, key.len);
-    copy_k(page, off + 16u64, @key.bytes, 0u64, key.len);
-    zero_tail(page, off + 16u64, key.len);
+    let slot_byte_offset: u64 = slot_offset(separator_slot_index);
+    |page|::put_u64_le(page, slot_byte_offset, child_page);
+    |page|::put_u64_le(page, slot_byte_offset + 8u64, key.len);
+    copy_remaining_separator_bytes(page, slot_byte_offset + 16u64, @key.bytes, 0u64, key.len);
+    zero_remaining_separator_padding(page, slot_byte_offset + 16u64, key.len);
 
-    machine copy_k(
+    machine copy_remaining_separator_bytes(
         page: @mutable [u8; 4096],
-        dst_off: u64,
-        src: @[u8; 64],
-        i: u64,
-        len: u64
+        separator_start_offset: u64,
+        separator_key_bytes: @[u8; 64],
+        key_byte_index: u64,
+        key_byte_count: u64
     )
-        requires i <= len && len <= 64u64 && dst_off <= 3808u64
+        requires key_byte_index <= key_byte_count && key_byte_count <= 64u64 && separator_start_offset <= 3808u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(len)
+        terminates by key_byte_index -> |nat|::Nat::IncreasingTo(key_byte_count)
     {
-        transition i < len {
-            true -> step_k(page, dst_off, src, i, len),
+        transition key_byte_index < key_byte_count {
+            true -> copy_next_separator_byte(page, separator_start_offset, separator_key_bytes, key_byte_index, key_byte_count),
             _ -> done()
         }
     }
-    machine step_k(
+    machine copy_next_separator_byte(
         page: @mutable [u8; 4096],
-        dst_off: u64,
-        src: @[u8; 64],
-        i: u64,
-        len: u64
+        separator_start_offset: u64,
+        separator_key_bytes: @[u8; 64],
+        key_byte_index: u64,
+        key_byte_count: u64
     )
-        requires i < len && len <= 64u64 && dst_off <= 3808u64
+        requires key_byte_index < key_byte_count && key_byte_count <= 64u64 && separator_start_offset <= 3808u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(len)
+        terminates by key_byte_index -> |nat|::Nat::IncreasingTo(key_byte_count)
     {
-        page[dst_off + i] = src[i];
-        copy_k(page, dst_off, src, i + 1u64, len)
+        page[separator_start_offset + key_byte_index] = separator_key_bytes[key_byte_index];
+        copy_remaining_separator_bytes(page, separator_start_offset, separator_key_bytes, key_byte_index + 1u64, key_byte_count)
     }
-    machine zero_tail(
+    machine zero_remaining_separator_padding(
         page: @mutable [u8; 4096],
-        dst_off: u64,
-        i: u64
+        separator_start_offset: u64,
+        key_byte_index: u64
     )
-        requires i <= 64u64 && dst_off <= 3808u64
+        requires key_byte_index <= 64u64 && separator_start_offset <= 3808u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by key_byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        transition i < 64u64 {
-            true -> step_z(page, dst_off, i),
+        transition key_byte_index < 64u64 {
+            true -> zero_separator_padding_byte(page, separator_start_offset, key_byte_index),
             _ -> done()
         }
     }
-    machine step_z(
+    machine zero_separator_padding_byte(
         page: @mutable [u8; 4096],
-        dst_off: u64,
-        i: u64
+        separator_start_offset: u64,
+        key_byte_index: u64
     )
-        requires i < 64u64 && dst_off <= 3808u64
+        requires key_byte_index < 64u64 && separator_start_offset <= 3808u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(64u64)
+        terminates by key_byte_index -> |nat|::Nat::IncreasingTo(64u64)
     {
-        page[dst_off + i] = 0u8;
-        zero_tail(page, dst_off, i + 1u64)
+        page[separator_start_offset + key_byte_index] = 0u8;
+        zero_remaining_separator_padding(page, separator_start_offset, key_byte_index + 1u64)
     }
     machine done()
         reaches none
