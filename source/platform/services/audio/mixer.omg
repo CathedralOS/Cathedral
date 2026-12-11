@@ -315,47 +315,47 @@ machine find_stream_by_id(
 
     machine scan(
         m: @MixerState,
-        sid: u64,
-        i: u64
+        stream_id: u64,
+        stream_slot_index: u64
     ) -> u64
-        requires i <= MAX_STREAMS
+        requires stream_slot_index <= MAX_STREAMS
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by stream_slot_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        transition i < MAX_STREAMS {
-            true -> chk(m, sid, i),
+        transition stream_slot_index < MAX_STREAMS {
+            true -> chk(m, stream_id, stream_slot_index),
             _ -> (MAX_STREAMS)
         }
     }
     machine chk(
         m: @MixerState,
-        sid: u64,
-        i: u64
+        stream_id: u64,
+        stream_slot_index: u64
     ) -> u64
-        requires i < MAX_STREAMS
+        requires stream_slot_index < MAX_STREAMS
         ensures result <= MAX_STREAMS
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
+        terminates by stream_slot_index -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        transition m.streams[i].active && m.streams[i].stream_id == sid {
-            true -> (i),
-            _ -> scan(m, sid, i + 1u64)
+        transition m.streams[stream_slot_index].active && m.streams[stream_slot_index].stream_id == stream_id {
+            true -> (stream_slot_index),
+            _ -> scan(m, stream_id, stream_slot_index + 1u64)
         }
     }
 }
 
 machine caller_authorized(
-    st: StreamSlot,
+    stream_slot: StreamSlot,
     owner_scope: u64,
     is_system_caller: bool
 ) -> bool
     reaches none
 {
     transition {
-        st.is_system -> (is_system_caller),
+        stream_slot.is_system -> (is_system_caller),
         is_system_caller -> (true),
-        _ -> (st.owner_scope == owner_scope)
+        _ -> (stream_slot.owner_scope == owner_scope)
     }
 }
 
@@ -369,40 +369,40 @@ public machine mixer_control(
 ) -> u64
     reaches none
 {
-    let idx: u64 = find_stream_by_id(m, stream_id);
-    transition idx < MAX_STREAMS {
-        true -> apply(m, idx, owner_scope, is_system_caller, gain_q16, paused),
+    let stream_slot_index: u64 = find_stream_by_id(m, stream_id);
+    transition stream_slot_index < MAX_STREAMS {
+        true -> apply(m, stream_slot_index, owner_scope, is_system_caller, gain_q16, paused),
         _ -> (|uabi|::DENIED)
     }
 
     machine apply(
         m: @mutable MixerState,
-        idx: u64,
+        stream_slot_index: u64,
         owner_scope: u64,
         is_system_caller: bool,
         gain_q16: u64,
         paused: bool
     ) -> u64
-        requires idx < MAX_STREAMS
+        requires stream_slot_index < MAX_STREAMS
         reaches none
     {
-        transition caller_authorized(m.streams[idx], owner_scope, is_system_caller) {
-            true -> commit(m, idx, gain_q16, paused),
+        transition caller_authorized(m.streams[stream_slot_index], owner_scope, is_system_caller) {
+            true -> commit(m, stream_slot_index, gain_q16, paused),
             _ -> (|uabi|::DENIED)
         }
     }
 
     machine commit(
         m: @mutable MixerState,
-        idx: u64,
+        stream_slot_index: u64,
         gain_q16: u64,
         paused: bool
     ) -> u64
-        requires idx < MAX_STREAMS
+        requires stream_slot_index < MAX_STREAMS
         reaches none
     {
-        m.streams[idx].client_gain_q16 = |afmt|::clamp_gain(gain_q16);
-        m.streams[idx].paused = paused;
+        m.streams[stream_slot_index].client_gain_q16 = |afmt|::clamp_gain(gain_q16);
+        m.streams[stream_slot_index].paused = paused;
         0u64
     }
 }
@@ -414,10 +414,10 @@ public machine mixer_effective_policy(
     requires idx < MAX_STREAMS
     reaches none
 {
-    let st: StreamSlot = m.streams[idx];
-    transition st.is_system {
-        true -> (EffectivePolicy { gain_q16: st.client_gain_q16, muted: st.paused }),
-        _ -> fold_rules(m, st.owner_scope, st.client_gain_q16, st.paused, 0u64)
+    let stream_slot: StreamSlot = m.streams[idx];
+    transition stream_slot.is_system {
+        true -> (EffectivePolicy { gain_q16: stream_slot.client_gain_q16, muted: stream_slot.paused }),
+        _ -> fold_rules(m, stream_slot.owner_scope, stream_slot.client_gain_q16, stream_slot.paused, 0u64)
     }
 
     machine fold_rules(
@@ -467,51 +467,51 @@ public machine mixer_status(
 ) -> StatusOutcome
     reaches none
 {
-    let idx: u64 = find_stream_by_id(m, stream_id);
-    transition idx < MAX_STREAMS {
-        true -> check_auth(m, idx, owner_scope, is_system_caller),
+    let stream_slot_index: u64 = find_stream_by_id(m, stream_id);
+    transition stream_slot_index < MAX_STREAMS {
+        true -> check_auth(m, stream_slot_index, owner_scope, is_system_caller),
         _ -> (StatusOutcome::Err { code: |uabi|::DENIED })
     }
 
     machine check_auth(
         m: @MixerState,
-        idx: u64,
+        stream_slot_index: u64,
         owner_scope: u64,
         is_system_caller: bool
     ) -> StatusOutcome
-        requires idx < MAX_STREAMS
+        requires stream_slot_index < MAX_STREAMS
         reaches none
     {
-        let st: StreamSlot = m.streams[idx];
-        transition caller_authorized(st, owner_scope, is_system_caller) {
-            true -> build_ok(m, idx, st),
+        let stream_slot: StreamSlot = m.streams[stream_slot_index];
+        transition caller_authorized(stream_slot, owner_scope, is_system_caller) {
+            true -> build_ok(m, stream_slot_index, stream_slot),
             _ -> (StatusOutcome::Err { code: |uabi|::DENIED })
         }
     }
 
     machine build_ok(
         m: @MixerState,
-        idx: u64,
-        st: StreamSlot
+        stream_slot_index: u64,
+        stream_slot: StreamSlot
     ) -> StatusOutcome
-        requires idx < MAX_STREAMS
+        requires stream_slot_index < MAX_STREAMS
         reaches none
     {
-        let eff: EffectivePolicy = mixer_effective_policy(m, idx);
-        let state: u64 = match st.paused {
+        let effective_policy: EffectivePolicy = mixer_effective_policy(m, stream_slot_index);
+        let state: u64 = match stream_slot.paused {
             true -> |aproto|::STREAM_STATE_PAUSED,
             _ -> |aproto|::STREAM_STATE_ACTIVE
         };
-        let muted_u: u64 = match eff.muted {
+        let muted_u: u64 = match effective_policy.muted {
             true -> 1u64,
             _ -> 0u64
         };
         StatusOutcome::Ok {
-            consumed_frames: st.consumed_frames,
-            underruns: st.underruns,
-            malformed: st.malformed,
+            consumed_frames: stream_slot.consumed_frames,
+            underruns: stream_slot.underruns,
+            malformed: stream_slot.malformed,
             state: state,
-            eff_gain_q16: eff.gain_q16,
+            eff_gain_q16: effective_policy.gain_q16,
             eff_muted: muted_u
         }
     }
@@ -525,37 +525,37 @@ public machine mixer_close(
 ) -> CloseOutcome
     reaches none
 {
-    let idx: u64 = find_stream_by_id(m, stream_id);
-    transition idx < MAX_STREAMS {
-        true -> check_auth(m, idx, owner_scope, is_system_caller),
+    let stream_slot_index: u64 = find_stream_by_id(m, stream_id);
+    transition stream_slot_index < MAX_STREAMS {
+        true -> check_auth(m, stream_slot_index, owner_scope, is_system_caller),
         _ -> (CloseOutcome::Err { code: |uabi|::DENIED })
     }
 
     machine check_auth(
         m: @mutable MixerState,
-        idx: u64,
+        stream_slot_index: u64,
         owner_scope: u64,
         is_system_caller: bool
     ) -> CloseOutcome
-        requires idx < MAX_STREAMS
+        requires stream_slot_index < MAX_STREAMS
         reaches none
     {
-        let st: StreamSlot = m.streams[idx];
-        transition caller_authorized(st, owner_scope, is_system_caller) {
-            true -> drop_slot(m, idx, st.handle),
+        let stream_slot: StreamSlot = m.streams[stream_slot_index];
+        transition caller_authorized(stream_slot, owner_scope, is_system_caller) {
+            true -> drop_slot(m, stream_slot_index, stream_slot.handle),
             _ -> (CloseOutcome::Err { code: |uabi|::DENIED })
         }
     }
 
     machine drop_slot(
         m: @mutable MixerState,
-        idx: u64,
+        stream_slot_index: u64,
         h: u64
     ) -> CloseOutcome
-        requires idx < MAX_STREAMS
+        requires stream_slot_index < MAX_STREAMS
         reaches none
     {
-        m.streams[idx] = empty_stream();
+        m.streams[stream_slot_index] = empty_stream();
         CloseOutcome::Ok { handle: h }
     }
 }
@@ -768,10 +768,10 @@ public machine mixer_policy_revoke(
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(MAX_STREAMS)
     {
-        let st: StreamSlot = m.streams[i];
-        let hit: bool = st.active && !st.is_system && |aproto|::scope_matches(st.owner_scope, target, mask);
+        let stream_slot: StreamSlot = m.streams[i];
+        let hit: bool = stream_slot.active && !stream_slot.is_system && |aproto|::scope_matches(stream_slot.owner_scope, target, mask);
         transition hit {
-            true -> retire_one(m, target, mask, out_h, i, cnt, st.handle),
+            true -> retire_one(m, target, mask, out_h, i, cnt, stream_slot.handle),
             _ -> sweep(m, target, mask, out_h, i + 1u64, cnt)
         }
     }

@@ -713,12 +713,12 @@ machine mix_and_submit_period(
         blocks?
         terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        let st: |amix|::StreamSlot = rt.mixer.streams[i];
-        let reader: |rmem|::Reader = |rmem|::Reader { handle: st.handle };
+        let stream_slot: |amix|::StreamSlot = rt.mixer.streams[i];
+        let reader: |rmem|::Reader = |rmem|::Reader { handle: stream_slot.handle };
         mutable hdr: [u64; 8];
         let rc: u64 = blocks? |rmem|::read(gate, @reader, 0u64, @mutable hdr, 8u64);
-        transition rc == 0u64 && st.pages >= |aring|::MIN_RING_PAGES && st.pages <= |aring|::MAX_RING_PAGES {
-            true -> blocks? check_hdr(gate, rt, i, st, @hdr),
+        transition rc == 0u64 && stream_slot.pages >= |aring|::MIN_RING_PAGES && stream_slot.pages <= |aring|::MAX_RING_PAGES {
+            true -> blocks? check_hdr(gate, rt, i, stream_slot, @hdr),
             _ -> blocks? mark_malformed(gate, rt, i)
         }
     }
@@ -742,17 +742,18 @@ machine mix_and_submit_period(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         i: u64,
-        st: |amix|::StreamSlot,
+        stream_slot: |amix|::StreamSlot,
         hdr: @[u64; 8]
     )
-        requires i < |amix|::MAX_STREAMS && st.pages >= |aring|::MIN_RING_PAGES && st.pages <= |aring|::MAX_RING_PAGES
+        requires i < |amix|::MAX_STREAMS && stream_slot.pages >= |aring|::MIN_RING_PAGES && stream_slot.pages <= |aring|::MAX_RING_PAGES
         reaches none
         blocks?
         terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        transition |aring|::validate_ring_header(hdr, st.pages, st.read_pos) {
+        transition |aring|::validate_ring_header(hdr, stream_slot.pages, stream_slot.read_pos) {
             |aring|::RingHeaderCheck::Malformed { reason } -> blocks? mark_malformed(gate, rt, i),
-            |aring|::RingHeaderCheck::Valid { avail_frames, write_pos, flags, gain_q16 } -> blocks? consume_stream(gate, rt, i, st, avail_frames, flags)
+            |aring|::RingHeaderCheck::Valid { avail_frames, write_pos, flags, gain_q16 } ->
+                blocks? consume_stream(gate, rt, i, stream_slot, avail_frames, flags)
         }
     }
 
@@ -760,7 +761,7 @@ machine mix_and_submit_period(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
         i: u64,
-        st: |amix|::StreamSlot,
+        stream_slot: |amix|::StreamSlot,
         avail_frames: u64,
         flags: u64
     )
@@ -775,12 +776,13 @@ machine mix_and_submit_period(
         };
         let is_eos: bool = (flags & |aring|::RING_FLAG_EOS) != 0u64;
         let is_ring_paused: bool = (flags & |aring|::RING_FLAG_PAUSED) != 0u64;
-        maybe_underrun(rt, i, take < |afmt|::PERIOD_FRAMES && !is_eos && !st.paused && !is_ring_paused);
-        let eff: |amix|::EffectivePolicy = |amix|::mixer_effective_policy(@rt.mixer, i);
-        let audible: bool = take > 0u64 && !eff.muted && !is_ring_paused && eff.gain_q16 > 0u64 && st.capacity_frames >= 2048u64 && st.capacity_frames <= 8192u64;
-        blocks? maybe_mix_samples(gate, rt, st, take, eff.gain_q16, audible);
-        rt.mixer.streams[i].read_pos = st.read_pos +% take;
-        rt.mixer.streams[i].consumed_frames = st.consumed_frames +% take;
+        maybe_underrun(rt, i, take < |afmt|::PERIOD_FRAMES && !is_eos && !stream_slot.paused && !is_ring_paused);
+        let effective_policy: |amix|::EffectivePolicy = |amix|::mixer_effective_policy(@rt.mixer, i);
+        let audible: bool = take > 0u64 && !effective_policy.muted && !is_ring_paused && effective_policy.gain_q16 > 0u64 && stream_slot.capacity_frames >= 2048u64
+            && stream_slot.capacity_frames <= 8192u64;
+        blocks? maybe_mix_samples(gate, rt, stream_slot, take, effective_policy.gain_q16, audible);
+        rt.mixer.streams[i].read_pos = stream_slot.read_pos +% take;
+        rt.mixer.streams[i].consumed_frames = stream_slot.consumed_frames +% take;
         blocks? mix_all_streams(gate, rt, i + 1u64)
     }
 
@@ -811,7 +813,7 @@ machine mix_and_submit_period(
     machine maybe_mix_samples(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        st: |amix|::StreamSlot,
+        stream_slot: |amix|::StreamSlot,
         take: u64,
         gain_q16: u64,
         audible: bool
@@ -820,8 +822,8 @@ machine mix_and_submit_period(
         reaches none
         blocks?
     {
-        transition audible && st.capacity_frames >= 2048u64 && st.capacity_frames <= 8192u64 {
-            true -> blocks? route_samples(gate, rt, st, take, gain_q16),
+        transition audible && stream_slot.capacity_frames >= 2048u64 && stream_slot.capacity_frames <= 8192u64 {
+            true -> blocks? route_samples(gate, rt, stream_slot, take, gain_q16),
             _ -> done()
         }
     }
@@ -829,18 +831,22 @@ machine mix_and_submit_period(
     machine route_samples(
         gate: @|kernel|::Gate,
         rt: @mutable ServiceRuntime,
-        st: |amix|::StreamSlot,
+        stream_slot: |amix|::StreamSlot,
         take: u64,
         gain_q16: u64
     )
-        requires take <= |afmt|::PERIOD_FRAMES && st.capacity_frames >= 2048u64 && st.capacity_frames <= 8192u64
+        requires take <= |afmt|::PERIOD_FRAMES && stream_slot.capacity_frames >= 2048u64 && stream_slot.capacity_frames <= 8192u64
         reaches none
         blocks?
     {
-        let to_dsp: bool = rt.mixer.dsp.enabled && !st.is_system && |aproto|::scope_matches(st.owner_scope, rt.mixer.dsp.target_scope, rt.mixer.dsp.scope_mask);
+        let to_dsp: bool = rt.mixer.dsp.enabled && !stream_slot.is_system && |aproto|::scope_matches(
+            stream_slot.owner_scope,
+            rt.mixer.dsp.target_scope,
+            rt.mixer.dsp.scope_mask
+        );
         transition to_dsp {
-            true -> blocks? mix_stream_frames(gate, st.handle, st.capacity_frames, st.read_pos, take, gain_q16, @mutable rt.dsp_buf),
-            _ -> blocks? mix_stream_frames(gate, st.handle, st.capacity_frames, st.read_pos, take, gain_q16, @mutable rt.mix_buf)
+            true -> blocks? mix_stream_frames(gate, stream_slot.handle, stream_slot.capacity_frames, stream_slot.read_pos, take, gain_q16, @mutable rt.dsp_buf),
+            _ -> blocks? mix_stream_frames(gate, stream_slot.handle, stream_slot.capacity_frames, stream_slot.read_pos, take, gain_q16, @mutable rt.mix_buf)
         }
     }
 
@@ -1182,22 +1188,31 @@ machine handle_ipc_req(
         transition |amix|::mixer_status(@rt.mixer, w[1], w[2], is_ctrl) {
             |amix|::StatusOutcome::Err { code } -> send_err_false(gate, ep, code),
             |amix|::StatusOutcome::Ok { consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted } ->
-                send_st(gate, ep, consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted)
+                send_stream_status_reply(gate, ep, consumed_frames, underruns, malformed, state, eff_gain_q16, eff_muted)
         }
-        machine send_st(
+        machine send_stream_status_reply(
             gate: @|kernel|::Gate,
-            ep: u64,
-            c: u64,
-            u: u64,
-            mf: u64,
-            st: u64,
-            g: u64,
-            m: u64
+            reply_endpoint: u64,
+            consumed_frames: u64,
+            underruns: u64,
+            malformed_count: u64,
+            stream_state: u64,
+            effective_gain_q16: u64,
+            effective_muted: u64
         ) -> bool
             reaches none
         {
-            let rep: [u64; 8] = [0u64, c, u, st, g, m, mf, 0u64];
-            _ = send_words(gate, ep, @rep);
+            let reply_words: [u64; 8] = [
+                0u64,
+                consumed_frames,
+                underruns,
+                stream_state,
+                effective_gain_q16,
+                effective_muted,
+                malformed_count,
+                0u64
+            ];
+            _ = send_words(gate, reply_endpoint, @reply_words);
             false
         }
     }
@@ -1864,10 +1879,10 @@ public machine run_service(
         blocks?
         terminates by i -> |nat|::Nat::IncreasingTo(|amix|::MAX_STREAMS)
     {
-        let st: |amix|::StreamSlot = rt.mixer.streams[i];
+        let stream_slot: |amix|::StreamSlot = rt.mixer.streams[i];
         rt.mixer.streams[i] = |amix|::empty_stream();
-        transition st.active && st.handle != 0u64 {
-            true -> blocks? rel_s(gate, rt, i, st.handle),
+        transition stream_slot.active && stream_slot.handle != 0u64 {
+            true -> blocks? rel_s(gate, rt, i, stream_slot.handle),
             _ -> blocks? drop_all_streams(gate, rt, i + 1u64)
         }
     }
