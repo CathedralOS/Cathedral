@@ -440,6 +440,11 @@ and teardown/rejection obligations. This is a specification milestone; no grants
 provider integration or adapter execution tests are claimed.
 
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
+The [native method canary](tools/acpi-method-canary/README.md) also loads and
+executes a 55-byte AML term list through the public program API. Five results
+cover immediate return, Add with method arguments, both arms of an If, and
+nested calls. All match ACPICA. Wrong arity and exhausted work return no value.
+The complete AML syntax, interpreter corpus and firmware integration stay open.
 
 ACPI-005 partial evidence: [integer/byte helpers](source/platform/libraries/acpi/interpreter/PORT.md)
 pass 150 Omega scenarios and three body controls, including five translated

@@ -8,113 +8,275 @@ use {integer_helpers}/integers.omg;
 use {integer_helpers}/implicit_integer.omg;
 use {integer_helpers}/implicit_strings.omg;
 use {integer_helpers}/conversions.omg;
-public data ConversionTarget [copy] {case Integer;case Buffer;case String;}
+public data ConversionTarget [copy] {
+    case Integer;
+    case Buffer;
+    case String;
+}
 public data ImplicitResult [copy] {
- case Failure(reason:|object_conversions|::ConversionFailure);
- case Integer(number:u64);
- case Buffer(length:u64,bytes:[u8;256]);
- case String(length:u64,bytes:[u8;256]);
+    case Failure(reason: |object_conversions|::ConversionFailure);
+    case Integer(number: u64);
+    case Buffer(length: u64, bytes: [u8; 256]);
+    case String(length: u64, bytes: [u8; 256]);
 }
-data SourceKind [copy] {case Integer(number:u64);case Buffer;case String;}
+data SourceKind [copy] {
+    case Integer(number: u64);
+    case Buffer;
+    case String;
+}
 
-public machine convert(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize,target:ConversionTarget)->ImplicitResult {
- let count:u64=store.space.object_count;
- transition count<=64 && object<count && object<64 {true -> source(input,length,unit,store,object,size,target), _ -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- machine source(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize,target:ConversionTarget)->ImplicitResult {
-  transition store.space.objects[object].value {
-   |model|::Value::Integer {number} -> selected(input,length,unit,store,object,size,target,SourceKind::Integer {number:number}),
-   |model|::Value::Buffer {buffer_storage} -> selected(input,length,unit,store,object,size,target,SourceKind::Buffer),
-   |model|::Value::String {string_storage} -> selected(input,length,unit,store,object,size,target,SourceKind::String),
-   _ -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::UnsupportedValue})
-  }
- }
- machine selected(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize,target:ConversionTarget,kind:SourceKind)->ImplicitResult {
-  transition target {
-   ConversionTarget::Integer -> integer(input,length,unit,store,object,size,kind),
-   ConversionTarget::Buffer -> buffer(input,length,unit,store,object,size),
-   ConversionTarget::String -> string(input,length,unit,store,object,size,kind)
-  }
- }
- machine integer(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize,kind:SourceKind)->ImplicitResult {
-  transition kind {SourceKind::String -> string_integer(input,length,unit,store,object,size), _ -> ordinary_integer(input,length,unit,store,object,size)}
- }
- machine ordinary_integer(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize)->ImplicitResult {
-  let value:|object_conversions|::ConversionResult=|object_conversions|::to_integer(input,length,unit,store,object,size);let result:ImplicitResult=ic_integer(value);result
- }
- machine string_integer(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize)->ImplicitResult {
-  let bytes:|byte_storage|::ByteRead=|byte_storage|::read_bytes(input,length,unit,store,object);let result:ImplicitResult=ic_string_integer(bytes,size);result
- }
- machine buffer(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize)->ImplicitResult {
-  let value:|object_conversions|::ConversionResult=|object_conversions|::to_buffer(input,length,unit,store,object,size,|object_conversions|::BufferRule::ExplicitTerminated);
-  let result:ImplicitResult=ic_buffer(value);result
- }
- machine string(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,size:|integers|::IntegerSize,kind:SourceKind)->ImplicitResult {
-  transition kind {SourceKind::Integer {number} -> integer_string(size,number), _ -> bytes_string(input,length,unit,store,object,kind)}
- }
- machine integer_string(size:|integers|::IntegerSize,number:u64)->ImplicitResult {
-  let formatted:|implicit_strings|::StringResult=|implicit_strings|::from_integer(size,number);let result:ImplicitResult=ic_string(formatted);result
- }
- machine bytes_string(input:@[u8;1024],length:u64,unit:u64,store:@|model|::ObjectStore,object:u64,kind:SourceKind)->ImplicitResult {
-  let bytes:|byte_storage|::ByteRead=|byte_storage|::read_bytes(input,length,unit,store,object);let result:ImplicitResult=ic_bytes_string(bytes,kind);result
- }
+public machine convert(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    object: u64,
+    size: |integers|::IntegerSize,
+    target: ConversionTarget
+) -> ImplicitResult {
+    let count: u64 = store.space.object_count;
+    transition count <= 64 && object < count && object < 64 {
+        true -> source(input, length, unit, store, object, size, target),
+        _ -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+    }
+    machine source(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        size: |integers|::IntegerSize,
+        target: ConversionTarget
+    ) -> ImplicitResult
+        requires object < 64
+    {
+        transition store.space.objects[object].value {
+            |model|::Value::Integer { number } -> selected(input, length, unit, store, object, size, target, SourceKind::Integer { number: number }),
+            |model|::Value::Buffer { buffer_storage } -> selected(input, length, unit, store, object, size, target, SourceKind::Buffer),
+            |model|::Value::String { string_storage } -> selected(input, length, unit, store, object, size, target, SourceKind::String),
+            _ -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::UnsupportedValue })
+        }
+    }
+    machine selected(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        size: |integers|::IntegerSize,
+        target: ConversionTarget,
+        kind: SourceKind
+    ) -> ImplicitResult {
+        transition target {
+            ConversionTarget::Integer -> integer(input, length, unit, store, object, size, kind),
+            ConversionTarget::Buffer -> buffer(input, length, unit, store, object, size),
+            ConversionTarget::String -> string(input, length, unit, store, object, size, kind)
+        }
+    }
+    machine integer(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        size: |integers|::IntegerSize,
+        kind: SourceKind
+    ) -> ImplicitResult {
+        transition kind {
+            SourceKind::String -> string_integer(input, length, unit, store, object, size),
+            _ -> ordinary_integer(input, length, unit, store, object, size)
+        }
+    }
+    machine ordinary_integer(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        size: |integers|::IntegerSize
+    ) -> ImplicitResult {
+        let value: |object_conversions|::ConversionResult = |object_conversions|::to_integer(input, length, unit, store, object, size);
+        let result: ImplicitResult = ic_integer(value);
+        result
+    }
+    machine string_integer(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        size: |integers|::IntegerSize
+    ) -> ImplicitResult {
+        let bytes: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, object);
+        let result: ImplicitResult = ic_string_integer(bytes, size);
+        result
+    }
+    machine buffer(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        size: |integers|::IntegerSize
+    ) -> ImplicitResult {
+        let value: |object_conversions|::ConversionResult = |object_conversions|::to_buffer(
+            input,
+            length,
+            unit,
+            store,
+            object,
+            size,
+            |object_conversions|::BufferRule::ExplicitTerminated
+        );
+        let result: ImplicitResult = ic_buffer(value);
+        result
+    }
+    machine string(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        size: |integers|::IntegerSize,
+        kind: SourceKind
+    ) -> ImplicitResult {
+        transition kind {
+            SourceKind::Integer { number } -> integer_string(size, number),
+            _ -> bytes_string(input, length, unit, store, object, kind)
+        }
+    }
+    machine integer_string(
+        size: |integers|::IntegerSize,
+        number: u64
+    ) -> ImplicitResult {
+        let formatted: |implicit_strings|::StringResult = |implicit_strings|::from_integer(size, number);
+        let result: ImplicitResult = ic_string(formatted);
+        result
+    }
+    machine bytes_string(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        object: u64,
+        kind: SourceKind
+    ) -> ImplicitResult {
+        let bytes: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, object);
+        let result: ImplicitResult = ic_bytes_string(bytes, kind);
+        result
+    }
 }
-machine ic_integer(value:|object_conversions|::ConversionResult)->ImplicitResult {
- transition value {
-  |object_conversions|::ConversionResult::Integer {number} -> (ImplicitResult::Integer {number:number}),
-  |object_conversions|::ConversionResult::Failure {reason} -> (ImplicitResult::Failure {reason:reason}),
-  _ -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})
- }
+machine ic_integer(
+    value: |object_conversions|::ConversionResult
+) -> ImplicitResult {
+    transition value {
+        |object_conversions|::ConversionResult::Integer { number } -> (ImplicitResult::Integer { number: number }),
+        |object_conversions|::ConversionResult::Failure { reason } -> (ImplicitResult::Failure { reason: reason }),
+        _ -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+    }
 }
-machine ic_buffer(value:|object_conversions|::ConversionResult)->ImplicitResult {
- transition value {
-  |object_conversions|::ConversionResult::Bytes {length,bytes} -> (ImplicitResult::Buffer {length:length,bytes:bytes}),
-  |object_conversions|::ConversionResult::Failure {reason} -> (ImplicitResult::Failure {reason:reason}),
-  _ -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})
- }
+machine ic_buffer(
+    value: |object_conversions|::ConversionResult
+) -> ImplicitResult {
+    transition value {
+        |object_conversions|::ConversionResult::Bytes { length, bytes } -> (ImplicitResult::Buffer { length: length, bytes: bytes }),
+        |object_conversions|::ConversionResult::Failure { reason } -> (ImplicitResult::Failure { reason: reason }),
+        _ -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+    }
 }
-machine ic_string(value:|implicit_strings|::StringResult)->ImplicitResult {
- transition value {
-  |implicit_strings|::StringResult::String {length,bytes} -> (ImplicitResult::String {length:length,bytes:bytes}),
-  |implicit_strings|::StringResult::Capacity -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity})
- }
+machine ic_string(
+    value: |implicit_strings|::StringResult
+) -> ImplicitResult {
+    transition value {
+        |implicit_strings|::StringResult::String { length, bytes } -> (ImplicitResult::String { length: length, bytes: bytes }),
+        |implicit_strings|::StringResult::Capacity -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity })
+    }
 }
-machine ic_string_integer(bytes:|byte_storage|::ByteRead,size:|integers|::IntegerSize)->ImplicitResult {
- transition bytes.outcome==|byte_storage|::ByteOutcome::Success {true -> parse(bytes,size), _ -> failed(bytes.outcome)}
- machine parse(bytes:|byte_storage|::ByteRead,size:|integers|::IntegerSize)->ImplicitResult {
-  let conv:|implicit_integer|::Conversion=|implicit_integer|::from_string(size,@bytes.bytes,bytes.length);
-  transition conv {|implicit_integer|::Conversion::Integer {value} -> (ImplicitResult::Integer {number:value}), |implicit_integer|::Conversion::Failure {reason} -> numeric_failure(reason)}
- }
- machine numeric_failure(error:|implicit_integer|::Error)->ImplicitResult {
-  transition error {
-   |implicit_integer|::Error::Capacity -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity}),
-   |implicit_integer|::Error::Empty -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Empty}),
-   |implicit_integer|::Error::Encoding -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Encoding})
-  }
- }
- machine failed(error:|byte_storage|::ByteOutcome)->ImplicitResult {let result:ImplicitResult=ic_storage_failure(error);result}
+machine ic_string_integer(
+    bytes: |byte_storage|::ByteRead,
+    size: |integers|::IntegerSize
+) -> ImplicitResult {
+    transition bytes.outcome == |byte_storage|::ByteOutcome::Success {
+        true -> parse(bytes, size),
+        _ -> failed(bytes.outcome)
+    }
+    machine parse(
+        bytes: |byte_storage|::ByteRead,
+        size: |integers|::IntegerSize
+    ) -> ImplicitResult {
+        let conv: |implicit_integer|::Conversion = |implicit_integer|::from_string(size, @bytes.bytes, bytes.length);
+        transition conv {
+            |implicit_integer|::Conversion::Integer { value } -> (ImplicitResult::Integer { number: value }),
+            |implicit_integer|::Conversion::Failure { reason } -> numeric_failure(reason)
+        }
+    }
+    machine numeric_failure(
+        error: |implicit_integer|::Error
+    ) -> ImplicitResult {
+        transition error {
+            |implicit_integer|::Error::Capacity -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity }),
+            |implicit_integer|::Error::Empty -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Empty }),
+            |implicit_integer|::Error::Encoding -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Encoding })
+        }
+    }
+    machine failed(
+        error: |byte_storage|::ByteOutcome
+    ) -> ImplicitResult {
+        let result: ImplicitResult = ic_storage_failure(error);
+        result
+    }
 }
-machine ic_bytes_string(bytes:|byte_storage|::ByteRead,kind:SourceKind)->ImplicitResult {
- transition bytes.outcome==|byte_storage|::ByteOutcome::Success {true -> selected(bytes,kind), _ -> failed(bytes.outcome)}
- machine selected(bytes:|byte_storage|::ByteRead,kind:SourceKind)->ImplicitResult {
-  transition kind {SourceKind::Buffer -> formatted(bytes), _ -> copied(bytes)}
- }
- machine formatted(bytes:|byte_storage|::ByteRead)->ImplicitResult {
-  let value:|implicit_strings|::StringResult=|implicit_strings|::from_buffer(@bytes.bytes,bytes.length);let result:ImplicitResult=ic_string(value);result
- }
- machine copied(bytes:|byte_storage|::ByteRead)->ImplicitResult {
-  mutable output:[u8;256];let copied:|integers|::IntegerResult=|conversions|::mid(@bytes.bytes,bytes.length,0,bytes.length,@mutable output);
-  transition copied.error==0 {true -> (ImplicitResult::String {length:copied.value,bytes:output}), _ -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})}
- }
- machine failed(error:|byte_storage|::ByteOutcome)->ImplicitResult {let result:ImplicitResult=ic_storage_failure(error);result}
+machine ic_bytes_string(
+    bytes: |byte_storage|::ByteRead,
+    kind: SourceKind
+) -> ImplicitResult {
+    transition bytes.outcome == |byte_storage|::ByteOutcome::Success {
+        true -> selected(bytes, kind),
+        _ -> failed(bytes.outcome)
+    }
+    machine selected(
+        bytes: |byte_storage|::ByteRead,
+        kind: SourceKind
+    ) -> ImplicitResult {
+        transition kind {
+            SourceKind::Buffer -> formatted(bytes),
+            _ -> copied(bytes)
+        }
+    }
+    machine formatted(
+        bytes: |byte_storage|::ByteRead
+    ) -> ImplicitResult {
+        let value: |implicit_strings|::StringResult = |implicit_strings|::from_buffer(@bytes.bytes, bytes.length);
+        let result: ImplicitResult = ic_string(value);
+        result
+    }
+    machine copied(
+        bytes: |byte_storage|::ByteRead
+    ) -> ImplicitResult {
+        mutable output: [u8; 256];
+        let copied: |integers|::IntegerResult = |conversions|::mid(@bytes.bytes, bytes.length, 0, bytes.length, @mutable output);
+        transition copied.error == 0 {
+            true -> (ImplicitResult::String { length: copied.value, bytes: output }),
+            _ -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+        }
+    }
+    machine failed(
+        error: |byte_storage|::ByteOutcome
+    ) -> ImplicitResult {
+        let result: ImplicitResult = ic_storage_failure(error);
+        result
+    }
 }
-machine ic_storage_failure(error:|byte_storage|::ByteOutcome)->ImplicitResult {
- transition error {
-  |byte_storage|::ByteOutcome::Capacity -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Capacity}),
-  |byte_storage|::ByteOutcome::Bounds -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Bounds}),
-  |byte_storage|::ByteOutcome::Encoding -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::Encoding}),
-  |byte_storage|::ByteOutcome::UnsupportedValue -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::UnsupportedValue}),
-  |byte_storage|::ByteOutcome::ReferenceCycle -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::ReferenceCycle}),
-  |byte_storage|::ByteOutcome::WorkLimit -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::WorkLimit}),
-  _ -> (ImplicitResult::Failure {reason:|object_conversions|::ConversionFailure::InvalidState})
- }
+machine ic_storage_failure(
+    error: |byte_storage|::ByteOutcome
+) -> ImplicitResult {
+    transition error {
+        |byte_storage|::ByteOutcome::Capacity -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity }),
+        |byte_storage|::ByteOutcome::Bounds -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Bounds }),
+        |byte_storage|::ByteOutcome::Encoding -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Encoding }),
+        |byte_storage|::ByteOutcome::UnsupportedValue -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::UnsupportedValue }),
+        |byte_storage|::ByteOutcome::ReferenceCycle -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::ReferenceCycle }),
+        |byte_storage|::ByteOutcome::WorkLimit -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit }),
+        _ -> (ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
+    }
 }
