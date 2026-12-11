@@ -35,10 +35,10 @@ public machine concatenate(
         size: |integers|::IntegerSize
     ) -> |object_concat|::Concatenated {
         let target: |implicit_conversions|::ConversionTarget = cd_target(store.space.objects[left].value);
-        let a: |implicit_conversions|::ImplicitResult = cd_admit(input, length, unit, store, left, size, target);
-        transition a {
+        let left_conversion: |implicit_conversions|::ImplicitResult = cd_admit(input, length, unit, store, left, size, target);
+        transition left_conversion {
             |implicit_conversions|::ImplicitResult::Failure { reason } -> (|object_concat|::Concatenated::Failure { reason: reason }),
-            _ -> select(input, length, unit, store, left, right, size, target, a)
+            _ -> select(input, length, unit, store, left, right, size, target, left_conversion)
         }
     }
     machine select(
@@ -50,13 +50,13 @@ public machine concatenate(
         right: u64,
         size: |integers|::IntegerSize,
         target: |implicit_conversions|::ConversionTarget,
-        a: |implicit_conversions|::ImplicitResult
+        left_conversion: |implicit_conversions|::ImplicitResult
     ) -> |object_concat|::Concatenated {
         let left_basic: bool = cd_basic(store, left);
         let right_basic: bool = cd_basic(store, right);
         transition left_basic && right_basic {
             true -> delegated(input, length, unit, store, left, right, size),
-            _ -> described(input, length, unit, store, right, size, target, a)
+            _ -> described(input, length, unit, store, right, size, target, left_conversion)
         }
     }
     machine delegated(
@@ -80,10 +80,10 @@ public machine concatenate(
         right: u64,
         size: |integers|::IntegerSize,
         target: |implicit_conversions|::ConversionTarget,
-        a: |implicit_conversions|::ImplicitResult
+        left_conversion: |implicit_conversions|::ImplicitResult
     ) -> |object_concat|::Concatenated {
-        let b: |implicit_conversions|::ImplicitResult = cd_admit(input, length, unit, store, right, size, target);
-        let result: |object_concat|::Concatenated = cd_append(a, b);
+        let right_conversion: |implicit_conversions|::ImplicitResult = cd_admit(input, length, unit, store, right, size, target);
+        let result: |object_concat|::Concatenated = append_converted_operands(left_conversion, right_conversion);
         result
     }
 }
@@ -178,86 +178,86 @@ machine cd_label(
         length: u64,
         bytes: [u8; 256]
     ) -> |implicit_conversions|::ImplicitResult {
-        mutable output: [u8; 256];
-        let copied: |integers|::IntegerResult = |conversions|::string_to_buffer(@bytes, length, true, @mutable output);
+        mutable output_bytes: [u8; 256];
+        let copied: |integers|::IntegerResult = |conversions|::string_to_buffer(@bytes, length, true, @mutable output_bytes);
         transition {
-            copied.error == 0 -> (|implicit_conversions|::ImplicitResult::Buffer { length: copied.value, bytes: output }),
+            copied.error == 0 -> (|implicit_conversions|::ImplicitResult::Buffer { length: copied.value, bytes: output_bytes }),
             copied.error == 4 -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Capacity }),
             copied.error == 7 -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::Encoding }),
             _ -> (|implicit_conversions|::ImplicitResult::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
 }
-machine cd_append(
-    a: |implicit_conversions|::ImplicitResult,
-    b: |implicit_conversions|::ImplicitResult
+machine append_converted_operands(
+    left_conversion: |implicit_conversions|::ImplicitResult,
+    right_conversion: |implicit_conversions|::ImplicitResult
 ) -> |object_concat|::Concatenated {
-    transition b {
+    transition right_conversion {
         |implicit_conversions|::ImplicitResult::Failure { reason } -> (|object_concat|::Concatenated::Failure { reason: reason }),
-        _ -> selected(a, b)
+        _ -> selected(left_conversion, right_conversion)
     }
     machine selected(
-        a: |implicit_conversions|::ImplicitResult,
-        b: |implicit_conversions|::ImplicitResult
+        left_conversion: |implicit_conversions|::ImplicitResult,
+        right_conversion: |implicit_conversions|::ImplicitResult
     ) -> |object_concat|::Concatenated {
-        transition a {
-            |implicit_conversions|::ImplicitResult::String { length, bytes } -> string(@bytes, length, b),
-            |implicit_conversions|::ImplicitResult::Buffer { length, bytes } -> buffer(@bytes, length, b),
+        transition left_conversion {
+            |implicit_conversions|::ImplicitResult::String { length, bytes } -> string(@bytes, length, right_conversion),
+            |implicit_conversions|::ImplicitResult::Buffer { length, bytes } -> buffer(@bytes, length, right_conversion),
             _ -> (|object_concat|::Concatenated::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
     machine string(
-        a: @[u8; 256],
+        left_bytes: @[u8; 256],
         length: u64,
-        b: |implicit_conversions|::ImplicitResult
+        right_conversion: |implicit_conversions|::ImplicitResult
     ) -> |object_concat|::Concatenated {
-        transition b {
-            |implicit_conversions|::ImplicitResult::String { length as n, bytes } -> append(a, length, @bytes, n, true),
+        transition right_conversion {
+            |implicit_conversions|::ImplicitResult::String { length as n, bytes } -> append(left_bytes, length, @bytes, n, true),
             _ -> (|object_concat|::Concatenated::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
     machine buffer(
-        a: @[u8; 256],
+        left_bytes: @[u8; 256],
         length: u64,
-        b: |implicit_conversions|::ImplicitResult
+        right_conversion: |implicit_conversions|::ImplicitResult
     ) -> |object_concat|::Concatenated {
-        transition b {
-            |implicit_conversions|::ImplicitResult::Buffer { length as n, bytes } -> append(a, length, @bytes, n, false),
+        transition right_conversion {
+            |implicit_conversions|::ImplicitResult::Buffer { length as n, bytes } -> append(left_bytes, length, @bytes, n, false),
             _ -> (|object_concat|::Concatenated::Failure { reason: |object_conversions|::ConversionFailure::InvalidState })
         }
     }
     machine append(
-        a: @[u8; 256],
+        left_bytes: @[u8; 256],
         length: u64,
-        b: @[u8; 256],
-        n: u64,
+        right_bytes: @[u8; 256],
+        right_byte_count: u64,
         string: bool
     ) -> |object_concat|::Concatenated {
         transition string {
-            true -> strings(a, length, b, n),
-            _ -> buffers(a, length, b, n)
+            true -> strings(left_bytes, length, right_bytes, right_byte_count),
+            _ -> buffers(left_bytes, length, right_bytes, right_byte_count)
         }
     }
     machine strings(
-        a: @[u8; 256],
+        left_bytes: @[u8; 256],
         length: u64,
-        b: @[u8; 256],
-        n: u64
+        right_bytes: @[u8; 256],
+        right_byte_count: u64
     ) -> |object_concat|::Concatenated {
-        mutable output: [u8; 256];
-        let copied: |integers|::IntegerResult = |byte_concat|::concat_strings(a, length, b, n, @mutable output, 256);
-        let result: |object_concat|::Concatenated = cd_output(copied, output, true);
+        mutable output_bytes: [u8; 256];
+        let copied: |integers|::IntegerResult = |byte_concat|::concat_strings(left_bytes, length, right_bytes, right_byte_count, @mutable output_bytes, 256);
+        let result: |object_concat|::Concatenated = cd_output(copied, output_bytes, true);
         result
     }
     machine buffers(
-        a: @[u8; 256],
+        left_bytes: @[u8; 256],
         length: u64,
-        b: @[u8; 256],
-        n: u64
+        right_bytes: @[u8; 256],
+        right_byte_count: u64
     ) -> |object_concat|::Concatenated {
-        mutable output: [u8; 256];
-        let copied: |integers|::IntegerResult = |byte_concat|::concat_buffers(a, length, b, n, @mutable output, 256);
-        let result: |object_concat|::Concatenated = cd_output(copied, output, false);
+        mutable output_bytes: [u8; 256];
+        let copied: |integers|::IntegerResult = |byte_concat|::concat_buffers(left_bytes, length, right_bytes, right_byte_count, @mutable output_bytes, 256);
+        let result: |object_concat|::Concatenated = cd_output(copied, output_bytes, false);
         result
     }
 }
