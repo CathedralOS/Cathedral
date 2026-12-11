@@ -13,9 +13,8 @@ authority for those geometry expectations.
 `table_images.omg` produces one initialized 376-byte little-endian boot-services
 image. It includes the 24-byte header, all 44 slot positions, a zero reserved
 slot, and two inert mock identifiers at offsets 240 and 248. The header includes
-a fixed-image CRC32. Python independently rebuilds the full image with `struct`
-and `zlib`, using the pinned table vectors for geometry. The committed binary and
-all 376 Omega byte expectations must match that reconstruction.
+a fixed-image CRC32. The byte oracle comes from the historical independent reconstruction with
+Python `struct` and `zlib`, using the pinned table vectors for geometry.
 
 The Omega consumer checks the fixed header and decodes bounded slot indices.
 `mock_header_matches` compares this fixture's header fields; it is not a general
@@ -30,53 +29,27 @@ unsupported otherwise. The pure monotonic mock returns the next integer or
 out-of-resources at u64 maximum. These are explicit test policies, not claims
 about firmware timing, counter persistence or the full UEFI service semantics.
 
-`tools/ports/uefi-images/main.omg` checks every produced byte, selected first,
-reserved, populated and last slots, stall boundaries, a malformed header, and
-counter success/overflow. Its negative control changes one byte expectation
-inside the actual comparison body and requires the unchanged final assertion
-to reject result 1. These are semantic-evaluator tests, not native execution.
+## Native x86-64 check
 
-Verified compiler: clean Omega `eaa7993a23623cd8fabf45350340479c5c9c7879`,
-SHA-256 `2ac9ce5859896c4689ed54ac55f79dd211050a530fe03e3d475cc543b9b523c4`.
+The [hosted fixture](../../../../tools/uefi-table-image-canary/main.omg)
+checks all 376 bytes, the first, reserved, populated and last slots, the stall
+boundaries, a malformed header and counter overflow. A negative control
+changes the last byte and requires the byte oracle to detect it. The same
+executable selects the raw 45-field `BootServicesX64Layout` and checks its
+376-byte size and 8-byte alignment.
 
-## Remaining implementation dependencies
-
-- `omega:layout-reflection-capacity`: a complete native
-  `BootServices` plan has 45 fields; the current source layout carrier admits
-  32. The existing reproducible table-layout failures and fresh validation are
-  recorded in [CONFORMANCE.md](../../../contracts/uefi/raw/CONFORMANCE.md).
-- `omega:callback-field-materialization`: native table slots need
-  private callback field destinations. Omega's [native realization implementation
-  note](../../../../../Omega/omega-rust/omega/compiler/native-realization/README.md)
-  explicitly limits the bounded route to one direct callback parameter and says
-  field destinations and multiple callbacks need further work. The
-  [private-callback contract](../../../../../Omega/wiki/spec/build/private_callbacks.md)
-  requires exact named callback selection, placement and lifetime/custody. Integer
-  fixture IDs do not implement that seam. Calling policy and lifetime contracts
-  still require ordinary authored work; their absence alone is not a blocker.
-- An incidental evaluator failure is retained at
-  `tools/ports/uefi-images/blocked/slice_length_probe.omg`: the literal
-  `"123456789"` reports length zero during this constant evaluation. Fixed-array
-  fixtures avoid that path, so it does not block the completed byte model.
-
-These are compiler engineering dependencies, not unsettled language-design or
-owner decisions. Omega already specifies the required callback contracts. The
-porting queue excludes changes to Omega, so its native leg stays open while the
-compiler implements those contracts.
-
-The task remains unchecked because matching explicitly encoded byte images
-does not demonstrate that independently emitted native producer and consumer
-layouts agree. That final compatibility test awaits the native layout/callback
-mechanisms above. No production import root or ExitBootServices flow changes.
-
-## Reproduction
+Run from the Cathedral checkout using Omega on Linux x86-64:
 
 ```sh
-python3 tools/ports/uefi-images/check.py --omega /path/to/omega
+omega --target linux_x86_64 --build-dir build/uefi-table-canary tools/uefi-table-image-canary/build.omg
+build/uefi-table-canary/omega-program
 ```
 
-Host-only checks and the exact negative-control command are documented in the
-[fixture README](../../../../tools/ports/uefi-images/README.md). Changes to any slot,
-header field or token require regenerating the binary and byte oracle from the
-independent host reconstruction, updating the fixed CRC, and rerunning both
-positive and behavior-mutating controls.
+## Remaining native ABI coverage
+
+A separately compiled consumer still needs to call a mock service through a
+producer-emitted native table slot under the x86-64 UEFI calling convention.
+The pure fixture's integer tokens do not exercise callback selection, placement
+or invocation. Omega supports declared private callback field destinations. The
+fixture still needs a producer registration contract, a lifetime for its table,
+and an independent consumer that checks the returned status.
