@@ -97,40 +97,46 @@ public machine composition_validate(
     machine check_exclusives(
         count: u64,
         sup_specs: @[SupervisionSpec],
-        i: u64,
-        fbs: u64,
-        kbds: u64,
-        disks: u64
+        spec_index: u64,
+        framebuffer_count: u64,
+        keyboard_count: u64,
+        disk_count: u64
     ) -> ValidateOutcome
-        requires i <= sup_specs.length
+        requires spec_index <= sup_specs.length
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(sup_specs.length)
+        terminates by spec_index -> |nat|::Nat::IncreasingTo(sup_specs.length)
     {
-        transition i < sup_specs.length {
-            true -> step_ex(count, sup_specs, i, fbs, kbds, disks),
+        transition spec_index < sup_specs.length {
+            true -> check_exclusive_endpoints(count, sup_specs, spec_index, framebuffer_count, keyboard_count, disk_count),
             _ -> (ValidateOutcome::Ok { count: count })
         }
     }
-    machine step_ex(
+    machine check_exclusive_endpoints(
         count: u64,
         sup_specs: @[SupervisionSpec],
-        i: u64,
-        fbs: u64,
-        kbds: u64,
-        disks: u64
+        spec_index: u64,
+        framebuffer_count: u64,
+        keyboard_count: u64,
+        disk_count: u64
     ) -> ValidateOutcome
-        requires i < sup_specs.length
+        requires spec_index < sup_specs.length
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(sup_specs.length)
+        terminates by spec_index -> |nat|::Nat::IncreasingTo(sup_specs.length)
     {
-        let g: SupervisionSpec = sup_specs[i];
-        let nf: u64 = add_if(fbs, g.has_framebuffer);
-        let nk: u64 = add_if(kbds, g.keyboard);
-        let nd: u64 = add_if(disks, g.disk);
-        let bad_dev: bool = g.has_device && (!g.device_available || has_dup_dev(sup_specs, i, g.device_id, 0u64));
+        let supervision_spec: SupervisionSpec = sup_specs[spec_index];
+        let next_framebuffer_count: u64 = add_if(framebuffer_count, supervision_spec.has_framebuffer);
+        let next_keyboard_count: u64 = add_if(keyboard_count, supervision_spec.keyboard);
+        let next_disk_count: u64 = add_if(disk_count, supervision_spec.disk);
+        let device_conflict: bool = supervision_spec.has_device && (!supervision_spec.device_available || has_earlier_device(
+            sup_specs,
+            spec_index,
+            supervision_spec.device_id,
+            0u64
+        ));
         transition {
-            nf > 1u64 || nk > 1u64 || nd > 1u64 || bad_dev -> (ValidateOutcome::Err { err: CompositionError::InvalidEndpoints }),
-            _ -> check_exclusives(count, sup_specs, i + 1u64, nf, nk, nd)
+            next_framebuffer_count > 1u64 || next_keyboard_count > 1u64 || next_disk_count > 1u64 || device_conflict ->
+                (ValidateOutcome::Err { err: CompositionError::InvalidEndpoints }),
+            _ -> check_exclusives(count, sup_specs, spec_index + 1u64, next_framebuffer_count, next_keyboard_count, next_disk_count)
         }
     }
     machine add_if(
@@ -144,35 +150,35 @@ public machine composition_validate(
             _ -> (v)
         }
     }
-    machine has_dup_dev(
+    machine has_earlier_device(
         sup_specs: @[SupervisionSpec],
-        lim: u64,
-        dev: u64,
-        j: u64
+        earlier_spec_count: u64,
+        device_id: u64,
+        earlier_spec_index: u64
     ) -> bool
-        requires j <= lim && lim <= sup_specs.length
+        requires earlier_spec_index <= earlier_spec_count && earlier_spec_count <= sup_specs.length
         reaches none
-        terminates by j -> |nat|::Nat::IncreasingTo(lim)
+        terminates by earlier_spec_index -> |nat|::Nat::IncreasingTo(earlier_spec_count)
     {
-        transition j < lim {
-            true -> cmp_dev(sup_specs, lim, dev, j),
+        transition earlier_spec_index < earlier_spec_count {
+            true -> cmp_dev(sup_specs, earlier_spec_count, device_id, earlier_spec_index),
             _ -> (false)
         }
     }
     machine cmp_dev(
         sup_specs: @[SupervisionSpec],
-        lim: u64,
-        dev: u64,
-        j: u64
+        earlier_spec_count: u64,
+        device_id: u64,
+        earlier_spec_index: u64
     ) -> bool
-        requires j < lim && lim <= sup_specs.length
+        requires earlier_spec_index < earlier_spec_count && earlier_spec_count <= sup_specs.length
         reaches none
-        terminates by j -> |nat|::Nat::IncreasingTo(lim)
+        terminates by earlier_spec_index -> |nat|::Nat::IncreasingTo(earlier_spec_count)
     {
-        let g: SupervisionSpec = sup_specs[j];
-        transition g.has_device && g.device_id == dev {
+        let supervision_spec: SupervisionSpec = sup_specs[earlier_spec_index];
+        transition supervision_spec.has_device && supervision_spec.device_id == device_id {
             true -> (true),
-            _ -> has_dup_dev(sup_specs, lim, dev, j + 1u64)
+            _ -> has_earlier_device(sup_specs, earlier_spec_count, device_id, earlier_spec_index + 1u64)
         }
     }
 }
