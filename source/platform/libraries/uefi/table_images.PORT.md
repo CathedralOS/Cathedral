@@ -1,7 +1,7 @@
 # UEFI table producer/consumer fixtures — UEFI-010
 
-Status: **tested** for the pure fixed byte-image model; **open** for native
-producer/consumer ABI compatibility. Independently authored Cathedral fixtures;
+Status: **tested** for the fixed byte image and an independently compiled
+x86-64 native producer and consumer. Independently authored Cathedral fixtures;
 no Rust implementation or firmware image is copied. Numeric geometry comes from
 the pinned UEFI table corpus documented in
 [tables.PORT.md](../../../contracts/uefi/raw/tables.PORT.md). Its upstream pin,
@@ -45,11 +45,38 @@ omega --target linux_x86_64 --build-dir build/uefi-table-canary tools/uefi-table
 build/uefi-table-canary/omega-program
 ```
 
-## Remaining native ABI coverage
+## Native service dispatch
 
-A separately compiled consumer still needs to call a mock service through a
-producer-emitted native table slot under the x86-64 UEFI calling convention.
-The pure fixture's integer tokens do not exercise callback selection, placement
-or invocation. Omega supports declared private callback field destinations. The
-fixture still needs a producer registration contract, a lifetime for its table,
-and an independent consumer that checks the returned status.
+The [producer](../../../../tools/uefi-table-image-canary/producer/main.omg)
+exports a read-only 376-byte PE table with a private callback at byte 48, the
+fourth Boot Services slot. The [consumer](../../../../tools/uefi-table-image-canary/consumer/main.omg)
+independently lays out the header and all 44 positions, checks the size,
+revision, signature and adjacent and terminal slots, then calls the named
+`FreePages` field using Cathedral's x86-64 UEFI table-service calling policy.
+The mock checks its two arguments and returns either success or
+`EFI_INVALID_PARAMETER`. No pages are freed. The relocated native table uses a
+zero CRC field. The fixed-image fixture above covers its own CRC separately.
+
+The [host](../../../../tools/uefi-table-image-canary/host/main.omg) loads the
+producer DLL, obtains its exported table and passes it to the consumer DLL.
+The host keeps the producer loaded through the calls. Its process exit code
+is 0 on success, 1 for a layout mismatch, 2 for an incorrect service response,
+3 for a missing producer and 4 for a missing export. Changing the mock to
+accept a page count of three instead of two returned 2 with the same consumer.
+All three programs used Omega `3b822fb2e60` targeting Windows x86-64 and ran
+under Wine 10.0.
+
+From a Linux checkout with Omega and Wine on the path:
+
+```sh
+for part in producer consumer host; do
+    omega --target windows_x86_64 --build-dir "build/uefi-table-$part" \
+        "tools/uefi-table-image-canary/$part/build.omg" || exit 1
+done
+cp build/uefi-table-producer/cathedral_mock_boot.dll build/uefi-table-host/
+cp build/uefi-table-consumer/cathedral_boot_consumer.dll build/uefi-table-host/
+(cd build/uefi-table-host && wine ./omega-program.exe)
+```
+
+On Windows the same three build commands produce DLLs and an executable that
+can be placed together and run directly.

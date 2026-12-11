@@ -1,5 +1,9 @@
 # AML interpreter helpers — partial ACPI-005
 
+The [value operations](values/build.omg) and [method executor](execution/build.omg)
+are sibling Omega packages. The AML loader imports the value operations. The
+public [pipeline](../pipeline/build.omg) composes the loader and executor.
+
 ## Scope and status
 
 This package is the separately staged **pure helper slice**. The child
