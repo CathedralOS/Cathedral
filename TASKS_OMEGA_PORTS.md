@@ -431,8 +431,10 @@ the live EFI descriptor map. The three table checksums passed in four boots,
 and changing the final byte of the DSDT copy failed its checksum each time.
 The host AML Program executes the captured root `_PIC` with both interrupt models
 and observes the corresponding namespace writes on the original and relocated DSDTs.
-Method lookup also checks the PCI root `_PRT` declaration. Executing that method
-and consuming its returned package in the guest remain open.
+The same Program executes the PCI root `_PRT` control flow and suspends at
+the named return. Both selected packages are read from the original table.
+All 256 device/pin/model selections agree with independent ACPICA method
+evaluations. Executing this route lookup in the guest remains open.
 
 ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md) cover GAS,
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and

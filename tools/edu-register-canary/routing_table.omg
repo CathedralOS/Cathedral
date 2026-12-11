@@ -14,7 +14,7 @@ public machine check(
 ) -> bool {
     mutable rows: [|model|::Route; 128];
     mutable store: |aml|::ObjectStore;
-    let pci: |aml|::Path = fixture_namespace(@mutable store.space);
+    let pci: |aml|::Path = fixture_namespace(@mutable store.space, 0x00495347);
     let wire_ok: bool = known_literal(@store.space, pci);
     store.space.object_count = 5;
     store.space.objects[0].value = |aml|::Value::Package { first: 1, count: 4 };
@@ -52,6 +52,7 @@ public machine check(
 machine links(
     space: @mutable |aml|::Namespace,
     sb: |aml|::Path,
+    prefix: u32,
     index: u64
 ) -> bool
     requires index <= 8
@@ -61,11 +62,11 @@ machine links(
         true -> {
             mutable path: |aml|::Path = sb;
             path.count = 2;
-            path.segments[1] = 0x00495347 | (((65 + index) as u32) << 24);
+            path.segments[1] = prefix | (((65 + index) as u32) << 24);
             space.entries[3 + index].path = path;
             space.entries[3 + index].has_level = true;
             space.entries[3 + index].level = |aml|::LevelKind::Device;
-            links(space, sb, index + 1)
+            links(space, sb, prefix, index + 1)
         },
         false -> true
     }
@@ -180,7 +181,8 @@ machine known_literal(
 }
 
 machine fixture_namespace(
-    space: @mutable |aml|::Namespace
+    space: @mutable |aml|::Namespace,
+    prefix: u32
 ) -> |aml|::Path {
     $space = |namespace|::empty();
     mutable sb: |aml|::Path = |names|::root();
@@ -193,7 +195,7 @@ machine fixture_namespace(
     space.entries[1].path = sb;
     space.entries[2].has_level = true;
     space.entries[2].path = pci;
-    _ = links(space, sb, 0);
+    _ = links(space, sb, prefix, 0);
     space.count = 11;
     pci
 }
@@ -201,15 +203,26 @@ machine fixture_namespace(
 public machine q35_literal(
     input: @[u8]
 ) -> bool {
+    q35_package(input, true)
+}
+public machine q35_package(
+    input: @[u8],
+    apic: bool
+) -> bool {
+    let prefix: u32 = match apic {
+        true -> 0x00495347,
+        false -> 0x004b4e4c
+    };
     mutable space: |aml|::Namespace;
-    let scope: |aml|::Path = fixture_namespace(@mutable space);
-    check_wire_rows(input, @space, scope, 0)
+    let scope: |aml|::Path = fixture_namespace(@mutable space, prefix);
+    check_wire_rows(input, @space, scope, prefix, 0)
 }
 
 machine check_wire_rows(
     input: @[u8],
     space: @|aml|::Namespace,
     scope: |aml|::Path,
+    prefix: u32,
     index: u64
 ) -> bool
     requires index <= 128
@@ -218,9 +231,9 @@ machine check_wire_rows(
     transition index < 128 {
         true -> {
             let selected: |model|::Selection = |literal|::select(input, space, scope, (index / 4) as u16, (index % 4) as u8);
-            let expected: u32 = 0x00495347 | ((LINKS[index] as u32) << 24);
+            let expected: u32 = prefix | ((LINKS[index] as u32) << 24);
             transition matches(selected, index, expected) {
-                true -> check_wire_rows(input, space, scope, index + 1),
+                true -> check_wire_rows(input, space, scope, prefix, index + 1),
                 false -> false
             }
         },
