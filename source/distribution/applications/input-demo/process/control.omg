@@ -15,40 +15,75 @@ public data WaitOutcome [copy] {
     case Failed(code: u64);
 }
 
-public machine open(gate: @|kernel|::Gate, control: @mutable Control) -> u64 reaches none {
+public machine open(
+    gate: @|kernel|::Gate,
+    control: @mutable Control
+) -> u64
+    reaches none
+{
     let receiver: u64 = |kernel|::Kernel::bootstrap(gate, 0u64);
     transition receiver < |kernel|::ERROR_BASE {
         true -> open_sender(gate, control, receiver),
         _ -> (receiver)
     }
-    machine open_sender(gate: @|kernel|::Gate, control: @mutable Control, receiver: u64) -> u64 reaches none {
+    machine open_sender(
+        gate: @|kernel|::Gate,
+        control: @mutable Control,
+        receiver: u64
+    ) -> u64
+        reaches none
+    {
         let sender: u64 = |kernel|::Kernel::bootstrap(gate, 1u64);
         transition sender < |kernel|::ERROR_BASE {
             true -> ready(control, receiver, sender),
             _ -> fail(gate, receiver, sender)
         }
     }
-    machine ready(control: @mutable Control, receiver: u64, sender: u64) -> u64 reaches none {
+    machine ready(
+        control: @mutable Control,
+        receiver: u64,
+        sender: u64
+    ) -> u64
+        reaches none
+    {
         control.receiver = receiver;
         control.sender = sender;
         0u64
     }
-    machine fail(gate: @|kernel|::Gate, receiver: u64, code: u64) -> u64 reaches none {
+    machine fail(
+        gate: @|kernel|::Gate,
+        receiver: u64,
+        code: u64
+    ) -> u64
+        reaches none
+    {
         let ignored: u64 = |kernel|::Kernel::close(gate, receiver);
         code
     }
 }
 
-public machine close(gate: @|kernel|::Gate, control: @mutable Control) reaches none {
-    let r: u64 = control.receiver;
-    let s: u64 = control.sender;
+public machine close(
+    gate: @|kernel|::Gate,
+    control: @mutable Control
+)
+    reaches none
+{
+    let receiver: u64 = control.receiver;
+    let sender: u64 = control.sender;
     control.receiver = 0u64;
     control.sender = 0u64;
-    let i0: u64 = |kernel|::Kernel::close(gate, r);
-    let i1: u64 = |kernel|::Kernel::close(gate, s);
+    let receiver_close_status: u64 = |kernel|::Kernel::close(gate, receiver);
+    let sender_close_status: u64 = |kernel|::Kernel::close(gate, sender);
 }
 
-public machine wait_until(gate: @|kernel|::Gate, control: @Control, deadline: u64) -> WaitOutcome reaches none blocks? {
+public machine wait_until(
+    gate: @|kernel|::Gate,
+    control: @Control,
+    deadline: u64
+) -> WaitOutcome
+    reaches none
+    blocks?
+{
     mutable interests: [u64; 8];
     interests[0] = 0u64;
     interests[1] = control.receiver;
@@ -60,7 +95,14 @@ public machine wait_until(gate: @|kernel|::Gate, control: @Control, deadline: u6
     }
 }
 
-public machine serve_forever(gate: @|kernel|::Gate, control: @Control) -> u64 reaches none blocks? terminates? {
+public machine serve_forever(
+    gate: @|kernel|::Gate,
+    control: @Control
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let outcome: WaitOutcome = blocks? handle_one(gate, control);
     transition outcome {
         WaitOutcome::Handled -> blocks? serve_forever(gate, control),
@@ -69,7 +111,13 @@ public machine serve_forever(gate: @|kernel|::Gate, control: @Control) -> u64 re
     }
 }
 
-machine handle_one(gate: @|kernel|::Gate, control: @Control) -> WaitOutcome reaches none blocks? {
+machine handle_one(
+    gate: @|kernel|::Gate,
+    control: @Control
+) -> WaitOutcome
+    reaches none
+    blocks?
+{
     mutable request: [u64; 8];
     let recv: |ipc_main|::Received = blocks? |ipc_main|::receive(gate, control.receiver, @mutable request);
     transition recv {
@@ -77,24 +125,40 @@ machine handle_one(gate: @|kernel|::Gate, control: @Control) -> WaitOutcome reac
         |ipc_main|::Received::Failed { code } -> (WaitOutcome::Failed { code: code }),
         |ipc_main|::Received::InvalidLength -> (WaitOutcome::Failed { code: |kernel|::IO_ERROR })
     }
-    machine send_reply(gate: @|kernel|::Gate, control: @Control, bytes: u64, request: [u64; 8]) -> WaitOutcome reaches none {
-        let accepted: bool = bytes == 64u64
-            && (request[0] == |matrix|::HEALTH || request[0] == |matrix|::LOSS)
-            && request[1] == 0u64 && request[2] == 0u64 && request[3] == 0u64
-            && request[4] == 0u64 && request[5] == 0u64 && request[6] == 0u64
-            && request[7] == 0u64;
+    machine send_reply(
+        gate: @|kernel|::Gate,
+        control: @Control,
+        bytes: u64,
+        request: [u64; 8]
+    ) -> WaitOutcome
+        reaches none
+    {
+        let accepted: bool = bytes == 64u64 && (request[0] == |matrix|::HEALTH || request[0] == |matrix|::LOSS) && request[1] == 0u64 && request[2] == 0u64
+            && request[3] == 0u64 && request[4] == 0u64 && request[5] == 0u64 && request[6] == 0u64 && request[7] == 0u64;
         mutable reply: [u64; 8];
         transition accepted {
             true -> finish_reply(gate, control, @reply),
             _ -> deny_reply(gate, control, reply)
         }
     }
-    machine deny_reply(gate: @|kernel|::Gate, control: @Control, reply: [u64; 8]) -> WaitOutcome reaches none {
-        mutable cur: [u64; 8] = reply;
-        cur[0] = |kernel|::DENIED;
-        finish_reply(gate, control, @cur)
+    machine deny_reply(
+        gate: @|kernel|::Gate,
+        control: @Control,
+        reply: [u64; 8]
+    ) -> WaitOutcome
+        reaches none
+    {
+        mutable denied_reply_words: [u64; 8] = reply;
+        denied_reply_words[0] = |kernel|::DENIED;
+        finish_reply(gate, control, @denied_reply_words)
     }
-    machine finish_reply(gate: @|kernel|::Gate, control: @Control, reply: @[u64; 8]) -> WaitOutcome reaches none {
+    machine finish_reply(
+        gate: @|kernel|::Gate,
+        control: @Control,
+        reply: @[u64; 8]
+    ) -> WaitOutcome
+        reaches none
+    {
         let status: u64 = |ipc_main|::send(gate, control.sender, reply, 64u64);
         transition status == 0u64 {
             true -> (WaitOutcome::Handled),
