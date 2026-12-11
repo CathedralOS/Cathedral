@@ -686,7 +686,7 @@ machine handle_bulk(
         root: u8,
         r: @|wire|::Request,
         eff_len: u64,
-        buf_in: |mem_staging|::Buffer,
+        allocated_buffer: |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
         requires eff_len >= 1u64 && eff_len <= |wire|::MAX_BYTES
@@ -694,11 +694,11 @@ machine handle_bulk(
         blocks?
         terminates?
     {
-        mutable buf: |mem_staging|::Buffer = buf_in;
-        let hr: |db_rec|::HeadOutcome = blocks? run_read(engine, gate, clock, vol, root, r, eff_len, buf.handle);
-        transition hr {
-            |db_rec|::HeadOutcome::Err { error } -> blocks? fail_release(gate, @mutable buf, error, out_pkt),
-            |db_rec|::HeadOutcome::Valid { head } -> blocks? seal_and_reply(gate, r.object, @head, eff_len, @mutable buf, out_pkt)
+        mutable staging_buffer: |mem_staging|::Buffer = allocated_buffer;
+        let record_read_outcome: |db_rec|::HeadOutcome = blocks? run_read(engine, gate, clock, vol, root, r, eff_len, staging_buffer.handle);
+        transition record_read_outcome {
+            |db_rec|::HeadOutcome::Err { error } -> blocks? fail_release(gate, @mutable staging_buffer, error, out_pkt),
+            |db_rec|::HeadOutcome::Valid { head } -> blocks? seal_and_reply(gate, r.object, @head, eff_len, @mutable staging_buffer, out_pkt)
         }
     }
     machine run_read(
@@ -756,7 +756,7 @@ machine handle_bulk(
     }
     machine fail_release(
         gate: @|kernel|::Gate,
-        buf: @mutable |mem_staging|::Buffer,
+        staging_buffer: @mutable |mem_staging|::Buffer,
         error: |db_err|::StoreError,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
@@ -764,7 +764,7 @@ machine handle_bulk(
         blocks?
         terminates?
     {
-        let ignored: u64 = blocks? |mem_staging|::release(gate, buf);
+        let ignored: u64 = blocks? |mem_staging|::release(gate, staging_buffer);
         reply_from_error(out_pkt, error)
     }
     machine seal_and_reply(
@@ -772,14 +772,14 @@ machine handle_bulk(
         obj_id: u64,
         head: @|db_rec|::Head,
         eff_len: u64,
-        buf: @mutable |mem_staging|::Buffer,
+        staging_buffer: @mutable |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
         reaches none
         blocks?
         terminates?
     {
-        let sealed: |mem_obj|::Creation = blocks? |mem_staging|::seal(gate, buf);
+        let sealed: |mem_obj|::Creation = blocks? |mem_staging|::seal(gate, staging_buffer);
         transition sealed {
             |mem_obj|::Creation::Failed { code } -> set_err(out_pkt, code),
             |mem_obj|::Creation::Ready { object } -> ok_obj(out_pkt, obj_id, head.revision, head.len, eff_len, object.handle)
@@ -888,23 +888,23 @@ machine handle_entries(
         last_id: u64,
         count: u64,
         page: @[u8; 4096],
-        buf_in: |mem_staging|::Buffer,
+        allocated_buffer: |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
         reaches none
         blocks?
         terminates?
     {
-        mutable buf: |mem_staging|::Buffer = buf_in;
-        let wst: u64 = blocks? |mem_staging|::write_bytes(gate, @buf, 0u64, page, 4096u64);
-        transition wst == 0u64 {
-            true -> blocks? finish_seal(gate, last_id, count, @mutable buf, out_pkt),
-            _ -> blocks? fail_rel(gate, @mutable buf, wst, out_pkt)
+        mutable staging_buffer: |mem_staging|::Buffer = allocated_buffer;
+        let buffer_write_status: u64 = blocks? |mem_staging|::write_bytes(gate, @staging_buffer, 0u64, page, 4096u64);
+        transition buffer_write_status == 0u64 {
+            true -> blocks? finish_seal(gate, last_id, count, @mutable staging_buffer, out_pkt),
+            _ -> blocks? fail_rel(gate, @mutable staging_buffer, buffer_write_status, out_pkt)
         }
     }
     machine fail_rel(
         gate: @|kernel|::Gate,
-        buf: @mutable |mem_staging|::Buffer,
+        staging_buffer: @mutable |mem_staging|::Buffer,
         code: u64,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
@@ -912,21 +912,21 @@ machine handle_entries(
         blocks?
         terminates?
     {
-        let ignored: u64 = blocks? |mem_staging|::release(gate, buf);
+        let ignored: u64 = blocks? |mem_staging|::release(gate, staging_buffer);
         set_err(out_pkt, code)
     }
     machine finish_seal(
         gate: @|kernel|::Gate,
         last_id: u64,
         count: u64,
-        buf: @mutable |mem_staging|::Buffer,
+        staging_buffer: @mutable |mem_staging|::Buffer,
         out_pkt: @mutable [u8; 64]
     ) -> DispatchReply
         reaches none
         blocks?
         terminates?
     {
-        let sealed: |mem_obj|::Creation = blocks? |mem_staging|::seal(gate, buf);
+        let sealed: |mem_obj|::Creation = blocks? |mem_staging|::seal(gate, staging_buffer);
         transition sealed {
             |mem_obj|::Creation::Failed { code } -> set_err(out_pkt, code),
             |mem_obj|::Creation::Ready { object } -> ok_entries(out_pkt, count, last_id, object.handle)
