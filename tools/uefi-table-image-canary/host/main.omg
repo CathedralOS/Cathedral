@@ -1,0 +1,30 @@
+use {omega}/language/core/process/process_exit.omg;
+use {omega}/language/core/memory/unsafe.omg as authority;
+
+public boundary trait Loader {
+    machine open(name: @[u8; 24]) -> u64 reaches |authority|::ForeignCodeExecution;
+    machine symbol(handle: u64, name: @[u8; 20]) -> u64 reaches |authority|::ForeignCodeExecution;
+}
+
+// The imported consumer borrows the exported 376-byte object. Keep its image
+// loaded until process exit so its table and service entry stay live.
+public boundary trait Consumer {
+    machine check(table: u64) -> u64 reaches |authority|::ForeignCodeExecution;
+}
+
+public machine entry() reaches |authority|::ForeignCodeExecution + |process_exit|::ProcessExit terminates? {
+    let library: [u8; 24] = "cathedral_mock_boot.dll\0";
+    let handle: u64 = Loader::open(@library);
+    let result: i32 = match handle != 0 { true -> inspect(handle), false -> 3 };
+    |process_exit|::ProcessExit::exit_process(result);
+
+    machine inspect(handle: u64) -> i32 reaches |authority|::ForeignCodeExecution {
+        let name: [u8; 20] = "cathedral_mock_boot\0";
+        let table: u64 = Loader::symbol(handle, @name);
+        transition table != 0 { true -> call(table), false -> 4 }
+    }
+    machine call(table: u64) -> i32 reaches |authority|::ForeignCodeExecution {
+        let status: u64 = Consumer::check(table);
+        match status { 0 -> 0, 1 -> 1, _ -> 2 }
+    }
+}
