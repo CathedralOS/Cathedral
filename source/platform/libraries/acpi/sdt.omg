@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Bounded SDT header and checksum validation; see headers.PORT.md.
+use headers.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+
+public machine parse(
+    input: @[u8],
+    expected: |headers|::Signature
+) -> |headers|::SdtResult {
+    transition input.length >= |headers|::SDT_HEADER_LENGTH {
+        false -> failed(|headers|::ERROR_TRUNCATED),
+        true -> {
+            let signature: u32 = |bytes|::load_u32_le(input, 0);
+            let length: u32 = |bytes|::load_u32_le(input, 4);
+            transition {
+                signature != expected.raw -> failed(|headers|::ERROR_SIGNATURE),
+                length < 36 -> failed(|headers|::ERROR_LENGTH),
+                (length as u64) > input.length -> failed(|headers|::ERROR_TRUNCATED),
+                checksum(@input[0..(length as u64)], 0, 0) != 0 -> failed(|headers|::ERROR_CHECKSUM),
+                _ ->
+                    |headers|::SdtResult {
+                        error: |headers|::ERROR_OK,
+                        value: |headers|::SdtHeader {
+                            signature: expected,
+                            length: length,
+                            revision: input[8],
+                            checksum: input[9],
+                            oem_id: [
+                                input[10],
+                                input[11],
+                                input[12],
+                                input[13],
+                                input[14],
+                                input[15]
+                            ],
+                            oem_table_id: [
+                                input[16],
+                                input[17],
+                                input[18],
+                                input[19],
+                                input[20],
+                                input[21],
+                                input[22],
+                                input[23]
+                            ],
+                            oem_revision: |bytes|::load_u32_le(input, 24),
+                            creator_id: |bytes|::load_u32_le(input, 28),
+                            creator_revision: |bytes|::load_u32_le(input, 32)
+                        }
+                    }
+            }
+        }
+    }
+}
+
+machine checksum(
+    input: @[u8],
+    index: u64,
+    sum: u8
+) -> u8
+    requires index <= input.length
+    terminates by input.length - index
+{
+    transition index < input.length {
+        true -> checksum(input, index + 1, sum +% input[index]),
+        false -> sum
+    }
+}
+
+public machine failed(
+    error: u8
+) -> |headers|::SdtResult {
+    mutable header: |headers|::SdtHeader;
+    |headers|::SdtResult { error: error, value: header }
+}

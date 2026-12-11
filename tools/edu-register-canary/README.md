@@ -64,9 +64,12 @@ and route the selected GSI to an interrupt waiter.
 The disassembly identifies `\_SB.PCI0.PRTA` as the static package returned
 by the APIC-mode branch of `_PRT`. In the DSDT with the hash above its
 1,852-byte AML initializer starts at byte 2,673. Run the native canary on
-that exact capture after verifying the DSDT hash.
+that exact capture after verifying the DSDT hash. Passing the whole DSDT checks
+its table signature, length, checksum, revision and creator before querying the
+package. The canary also accepts the extracted initializer.
 
 ```sh
+build/edu-register-canary/omega-program - < dsdt.aml
 dd if=dsdt.aml bs=1 skip=2673 count=1852 status=none | build/edu-register-canary/omega-program -
 ```
 
