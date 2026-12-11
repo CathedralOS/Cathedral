@@ -14,8 +14,8 @@ interrupts, dereference device pointers or grant hardware authority.
 
 The [native EDU canary](../../../../../tools/edu-register-canary/README.md#firmware-routing-data)
 also checks three captured q35 interrupt-link resource buffers against IOAPIC
-observations. The q35 firmware routing table contains 128 rows; the current
-32-row ObjectStore decoder still reports capacity for a table that large.
+observations. The canary also queries all 128 decoded q35 firmware routing rows by slot and pin.
+The fixed ObjectStore decoder still reports capacity for a table that large.
 
 ## Upstream and specifications
 
@@ -84,7 +84,10 @@ NameReference/object-query resolver.
 `routes::select(table, device, pin)` validates all populated entries before
 selection, including rows after a prospective match. Every Link must contain a
 valid absolute path. This protects the public API from malformed caller-built
-ordinary tables. `crs_request` returns an inert path/index request and validates
+ordinary tables. `selection::select_rows(rows, device, pin)` accepts a read-only
+slice of decoded rows and also validates entries after the first match. The fixed
+32-entry API delegates to the same selector after checking its count.
+`crs_request` returns an inert path/index request and validates
 that `_CRS` fits the canonical path capacity.
 
 `link_resources::select_buffer` uses canonical `byte_storage::read_bytes`,

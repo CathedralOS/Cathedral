@@ -1,0 +1,87 @@
+use {aml}/model.omg as aml;
+use {aml}/names.omg;
+use {routing}/routes.omg;
+use {routing}/selection.omg;
+use {routing}/model.omg;
+
+// The suffix of the GSI link returned in each APIC-mode _PRT row of the
+// captured q35 DSDT. Each group of four covers INTA through INTD for one slot.
+const LINKS: [u8; 128] = "EFGHFGHEGHEFHEFGEFGHFGHEGHEFHEFGEFGHFGHEGHEFHEFGEFGHFGHEGHEFHEFGEFGHFGHEGHEFHEFGEFGHFGHEGHEFHEFGEFGHABCDABCDABCDABCDABCDEFGHABCD";
+
+public machine check(
+) -> bool {
+    mutable rows: [|model|::Route; 128];
+    _ = fill(@mutable rows, 0);
+    let complete: bool = check_rows(@rows, 0);
+    let absent: |model|::Selection = |selection|::select_rows(@rows[..], 32, 0);
+    let invalid_pin: |model|::Selection = |selection|::select_rows(@rows[..], 1, 4);
+    rows[127] = rows[4];
+    let duplicate: |model|::Selection = |selection|::select_rows(@rows[..], 1, 0);
+    rows[127].target = |model|::Target::None;
+    let bad_tail: |model|::Selection = |selection|::select_rows(@rows[..], 1, 0);
+    mutable legacy: |model|::Routes;
+    legacy.count = 1;
+    legacy.entries[0] = rows[4];
+    let old: |model|::Selection = |routes|::select(@legacy, 1, 0);
+    legacy.count = 33;
+    let oversized: |model|::Selection = |routes|::select(@legacy, 1, 0);
+    complete && matches(duplicate, 4, 0x46495347) && matches(old, 0, 0x46495347) && absent.outcome == |aml|::Outcome::MissingObject && invalid_pin.outcome == |aml|::Outcome::InvalidState
+        && bad_tail.outcome == |aml|::Outcome::InvalidState && bad_tail.fault == |model|::Fault::Table && oversized.outcome == |aml|::Outcome::InvalidState
+}
+
+machine fill(
+    rows: @mutable [|model|::Route; 128],
+    index: u64
+) -> bool
+    requires index <= 128
+    terminates by 128 - index
+{
+    transition index < 128 {
+        true -> {
+            mutable path: |aml|::Path = |names|::root();
+            path.count = 2;
+            path.segments[0] = 0x5f42535f;
+            path.segments[1] = 0x00495347 | ((LINKS[index] as u32) << 24);
+            rows[index] = |model|::Route {
+                device: (index / 4) as u16,
+                pin: (index % 4) as u8,
+                target: |model|::Target::Link { path: path, source_index: 0 }
+            };
+            fill(rows, index + 1)
+        },
+        false -> true
+    }
+}
+
+machine check_rows(
+    rows: @[|model|::Route; 128],
+    index: u64
+) -> bool
+    requires index <= 128
+    terminates by 128 - index
+{
+    transition index < 128 {
+        true -> {
+            let selected: |model|::Selection = |selection|::select_rows(@rows[..], (index / 4) as u16, (index % 4) as u8);
+            let expected: u32 = 0x00495347 | ((LINKS[index] as u32) << 24);
+            transition matches(selected, index, expected) {
+                true -> check_rows(rows, index + 1),
+                false -> false
+            }
+        },
+        false -> true
+    }
+}
+
+machine matches(
+    selected: |model|::Selection,
+    index: u64,
+    link: u32
+) -> bool {
+    let ok: bool = match selected.target {
+        |model|::Target::Link { path, source_index } ->
+            path.absolute && path.count == 2 && path.segments[0] == 0x5f42535f && path.segments[1] == link && source_index == 0,
+        _ -> false
+    };
+    selected.outcome == |aml|::Outcome::Success && selected.row == index && ok
+}

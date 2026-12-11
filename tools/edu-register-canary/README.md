@@ -36,7 +36,10 @@ platform's PCI interrupt routing information for the enumerated function.
 The q35 DSDT from the first slot test was 8,309 bytes (SHA-256
 `093577785b30fd2eaae8eebe8e9d6f4875865b1ab69302537ff76e7e0444dd44`).
 After `_PIC(1)`, the PCI root's `_PRT` returns 128 entries. ACPICA 20250404
-evaluated rows 4, 8 and 12 for INTA on devices 1, 2 and 3. Each row specified
+evaluated all 128 rows, four pins per device across slots 0 through 31.
+The canary retains the observed link suffix in firmware order and checks each
+device/pin query against its row and absolute link path. Rows 4, 8 and 12
+cover INTA on devices 1, 2 and 3. Each row specified
 all functions and source index zero. The link devices were `\_SB.GSIF`,
 `\_SB.GSIG` and `\_SB.GSIH` respectively. Their `_CRS` buffers were:
 
@@ -49,10 +52,9 @@ GSIH  89 06 00 09 01 17 00 00 00 79 00
 The native canary passes these bytes through Cathedral's resource template
 validator, interrupt selector and indexed IRQ reader. It checks level,
 active-high, shared consumer interrupts with GSIs 21, 22 and 23, and rejects
-a truncated template and an absent descriptor. The existing 32-row strict
-routing table cannot represent the complete q35 `_PRT`. Guest integration
-still needs a way to consume the full firmware table and route the selected
-GSI to an interrupt waiter.
+a truncated template and an absent descriptor. Selection accepts a caller-owned slice of decoded
+rows. Guest integration still needs to evaluate firmware AML, supply those rows
+and route the selected GSI to an interrupt waiter.
 
 ### Reproduce the first row
 
