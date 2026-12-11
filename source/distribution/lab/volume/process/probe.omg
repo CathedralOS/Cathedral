@@ -58,10 +58,10 @@ machine region_read(
         region: @|vol_reg|::BlockRegion,
         offset: u64,
         dst: @mutable [u8],
-        pos: u64,
+        destination_byte_offset: u64,
         count: u64
     ) -> u64
-        requires pos <= count
+        requires destination_byte_offset <= count
             && count <= dst.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -71,8 +71,8 @@ machine region_read(
         blocks?
         terminates?
     {
-        transition pos < count {
-            true -> blocks? step_read(gate, clock, disk, region, offset, dst, pos, count),
+        transition destination_byte_offset < count {
+            true -> blocks? step_read(gate, clock, disk, region, offset, dst, destination_byte_offset, count),
             _ -> (0u64)
         }
     }
@@ -83,10 +83,10 @@ machine region_read(
         region: @|vol_reg|::BlockRegion,
         offset: u64,
         dst: @mutable [u8],
-        pos: u64,
+        destination_byte_offset: u64,
         count: u64
     ) -> u64
-        requires pos < count
+        requires destination_byte_offset < count
             && count <= dst.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -96,11 +96,12 @@ machine region_read(
         blocks?
         terminates?
     {
-        let cur_off: u64 = offset + pos;
-        let rem: u64 = count - pos;
-        transition rem >= 1u64 && cur_off <= region.bytes && rem <= region.bytes - cur_off && region.start <= 0xffffffffffffffffu64 - region.bytes
-                && cur_off <= 0xffffffffffffffffu64 - region.start {
-            true -> blocks? dispatch_plan(gate, clock, disk, region, offset, dst, pos, count, cur_off, rem),
+        let current_region_byte_offset: u64 = offset + destination_byte_offset;
+        let remaining_byte_count: u64 = count - destination_byte_offset;
+        transition remaining_byte_count >= 1u64 && current_region_byte_offset <= region.bytes && remaining_byte_count <= region.bytes - current_region_byte_offset
+                && region.start <= 0xffffffffffffffffu64 - region.bytes && current_region_byte_offset <= 0xffffffffffffffffu64 - region.start {
+            true ->
+                blocks? dispatch_plan(gate, clock, disk, region, offset, dst, destination_byte_offset, count, current_region_byte_offset, remaining_byte_count),
             _ -> (1u64)
         }
     }
@@ -111,31 +112,31 @@ machine region_read(
         region: @|vol_reg|::BlockRegion,
         offset: u64,
         dst: @mutable [u8],
-        pos: u64,
+        destination_byte_offset: u64,
         count: u64,
-        cur_off: u64,
-        rem: u64
+        current_region_byte_offset: u64,
+        remaining_byte_count: u64
     ) -> u64
-        requires pos < count
+        requires destination_byte_offset < count
             && count <= dst.length
             && offset <= region.bytes
             && count <= region.bytes - offset
             && region.start <= 0xffffffffffffffffu64 - region.bytes
             && offset <= 0xffffffffffffffffu64 - region.start
-            && rem >= 1u64
-            && cur_off <= region.bytes
-            && rem <= region.bytes - cur_off
-            && cur_off <= 0xffffffffffffffffu64 - region.start
+            && remaining_byte_count >= 1u64
+            && current_region_byte_offset <= region.bytes
+            && remaining_byte_count <= region.bytes - current_region_byte_offset
+            && current_region_byte_offset <= 0xffffffffffffffffu64 - region.start
         reaches none
         blocks?
         terminates?
     {
-        let plan: |vol_reg|::StepPlan = |vol_reg|::plan_step(region, cur_off, rem);
+        let plan: |vol_reg|::StepPlan = |vol_reg|::plan_step(region, current_region_byte_offset, remaining_byte_count);
         transition plan {
             |vol_reg|::StepPlan::AlignedBatch { start_sector, sector_count, byte_count } ->
-                blocks? read_one_sector(gate, clock, disk, region, offset, dst, pos, count, start_sector, 0u64, 512u64),
+                blocks? read_one_sector(gate, clock, disk, region, offset, dst, destination_byte_offset, count, start_sector, 0u64, 512u64),
             |vol_reg|::StepPlan::PartialSector { sector, within, byte_count, needs_rmw } ->
-                blocks? read_one_sector(gate, clock, disk, region, offset, dst, pos, count, sector, within, byte_count)
+                blocks? read_one_sector(gate, clock, disk, region, offset, dst, destination_byte_offset, count, sector, within, byte_count)
         }
     }
     machine read_one_sector(
@@ -145,13 +146,13 @@ machine region_read(
         region: @|vol_reg|::BlockRegion,
         offset: u64,
         dst: @mutable [u8],
-        pos: u64,
+        destination_byte_offset: u64,
         count: u64,
         sector: u64,
         within: u64,
         n: u64
     ) -> u64
-        requires pos < count
+        requires destination_byte_offset < count
             && count <= dst.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -161,8 +162,9 @@ machine region_read(
         blocks?
         terminates?
     {
-        transition within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= count - pos && pos <= dst.length && n <= dst.length - pos {
-            true -> blocks? do_read(gate, clock, disk, region, offset, dst, pos, count, sector, within, n),
+        transition within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= count - destination_byte_offset && destination_byte_offset <= dst.length
+                && n <= dst.length - destination_byte_offset {
+            true -> blocks? do_read(gate, clock, disk, region, offset, dst, destination_byte_offset, count, sector, within, n),
             _ -> (1u64)
         }
     }
@@ -173,13 +175,13 @@ machine region_read(
         region: @|vol_reg|::BlockRegion,
         offset: u64,
         dst: @mutable [u8],
-        pos: u64,
+        destination_byte_offset: u64,
         count: u64,
         sector: u64,
         within: u64,
         n: u64
     ) -> u64
-        requires pos < count
+        requires destination_byte_offset < count
             && count <= dst.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -188,9 +190,9 @@ machine region_read(
             && within < 512u64
             && n >= 1u64
             && n <= 512u64 - within
-            && n <= count - pos
-            && pos <= dst.length
-            && n <= dst.length - pos
+            && n <= count - destination_byte_offset
+            && destination_byte_offset <= dst.length
+            && n <= dst.length - destination_byte_offset
         reaches none
         blocks?
         terminates?
@@ -198,7 +200,7 @@ machine region_read(
         mutable sec: [u8; 512];
         let st: u64 = blocks? |ata|::ata_read_sector(gate, clock, disk, sector, @mutable sec);
         transition st == 0u64 {
-            true -> blocks? copy_and_next(gate, clock, disk, region, offset, dst, pos, count, @sec, within, n),
+            true -> blocks? copy_and_next(gate, clock, disk, region, offset, dst, destination_byte_offset, count, @sec, within, n),
             _ -> (st)
         }
     }
@@ -209,13 +211,13 @@ machine region_read(
         region: @|vol_reg|::BlockRegion,
         offset: u64,
         dst: @mutable [u8],
-        pos: u64,
+        destination_byte_offset: u64,
         count: u64,
         sec: @[u8; 512],
         within: u64,
         n: u64
     ) -> u64
-        requires pos < count
+        requires destination_byte_offset < count
             && count <= dst.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -224,15 +226,15 @@ machine region_read(
             && within < 512u64
             && n >= 1u64
             && n <= 512u64 - within
-            && n <= count - pos
-            && pos <= dst.length
-            && n <= dst.length - pos
+            && n <= count - destination_byte_offset
+            && destination_byte_offset <= dst.length
+            && n <= dst.length - destination_byte_offset
         reaches none
         blocks?
         terminates?
     {
-        copy_slice(dst, pos, sec, within, n, 0u64);
-        blocks? loop_read(gate, clock, disk, region, offset, dst, pos + n, count)
+        copy_slice(dst, destination_byte_offset, sec, within, n, 0u64);
+        blocks? loop_read(gate, clock, disk, region, offset, dst, destination_byte_offset + n, count)
     }
     machine copy_slice(
         dst: @mutable [u8],
@@ -319,10 +321,10 @@ machine region_write(
         region: @mutable |vol_reg|::BlockRegion,
         offset: u64,
         src: @[u8],
-        pos: u64,
+        source_byte_offset: u64,
         count: u64
     ) -> u64
-        requires pos <= count
+        requires source_byte_offset <= count
             && count <= src.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -332,8 +334,8 @@ machine region_write(
         blocks?
         terminates?
     {
-        transition pos < count {
-            true -> blocks? step_write(gate, clock, disk, region, offset, src, pos, count),
+        transition source_byte_offset < count {
+            true -> blocks? step_write(gate, clock, disk, region, offset, src, source_byte_offset, count),
             _ -> (0u64)
         }
     }
@@ -344,10 +346,10 @@ machine region_write(
         region: @mutable |vol_reg|::BlockRegion,
         offset: u64,
         src: @[u8],
-        pos: u64,
+        source_byte_offset: u64,
         count: u64
     ) -> u64
-        requires pos < count
+        requires source_byte_offset < count
             && count <= src.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -357,11 +359,11 @@ machine region_write(
         blocks?
         terminates?
     {
-        let cur_off: u64 = offset + pos;
-        let rem: u64 = count - pos;
-        transition rem >= 1u64 && cur_off <= region.bytes && rem <= region.bytes - cur_off && region.start <= 0xffffffffffffffffu64 - region.bytes
-                && cur_off <= 0xffffffffffffffffu64 - region.start {
-            true -> blocks? dispatch_wplan(gate, clock, disk, region, offset, src, pos, count, cur_off, rem),
+        let current_region_byte_offset: u64 = offset + source_byte_offset;
+        let remaining_byte_count: u64 = count - source_byte_offset;
+        transition remaining_byte_count >= 1u64 && current_region_byte_offset <= region.bytes && remaining_byte_count <= region.bytes - current_region_byte_offset
+                && region.start <= 0xffffffffffffffffu64 - region.bytes && current_region_byte_offset <= 0xffffffffffffffffu64 - region.start {
+            true -> blocks? dispatch_wplan(gate, clock, disk, region, offset, src, source_byte_offset, count, current_region_byte_offset, remaining_byte_count),
             _ -> (1u64)
         }
     }
@@ -372,31 +374,31 @@ machine region_write(
         region: @mutable |vol_reg|::BlockRegion,
         offset: u64,
         src: @[u8],
-        pos: u64,
+        source_byte_offset: u64,
         count: u64,
-        cur_off: u64,
-        rem: u64
+        current_region_byte_offset: u64,
+        remaining_byte_count: u64
     ) -> u64
-        requires pos < count
+        requires source_byte_offset < count
             && count <= src.length
             && offset <= region.bytes
             && count <= region.bytes - offset
             && region.start <= 0xffffffffffffffffu64 - region.bytes
             && offset <= 0xffffffffffffffffu64 - region.start
-            && rem >= 1u64
-            && cur_off <= region.bytes
-            && rem <= region.bytes - cur_off
-            && cur_off <= 0xffffffffffffffffu64 - region.start
+            && remaining_byte_count >= 1u64
+            && current_region_byte_offset <= region.bytes
+            && remaining_byte_count <= region.bytes - current_region_byte_offset
+            && current_region_byte_offset <= 0xffffffffffffffffu64 - region.start
         reaches none
         blocks?
         terminates?
     {
-        let plan: |vol_reg|::StepPlan = |vol_reg|::plan_step(region, cur_off, rem);
+        let plan: |vol_reg|::StepPlan = |vol_reg|::plan_step(region, current_region_byte_offset, remaining_byte_count);
         transition plan {
             |vol_reg|::StepPlan::AlignedBatch { start_sector, sector_count, byte_count } ->
-                blocks? write_one_sector(gate, clock, disk, region, offset, src, pos, count, start_sector, 0u64, 512u64, false),
+                blocks? write_one_sector(gate, clock, disk, region, offset, src, source_byte_offset, count, start_sector, 0u64, 512u64, false),
             |vol_reg|::StepPlan::PartialSector { sector, within, byte_count, needs_rmw } ->
-                blocks? write_one_sector(gate, clock, disk, region, offset, src, pos, count, sector, within, byte_count, needs_rmw)
+                blocks? write_one_sector(gate, clock, disk, region, offset, src, source_byte_offset, count, sector, within, byte_count, needs_rmw)
         }
     }
     machine write_one_sector(
@@ -406,14 +408,14 @@ machine region_write(
         region: @mutable |vol_reg|::BlockRegion,
         offset: u64,
         src: @[u8],
-        pos: u64,
+        source_byte_offset: u64,
         count: u64,
         sector: u64,
         within: u64,
         n: u64,
         needs_rmw: bool
     ) -> u64
-        requires pos < count
+        requires source_byte_offset < count
             && count <= src.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -423,8 +425,9 @@ machine region_write(
         blocks?
         terminates?
     {
-        transition within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= count - pos && pos <= src.length && n <= src.length - pos {
-            true -> blocks? prepare_sector(gate, clock, disk, region, offset, src, pos, count, sector, within, n, needs_rmw),
+        transition within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= count - source_byte_offset && source_byte_offset <= src.length
+                && n <= src.length - source_byte_offset {
+            true -> blocks? prepare_sector(gate, clock, disk, region, offset, src, source_byte_offset, count, sector, within, n, needs_rmw),
             _ -> (1u64)
         }
     }
@@ -435,14 +438,14 @@ machine region_write(
         region: @mutable |vol_reg|::BlockRegion,
         offset: u64,
         src: @[u8],
-        pos: u64,
+        source_byte_offset: u64,
         count: u64,
         sector: u64,
         within: u64,
         n: u64,
         needs_rmw: bool
     ) -> u64
-        requires pos < count
+        requires source_byte_offset < count
             && count <= src.length
             && offset <= region.bytes
             && count <= region.bytes - offset
@@ -451,16 +454,16 @@ machine region_write(
             && within < 512u64
             && n >= 1u64
             && n <= 512u64 - within
-            && n <= count - pos
-            && pos <= src.length
-            && n <= src.length - pos
+            && n <= count - source_byte_offset
+            && source_byte_offset <= src.length
+            && n <= src.length - source_byte_offset
         reaches none
         blocks?
         terminates?
     {
-        let st: u64 = blocks? write_sector_io(gate, clock, disk, sector, within, src, pos, n, needs_rmw);
+        let st: u64 = blocks? write_sector_io(gate, clock, disk, sector, within, src, source_byte_offset, n, needs_rmw);
         transition st == 0u64 {
-            true -> blocks? loop_write(gate, clock, disk, region, offset, src, pos + n, count),
+            true -> blocks? loop_write(gate, clock, disk, region, offset, src, source_byte_offset + n, count),
             _ -> fail_region(region, st)
         }
     }
@@ -471,11 +474,11 @@ machine region_write(
         sector: u64,
         within: u64,
         src: @[u8],
-        pos: u64,
+        source_byte_offset: u64,
         n: u64,
         needs_rmw: bool
     ) -> u64
-        requires pos <= src.length && within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= src.length - pos
+        requires source_byte_offset <= src.length && within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= src.length - source_byte_offset
         reaches none
         blocks?
         terminates?
@@ -483,7 +486,7 @@ machine region_write(
         mutable sec: [u8; 512];
         let r_st: u64 = blocks? maybe_rmw(gate, clock, disk, sector, needs_rmw, @mutable sec);
         transition r_st == 0u64 {
-            true -> blocks? patch_and_write(gate, clock, disk, sector, within, src, pos, n, @mutable sec),
+            true -> blocks? patch_and_write(gate, clock, disk, sector, within, src, source_byte_offset, n, @mutable sec),
             _ -> (r_st)
         }
     }
@@ -511,16 +514,16 @@ machine region_write(
         sector: u64,
         within: u64,
         src: @[u8],
-        pos: u64,
+        source_byte_offset: u64,
         n: u64,
         sec: @mutable [u8; 512]
     ) -> u64
-        requires pos <= src.length && within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= src.length - pos
+        requires source_byte_offset <= src.length && within < 512u64 && n >= 1u64 && n <= 512u64 - within && n <= src.length - source_byte_offset
         reaches none
         blocks?
         terminates?
     {
-        copy_in(sec, within, src, pos, n, 0u64);
+        copy_in(sec, within, src, source_byte_offset, n, 0u64);
         blocks? |ata|::ata_write_sector(gate, clock, disk, sector, sec)
     }
     machine fail_region(
@@ -597,31 +600,31 @@ machine id_is_one(
 }
 
 machine slice_eq(
-    a: @[u8],
-    b: @[u8],
-    n: u64,
-    i: u64
+    left_bytes: @[u8],
+    right_bytes: @[u8],
+    byte_count: u64,
+    byte_index: u64
 ) -> bool
-    requires n <= a.length && n <= b.length && i <= n
+    requires byte_count <= left_bytes.length && byte_count <= right_bytes.length && byte_index <= byte_count
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(n)
+    terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
 {
-    transition i < n {
-        true -> cmp(a, b, n, i),
+    transition byte_index < byte_count {
+        true -> cmp(left_bytes, right_bytes, byte_count, byte_index),
         _ -> (true)
     }
     machine cmp(
-        a: @[u8],
-        b: @[u8],
-        n: u64,
-        i: u64
+        left_bytes: @[u8],
+        right_bytes: @[u8],
+        byte_count: u64,
+        byte_index: u64
     ) -> bool
-        requires n <= a.length && n <= b.length && i < n
+        requires byte_count <= left_bytes.length && byte_count <= right_bytes.length && byte_index < byte_count
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(n)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(byte_count)
     {
-        transition a[i] == b[i] {
-            true -> slice_eq(a, b, n, i + 1u64),
+        transition left_bytes[byte_index] == right_bytes[byte_index] {
+            true -> slice_eq(left_bytes, right_bytes, byte_count, byte_index + 1u64),
             _ -> (false)
         }
     }
@@ -660,28 +663,28 @@ machine all_byte(
 
 machine fill_buf(
     buf: @mutable [u8; 1031],
-    val: u8,
-    i: u64
+    value: u8,
+    byte_index: u64
 )
-    requires i <= 1031u64
+    requires byte_index <= 1031u64
     reaches none
-    terminates by i -> |nat|::Nat::IncreasingTo(1031u64)
+    terminates by byte_index -> |nat|::Nat::IncreasingTo(1031u64)
 {
-    transition i < 1031u64 {
-        true -> step(buf, val, i),
+    transition byte_index < 1031u64 {
+        true -> step(buf, value, byte_index),
         _ -> done()
     }
     machine step(
         buf: @mutable [u8; 1031],
-        val: u8,
-        i: u64
+        value: u8,
+        byte_index: u64
     )
-        requires i < 1031u64
+        requires byte_index < 1031u64
         reaches none
-        terminates by i -> |nat|::Nat::IncreasingTo(1031u64)
+        terminates by byte_index -> |nat|::Nat::IncreasingTo(1031u64)
     {
-        buf[i] = val;
-        fill_buf(buf, val, i + 1u64)
+        buf[byte_index] = value;
+        fill_buf(buf, value, byte_index + 1u64)
     }
     machine done()
         reaches none
