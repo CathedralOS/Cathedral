@@ -420,7 +420,9 @@ ACPI-001 evidence: [bounded header parser](source/platform/libraries/acpi/header
 checks RSDP revisions 0/2 and SDT/root entries in a 4096-byte input profile,
 with strict lengths and checksums and raw OEM bytes. All 65 semantic scenarios
 and three body-mutating controls pass; 88 wire vectors and 65 pinned signatures
-are audited. Larger inputs, native layouts and firmware mapping are outside this slice.
+are audited. The native slice API now validates the complete 8,309-byte q35 DSDT,
+including its checksum, before the EDU routing queries. Native layouts and
+firmware mapping remain separate.
 
 ACPI-002 evidence: [fixed parsers](source/platform/libraries/acpi/fixed.PORT.md) cover GAS,
 FADT, all 17 pinned MADT entry kinds, MCFG and HPET. All 291 Omega scenarios and
@@ -440,6 +442,16 @@ and teardown/rejection obligations. This is a specification milestone; no grants
 provider integration or adapter execution tests are claimed.
 
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
+The [native method canary](tools/acpi-method-canary/README.md) also loads and
+executes a 214-byte AML term list through the public program API. Native SizeOf
+reports named Buffer and Package sizes and local and argument String sizes.
+The integer case retains the pinned port behavior documented in the canary. Five results
+cover immediate return, Add with method arguments, both arms of an If, and
+nested calls. All match ACPICA. Wrong arity and exhausted work return no value.
+The same canary executes inline String and Buffer literals, slices String and
+named Buffer objects with Mid, and checks result quotas and zero padding through
+the retained object store. The complete AML syntax, interpreter corpus and
+firmware integration stay open.
 
 ACPI-005 partial evidence: [integer/byte helpers](source/platform/libraries/acpi/interpreter/PORT.md)
 pass 150 Omega scenarios and three body controls, including five translated
@@ -533,6 +545,8 @@ limits, source identity and 32/64-bit BufferSize normalization. Its 75 checked
 pairs, three constant pairs and 47 actual public Rust observations retain exact
 source hashes. It allocates no caller object and does not yet wire executor
 decode/retirement, dynamic BufferSize or Package evaluation.
+
+The [native static loader check](source/platform/libraries/acpi/aml/PORT.md#native-static-loader-verification) exercises integer declarations, method observations, term budget exhaustion and transactional rollback after truncation.
 
 ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
 

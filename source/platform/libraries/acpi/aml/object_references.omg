@@ -6,162 +6,456 @@ use {omega}/language/core/math/nat.omg;
 use model.omg;
 use namespace.omg;
 
-public machine unwrap_all(space:@|model|::Namespace,object:u64,budget:u64)->|model|::ReferenceState {
- let result:|model|::ReferenceState=or_unwrap(space,object,budget,false);result
+public machine unwrap_all(
+    space: @|model|::Namespace,
+    object: u64,
+    budget: u64
+) -> |model|::ReferenceState {
+    let result: |model|::ReferenceState = or_unwrap(space, object, budget, false);
+    result
 }
-public machine unwrap_transparent(space:@|model|::Namespace,object:u64,budget:u64)->|model|::ReferenceState {
- let result:|model|::ReferenceState=or_unwrap(space,object,budget,true);result
+public machine unwrap_transparent(
+    space: @|model|::Namespace,
+    object: u64,
+    budget: u64
+) -> |model|::ReferenceState {
+    let result: |model|::ReferenceState = or_unwrap(space, object, budget, true);
+    result
 }
-machine or_unwrap(space:@|model|::Namespace,object:u64,budget:u64,transparent:bool)->|model|::ReferenceState {
- let capacity:u64=space.object_count;
- transition capacity<=64 && object<capacity && object<64 && budget<=64 {
-  true -> run(space,object,budget,transparent),
-  _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: object, visited: 0, done: true })
- }
- machine run(space:@|model|::Namespace,object:u64,budget:u64,transparent:bool)->|model|::ReferenceState {
-  let initial:|model|::ReferenceState=|model|::ReferenceState { outcome: |model|::Outcome::Success, object: object, visited: 0, done: false };
-  let result:|model|::ReferenceState=or_reference_walk(space,initial,0,budget,transparent);
-  transition result.done {true -> (result), _ -> (|model|::ReferenceState {outcome:|model|::Outcome::WorkLimit,object:result.object,visited:result.visited,done:true})}
- }
+machine or_unwrap(
+    space: @|model|::Namespace,
+    object: u64,
+    budget: u64,
+    transparent: bool
+) -> |model|::ReferenceState {
+    let capacity: u64 = space.object_count;
+    transition capacity <= 64 && object < capacity && object < 64 && budget <= 64 {
+        true -> run(space, object, budget, transparent),
+        _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: object, visited: 0, done: true })
+    }
+    machine run(
+        space: @|model|::Namespace,
+        object: u64,
+        budget: u64,
+        transparent: bool
+    ) -> |model|::ReferenceState {
+        let initial: |model|::ReferenceState = |model|::ReferenceState {
+            outcome: |model|::Outcome::Success,
+            object: object,
+            visited: 0,
+            done: false
+        };
+        let result: |model|::ReferenceState = or_reference_walk(space, initial, 0, budget, transparent);
+        transition result.done {
+            true -> (result),
+            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::WorkLimit, object: result.object, visited: result.visited, done: true })
+        }
+    }
 }
-machine or_reference_walk(space:@|model|::Namespace,value:|model|::ReferenceState,index:u64,count:u64,transparent:bool) ->|model|::ReferenceState 
-terminates by (index,count)->|nat|::Nat::BoundedDistance {
- let next:|model|::ReferenceState=or_reference_bounded_step(space,value,index,count,transparent);
- transition index<count {true -> or_reference_walk(space,next,index+1,count,transparent), _ -> (value)}
+machine or_reference_walk(
+    space: @|model|::Namespace,
+    value: |model|::ReferenceState,
+    index: u64,
+    count: u64,
+    transparent: bool
+) -> |model|::ReferenceState
+    terminates by (index, count) -> |nat|::Nat::BoundedDistance
+{
+    let next: |model|::ReferenceState = or_reference_bounded_step(space, value, index, count, transparent);
+    transition index < count {
+        true -> or_reference_walk(space, next, index + 1, count, transparent),
+        _ -> (value)
+    }
 }
-machine or_reference_bounded_step(space:@|model|::Namespace,value:|model|::ReferenceState,index:u64,count:u64,transparent:bool)->|model|::ReferenceState {
- transition index<count {true -> step(space,value,transparent), _ -> (value)}
- machine step(space:@|model|::Namespace,value:|model|::ReferenceState,transparent:bool)->|model|::ReferenceState {
-  let next:|model|::ReferenceState=or_reference_step(space,value,transparent);next
- }
+machine or_reference_bounded_step(
+    space: @|model|::Namespace,
+    value: |model|::ReferenceState,
+    index: u64,
+    count: u64,
+    transparent: bool
+) -> |model|::ReferenceState {
+    transition index < count {
+        true -> step(space, value, transparent),
+        _ -> (value)
+    }
+    machine step(
+        space: @|model|::Namespace,
+        value: |model|::ReferenceState,
+        transparent: bool
+    ) -> |model|::ReferenceState {
+        let next: |model|::ReferenceState = or_reference_step(space, value, transparent);
+        next
+    }
 }
-machine or_reference_step(space:@|model|::Namespace,value:|model|::ReferenceState,transparent:bool)->|model|::ReferenceState {
- transition value.done {true -> (value), _ -> inspect(space,value,transparent,value.object)}
- machine inspect(space:@|model|::Namespace,value:|model|::ReferenceState,transparent:bool,index:u64)->|model|::ReferenceState {
-  transition index<space.object_count && index<64 {true -> payload(space,value,transparent,index), _ -> (|model|::ReferenceState {outcome:|model|::Outcome::InvalidState,object:index,visited:value.visited,done:true})}
- }
- machine payload(space:@|model|::Namespace,value:|model|::ReferenceState,transparent:bool,index:u64)->|model|::ReferenceState {
-  let mask:u64=(1 as u64)<<index;let seen:u64=value.visited|mask;
-  let payload:|model|::Value=space.objects[index].value;
-  transition payload {
-   |model|::Value::Reference {kind,object_id} -> reference(space,index,object_id,seen,kind,transparent),
-   _ -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: index, visited: seen, done: true })
-  }
- }
- machine reference(space:@|model|::Namespace,from:u64,target:u64,seen:u64,kind:|model|::ReferenceKind,transparent:bool)->|model|::ReferenceState {
-  let follow:bool=!transparent || kind==|model|::ReferenceKind::Named || kind==|model|::ReferenceKind::Local || kind==|model|::ReferenceKind::Arg;
-  transition follow {true -> bounds(space,target,seen), _ -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: from, visited: seen, done: true })}
- }
- machine bounds(space:@|model|::Namespace,target:u64,seen:u64)->|model|::ReferenceState {
-  transition target<space.object_count && target<64 {true -> cycle(target,seen), _ -> (|model|::ReferenceState {outcome:|model|::Outcome::InvalidState,object:target,visited:seen,done:true})}
- }
- machine cycle(target:u64,seen:u64)->|model|::ReferenceState {
-  let mask:u64=(1 as u64)<<target;
-  transition seen&mask!=0 {true -> (|model|::ReferenceState {outcome:|model|::Outcome::ReferenceCycle,object:target,visited:seen,done:true}), _ -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: target, visited: seen, done: false })}
- }
+machine or_reference_step(
+    space: @|model|::Namespace,
+    value: |model|::ReferenceState,
+    transparent: bool
+) -> |model|::ReferenceState {
+    transition value.done {
+        true -> (value),
+        _ -> inspect(space, value, transparent, value.object)
+    }
+    machine inspect(
+        space: @|model|::Namespace,
+        value: |model|::ReferenceState,
+        transparent: bool,
+        index: u64
+    ) -> |model|::ReferenceState {
+        transition index < space.object_count && index < 64 {
+            true -> payload(space, value, transparent, index),
+            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: index, visited: value.visited, done: true })
+        }
+    }
+    machine payload(
+        space: @|model|::Namespace,
+        value: |model|::ReferenceState,
+        transparent: bool,
+        index: u64
+    ) -> |model|::ReferenceState
+        requires index < 64
+    {
+        let mask: u64 = (1 as u64) << index;
+        let seen: u64 = value.visited | mask;
+        let payload: |model|::Value = space.objects[index].value;
+        transition payload {
+            |model|::Value::Reference { kind, object_id } -> reference(space, index, object_id, seen, kind, transparent),
+            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: index, visited: seen, done: true })
+        }
+    }
+    machine reference(
+        space: @|model|::Namespace,
+        from: u64,
+        target: u64,
+        seen: u64,
+        kind: |model|::ReferenceKind,
+        transparent: bool
+    ) -> |model|::ReferenceState {
+        let follow: bool = !transparent || kind == |model|::ReferenceKind::Named || kind == |model|::ReferenceKind::Local || kind == |model|::ReferenceKind::Arg;
+        transition follow {
+            true -> bounds(space, target, seen),
+            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: from, visited: seen, done: true })
+        }
+    }
+    machine bounds(
+        space: @|model|::Namespace,
+        target: u64,
+        seen: u64
+    ) -> |model|::ReferenceState {
+        transition target < space.object_count && target < 64 {
+            true -> cycle(target, seen),
+            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: target, visited: seen, done: true })
+        }
+    }
+    machine cycle(
+        target: u64,
+        seen: u64
+    ) -> |model|::ReferenceState
+        requires target < 64
+    {
+        let mask: u64 = (1 as u64) << target;
+        transition seen & mask != 0 {
+            true -> (|model|::ReferenceState { outcome: |model|::Outcome::ReferenceCycle, object: target, visited: seen, done: true }),
+            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: target, visited: seen, done: false })
+        }
+    }
 }
 // Validates the target before allocating one fresh identity. Namespace entries
 // and existing objects are unchanged on failure; references do not rebind names.
-public machine allocate_reference(space:|model|::Namespace,kind:|model|::ReferenceKind,target:u64)->|model|::NamespaceResult {
- let count:u64=space.object_count;
- transition count<=64 && target<count && target<64 {
-  true -> allocate(space,kind,target),
-  _ -> (|model|::NamespaceResult { outcome: |model|::Outcome::InvalidState, space: space, index: 0, object: 0 })
- }
- machine allocate(space:|model|::Namespace,kind:|model|::ReferenceKind,target:u64)->|model|::NamespaceResult {
-  let payload:|model|::Value=|model|::Value::Reference {kind:kind,object_id:target};
-  let result:|model|::NamespaceResult=|namespace|::allocate(space,payload);result
- }
+public machine allocate_reference(
+    space: |model|::Namespace,
+    kind: |model|::ReferenceKind,
+    target: u64
+) -> |model|::NamespaceResult {
+    let count: u64 = space.object_count;
+    transition count <= 64 && target < count && target < 64 {
+        true -> allocate(space, kind, target),
+        _ -> (|model|::NamespaceResult { outcome: |model|::Outcome::InvalidState, space: space, index: 0, object: 0 })
+    }
+    machine allocate(
+        space: |model|::Namespace,
+        kind: |model|::ReferenceKind,
+        target: u64
+    ) -> |model|::NamespaceResult {
+        let payload: |model|::Value = |model|::Value::Reference { kind: kind, object_id: target };
+        let result: |model|::NamespaceResult = |namespace|::allocate(space, payload);
+        result
+    }
 }
 // Shallow clone: package sibling links stay attached to their original object
 // IDs. Method bodies are checked separately; this namespace-only copy does not
 // verify that a method came from a valid AML definition.
-public machine copy_value(space:|model|::Namespace,destination:u64,source:u64)->|model|::NamespaceResult {
- let count:u64=space.object_count;
- transition count<=64 && destination<count && source<count && destination<64 && source<64 {
-  true -> copy(space,destination,source),
-  _ -> (|model|::NamespaceResult { outcome: |model|::Outcome::InvalidState, space: space, index: 0, object: 0 })
- }
- machine copy(space:|model|::Namespace,destination:u64,source:u64)->|model|::NamespaceResult {
-  let payload:|model|::Value=space.objects[source].value;
-  let source_owned:bool=or_owned_bytes(payload);let destination_owned:bool=or_owned_bytes(space.objects[destination].value);
-  transition source_owned || destination_owned {
-   true -> (|model|::NamespaceResult { outcome: |model|::Outcome::InvalidState, space: space, index: 0, object: 0 }),
-   _ -> publish(space,destination,payload)
-  }
- }
- machine publish(space:|model|::Namespace,destination:u64,payload:|model|::Value)->|model|::NamespaceResult {
-  mutable out:|model|::Namespace=space;
-  out.objects[destination].value=payload;
-  |model|::NamespaceResult { outcome: |model|::Outcome::Success, space: out, index: 0, object: destination }
- }
+public machine copy_value(
+    space: |model|::Namespace,
+    destination: u64,
+    source: u64
+) -> |model|::NamespaceResult {
+    let count: u64 = space.object_count;
+    transition count <= 64 && destination < count && source < count && destination < 64 && source < 64 {
+        true -> copy(space, destination, source),
+        _ -> (|model|::NamespaceResult { outcome: |model|::Outcome::InvalidState, space: space, index: 0, object: 0 })
+    }
+    machine copy(
+        space: |model|::Namespace,
+        destination: u64,
+        source: u64
+    ) -> |model|::NamespaceResult {
+        let payload: |model|::Value = space.objects[source].value;
+        let source_owned: bool = or_owned_bytes(payload);
+        let destination_owned: bool = or_owned_bytes(space.objects[destination].value);
+        transition source_owned || destination_owned {
+            true -> (|model|::NamespaceResult { outcome: |model|::Outcome::InvalidState, space: space, index: 0, object: 0 }),
+            _ -> publish(space, destination, payload)
+        }
+    }
+    machine publish(
+        space: |model|::Namespace,
+        destination: u64,
+        payload: |model|::Value
+    ) -> |model|::NamespaceResult {
+        mutable out: |model|::Namespace = space;
+        out.objects[destination].value = payload;
+        |model|::NamespaceResult {
+            outcome: |model|::Outcome::Success,
+            space: out,
+            index: 0,
+            object: destination
+        }
+    }
 }
 // Complete advertised-chain validation precedes publishing a selected element.
 // This does not unwrap Reference values or resolve lexical NameReference values.
-public machine package_element(space:@|model|::Namespace,package:u64,index:u64,budget:u64)->|model|::ReferenceState {
- let capacity:u64=space.object_count;
- transition capacity<=64 && package<capacity && package<64 && budget<=64 {
-  true -> payload(space,package,index,budget),
-  _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: 0, visited: 0, done: true })
- }
- machine payload(space:@|model|::Namespace,package:u64,index:u64,budget:u64)->|model|::ReferenceState {
-  let value:|model|::Value=space.objects[package].value;
-  transition value {|model|::Value::Package {first,count} -> length(space,first,count,index,budget), _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: 0, visited: 0, done: true })}
- }
- machine length(space:@|model|::Namespace,first:u64,count:u64,index:u64,budget:u64)->|model|::ReferenceState {
-  transition {count>64 -> (|model|::ReferenceState { outcome: |model|::Outcome::Capacity, object: 0, visited: 0, done: true }),
-   index>=count -> (|model|::ReferenceState { outcome: |model|::Outcome::MissingObject, object: 0, visited: 0, done: true }),
-   budget<count -> (|model|::ReferenceState { outcome: |model|::Outcome::WorkLimit, object: 0, visited: 0, done: true }),
-   _ -> walk(space,first,count,index)}
- }
- machine walk(space:@|model|::Namespace,first:u64,count:u64,index:u64)->|model|::ReferenceState {
-  let initial:PackageWalk=PackageWalk { outcome: |model|::Outcome::Success, at: first, visited: 0, selected: 0, done: false };
-  let result:PackageWalk=or_package_walk(space,initial,0,count,index);
-  transition result.outcome==|model|::Outcome::Success && result.done {
-   true -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: result.selected, visited: result.visited, done: true }),
-   _ -> (|model|::ReferenceState { outcome: result.outcome, object: 0, visited: result.visited, done: true })
-  }
- }
+public machine package_element(
+    space: @|model|::Namespace,
+    package: u64,
+    index: u64,
+    budget: u64
+) -> |model|::ReferenceState {
+    let capacity: u64 = space.object_count;
+    transition capacity <= 64 && package < capacity && package < 64 && budget <= 64 {
+        true -> payload(space, package, index, budget),
+        _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: 0, visited: 0, done: true })
+    }
+    machine payload(
+        space: @|model|::Namespace,
+        package: u64,
+        index: u64,
+        budget: u64
+    ) -> |model|::ReferenceState
+        requires package < 64
+    {
+        let value: |model|::Value = space.objects[package].value;
+        transition value {
+            |model|::Value::Package { first, count } -> length(space, first, count, index, budget),
+            _ -> (|model|::ReferenceState { outcome: |model|::Outcome::InvalidState, object: 0, visited: 0, done: true })
+        }
+    }
+    machine length(
+        space: @|model|::Namespace,
+        first: u64,
+        count: u64,
+        index: u64,
+        budget: u64
+    ) -> |model|::ReferenceState {
+        transition {
+            count > 64 -> (|model|::ReferenceState { outcome: |model|::Outcome::Capacity, object: 0, visited: 0, done: true }),
+            index >= count -> (|model|::ReferenceState { outcome: |model|::Outcome::MissingObject, object: 0, visited: 0, done: true }),
+            budget < count -> (|model|::ReferenceState { outcome: |model|::Outcome::WorkLimit, object: 0, visited: 0, done: true }),
+            _ -> walk(space, first, count, index)
+        }
+    }
+    machine walk(
+        space: @|model|::Namespace,
+        first: u64,
+        count: u64,
+        index: u64
+    ) -> |model|::ReferenceState {
+        let initial: PackageWalk = PackageWalk {
+            outcome: |model|::Outcome::Success,
+            at: first,
+            visited: 0,
+            selected: 0,
+            done: false
+        };
+        let result: PackageWalk = or_package_walk(space, initial, 0, count, index);
+        transition result.outcome == |model|::Outcome::Success && result.done {
+            true -> (|model|::ReferenceState { outcome: |model|::Outcome::Success, object: result.selected, visited: result.visited, done: true }),
+            _ -> (|model|::ReferenceState { outcome: result.outcome, object: 0, visited: result.visited, done: true })
+        }
+    }
 }
-data PackageWalk [copy] {outcome:|model|::Outcome;at:u64;visited:u64;selected:u64;done:bool;}
-machine or_package_walk(space:@|model|::Namespace,value:PackageWalk,index:u64,count:u64,selected:u64) ->PackageWalk 
-terminates by (index,count)->|nat|::Nat::BoundedDistance {
- let next:PackageWalk=or_package_step(space,value,index,count,selected);
- transition index<count {true -> or_package_walk(space,next,index+1,count,selected), _ -> (value)}
+data PackageWalk [copy] {
+    outcome: |model|::Outcome;
+    at: u64;
+    visited: u64;
+    selected: u64;
+    done: bool;
 }
-machine or_package_step(space:@|model|::Namespace,value:PackageWalk,index:u64,count:u64,selected:u64)->PackageWalk {
- transition value.done || index>=count {true -> (value), _ -> bounds(space,value,index,count,selected,value.at)}
- machine bounds(space:@|model|::Namespace,value:PackageWalk,index:u64,count:u64,selected:u64,at:u64)->PackageWalk {
-  transition at<space.object_count && at<64 {true -> seen(space,value,index,count,selected,at), _ -> failure(value,|model|::Outcome::InvalidState)}
- }
- machine seen(space:@|model|::Namespace,value:PackageWalk,index:u64,count:u64,selected:u64,at:u64)->PackageWalk {
-  let mask:u64=(1 as u64)<<at;
-  transition value.visited&mask==0 {true -> item(space,value,index,count,selected,at,mask), _ -> failure(value,|model|::Outcome::ReferenceCycle)}
- }
- machine item(space:@|model|::Namespace,value:PackageWalk,index:u64,count:u64,selected:u64,at:u64,mask:u64)->PackageWalk {
-  let object:|model|::Object=space.objects[at];mutable next:PackageWalk=value;next.visited=value.visited|mask;
-  transition index==selected {true -> select(next,index,count,at,object), _ -> link(next,index,count,object)}
- }
- machine select(value:PackageWalk,index:u64,count:u64,at:u64,object:|model|::Object)->PackageWalk {
-  mutable next:PackageWalk=value;next.selected=at;transition {_ -> link(next,index,count,object)}
- }
- machine link(value:PackageWalk,index:u64,count:u64,object:|model|::Object)->PackageWalk {
-  transition index+1<count {true -> more(value,object), _ -> last(value,object)}
- }
- machine more(value:PackageWalk,object:|model|::Object)->PackageWalk {
-  transition object.has_next {true -> advance(value,object.next), _ -> failure(value,|model|::Outcome::BadEncoding)}
- }
- machine advance(value:PackageWalk,at:u64)->PackageWalk {mutable next:PackageWalk=value;next.at=at;next}
- machine last(value:PackageWalk,object:|model|::Object)->PackageWalk {
-  transition object.has_next {true -> failure(value,|model|::Outcome::BadEncoding), _ -> done(value)}
- }
- machine done(value:PackageWalk)->PackageWalk {mutable next:PackageWalk=value;next.done=true;next}
- machine failure(value:PackageWalk,outcome:|model|::Outcome)->PackageWalk {mutable next:PackageWalk=value;next.outcome=outcome;next.done=true;next}
+machine or_package_walk(
+    space: @|model|::Namespace,
+    value: PackageWalk,
+    index: u64,
+    count: u64,
+    selected: u64
+) -> PackageWalk
+    terminates by (index, count) -> |nat|::Nat::BoundedDistance
+{
+    let next: PackageWalk = or_package_step(space, value, index, count, selected);
+    transition index < count {
+        true -> or_package_walk(space, next, index + 1, count, selected),
+        _ -> (value)
+    }
+}
+machine or_package_step(
+    space: @|model|::Namespace,
+    value: PackageWalk,
+    index: u64,
+    count: u64,
+    selected: u64
+) -> PackageWalk {
+    transition value.done || index >= count {
+        true -> (value),
+        _ -> bounds(space, value, index, count, selected, value.at)
+    }
+    machine bounds(
+        space: @|model|::Namespace,
+        value: PackageWalk,
+        index: u64,
+        count: u64,
+        selected: u64,
+        at: u64
+    ) -> PackageWalk {
+        transition at < space.object_count && at < 64 {
+            true -> seen(space, value, index, count, selected, at),
+            _ -> failure(value, |model|::Outcome::InvalidState)
+        }
+    }
+    machine seen(
+        space: @|model|::Namespace,
+        value: PackageWalk,
+        index: u64,
+        count: u64,
+        selected: u64,
+        at: u64
+    ) -> PackageWalk
+        requires at < 64
+    {
+        let mask: u64 = (1 as u64) << at;
+        transition value.visited & mask == 0 {
+            true -> item(space, value, index, count, selected, at, mask),
+            _ -> failure(value, |model|::Outcome::ReferenceCycle)
+        }
+    }
+    machine item(
+        space: @|model|::Namespace,
+        value: PackageWalk,
+        index: u64,
+        count: u64,
+        selected: u64,
+        at: u64,
+        mask: u64
+    ) -> PackageWalk
+        requires at < 64
+    {
+        let object: |model|::Object = space.objects[at];
+        mutable next: PackageWalk = value;
+        next.visited = value.visited | mask;
+        transition index == selected {
+            true -> select(next, index, count, at, object),
+            _ -> link(next, index, count, object)
+        }
+    }
+    machine select(
+        value: PackageWalk,
+        index: u64,
+        count: u64,
+        at: u64,
+        object: |model|::Object
+    ) -> PackageWalk {
+        mutable next: PackageWalk = value;
+        next.selected = at;
+        transition {
+            _ -> link(next, index, count, object)
+        }
+    }
+    machine link(
+        value: PackageWalk,
+        index: u64,
+        count: u64,
+        object: |model|::Object
+    ) -> PackageWalk {
+        transition index < count && count - index > 1 {
+            true -> more(value, object),
+            _ -> last(value, object)
+        }
+    }
+    machine more(
+        value: PackageWalk,
+        object: |model|::Object
+    ) -> PackageWalk {
+        transition object.has_next {
+            true -> advance(value, object.next),
+            _ -> failure(value, |model|::Outcome::BadEncoding)
+        }
+    }
+    machine advance(
+        value: PackageWalk,
+        at: u64
+    ) -> PackageWalk {
+        mutable next: PackageWalk = value;
+        next.at = at;
+        next
+    }
+    machine last(
+        value: PackageWalk,
+        object: |model|::Object
+    ) -> PackageWalk {
+        transition object.has_next {
+            true -> failure(value, |model|::Outcome::BadEncoding),
+            _ -> done(value)
+        }
+    }
+    machine done(
+        value: PackageWalk
+    ) -> PackageWalk {
+        mutable next: PackageWalk = value;
+        next.done = true;
+        next
+    }
+    machine failure(
+        value: PackageWalk,
+        outcome: |model|::Outcome
+    ) -> PackageWalk {
+        mutable next: PackageWalk = value;
+        next.outcome = outcome;
+        next.done = true;
+        next
+    }
 }
 
 // Namespace-only copying cannot maintain the paired mutable byte arena.
-machine or_owned_bytes(value:|model|::Value)->bool {
- transition value {|model|::Value::String {string_storage} -> string(string_storage), |model|::Value::Buffer {buffer_storage} -> buffer(buffer_storage), _ -> (false)}
- machine string(storage:|model|::StringStorage)->bool {transition storage {|model|::StringStorage::Owned {string_owner} -> (true), _ -> (false)}}
- machine buffer(storage:|model|::BufferStorage)->bool {transition storage {|model|::BufferStorage::Owned {buffer_owner} -> (true), _ -> (false)}}
+machine or_owned_bytes(
+    value: |model|::Value
+) -> bool {
+    transition value {
+        |model|::Value::String { string_storage } -> string(string_storage),
+        |model|::Value::Buffer { buffer_storage } -> buffer(buffer_storage),
+        _ -> (false)
+    }
+    machine string(
+        storage: |model|::StringStorage
+    ) -> bool {
+        transition storage {
+            |model|::StringStorage::Owned { string_owner } -> (true),
+            _ -> (false)
+        }
+    }
+    machine buffer(
+        storage: |model|::BufferStorage
+    ) -> bool {
+        transition storage {
+            |model|::BufferStorage::Owned { buffer_owner } -> (true),
+            _ -> (false)
+        }
+    }
 }

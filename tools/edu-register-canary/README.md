@@ -1,0 +1,150 @@
+# QEMU EDU register qualification
+
+The board decodes the enumerated EDU BAR0 and restricts the lab to 32-bit
+identification, liveness and interrupt registers. The native canary checks
+every byte offset on the first page in both directions. It also rejects a
+truncated aperture, an unassigned BAR, an I/O BAR, an unexpected memory BAR
+type, oversized offsets and partial transfers.
+
+```sh
+omega --target linux_x86_64 --build-dir build/edu-register-canary tools/edu-register-canary/build.omg
+build/edu-register-canary/omega-program
+```
+
+## Device observations
+
+On QEMU 10.0.13, q35 with OVMF assigned a 1 MiB memory BAR at
+`0x80000000` when EDU was the only add-in device. Identification returned
+`0x010000ed`. With memory decoding enabled and bus mastering disabled,
+writing `0x13579bdf` to liveness returned `0xeca86420` on readback.
+Raising bits 0 and 1 separately and acknowledging them separately produced
+status values 0, 1, 3, 2 and 0. The IOAPIC input stayed asserted until both
+bits cleared.
+
+| EDU BDF | PCI interrupt pin | PCI interrupt line | Observed IOAPIC input |
+| --- | ---: | ---: | ---: |
+| 00:01.0 | 1 | 255 | 21 |
+| 00:02.0 | 1 | 255 | 22 |
+| 00:03.0 | 1 | 255 | 23 |
+
+These observations came from QEMU's device model before running Cathedral.
+PCI interrupt line 255 supplies no usable route. Guest integration needs the
+platform's PCI interrupt routing information for the enumerated function.
+
+### Delivery to the local APIC
+
+The 120-byte MADT for these q35 boots described I/O APIC 0 at `0xfec00000`,
+GSI base 0 and enabled CPU APIC ID 0. The controller returned `0x00170020`
+from IOAPICVER (24 inputs). A native canary checks the board's physical
+fixed-delivery entry encoding, GSI bounds, polarity and trigger bits, and the
+status checks needed before replacing an existing masked entry.
+
+| EDU slot | Firmware GSI | IOREGSEL low / high | CPU interrupt request |
+| ---: | ---: | --- | --- |
+| 1 | 21 | 0x3a / 0x3b | 81, level |
+| 2 | 22 | 0x3c / 0x3d | 81, level |
+| 3 | 23 | 0x3e / 0x3f | 81, level |
+
+With the isolated VM stopped, qtest masked the existing entry, programmed
+destination 0 and a masked level-triggered vector 81, then unmasked it.
+Raising EDU IRQ bit 0 produced low word `0xc051` and QMP `info lapic` showed
+`IRR 81(level)` on CPU 0 in each slot. Acknowledging the device cleared its
+status while remote IRR stayed set. A directed EOI carrying vector 81 at
+I/O APIC offset `0x40` cleared remote IRR and left `0x8051`. This last write
+lets the stopped-CPU fixture observe controller completion. Guest delivery
+still requires a live interrupt handler, local APIC EOI and an authorized
+waiter.
+
+### Firmware routing data
+
+The q35 DSDT from the first slot test was 8,309 bytes (SHA-256
+`093577785b30fd2eaae8eebe8e9d6f4875865b1ab69302537ff76e7e0444dd44`).
+After `_PIC(1)`, the PCI root's `_PRT` returns 128 entries. ACPICA 20250404
+evaluated all 128 rows, four pins per device across slots 0 through 31.
+The canary retains the observed link suffix in firmware order. It stages each
+four-field package in the canonical AML object store, resolves the relative link
+from the PCI0 scope, and checks each device/pin query against its row and
+absolute link path. Truncated traversal budgets, a trailing package member
+and an oversized namespace exercise failure paths. Rows 4, 8 and 12
+cover INTA on devices 1, 2 and 3. Each row specified
+all functions and source index zero. The link devices were `\_SB.GSIF`,
+`\_SB.GSIG` and `\_SB.GSIH` respectively. Their `_CRS` buffers were:
+
+```text
+GSIF  89 06 00 09 01 15 00 00 00 79 00
+GSIG  89 06 00 09 01 16 00 00 00 79 00
+GSIH  89 06 00 09 01 17 00 00 00 79 00
+```
+
+The native canary passes these bytes through Cathedral's resource template
+validator, interrupt selector and indexed IRQ reader. It checks level,
+active-high, shared consumer interrupts with GSIs 21, 22 and 23, and rejects
+a truncated template and an absent descriptor. Selection accepts a caller-owned slice of decoded
+rows. Guest integration still needs to evaluate firmware AML, supply those rows
+and route the selected GSI to an interrupt waiter.
+
+### Check the raw routing package
+
+The disassembly identifies `\_SB.PCI0.PRTA` as the static package returned
+by the APIC-mode branch of `_PRT`. In the DSDT with the hash above its
+1,852-byte AML initializer starts at byte 2,673. Run the native canary on
+that exact capture after verifying the DSDT hash. Passing the whole DSDT checks
+its table signature, length, checksum, revision and creator before querying the
+package. The canary also accepts the extracted initializer.
+
+```sh
+build/edu-register-canary/omega-program - < dsdt.aml
+dd if=dsdt.aml bs=1 skip=2673 count=1852 status=none | build/edu-register-canary/omega-program -
+```
+
+The extracted package has SHA-256
+`4a4921794c368dd0c1c9e42a7fd66cd41d92064c7f2fae38aab88df8c2386f1b`.
+The canary parses the entire package for each query and compares all 128
+selected rows and link paths with the independent ACPICA evaluations. The offsets identify
+this fixture only. Firmware discovery must supply the initializer and its
+declared namespace to the production selector.
+
+### Reproduce the first row
+
+Start the emulator with local QMP and qtest sockets. `OVMF` is a combined x86-64 OVMF image.
+
+```sh
+run=$(mktemp -d)
+qemu-system-x86_64 -machine q35,accel=tcg -nodefaults -m 128M -display none \
+    -serial none -monitor none -bios "$OVMF" -device edu,id=cathedral-edu,addr=01.0 \
+    -qmp "unix:$run/qmp,server=on,wait=off" -qtest "unix:$run/test,server=on,wait=off" \
+    -qtest-log /dev/null &
+```
+
+Connect to the QMP socket with `socat - UNIX-CONNECT:"$run/qmp"`. Issue
+`{"execute":"qmp_capabilities"}` followed by `{"execute":"query-pci"}`.
+After firmware has assigned the memory BAR, issue `{"execute":"stop"}`.
+In another terminal, connect to the test socket. Use its actual path and
+the addresses from this run. The following qtest commands apply to the BDF and
+BAR in the first row. For this isolated EDU fixture enable only memory decode
+in the device's PCI command word.
+
+```text
+outl 0xcf8 0x80000800
+inl 0xcfc
+outl 0xcf8 0x80000804
+outw 0xcfc 0x2
+inw 0xcfc
+irq_intercept_in ioapic
+readl 0x80000000
+writel 0x80000004 0x13579bdf
+readl 0x80000004
+readl 0x80000024
+writel 0x80000060 1
+readl 0x80000024
+writel 0x80000060 2
+readl 0x80000024
+writel 0x80000064 1
+readl 0x80000024
+writel 0x80000064 2
+readl 0x80000024
+```
+
+QMP `{"execute":"quit"}` closes the emulator. Repeat with slots 02 and 03,
+using their corresponding configuration addresses. Register semantics are
+defined by the [QEMU EDU specification](https://www.qemu.org/docs/master/specs/edu.html).

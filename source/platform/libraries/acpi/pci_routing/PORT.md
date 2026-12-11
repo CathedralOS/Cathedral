@@ -12,6 +12,11 @@ route, constructs a detached `_CRS` request, and selects an interrupt descriptor
 from supplied resource bytes. It does not evaluate AML, acquire resources, install
 interrupts, dereference device pointers or grant hardware authority.
 
+The [native EDU canary](../../../../../tools/edu-register-canary/README.md#firmware-routing-data)
+also checks three captured q35 interrupt-link resource buffers against IOAPIC
+observations. The canary also queries all 128 decoded q35 firmware routing rows by slot and pin.
+The fixed ObjectStore decoder still reports capacity for a table that large.
+
 ## Upstream and specifications
 
 The source is [rust-osdev/acpi, pci_routing.rs at
@@ -60,6 +65,23 @@ remain 64 objects, 32 namespace entries and 16 path segments. The empty package
 succeeds without traversing members. Shared valid member-chain identities are
 permitted, so 32 captured rows can fit within the object profile.
 
+`routes::decode_row(store, object, budget)` decodes one evaluated package
+through the same field and namespace checks. Its result owns the canonical link
+path or GSI, so callers can reuse a bounded ObjectStore for the next row.
+The native EDU canary stages each of the 128 observed q35 rows this way.
+It resolves bare link names from the PCI0 scope to devices in its parent
+scope and then selects all 128 device/pin pairs.
+
+`literal::select(input, space, scope, device, pin)` accepts an entire static
+AML Package initializer identified by the caller. The outer package can span
+more than the value parser's 1,024-byte input window. Each nested Package must
+fit one window. Its values are parsed in a temporary copy of the supplied
+namespace, then passed to the strict row decoder. Each row has eight value
+steps and uses the canonical 64-object store. Failure in a later row discards
+an earlier match. Extra bytes, incorrect member counts and unsupported terms
+also fail. Selecting the initializer by evaluating a firmware method remains
+a separate interpreter task.
+
 Address and SourceIndex must fit unsigned DWORDs. Address low bits must be FFFF;
 pin must be 0..3. Source accepts Integer zero or a captured NameReference after
 canonical reference unwrapping. Strings are rejected. No implicit unwrapping is
@@ -79,7 +101,10 @@ NameReference/object-query resolver.
 `routes::select(table, device, pin)` validates all populated entries before
 selection, including rows after a prospective match. Every Link must contain a
 valid absolute path. This protects the public API from malformed caller-built
-ordinary tables. `crs_request` returns an inert path/index request and validates
+ordinary tables. `selection::select_rows(rows, device, pin)` accepts a read-only
+slice of decoded rows and also validates entries after the first match. The fixed
+32-entry API delegates to the same selector after checking its count.
+`crs_request` returns an inert path/index request and validates
 that `_CRS` fits the canonical path capacity.
 
 `link_resources::select_buffer` uses canonical `byte_storage::read_bytes`,

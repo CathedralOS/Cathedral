@@ -1,0 +1,93 @@
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {aml}/byte_storage.omg;
+use {execution}/execution_model.omg;
+use {execution}/engine.omg;
+use {execution}/decode_execution.omg;
+use {integers}/integers.omg;
+
+public machine check(
+    state: @mutable |program|::Program
+) -> bool {
+    let text: |engine|::ExecutionResult = call(state, 0x54584554, 1, 3);
+    let string: bool = bytes(state, text, |byte_storage|::ByteKind::String, "BCD");
+    let buffer: |engine|::ExecutionResult = call(state, 0x45545942, 1, 2);
+    let copied: bool = bytes(state, buffer, |byte_storage|::ByteKind::Buffer, "CD");
+    let short: |engine|::ExecutionResult = call(state, 0x54584554, 1, 2);
+    let empty: |engine|::ExecutionResult = call(state, 0x45545942, 0, 2);
+    let padded: |engine|::ExecutionResult = call(state, 0x4655424c, 1, 4);
+    let expected: [u8; 4] = [0x11, 0x22, 0, 0];
+    string && copied && bytes(state, padded, |byte_storage|::ByteKind::Buffer, @expected[..]) && checks_cursor() && short.outcome == |execution_model|::ExecutionOutcome::Capacity
+        && !short.has_value && empty.outcome == |execution_model|::ExecutionOutcome::WorkLimit && !empty.has_value
+}
+
+machine call(
+    state: @mutable |program|::Program,
+    name: u32,
+    limit: u64,
+    length: u64
+) -> |engine|::ExecutionResult {
+    mutable path: |model|::Path;
+    path.absolute = true;
+    path.count = 1;
+    path.segments[0] = name;
+    mutable args: [|model|::Value; 7];
+    |program|::run_program_limited(state, path, @args, 0, |integers|::IntegerSize::EightBytes, 32, limit, length)
+}
+
+machine bytes(
+    state: @|program|::Program,
+    result: |engine|::ExecutionResult,
+    kind: |byte_storage|::ByteKind,
+    expected: @[u8]
+) -> bool {
+    transition result.operand {
+        |execution_model|::Operand::Object { object_id } -> {
+            let read: |byte_storage|::ByteRead = |byte_storage|::read_bytes(@state.source, state.length, state.unit, @state.store, object_id);
+            result.outcome == |execution_model|::ExecutionOutcome::Success && result.has_value && read.outcome == |byte_storage|::ByteOutcome::Success
+                && read.kind == kind && read.length == expected.length && equal(@read.bytes, expected, 0)
+        },
+        _ -> false
+    }
+}
+
+machine equal(
+    data: @[u8; 256],
+    expected: @[u8],
+    index: u64
+) -> bool
+    requires index <= expected.length
+    terminates by expected.length - index
+{
+    transition {
+        index == expected.length -> true,
+        index >= 256 -> false,
+        data [index] != expected[index] -> false,
+        _ -> equal(data, expected, index + 1)
+    }
+}
+
+machine checks_cursor(
+) -> bool {
+    mutable source: [u8; 1024];
+    source[0] = 0x0d;
+    source[1] = 0x41;
+    mutable store: |model|::ObjectStore;
+    mutable frame: |execution_model|::Frame;
+    frame.source_length = 3;
+    frame.end = 2;
+    frame.body.unit = 1;
+    let truncated: |execution_model|::ExecutionOutcome = |decode_execution|::decode_stored_term(@source, @mutable store, 1, @mutable frame);
+    let stopped: bool = truncated == |execution_model|::ExecutionOutcome::Truncated && frame.pc == 0 && store.space.object_count == 0;
+    frame.end = 3;
+    frame.operation_count = 1;
+    let parent: |execution_model|::ExecutionOutcome = |decode_execution|::decode_stored_term(@source, @mutable store, 1, @mutable frame);
+    let rejected: bool = parent == |execution_model|::ExecutionOutcome::InvalidState && frame.pc == 0 && store.space.object_count == 0;
+    frame.operations[0].value_arity = 1;
+    store.space.object_count = 64;
+    let full: |execution_model|::ExecutionOutcome = |decode_execution|::decode_stored_term(@source, @mutable store, 1, @mutable frame);
+    let capacity: bool = full == |execution_model|::ExecutionOutcome::Capacity && frame.pc == 0 && store.space.object_count == 64 && frame.operations[0].count == 0;
+    frame.operation_count = 0;
+    let discarded: |execution_model|::ExecutionOutcome = |decode_execution|::decode_stored_term(@source, @mutable store, 1, @mutable frame);
+    stopped && rejected && capacity && discarded == |execution_model|::ExecutionOutcome::Success && frame.pc == 3 && store.space.object_count == 64
+}
