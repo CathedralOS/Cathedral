@@ -12,7 +12,11 @@ use {runtime}/waiting.omg;
 public const MAX_U64: u64 = 0xffffffffffffffffu64;
 public const MAX_INTERVAL: u64 = 0x7fffffffffffffffu64;
 
-public machine now(gate: @|kernel|::Gate) -> |time|::Tick reaches none {
+public machine now(
+    gate: @|kernel|::Gate
+) -> |time|::Tick
+    reaches none
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     transition clock < |kernel|::ERROR_BASE {
         true -> |time|::read(gate, clock),
@@ -20,30 +24,48 @@ public machine now(gate: @|kernel|::Gate) -> |time|::Tick reaches none {
     }
 }
 
-public machine cpu_us(gate: @|kernel|::Gate) -> |time|::Tick reaches none {
+public machine cpu_us(
+    gate: @|kernel|::Gate
+) -> |time|::Tick
+    reaches none
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     transition clock < |kernel|::ERROR_BASE {
         true -> read_cpu(gate, clock),
         _ -> (|time|::Tick::Failed { code: clock })
     }
-    machine read_cpu(gate: @|kernel|::Gate, clock: u64) -> |time|::Tick reaches none {
-        mutable record: [u64; 8];
-        let status: u64 = |kernel|::Kernel::cpu_read(gate, clock, @mutable record);
-        transition status == 0u64 {
-            true -> (|time|::Tick::Read { value: record[0] }),
-            _ -> (|time|::Tick::Failed { code: status })
+    machine read_cpu(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> |time|::Tick
+        reaches none
+    {
+        mutable cpu_record_words: [u64; 8];
+        let cpu_read_status: u64 = |kernel|::Kernel::cpu_read(gate, clock, @mutable cpu_record_words);
+        transition cpu_read_status == 0u64 {
+            true -> (|time|::Tick::Read { value: cpu_record_words[0] }),
+            _ -> (|time|::Tick::Failed { code: cpu_read_status })
         }
     }
 }
 
-public machine after_checked(gate: @|kernel|::Gate, ticks: u64) -> |time|::Tick reaches none {
+public machine after_checked(
+    gate: @|kernel|::Gate,
+    ticks: u64
+) -> |time|::Tick
+    reaches none
+{
     transition ticks <= MAX_INTERVAL {
         true -> read_and_add(gate, ticks),
         _ -> (|time|::Tick::Failed { code: |kernel|::INVALID_ARGUMENT })
     }
-    machine read_and_add(gate: @|kernel|::Gate, ticks: u64) -> |time|::Tick
-    requires ticks <= MAX_INTERVAL
-    reaches none {
+    machine read_and_add(
+        gate: @|kernel|::Gate,
+        ticks: u64
+    ) -> |time|::Tick
+        requires ticks <= MAX_INTERVAL
+        reaches none
+    {
         let tick: |time|::Tick = now(gate);
         transition tick {
             |time|::Tick::Read { value } -> (|time|::Tick::Read { value: |time|::after(value, ticks) }),
@@ -52,13 +74,24 @@ public machine after_checked(gate: @|kernel|::Gate, ticks: u64) -> |time|::Tick 
     }
 }
 
-public machine port_connect(gate: @|kernel|::Gate, port: u64) -> |ipc|::Opened reaches none {
+public machine port_connect(
+    gate: @|kernel|::Gate,
+    port: u64
+) -> |ipc|::Opened
+    reaches none
+{
     let first: u64 = |kernel|::Kernel::task_connect(gate, port);
     transition first < |kernel|::ERROR_BASE {
         true -> named(gate, first, first + 1u64),
         _ -> (|ipc|::Opened::Failed { code: first })
     }
-    machine named(gate: @|kernel|::Gate, first: u64, second: u64) -> |ipc|::Opened reaches none {
+    machine named(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> |ipc|::Opened
+        reaches none
+    {
         let sender: u64 = |kernel|::Kernel::bootstrap(gate, first);
         let receiver: u64 = |kernel|::Kernel::bootstrap(gate, second);
         transition sender < |kernel|::ERROR_BASE && receiver < |kernel|::ERROR_BASE {
@@ -68,15 +101,23 @@ public machine port_connect(gate: @|kernel|::Gate, port: u64) -> |ipc|::Opened r
     }
 }
 
-public machine wait_until(gate: @|kernel|::Gate, child: u64, deadline: u64) -> |task|::Exit
-reaches none blocks? {
+public machine wait_until(
+    gate: @|kernel|::Gate,
+    child: u64,
+    deadline: u64
+) -> |task|::Exit
+    reaches none
+    blocks?
+{
     mutable outcome: [u64; 5];
     let status: u64 = blocks? |kernel|::Kernel::task_wait_until(gate, child, @mutable outcome, deadline);
     transition status < |kernel|::ERROR_BASE {
         true -> decode(outcome),
         _ -> (|task|::Exit::Failed { code: status })
     }
-    machine decode(outcome: [u64; 5]) -> |task|::Exit {
+    machine decode(
+        outcome: [u64; 5]
+    ) -> |task|::Exit {
         transition outcome[0] {
             0u64 -> (|task|::Exit::Returned { status: outcome[1] }),
             1u64 -> (|task|::Exit::Fault { vector: outcome[1], error: outcome[2], address: outcome[3], instruction: outcome[4] }),
@@ -86,32 +127,58 @@ reaches none blocks? {
     }
 }
 
-public machine yield_times(gate: @|kernel|::Gate, count: u64)
-reaches none blocks?
-terminates by count -> |nat|::Nat::Descending {
+public machine yield_times(
+    gate: @|kernel|::Gate,
+    count: u64
+)
+    reaches none
+    blocks?
+    terminates by count -> |nat|::Nat::Descending
+{
     transition count > 0u64 {
         true -> blocks? step(gate, count),
         _ -> done()
     }
-    machine step(gate: @|kernel|::Gate, count: u64)
-    requires count > 0u64
-    reaches none blocks?
-    terminates by count -> |nat|::Nat::Descending {
+    machine step(
+        gate: @|kernel|::Gate,
+        count: u64
+    )
+        requires count > 0u64
+        reaches none
+        blocks?
+        terminates by count -> |nat|::Nat::Descending
+    {
         let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
         blocks? yield_times(gate, count - 1u64)
     }
-    machine done() {}
+    machine done() {
+    }
 }
 
-public machine server_next(gate: @|kernel|::Gate, listener: @mutable |server|::Server, clock: u64) -> |server|::Event
-reaches none blocks? terminates? {
+public machine server_next(
+    gate: @|kernel|::Gate,
+    listener: @mutable |server|::Server,
+    clock: u64
+) -> |server|::Event
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? polled(gate, listener, clock, value),
         |time|::Tick::Failed { code } -> (|server|::Event::Failed { code: code })
     }
-    machine polled(gate: @|kernel|::Gate, listener: @mutable |server|::Server, clock: u64, current: u64) -> |server|::Event
-    reaches none blocks? terminates? {
+    machine polled(
+        gate: @|kernel|::Gate,
+        listener: @mutable |server|::Server,
+        clock: u64,
+        current: u64
+    ) -> |server|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         let event: |server|::Event = blocks? |server|::poll(gate, listener, current);
         transition event {
             |server|::Event::Pending -> blocks? park(gate, listener, clock, current),
@@ -119,8 +186,16 @@ reaches none blocks? terminates? {
             |server|::Event::Failed { code } -> (|server|::Event::Failed { code: code })
         }
     }
-    machine park(gate: @|kernel|::Gate, listener: @mutable |server|::Server, clock: u64, current: u64) -> |server|::Event
-    reaches none blocks? terminates? {
+    machine park(
+        gate: @|kernel|::Gate,
+        listener: @mutable |server|::Server,
+        clock: u64,
+        current: u64
+    ) -> |server|::Event
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable set: |waiting|::Set;
         |waiting|::reset(@mutable set, |time|::after(current, 100u64));
         |server|::watch(listener, @mutable set);
@@ -129,15 +204,32 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine client_collect(gate: @|kernel|::Gate, peer: @mutable |connection|::Peer, clock: u64, deadline: u64) -> |connection|::Reply
-reaches none blocks? terminates? {
+public machine client_collect(
+    gate: @|kernel|::Gate,
+    peer: @mutable |connection|::Peer,
+    clock: u64,
+    deadline: u64
+) -> |connection|::Reply
+    reaches none
+    blocks?
+    terminates?
+{
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition tick {
         |time|::Tick::Read { value } -> blocks? polled(gate, peer, clock, deadline, value),
         |time|::Tick::Failed { code } -> (|connection|::Reply::Failed { code: code })
     }
-    machine polled(gate: @|kernel|::Gate, peer: @mutable |connection|::Peer, clock: u64, deadline: u64, current: u64) -> |connection|::Reply
-    reaches none blocks? terminates? {
+    machine polled(
+        gate: @|kernel|::Gate,
+        peer: @mutable |connection|::Peer,
+        clock: u64,
+        deadline: u64,
+        current: u64
+    ) -> |connection|::Reply
+        reaches none
+        blocks?
+        terminates?
+    {
         let reply: |connection|::Reply = blocks? |connection|::poll(gate, peer, current);
         transition reply {
             |connection|::Reply::Pending -> blocks? park(gate, peer, clock, deadline),
@@ -147,8 +239,16 @@ reaches none blocks? terminates? {
             |connection|::Reply::Failed { code } -> (|connection|::Reply::Failed { code: code })
         }
     }
-    machine park(gate: @|kernel|::Gate, peer: @mutable |connection|::Peer, clock: u64, deadline: u64) -> |connection|::Reply
-    reaches none blocks? terminates? {
+    machine park(
+        gate: @|kernel|::Gate,
+        peer: @mutable |connection|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> |connection|::Reply
+        reaches none
+        blocks?
+        terminates?
+    {
         let status: u64 = blocks? |connection|::wait(gate, peer, deadline);
         transition status < |kernel|::ERROR_BASE {
             true -> blocks? client_collect(gate, peer, clock, deadline),
@@ -157,32 +257,55 @@ reaches none blocks? terminates? {
     }
 }
 
-public machine write_marker(gate: @|kernel|::Gate, text: @[u8]) -> bool reaches none {
+public machine write_marker(
+    gate: @|kernel|::Gate,
+    text: @[u8]
+) -> bool
+    reaches none
+{
     let len: u64 = text.length;
     transition len <= 256u64 {
         true -> copy_and_write(gate, text, len),
         _ -> (false)
     }
-    machine copy_and_write(gate: @|kernel|::Gate, text: @[u8], len: u64) -> bool
-    requires len <= 256u64 && len == text.length
-    reaches none {
+    machine copy_and_write(
+        gate: @|kernel|::Gate,
+        text: @[u8],
+        len: u64
+    ) -> bool
+        requires len <= 256u64 && len == text.length
+        reaches none
+    {
         mutable buf: [u8; 256];
         copy_loop(text, @mutable buf, 0u64, len);
         |kernel|::Kernel::write_bytes(gate, @buf, len) == len
     }
-    machine copy_loop(src: @[u8], dst: @mutable [u8; 256], i: u64, len: u64)
-    requires i <= len && len <= 256u64 && len == src.length
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+    machine copy_loop(
+        src: @[u8],
+        dst: @mutable [u8; 256],
+        i: u64,
+        len: u64
+    )
+        requires i <= len && len <= 256u64 && len == src.length
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
         transition i < len {
             true -> step(src, dst, i, len),
             _ -> done()
         }
     }
-    machine step(src: @[u8], dst: @mutable [u8; 256], i: u64, len: u64)
-    requires i < len && len <= 256u64 && len == src.length
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+    machine step(
+        src: @[u8],
+        dst: @mutable [u8; 256],
+        i: u64,
+        len: u64
+    )
+        requires i < len && len <= 256u64 && len == src.length
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
         dst[i] = src[i];
         copy_loop(src, dst, i + 1u64, len)
     }
-    machine done() {}
+    machine done() {
+    }
 }

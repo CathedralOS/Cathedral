@@ -9,7 +9,13 @@ use helpers.omg;
 
 const SAMPLES: u64 = 16u64;
 
-public machine periodic(gate: @|kernel|::Gate) -> u64 reaches none blocks? terminates? {
+public machine periodic(
+    gate: @|kernel|::Gate
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     let clock: u64 = |kernel|::Kernel::clock(gate);
     let tick: |time|::Tick = |time|::read(gate, clock);
     transition clock < |kernel|::ERROR_BASE {
@@ -17,273 +23,517 @@ public machine periodic(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         _ -> (1u64)
     }
 
-    machine start_periodic(gate: @|kernel|::Gate, clock: u64, tick: |time|::Tick) -> u64
-    reaches none blocks? terminates? {
+    machine start_periodic(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? collect_all(gate, clock, |time|::after(value, 8u64)),
             |time|::Tick::Failed { code } -> (2u64)
         }
     }
 
-    machine collect_all(gate: @|kernel|::Gate, clock: u64, first_release: u64) -> u64
-    reaches none blocks? terminates? {
+    machine collect_all(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        first_release: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         mutable releases: [u64; 16];
         mutable starts: [u64; 16];
         mutable finishes: [u64; 16];
-        mutable cpus: [u64; 16];
-        let ok: bool = blocks? sample_loop(gate, clock, first_release, 0u64,
-            @mutable releases, @mutable starts, @mutable finishes, @mutable cpus);
+        mutable cpu_elapsed_samples: [u64; 16];
+        let ok: bool = blocks? sample_loop(
+            gate,
+            clock,
+            first_release,
+            0u64,
+            @mutable releases,
+            @mutable starts,
+            @mutable finishes,
+            @mutable cpu_elapsed_samples
+        );
         transition ok {
-            true -> print_loop(gate, 0u64, @releases, @starts, @finishes, @cpus),
+            true -> print_loop(gate, 0u64, @releases, @starts, @finishes, @cpu_elapsed_samples),
             _ -> (3u64)
         }
     }
 
-    machine sample_loop(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16]) -> bool
-    requires idx <= SAMPLES
-    reaches none blocks? terminates? {
-        transition idx < SAMPLES {
-            true -> blocks? sample_one(gate, clock, release, idx, releases, starts, finishes, cpus),
+    machine sample_loop(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16]
+    ) -> bool
+        requires sample_index <= SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition sample_index < SAMPLES {
+            true -> blocks? sample_one(gate, clock, release, sample_index, releases, starts, finishes, cpu_elapsed_samples),
             _ -> (true)
         }
     }
 
-    machine sample_one(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16]) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
+    machine sample_one(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16]
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
         let parked: u64 = blocks? |time|::park_until(gate, release);
         let start_tick: |time|::Tick = |time|::read(gate, clock);
         let cpu_start: |time|::Tick = read_cpu(gate, clock);
         transition parked == |kernel|::TIMED_OUT {
-            true -> blocks? unpack_start(gate, clock, release, idx, releases, starts, finishes, cpus, start_tick, cpu_start),
+            true -> blocks? unpack_start(gate, clock, release, sample_index, releases, starts, finishes, cpu_elapsed_samples, start_tick, cpu_start),
             _ -> (false)
         }
     }
 
-    machine unpack_start(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_tick: |time|::Tick, cpu_start: |time|::Tick) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
+    machine unpack_start(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick: |time|::Tick,
+        cpu_start: |time|::Tick
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
         transition start_tick {
-            |time|::Tick::Read { value } -> blocks? unpack_cpu(gate, clock, release, idx, releases, starts, finishes, cpus, value, cpu_start),
+            |time|::Tick::Read { value } ->
+                blocks? unpack_cpu(gate, clock, release, sample_index, releases, starts, finishes, cpu_elapsed_samples, value, cpu_start),
             |time|::Tick::Failed { code } -> (false)
         }
     }
 
-    machine unpack_cpu(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_val: u64, cpu_start: |time|::Tick) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
+    machine unpack_cpu(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick_value: u64,
+        cpu_start: |time|::Tick
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
         transition cpu_start {
-            |time|::Tick::Read { value } -> blocks? work_and_record(gate, clock, release, idx, releases, starts, finishes, cpus, start_val, value),
+            |time|::Tick::Read { value } ->
+                blocks? work_and_record(gate, clock, release, sample_index, releases, starts, finishes, cpu_elapsed_samples, start_tick_value, value),
             |time|::Tick::Failed { code } -> (false)
         }
     }
 
-    machine work_and_record(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_val: u64, cpu0: u64) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
-        transition |time|::reached(start_val, release) {
-            true -> blocks? burn_cpu(gate, clock, release, idx, releases, starts, finishes, cpus, start_val, cpu0),
+    machine work_and_record(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick_value: u64,
+        starting_cpu_us: u64
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::reached(start_tick_value, release) {
+            true -> blocks? burn_cpu(gate, clock, release, sample_index, releases, starts, finishes, cpu_elapsed_samples, start_tick_value, starting_cpu_us),
             _ -> (false)
         }
     }
 
-    machine burn_cpu(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_val: u64, cpu0: u64) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
+    machine burn_cpu(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick_value: u64,
+        starting_cpu_us: u64
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
         let now_cpu: |time|::Tick = read_cpu(gate, clock);
         transition now_cpu {
-            |time|::Tick::Read { value } -> blocks? check_burn(gate, clock, release, idx, releases, starts, finishes, cpus, start_val, cpu0, value),
+            |time|::Tick::Read { value } ->
+                blocks? check_burn(
+                    gate,
+                    clock,
+                    release,
+                    sample_index,
+                    releases,
+                    starts,
+                    finishes,
+                    cpu_elapsed_samples,
+                    start_tick_value,
+                    starting_cpu_us,
+                    value
+                ),
             |time|::Tick::Failed { code } -> (false)
         }
     }
 
-    machine check_burn(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_val: u64, cpu0: u64, cpu_now: u64) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
-        let delta: u64 = wrapping_sub(cpu_now, cpu0);
+    machine check_burn(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick_value: u64,
+        starting_cpu_us: u64,
+        cpu_now: u64
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
+        let delta: u64 = wrapping_sub(cpu_now, starting_cpu_us);
         transition delta < 1000u64 {
-            true -> blocks? burn_cpu(gate, clock, release, idx, releases, starts, finishes, cpus, start_val, cpu0),
-            _ -> blocks? record_finish(gate, clock, release, idx, releases, starts, finishes, cpus, start_val, cpu0)
+            true -> blocks? burn_cpu(gate, clock, release, sample_index, releases, starts, finishes, cpu_elapsed_samples, start_tick_value, starting_cpu_us),
+            _ -> blocks? record_finish(gate, clock, release, sample_index, releases, starts, finishes, cpu_elapsed_samples, start_tick_value, starting_cpu_us)
         }
     }
 
-    machine record_finish(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_val: u64, cpu0: u64) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
+    machine record_finish(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick_value: u64,
+        starting_cpu_us: u64
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
         let fin_tick: |time|::Tick = |time|::read(gate, clock);
         let fin_cpu: |time|::Tick = read_cpu(gate, clock);
         transition fin_tick {
-            |time|::Tick::Read { value } -> blocks? record_cpu(gate, clock, release, idx, releases, starts, finishes, cpus, start_val, cpu0, value, fin_cpu),
+            |time|::Tick::Read { value } ->
+                blocks? record_cpu(
+                    gate,
+                    clock,
+                    release,
+                    sample_index,
+                    releases,
+                    starts,
+                    finishes,
+                    cpu_elapsed_samples,
+                    start_tick_value,
+                    starting_cpu_us,
+                    value,
+                    fin_cpu
+                ),
             |time|::Tick::Failed { code } -> (false)
         }
     }
 
-    machine record_cpu(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_val: u64, cpu0: u64, fin_val: u64, fin_cpu: |time|::Tick) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
+    machine record_cpu(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick_value: u64,
+        starting_cpu_us: u64,
+        finish_tick_value: u64,
+        fin_cpu: |time|::Tick
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
         transition fin_cpu {
-            |time|::Tick::Read { value } -> blocks? store_and_next(gate, clock, release, idx, releases, starts, finishes, cpus, start_val, fin_val, wrapping_sub(value, cpu0)),
+            |time|::Tick::Read { value } ->
+                blocks? store_and_next(
+                    gate,
+                    clock,
+                    release,
+                    sample_index,
+                    releases,
+                    starts,
+                    finishes,
+                    cpu_elapsed_samples,
+                    start_tick_value,
+                    finish_tick_value,
+                    wrapping_sub(value, starting_cpu_us)
+                ),
             |time|::Tick::Failed { code } -> (false)
         }
     }
 
-    machine store_and_next(gate: @|kernel|::Gate, clock: u64, release: u64, idx: u64,
-        releases: @mutable [u64; 16], starts: @mutable [u64; 16],
-        finishes: @mutable [u64; 16], cpus: @mutable [u64; 16],
-        start_val: u64, fin_val: u64, cpu_delta: u64) -> bool
-    requires idx < SAMPLES
-    reaches none blocks? terminates? {
-        releases[idx] = release;
-        starts[idx] = start_val;
-        finishes[idx] = fin_val;
-        cpus[idx] = cpu_delta;
+    machine store_and_next(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        release: u64,
+        sample_index: u64,
+        releases: @mutable [u64; 16],
+        starts: @mutable [u64; 16],
+        finishes: @mutable [u64; 16],
+        cpu_elapsed_samples: @mutable [u64; 16],
+        start_tick_value: u64,
+        finish_tick_value: u64,
+        elapsed_cpu_us: u64
+    ) -> bool
+        requires sample_index < SAMPLES
+        reaches none
+        blocks?
+        terminates?
+    {
+        releases[sample_index] = release;
+        starts[sample_index] = start_tick_value;
+        finishes[sample_index] = finish_tick_value;
+        cpu_elapsed_samples[sample_index] = elapsed_cpu_us;
         // Absolute releases expose lateness; delaying the next release until
         // completion would silently hide missed periods.
-        blocks? sample_loop(gate, clock, |time|::after(release, 8u64), idx + 1u64,
-            releases, starts, finishes, cpus)
+        blocks? sample_loop(gate, clock, |time|::after(release, 8u64), sample_index + 1u64, releases, starts, finishes, cpu_elapsed_samples)
     }
 
-    machine read_cpu(gate: @|kernel|::Gate, clock: u64) -> |time|::Tick reaches none {
-        mutable rec: [u64; 8];
-        let st: u64 = |kernel|::Kernel::cpu_read(gate, clock, @mutable rec);
-        transition st == 0u64 {
-            true -> (|time|::Tick::Read { value: rec[0] }),
-            _ -> (|time|::Tick::Failed { code: st })
+    machine read_cpu(
+        gate: @|kernel|::Gate,
+        clock: u64
+    ) -> |time|::Tick
+        reaches none
+    {
+        mutable cpu_record_words: [u64; 8];
+        let cpu_read_status: u64 = |kernel|::Kernel::cpu_read(gate, clock, @mutable cpu_record_words);
+        transition cpu_read_status == 0u64 {
+            true -> (|time|::Tick::Read { value: cpu_record_words[0] }),
+            _ -> (|time|::Tick::Failed { code: cpu_read_status })
         }
     }
 
-    machine wrapping_sub(a: u64, b: u64) -> u64 {
+    machine wrapping_sub(
+        a: u64,
+        b: u64
+    ) -> u64 {
         ((a as + |numeric_policy|::Wrapping) - (b as + |numeric_policy|::Wrapping)) as - |numeric_policy|::Wrapping
     }
 
-    machine print_loop(gate: @|kernel|::Gate, idx: u64,
-        releases: @[u64; 16], starts: @[u64; 16],
-        finishes: @[u64; 16], cpus: @[u64; 16]) -> u64
-    requires idx <= SAMPLES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(SAMPLES) {
-        transition idx < SAMPLES {
-            true -> print_one(gate, idx, releases, starts, finishes, cpus),
+    machine print_loop(
+        gate: @|kernel|::Gate,
+        sample_index: u64,
+        releases: @[u64; 16],
+        starts: @[u64; 16],
+        finishes: @[u64; 16],
+        cpu_elapsed_samples: @[u64; 16]
+    ) -> u64
+        requires sample_index <= SAMPLES
+        reaches none
+        terminates by sample_index -> |nat|::Nat::IncreasingTo(SAMPLES)
+    {
+        transition sample_index < SAMPLES {
+            true -> print_one(gate, sample_index, releases, starts, finishes, cpu_elapsed_samples),
             _ -> (0u64)
         }
     }
 
-    machine print_one(gate: @|kernel|::Gate, idx: u64,
-        releases: @[u64; 16], starts: @[u64; 16],
-        finishes: @[u64; 16], cpus: @[u64; 16]) -> u64
-    requires idx < SAMPLES
-    reaches none
-    terminates by idx -> |nat|::Nat::IncreasingTo(SAMPLES) {
+    machine print_one(
+        gate: @|kernel|::Gate,
+        sample_index: u64,
+        releases: @[u64; 16],
+        starts: @[u64; 16],
+        finishes: @[u64; 16],
+        cpu_elapsed_samples: @[u64; 16]
+    ) -> u64
+        requires sample_index < SAMPLES
+        reaches none
+        terminates by sample_index -> |nat|::Nat::IncreasingTo(SAMPLES)
+    {
         mutable line: [u8; 256];
         let p0: [u8; 19] = "CPU_TIMING release=";
         let p1: [u8; 7] = " start=";
         let p2: [u8; 8] = " finish=";
         let p3: [u8; 8] = " cpu_us=";
         let n0: u64 = append_slice(@mutable line, 0u64, @p0[..]);
-        let n1: u64 = append_u64(@mutable line, n0, releases[idx]);
+        let n1: u64 = append_u64(@mutable line, n0, releases[sample_index]);
         let n2: u64 = append_slice(@mutable line, n1, @p1[..]);
-        let n3: u64 = append_u64(@mutable line, n2, starts[idx]);
+        let n3: u64 = append_u64(@mutable line, n2, starts[sample_index]);
         let n4: u64 = append_slice(@mutable line, n3, @p2[..]);
-        let n5: u64 = append_u64(@mutable line, n4, finishes[idx]);
+        let n5: u64 = append_u64(@mutable line, n4, finishes[sample_index]);
         let n6: u64 = append_slice(@mutable line, n5, @p3[..]);
-        let n7: u64 = append_u64(@mutable line, n6, cpus[idx]);
+        let n7: u64 = append_u64(@mutable line, n6, cpu_elapsed_samples[sample_index]);
         let total: u64 = append_byte(@mutable line, n7, 10u8);
         let written: u64 = write_line(gate, @line, total);
         transition written == total {
-            true -> print_loop(gate, idx + 1u64, releases, starts, finishes, cpus),
+            true -> print_loop(gate, sample_index + 1u64, releases, starts, finishes, cpu_elapsed_samples),
             _ -> (4u64)
         }
     }
 
-    machine write_line(gate: @|kernel|::Gate, line: @[u8; 256], len: u64) -> u64
-    requires len <= 256u64
-    reaches none {
+    machine write_line(
+        gate: @|kernel|::Gate,
+        line: @[u8; 256],
+        len: u64
+    ) -> u64
+        requires len <= 256u64
+        reaches none
+    {
         |kernel|::Kernel::write_bytes(gate, line, len)
     }
 
-    machine append_byte(dst: @mutable [u8; 256], pos: u64, b: u8) -> u64
-    requires pos <= 256u64
-    ensures result <= 256u64 {
+    machine append_byte(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        b: u8
+    ) -> u64
+        requires pos <= 256u64
+        ensures result <= 256u64
+    {
         transition pos < 256u64 {
             true -> put(dst, pos, b),
             _ -> (pos)
         }
-        machine put(dst: @mutable [u8; 256], pos: u64, b: u8) -> u64
-        requires pos < 256u64
-        ensures result <= 256u64 {
+        machine put(
+            dst: @mutable [u8; 256],
+            pos: u64,
+            b: u8
+        ) -> u64
+            requires pos < 256u64
+            ensures result <= 256u64
+        {
             dst[pos] = b;
             pos + 1u64
         }
     }
 
-    machine append_slice(dst: @mutable [u8; 256], pos: u64, src: @[u8]) -> u64
-    requires pos <= 256u64
-    ensures result <= 256u64 {
+    machine append_slice(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        src: @[u8]
+    ) -> u64
+        requires pos <= 256u64
+        ensures result <= 256u64
+    {
         copy_step(dst, pos, src, 0u64, src.length)
     }
 
-    machine copy_step(dst: @mutable [u8; 256], pos: u64, src: @[u8], i: u64, len: u64) -> u64
-    requires pos <= 256u64 && i <= len && len == src.length
-    ensures result <= 256u64
-    terminates by i -> |nat|::Nat::IncreasingTo(len) {
+    machine copy_step(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        src: @[u8],
+        i: u64,
+        len: u64
+    ) -> u64
+        requires pos <= 256u64 && i <= len && len == src.length
+        ensures result <= 256u64
+        terminates by i -> |nat|::Nat::IncreasingTo(len)
+    {
         transition i < len && pos < 256u64 {
             true -> copy_one(dst, pos, src, i, len),
             _ -> (pos)
         }
-        machine copy_one(dst: @mutable [u8; 256], pos: u64, src: @[u8], i: u64, len: u64) -> u64
-        requires pos < 256u64 && i < len && len == src.length
-        ensures result <= 256u64
-        terminates by i -> |nat|::Nat::IncreasingTo(len) {
+        machine copy_one(
+            dst: @mutable [u8; 256],
+            pos: u64,
+            src: @[u8],
+            i: u64,
+            len: u64
+        ) -> u64
+            requires pos < 256u64 && i < len && len == src.length
+            ensures result <= 256u64
+            terminates by i -> |nat|::Nat::IncreasingTo(len)
+        {
             dst[pos] = src[i];
             copy_step(dst, pos + 1u64, src, i + 1u64, len)
         }
     }
 
-    machine append_u64(dst: @mutable [u8; 256], pos: u64, value: u64) -> u64
-    requires pos <= 256u64
-    ensures result <= 256u64 {
+    machine append_u64(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        value: u64
+    ) -> u64
+        requires pos <= 256u64
+        ensures result <= 256u64
+    {
         mutable digits: [u8; 20];
         let count: u64 = extract_digits(@mutable digits, value, 0u64);
         emit_digits(dst, pos, @digits, count)
     }
 
-    machine extract_digits(digits: @mutable [u8; 20], value: u64, count: u64) -> u64
-    requires count <= 20u64
-    ensures result <= 20u64
-    terminates by count -> |nat|::Nat::IncreasingTo(20u64) {
+    machine extract_digits(
+        digits: @mutable [u8; 20],
+        value: u64,
+        count: u64
+    ) -> u64
+        requires count <= 20u64
+        ensures result <= 20u64
+        terminates by count -> |nat|::Nat::IncreasingTo(20u64)
+    {
         transition count < 20u64 {
             true -> push_digit(digits, value, count),
             _ -> (count)
         }
-        machine push_digit(digits: @mutable [u8; 20], value: u64, count: u64) -> u64
-        requires count < 20u64
-        ensures result <= 20u64
-        terminates by count -> |nat|::Nat::IncreasingTo(20u64) {
+        machine push_digit(
+            digits: @mutable [u8; 20],
+            value: u64,
+            count: u64
+        ) -> u64
+            requires count < 20u64
+            ensures result <= 20u64
+            terminates by count -> |nat|::Nat::IncreasingTo(20u64)
+        {
             let rem: u64 = value % 10u64;
             digits[count] = (48u64 + rem) as u8;
             let next: u64 = value / 10u64;
@@ -294,40 +544,68 @@ public machine periodic(gate: @|kernel|::Gate) -> u64 reaches none blocks? termi
         }
     }
 
-    machine emit_digits(dst: @mutable [u8; 256], pos: u64, digits: @[u8; 20], rem: u64) -> u64
-    requires pos <= 256u64 && rem <= 20u64
-    ensures result <= 256u64
-    terminates by rem -> |nat|::Nat::Descending {
+    machine emit_digits(
+        dst: @mutable [u8; 256],
+        pos: u64,
+        digits: @[u8; 20],
+        rem: u64
+    ) -> u64
+        requires pos <= 256u64 && rem <= 20u64
+        ensures result <= 256u64
+        terminates by rem -> |nat|::Nat::Descending
+    {
         transition rem > 0u64 && pos < 256u64 {
             true -> emit_one(dst, pos, digits, rem),
             _ -> (pos)
         }
-        machine emit_one(dst: @mutable [u8; 256], pos: u64, digits: @[u8; 20], rem: u64) -> u64
-        requires pos < 256u64 && rem > 0u64 && rem <= 20u64
-        ensures result <= 256u64
-        terminates by rem -> |nat|::Nat::Descending {
+        machine emit_one(
+            dst: @mutable [u8; 256],
+            pos: u64,
+            digits: @[u8; 20],
+            rem: u64
+        ) -> u64
+            requires pos < 256u64 && rem > 0u64 && rem <= 20u64
+            ensures result <= 256u64
+            terminates by rem -> |nat|::Nat::Descending
+        {
             dst[pos] = digits[rem - 1u64];
             emit_digits(dst, pos + 1u64, digits, rem - 1u64)
         }
     }
 }
 
-public machine noise(gate: @|kernel|::Gate, yielding: u64) -> u64
-reaches none blocks? terminates? {
+public machine noise(
+    gate: @|kernel|::Gate,
+    yielding: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
     transition yielding >= 2u64 {
         true -> blocks? memory_pressure(gate, pressure_pages(yielding)),
         _ -> blocks? cpu_noise(gate, yielding)
     }
 
-    machine pressure_pages(yielding: u64) -> u64 ensures result >= 1u64 && result <= 512u64 {
+    machine pressure_pages(
+        yielding: u64
+    ) -> u64
+        ensures result >= 1u64 && result <= 512u64
+    {
         transition yielding == 2u64 {
             true -> (1u64),
             _ -> (128u64)
         }
     }
 
-    machine cpu_noise(gate: @|kernel|::Gate, yielding: u64) -> u64
-    reaches none blocks? terminates? {
+    machine cpu_noise(
+        gate: @|kernel|::Gate,
+        yielding: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let clock: u64 = |kernel|::Kernel::clock(gate);
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition clock < |kernel|::ERROR_BASE {
@@ -336,16 +614,32 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine start_noise(gate: @|kernel|::Gate, yielding: u64, clock: u64, tick: |time|::Tick) -> u64
-    reaches none blocks? terminates? {
+    machine start_noise(
+        gate: @|kernel|::Gate,
+        yielding: u64,
+        clock: u64,
+        tick: |time|::Tick
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? noise_loop(gate, yielding, clock, |time|::after(value, 240u64)),
             |time|::Tick::Failed { code } -> (2u64)
         }
     }
 
-    machine noise_loop(gate: @|kernel|::Gate, yielding: u64, clock: u64, stop: u64) -> u64
-    reaches none blocks? terminates? {
+    machine noise_loop(
+        gate: @|kernel|::Gate,
+        yielding: u64,
+        clock: u64,
+        stop: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? check_noise(gate, yielding, clock, stop, value),
@@ -353,30 +647,61 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_noise(gate: @|kernel|::Gate, yielding: u64, clock: u64, stop: u64, current: u64) -> u64
-    reaches none blocks? terminates? {
+    machine check_noise(
+        gate: @|kernel|::Gate,
+        yielding: u64,
+        clock: u64,
+        stop: u64,
+        current: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition |time|::reached(current, stop) {
             true -> (0u64),
             _ -> blocks? noise_step(gate, yielding, clock, stop)
         }
     }
 
-    machine noise_step(gate: @|kernel|::Gate, yielding: u64, clock: u64, stop: u64) -> u64
-    reaches none blocks? terminates? {
+    machine noise_step(
+        gate: @|kernel|::Gate,
+        yielding: u64,
+        clock: u64,
+        stop: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition yielding != 0u64 {
             true -> blocks? do_yield(gate, yielding, clock, stop),
             _ -> blocks? noise_loop(gate, yielding, clock, stop)
         }
-        machine do_yield(gate: @|kernel|::Gate, yielding: u64, clock: u64, stop: u64) -> u64
-        reaches none blocks? terminates? {
+        machine do_yield(
+            gate: @|kernel|::Gate,
+            yielding: u64,
+            clock: u64,
+            stop: u64
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
             let ignored: u64 = blocks? |kernel|::Kernel::yield_now(gate);
             blocks? noise_loop(gate, yielding, clock, stop)
         }
     }
 
-    machine memory_pressure(gate: @|kernel|::Gate, pages: u64) -> u64
-    requires pages >= 1u64 && pages <= 512u64
-    reaches none blocks? terminates? {
+    machine memory_pressure(
+        gate: @|kernel|::Gate,
+        pages: u64
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let clock: u64 = |kernel|::Kernel::clock(gate);
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition clock < |kernel|::ERROR_BASE {
@@ -385,18 +710,35 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine start_pressure(gate: @|kernel|::Gate, pages: u64, clock: u64, tick: |time|::Tick) -> u64
-    requires pages >= 1u64 && pages <= 512u64
-    reaches none blocks? terminates? {
+    machine start_pressure(
+        gate: @|kernel|::Gate,
+        pages: u64,
+        clock: u64,
+        tick: |time|::Tick
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition tick {
             |time|::Tick::Read { value } -> blocks? pressure_loop(gate, pages, clock, |time|::after(value, 240u64), 0u64),
             |time|::Tick::Failed { code } -> (2u64)
         }
     }
 
-    machine pressure_loop(gate: @|kernel|::Gate, pages: u64, clock: u64, stop: u64, cycles: u64) -> u64
-    requires pages >= 1u64 && pages <= 512u64
-    reaches none blocks? terminates? {
+    machine pressure_loop(
+        gate: @|kernel|::Gate,
+        pages: u64,
+        clock: u64,
+        stop: u64,
+        cycles: u64
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let tick: |time|::Tick = |time|::read(gate, clock);
         transition tick {
             |time|::Tick::Read { value } -> blocks? check_pressure(gate, pages, clock, stop, cycles, value),
@@ -404,18 +746,37 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine check_pressure(gate: @|kernel|::Gate, pages: u64, clock: u64, stop: u64, cycles: u64, current: u64) -> u64
-    requires pages >= 1u64 && pages <= 512u64
-    reaches none blocks? terminates? {
+    machine check_pressure(
+        gate: @|kernel|::Gate,
+        pages: u64,
+        clock: u64,
+        stop: u64,
+        cycles: u64,
+        current: u64
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64
+        reaches none
+        blocks?
+        terminates?
+    {
         transition cycles == 0u64 || !|time|::reached(current, stop) {
             true -> blocks? pressure_cycle(gate, pages, clock, stop, cycles),
             _ -> blocks? leave_four(gate, pages, 0u64)
         }
     }
 
-    machine pressure_cycle(gate: @|kernel|::Gate, pages: u64, clock: u64, stop: u64, cycles: u64) -> u64
-    requires pages >= 1u64 && pages <= 512u64
-    reaches none blocks? terminates? {
+    machine pressure_cycle(
+        gate: @|kernel|::Gate,
+        pages: u64,
+        clock: u64,
+        stop: u64,
+        cycles: u64
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
         let zeroed: u64 = |kernel|::Kernel::memory_raw_check(gate, handle, 0u64, 0u64);
         mutable wbuf: [u8; 4096];
@@ -428,14 +789,15 @@ reaches none blocks? terminates? {
         let read: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, handle, 0u64, @mutable rbuf, 1u64);
         let released: u64 = blocks? |kernel|::Kernel::memory_release(gate, handle);
         let next_cycles: u64 = saturate_inc(cycles);
-        transition handle < |kernel|::ERROR_BASE && zeroed == 0u64 && wrote == 0u64
-            && frozen == 0u64 && read == 0u64 && rbuf[0] == 0x5au8 && released == 0u64 {
+        transition handle < |kernel|::ERROR_BASE && zeroed == 0u64 && wrote == 0u64 && frozen == 0u64 && read == 0u64 && rbuf[0] == 0x5au8 && released == 0u64 {
             true -> blocks? pressure_loop(gate, pages, clock, stop, next_cycles),
             _ -> (4u64)
         }
     }
 
-    machine saturate_inc(value: u64) -> u64 {
+    machine saturate_inc(
+        value: u64
+    ) -> u64 {
         transition value < |helpers|::MAX_U64 {
             true -> (value + 1u64),
             _ -> (value)
@@ -444,20 +806,32 @@ reaches none blocks? terminates? {
 
     // Leave four owned objects, two frozen+unmapped and two private+mapped,
     // for production task-exit cleanup.
-    machine leave_four(gate: @|kernel|::Gate, pages: u64, idx: u64) -> u64
-    requires pages >= 1u64 && pages <= 512u64 && idx <= 4u64
-    reaches none blocks?
-    terminates by idx -> |nat|::Nat::IncreasingTo(4u64) {
+    machine leave_four(
+        gate: @|kernel|::Gate,
+        pages: u64,
+        idx: u64
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64 && idx <= 4u64
+        reaches none
+        blocks?
+        terminates by idx -> |nat|::Nat::IncreasingTo(4u64)
+    {
         transition idx < 4u64 {
             true -> blocks? leave_one(gate, pages, idx),
             _ -> (0u64)
         }
     }
 
-    machine leave_one(gate: @|kernel|::Gate, pages: u64, idx: u64) -> u64
-    requires pages >= 1u64 && pages <= 512u64 && idx < 4u64
-    reaches none blocks?
-    terminates by idx -> |nat|::Nat::IncreasingTo(4u64) {
+    machine leave_one(
+        gate: @|kernel|::Gate,
+        pages: u64,
+        idx: u64
+    ) -> u64
+        requires pages >= 1u64 && pages <= 512u64 && idx < 4u64
+        reaches none
+        blocks?
+        terminates by idx -> |nat|::Nat::IncreasingTo(4u64)
+    {
         let handle: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, pages);
         let frozen_ok: bool = blocks? maybe_freeze(gate, handle, idx < 2u64);
         transition handle < |kernel|::ERROR_BASE && frozen_ok {
@@ -466,8 +840,14 @@ reaches none blocks? terminates? {
         }
     }
 
-    machine maybe_freeze(gate: @|kernel|::Gate, handle: u64, freeze: bool) -> bool
-    reaches none blocks? {
+    machine maybe_freeze(
+        gate: @|kernel|::Gate,
+        handle: u64,
+        freeze: bool
+    ) -> bool
+        reaches none
+        blocks?
+    {
         transition freeze {
             true -> (blocks? |kernel|::Kernel::object_freeze(gate, handle)) == 0u64,
             _ -> (true)
