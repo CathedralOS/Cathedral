@@ -10755,7 +10755,7 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   handoffs reclaim retained rights. Optional/undeclared/incompatible imports and
   cached bindings have host, real-IPC and disposable desktop coverage. This does
   not yet start providers lazily or grant new services after launch.
-- [ ] **Bring storage write latency down.** Measure a Notes save on fresh and
+- [x] **Bring storage write latency down.** Measure a Notes save on fresh and
   cold boots with `desktop-storage-latency`. The provider reads the quota
   ledger before eligible writes. In the ordinary profile automatic collection
   starts at 4 MiB charged against an 8 MiB root quota. Check the
@@ -10791,6 +10791,22 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   provider elapsed time was 74.8 vs 75.7 ms and CPU time was 65.7 vs 65.3 ms.
   Each depth wrote the same sectors and flushed twice in both variants.
   The full Notes workload has yet to show a repeatable latency reduction.
+  Batching the four ATA alternate-status reads per settle reduced the median
+  Notes PUBLISH across four interleaved fresh/cold boot pairs from 80.8 to
+  61.7 ms elapsed and from 66.9 to 52.6 ms provider CPU. QEMU used identical
+  seeded media and applications. Only the kernel and storage ELF varied.
+  Each build supplied eight saves per boot type across two trials.
+
+  | Median milliseconds (elapsed / provider CPU) | Fresh before | Fresh after | Cold before | Cold after |
+  | --- | ---: | ---: | ---: | ---: |
+  | PUBLISH | 72.2 / 61.6 | 58.3 / 46.7 | 85.7 / 70.1 | 66.1 / 54.5 |
+  | Durable commit | 50.4 / 44.4 | 39.1 / 32.7 | 54.2 / 48.2 | 41.5 / 36.3 |
+  | Collection eligibility | 0.29 / 0.29 | 0.31 / 0.31 | 0.38 / 0.38 | 0.29 / 0.29 |
+
+  Each build wrote 48/48/64/64 sectors on fresh saves and 64/56/56/56 on
+  cold saves, in depth order, with two flushes per save and zero collection
+  passes. Every boot finished all 43 fresh or 39 cold steps. The revised driver
+  also passed both boots on the older kernel through its scalar fallback.
 - [ ] **Let the lab desktops run from the store too.** The probe desktop and
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store
