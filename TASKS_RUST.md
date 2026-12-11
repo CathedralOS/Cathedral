@@ -10782,6 +10782,15 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   kernel used Omega `c7cc604068e` with a local fix that verifies the exact
   alignment padding in installed handler symbols. The runner retained both
   per-step JSON reports and the cold serial log.
+  Resuming BLAKE3's direct block path after the 25-byte page domain reduced
+  instruction-counted EFI guest ticks by 19.4% for 4,096 distinct page seals
+  with the same digest aggregate. Four interleaved fresh/cold pairs compared
+  the original and revised storage ELF on the same seeded media, guest kernel
+  and program images (original, revised, revised, original). All eight boots
+  completed the 43 or 39 desktop steps. Across 16 saves per build, median
+  provider elapsed time was 74.8 vs 75.7 ms and CPU time was 65.7 vs 65.3 ms.
+  Each depth wrote the same sectors and flushed twice in both variants.
+  The full Notes workload has yet to show a repeatable latency reduction.
 - [ ] **Let the lab desktops run from the store too.** The probe desktop and
   the notes fixtures still lend the boot catalogue, which keeps the admission
   and funding proofs on their original path. When those proofs have store
@@ -10792,6 +10801,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   admitted the image, and the guest verified its scoped reads, writes and
   sibling isolation through provider replacement. This boot passed on q35
   with QEMU 8.2.2 and stock Omega `f57df1e5d5c`.
+  The owner can now read an executable from its store and launch a sibling
+  with storage withheld. In the recursive storage guest, a malformed request
+  was refused, the child received DENIED before its grant, and a grant from
+  source one made its private text readable. Object one on source zero still
+  held the ELF. The same slot then passed the bound launch and funding probes.
 - [x] **Choose the next kernel/device milestone.** Extend the existing
   [UART driver lifecycle witness](source/distribution/lab/devices/process/supervisor.omg)
   with a second userspace driver for the QEMU EDU PCI function. Its liveness

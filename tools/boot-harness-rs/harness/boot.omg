@@ -1359,12 +1359,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
         transition rc1 == 0 {
             true -> {
-                mutable src_log: |u|::PathBuf;
-                mutable dst_log: |u|::PathBuf;
-                let ok_cp: bool = |u|::p_join(out_dir, "serial.log", @mutable src_log)
-                    && |u|::p_join(out_dir, "first-boot-serial.log", @mutable dst_log)
-                    && (blocks? |u|::copy_file(|u|::pslice(@src_log), |u|::pslice(@dst_log)));
-                transition ok_cp {
+                transition blocks? preserve_first_boot_serial(out_dir) {
                     true -> {
                         let pre2: [@'a [u8]; 5] = ["--run-matrix-desktop-test", "boot2", "0", out_dir, timeout_ms];
                         blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
@@ -1424,12 +1419,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
             transition rc1 == 0 {
                 true -> {
-                    mutable src_log: |u|::PathBuf;
-                    mutable dst_log: |u|::PathBuf;
-                    let ok_cp: bool = |u|::p_join(out_dir, "serial.log", @mutable src_log)
-                        && |u|::p_join(out_dir, "first-boot-serial.log", @mutable dst_log)
-                        && (blocks? |u|::copy_file(|u|::pslice(@src_log), |u|::pslice(@dst_log)));
-                    transition ok_cp {
+                    transition blocks? preserve_first_boot_serial(out_dir) {
                         true -> {
                             let pre2: [@'b [u8]; 4] = ["--run-notes-db-test", out_dir, timeout_ms, spec2];
                             let rc2: i32 = blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
@@ -1494,12 +1484,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
             transition rc1 == 0 {
                 true -> {
-                    mutable src_log: |u|::PathBuf;
-                    mutable dst_log: |u|::PathBuf;
-                    let ok_cp: bool = |u|::p_join(out_dir, "serial.log", @mutable src_log)
-                        && |u|::p_join(out_dir, "first-boot-serial.log", @mutable dst_log)
-                        && (blocks? |u|::copy_file(|u|::pslice(@src_log), |u|::pslice(@dst_log)));
-                    transition ok_cp {
+                    transition blocks? preserve_first_boot_serial(out_dir) {
                         true -> {
                             let pre2: [@'b [u8]; 4] = ["--run-matrix-db-test", out_dir, timeout_ms, "1"];
                             let rc2: i32 = blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
@@ -3428,13 +3413,17 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     ) -> i32
     requires oa.count == 2 || oa.count == 4
     blocks? terminates?
-    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         let wl: @'a [u8] = desktop_workload_name(mode);
         let sp1: @'a [u8] = desktop_spec_for_mode(mode, false);
         let pre1: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp1];
         let rc1: i32 = blocks? spawn_with_qemu(dr_bin, @pre1[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
-        transition rc1 == 0 {
-            true -> {
+        transition {
+            rc1 != 0 -> rc1,
+            is_desktop_latency(mode) && !(blocks? preserve_first_boot_serial(out_dir)) -> |u|::fail("boot: failed copying latency first-boot serial.log"),
+            _ -> {
                 let sp2: @'a [u8] = desktop_spec_for_mode(mode, true);
                 let pre2: [@'a [u8]; 7] = ["--run", out_dir, timeout_ms, font_hex, aux_bin, wl, sp2];
                 let rc2: i32 = blocks? spawn_with_qemu(dr_bin, @pre2[..], memory_mib, qemu_exe, oa, staged.has_disk, disk_arg, false, repo);
@@ -3442,8 +3431,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                     true -> blocks? run_verify_desktop(repo, slab_bin, |u|::pslice(@staged.verify_args_path)),
                     false -> rc2
                 }
-            },
-            false -> rc1
+            }
         }
     }
 
@@ -3464,6 +3452,17 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
             blocks? |u|::spawn_inherit(slab_bin, @av[..], repo, @env[..])
         }
     }
+}
+
+machine preserve_first_boot_serial(out_dir: @[u8]) -> bool
+blocks? terminates?
+reaches |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable src_log: |u|::PathBuf;
+    mutable dst_log: |u|::PathBuf;
+    |u|::p_join(out_dir, "serial.log", @mutable src_log)
+        && |u|::p_join(out_dir, "first-boot-serial.log", @mutable dst_log)
+        && (blocks? |u|::copy_file(|u|::pslice(@src_log), |u|::pslice(@dst_log)))
 }
 
 public machine self_test() -> bool
