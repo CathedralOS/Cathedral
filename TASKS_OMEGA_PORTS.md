@@ -443,7 +443,9 @@ provider integration or adapter execution tests are claimed.
 
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
-executes a 123-byte AML term list through the public program API. Five results
+executes a 214-byte AML term list through the public program API. Native SizeOf
+reports named Buffer and Package sizes and local and argument String sizes.
+The integer case retains the pinned port behavior documented in the canary. Five results
 cover immediate return, Add with method arguments, both arms of an If, and
 nested calls. All match ACPICA. Wrong arity and exhausted work return no value.
 The same canary executes inline String and Buffer literals, slices String and
