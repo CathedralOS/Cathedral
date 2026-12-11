@@ -24,6 +24,8 @@ data State {
     clock: u64;
     pointers: |pointers|::Pointers;
     launcher: bool;
+    locked: bool;
+    lock_keys: u64;
     probes: bool;
     failed: bool;
     retry: bool;
@@ -101,14 +103,24 @@ machine log_ready(
 machine log_visible(
     gate: @|kernel|::Gate,
     failed: bool,
-    launcher: bool
+    launcher: bool,
+    locked: bool
 ) -> u64
     reaches none
 {
     transition {
+        locked -> write_locked(gate),
         launcher -> write_launcher(gate),
         failed -> write_signin(gate),
         _ -> write_starting(gate)
+    }
+    machine write_locked(
+        gate: @|kernel|::Gate
+    ) -> u64
+        reaches none
+    {
+        let msg: [u8; 47] = "Cathedral desktop: session lock screen visible\n";
+        write_chunk(gate, @msg[..])
     }
     machine write_launcher(
         gate: @|kernel|::Gate
@@ -239,6 +251,7 @@ public machine run(
     mutable state: State;
     state.clock = |kernel|::Kernel::clock(gate);
     state.launcher = argument == |protocol|::LAUNCHER;
+    state.locked = argument == |protocol|::LOCKED;
     state.failed = argument != |protocol|::STARTING;
     state.probes = probes;
     transition state.clock < |kernel|::ERROR_BASE {
@@ -437,9 +450,51 @@ public machine run(
         blocks?
         terminates?
     {
-        transition state.launcher {
-            true -> blocks? verify_no_extra_exec(gate, state),
+        transition {
+            state.launcher -> blocks? verify_no_extra_exec(gate, state),
+            state.locked -> blocks? probe_lock_attenuation(gate, state),
             _ -> blocks? loop_poll(gate, state)
+        }
+    }
+
+    machine probe_lock_attenuation(
+        gate: @|kernel|::Gate,
+        state: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p1: [u64; 8] = [
+            |matrix|::SLOT_SUSPEND,
+            1u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ];
+        let s1: u64 = blocks? expect_denied(gate, state, p1);
+        transition s1 == 0u64 {
+            true -> blocks? probe_seat_lock_denied(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
+        }
+    }
+
+    machine probe_seat_lock_denied(
+        gate: @|kernel|::Gate,
+        state: @mutable State
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let p2: [u64; 8] = [|matrix|::SEAT_LOCK, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+        let s2: u64 = blocks? expect_denied(gate, state, p2);
+        transition s2 == 0u64 {
+            true -> blocks? loop_poll(gate, state),
+            _ -> blocks? cleanup_and_exit(gate, state, 255u64)
         }
     }
 
@@ -683,7 +738,7 @@ public machine run(
         blocks?
         terminates?
     {
-        let status: u64 = blocks? |screen|::paint(gate, @mutable state.services, state.clock, view, state.surface, state.failed, state.launcher);
+        let status: u64 = blocks? |screen|::paint(gate, @mutable state.services, state.clock, view, state.surface, state.failed, state.launcher, state.locked);
         transition status == 0u64 {
             true -> blocks? finish_paint(gate, state, snapshot, view, event, clicked),
             _ -> blocks? cleanup_and_exit(gate, state, 255u64)
@@ -705,9 +760,10 @@ public machine run(
     {
         let current_failed: bool = state.failed;
         let current_launcher: bool = state.launcher;
+        let current_locked: bool = state.locked;
         state.has_painted = true;
         state.painted_failed = current_failed;
-        let logged: u64 = log_visible(gate, current_failed, current_launcher);
+        let logged: u64 = log_visible(gate, current_failed, current_launcher, current_locked);
         transition logged == 0u64 {
             true -> blocks? check_probes(gate, state, snapshot, view, event, clicked),
             _ -> blocks? cleanup_and_exit(gate, state, 255u64)
@@ -812,10 +868,24 @@ public machine run(
         blocks?
         terminates?
     {
-        transition state.failed && event[3u64] == (|input|::ENTER as u64) && event[4u64] == (|input|::PRESS as u64) {
-            true -> blocks? set_retry(gate, state, snapshot),
+        transition {
+            state.failed && event[3u64] == (|input|::ENTER as u64) && event[4u64] == (|input|::PRESS as u64) -> blocks? set_retry(gate, state, snapshot),
+            state.locked && event[4u64] == (|input|::PRESS as u64) -> blocks? count_lock_key(gate, state, snapshot),
             _ -> blocks? after_view(gate, state, snapshot)
         }
+    }
+
+    machine count_lock_key(
+        gate: @|kernel|::Gate,
+        state: @mutable State,
+        snapshot: [u64; 8]
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        state.lock_keys = state.lock_keys +% 1u64;
+        blocks? after_view(gate, state, snapshot)
     }
 
     machine set_retry(
@@ -1010,7 +1080,8 @@ public machine run(
         terminates?
     {
         let requested: u64 = take_retry(state);
-        blocks? control_reply_continue(gate, state, [0u64, requested, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64])
+        let keys_seen: u64 = state.lock_keys;
+        blocks? control_reply_continue(gate, state, [0u64, requested, keys_seen, 0u64, 0u64, 0u64, 0u64, 0u64])
     }
 
     machine take_retry(

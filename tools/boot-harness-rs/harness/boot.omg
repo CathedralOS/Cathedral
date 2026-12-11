@@ -210,6 +210,7 @@ reaches none {
         || |u|::bytes_eq(mode, "notes-recovery-test")
         || |u|::bytes_eq(mode, "omega-desktop")
         || |u|::bytes_eq(mode, "desktop-audio")
+        || |u|::bytes_eq(mode, "desktop-lock")
         || |u|::bytes_eq(mode, "desktop-settings")
         || |u|::bytes_eq(mode, "desktop-hierarchy")
         || |u|::bytes_eq(mode, "desktop-startup")
@@ -769,7 +770,12 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                                             repo, compiler, target, qr_bin, out_dir, timeout_ms,
                                                             memory_mib, qemu_exe, lib_root, llvm_dir, oa, staged, disk_arg
                                                         ),
-                                                        false -> match |u|::bytes_eq(mode, "desktop-colors") {
+                                                        false -> match |u|::bytes_eq(mode, "desktop-lock") {
+                                                            true -> blocks? run_lock_boots(
+                                                                repo, compiler, target, qr_bin, out_dir, timeout_ms,
+                                                                memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
+                                                            ),
+                                                            false -> match |u|::bytes_eq(mode, "desktop-colors") {
                                                             true -> blocks? run_colors_boots(
                                                                 repo, compiler, target, qr_bin, out_dir, timeout_ms,
                                                                 memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
@@ -814,6 +820,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                                                     }
                                                                 }
                                                             }
+                                                        }
                                                         }
                                                     }
                                                 }
@@ -2317,6 +2324,64 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         }
     }
 
+    machine run_lock_boots<'a>(
+        repo: @[u8], compiler: @[u8], target: @[u8], qr_bin: @[u8],
+        out_dir: @'a [u8], timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8],
+        lib_root: @[u8], oa: @'a OvmfArgs, staged: @|bnd|::StageResult, disk_arg: @'a [u8]
+    ) -> i32
+    requires oa.count == 2 || oa.count == 4
+    blocks? terminates?
+    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+          + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+          + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+        mutable vcli: |u|::PathBuf;
+        mutable font_hex: |u|::PathBuf;
+        mutable exp_p: |u|::PathBuf;
+        mutable extra0: |u|::PathBuf;
+        mutable extra1: |u|::PathBuf;
+        let ok_t: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli))
+            && |u|::p_join(repo, "source/platform/libraries/bitmap-font/font.hex", @mutable font_hex)
+            && |u|::p_join(out_dir, "expected.raw", @mutable exp_p)
+            && |u|::p_set(@mutable extra0, "0|") && |u|::p_append(@mutable extra0, |u|::pslice(@font_hex))
+            && |u|::p_set(@mutable extra1, "1|") && |u|::p_append(@mutable extra1, |u|::pslice(@font_hex));
+        transition ok_t {
+            true -> blocks? run_all(
+                repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms,
+                |u|::pslice(@extra0), |u|::pslice(@extra1), memory_mib, qemu_exe, oa,
+                staged.has_disk, |u|::pslice(@staged.disk_path), disk_arg, |u|::pslice(@exp_p)
+            ),
+            false -> |u|::fail("boot: failed building volume-cli for desktop-lock")
+        }
+
+        machine run_all<'b>(
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8],
+            out_dir: @'b [u8], timeout_ms: @'b [u8], extra0: @'b [u8], extra1: @'b [u8],
+            memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
+            has_disk: bool, disk_p: @'b [u8], disk_arg: @'b [u8], exp_p: @'b [u8]
+        ) -> i32
+        requires oa.count == 2 || oa.count == 4
+        blocks? terminates?
+        reaches |launch_auth|::ProgramLaunch {
+            let env: [@'b [u8]; 0] = [];
+            let pre0: [@'b [u8]; 4] = ["--run-desktop-lock-test", out_dir, timeout_ms, extra0];
+            let rc0: i32 = blocks? spawn_with_qemu(qr_bin, @pre0[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+            transition rc0 == 0 {
+                true -> {
+                    let pre1: [@'b [u8]; 4] = ["--run-desktop-lock-test", out_dir, timeout_ms, extra1];
+                    let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
+                    transition rc1 == 0 {
+                        true -> {
+                            let av_g: [@'b [u8]; 5] = ["verify-guards", exp_p, disk_p, "4096", "33554432"];
+                            blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..])
+                        },
+                        false -> rc1
+                    }
+                },
+                false -> rc0
+            }
+        }
+    }
+
     machine run_colors_boots<'a>(
         repo: @[u8], compiler: @[u8], target: @[u8], qr_bin: @[u8],
         out_dir: @'a [u8], timeout_ms: @'a [u8], memory_mib: @'a [u8], qemu_exe: @'a [u8],
@@ -3247,6 +3312,7 @@ reaches none {
         && is_valid_boot_mode("notes-recovery-test")
         && is_valid_boot_mode("omega-desktop")
         && is_valid_boot_mode("desktop-audio")
+        && is_valid_boot_mode("desktop-lock")
         && is_valid_boot_mode("desktop-settings")
         && is_valid_boot_mode("desktop-hierarchy")
         && is_valid_boot_mode("desktop-startup")

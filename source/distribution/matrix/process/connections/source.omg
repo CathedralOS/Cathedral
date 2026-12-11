@@ -19,6 +19,7 @@ use {world}/description.omg;
 use {world}/input/main.omg as input_main;
 use {world}/input/describe.omg;
 use {world}/input/capacity.omg;
+use {world}/demand.omg;
 use scene.omg;
 
 public const POINTER_STREAM: u64 = 1u64;
@@ -217,10 +218,34 @@ machine served(
         terminates?
     {
         transition {
-            frame.payload[1] != (|input_contract|::AUDIO_MUTE as u64) -> blocks? maybe_probe_key(gate, context, now, issued, frame),
-            frame.payload[2] == (|input_contract|::PRESS as u64) -> blocks? mute_focused(gate, context, issued),
-            _ -> blocks? reply_ok(gate, context, issued)
+            frame.payload[1] == (|input_contract|::AUDIO_MUTE as u64) && frame.payload[2] == (|input_contract|::PRESS as u64) ->
+                blocks? mute_focused(gate, context, issued),
+            frame.payload[1] == (|input_contract|::AUDIO_MUTE as u64) -> blocks? reply_ok(gate, context, issued),
+            frame.payload[1] == (|input_contract|::SESSION_LOCK as u64) -> blocks? request_lock(gate, context, issued, frame.payload[2], 1u64),
+            frame.payload[1] == (|input_contract|::SESSION_LOCK_SUSPEND as u64) -> blocks? request_lock(gate, context, issued, frame.payload[2], 2u64),
+            _ -> blocks? maybe_probe_key(gate, context, now, issued, frame)
         }
+    }
+    machine request_lock(
+        gate: @|kernel|::Gate,
+        context: @mutable |shared_state|::State,
+        issued: |server_main|::Ticket,
+        key_state: u64,
+        mode: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        match key_state == (|input_contract|::PRESS as u64) && context.slots[1u64].live && !context.world.children[1u64].locked && context.pending_lock == 0u64 {
+            true -> {
+                context.pending_lock = mode;
+                let ignored: u64 = |demand|::set_locked(@mutable context.world, 1u64, true);
+            },
+            _ -> {
+            }
+        };
+        blocks? reply_ok(gate, context, issued)
     }
     machine mute_focused(
         gate: @|kernel|::Gate,

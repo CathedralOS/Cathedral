@@ -65,7 +65,10 @@ only on its unmerged commit IDs; no fresh native boot was run for this check.
     - `desktop-provider-live` (`precommit`, `postcommit`), `desktop-provider-live-offline` (`exhausted`, `readiness-stall`), and `desktop-provider-live-nested` (`nested`, `deep`) (PR #678, 15 cold boots + 6× `GUARDS OK`, fixing `deep` right-sibling paint race in `qmp_recovery_mgmt.omg`).
     - `desktop-bootstrap` (+ per-stage `desktop-bootstrap-{display,input,root}`, PR #679, 7 cold boots + 3× `GUARDS OK` + 3× `EXACT OK`: `display`/`input`/`root` across all 5 failure modes and `once`/`repeat`).
 - **Staged UEFI kernel build cache & 0-warning OS build:** split `omega-kernel` into `--build-psi` + `--build-efi` cached via `psi.inputs` + `image.inputs` (PR #661); raised `tools/source-layout/` manifest read buffer to 256 KiB and repaired post-naming regressions in `lifecycle.omg` and `matrix/world/layout.omg` (PR #663 & #664); eliminated all 24 userspace warnings (PR #667) and all 4 UEFI kernel warnings (PR #668; 0 warnings across all 253 kernel source files and all 22 shipping desktop ELFs).
-- **Host & policy suites:** `tools/boot-harness/harness-cli --run-policies` passes all 8/8 hosted UEFI boot policy suites (`root-geometry`, `paging-profile`, `firmware-root`, `table-walk`, `table-clone`, `handoff-storage`, `inactive-tables`, `storage-layout` at `BootHandoffStorage = 65688` bytes, PR #675) in both Psi and native `linux_x86_64`; `cathedral-harness --self-test-all` (27/27 pure-Omega host tools + F5 256 MiB check), `--source-layout` (770 Omega package edges, 0 Rust), `--check-boundary` (118-entry gate tables), and live `desktop` (`verify-desktop` 1,629 records), `desktop-omega-ui`, and `smoke` verification.
+- **Owner-controlled subtree suspension & ordinary desktop session locking (`suspension-test` PR #682 `d3f2f69d` + `desktop-lock`):**
+  - Kernel & user runtime: added orthogonal `ShareAccount.suspended` and syscalls `TASK_SUSPEND = 95` / `TASK_RESUME = 96` (120-entry gate tables, 960-byte `GateX64Layout`, `task::suspend_subtree`/`task::resume_subtree`), verified live via 6-phase non-Matrix `suspension-test` (`profiles/suspension.json`: `P -> C -> G` + sibling `S`, non-cooperative blocking, idempotency, unauthorized/invalid/reaped/consumed/stale ticket rejection, blocked notification wakes resuming cleanly, independent descendant gates surviving parent resume, parked-parent child eligibility, preserved accounting/held grants, cancelling suspended subtree, unsuspended slot reuse, and exact budget reconciliation; `suspension-lab: ok`, `Returned(0)`).
+  - Enclosing seat lock & ordinary F5 desktop lock/unlock (`desktop-lock`, 2 cold boots + `GUARDS OK`): reserved physical seat keys `SESSION_LOCK` (`F9`, running) and `SESSION_LOCK_SUSPEND` (`F10`, suspended) outside `KEY_MASK`; owner-only Matrix `SLOT_SUSPEND` (143), `SEAT_LOCK` (144), and `LOCK_REQUEST_POLL` (145) with `World` child lock gating (`demand::set_locked`, hit-test/focus/key/pointer blocking without revoking view/epoch/surfaces/storage); protected outer `recovery` `LOCKED` mode (`SESSION LOCKED`/`UNLOCK` card in slot 0 with live child attenuation probes refusing `SLOT_SUSPEND`/`SEAT_LOCK` and fail-closed shell recovery); verified live in QEMU/OVMF across both running (`F9` + Enter unlock) and subtree-suspended (`F10` + pointer `UNLOCK`) policies with zero key/click/save leakage, exact unsaved Notes draft (`keep`) retention, post-unlock editing/saving (`keep ok`) through existing storage grants without redistribution, and cold-reboot persistence.
+- **Host & policy suites:** `tools/boot-harness/harness-cli --run-policies` passes all 8/8 hosted UEFI boot policy suites (`root-geometry`, `paging-profile`, `firmware-root`, `table-walk`, `table-clone`, `handoff-storage`, `inactive-tables`, `storage-layout` at `BootHandoffStorage = 65688` bytes, PR #675) in both Psi and native `linux_x86_64`; `cathedral-harness --self-test-all` (27/27 pure-Omega host tools + F5 256 MiB check), `--source-layout` (773 Omega package edges, 0 Rust), `--check-boundary` (120-entry gate tables), and live `desktop` (`verify-desktop` 1,629 records), `desktop-omega-ui`, `desktop-nested`, and `smoke` verification.
 
 ### Current Omega verification (2026-12-10)
 
@@ -10719,21 +10722,19 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   asynchronous; fresh grants follow readiness, without restarting Notes or login.
   Precommit/lost-reply faults, exhausted retries and blocked replacement readiness
   exercise draft retention, reconciliation and offline close protection.
+- [x] **Carry session locking and owner-controlled subtree suspension end to end.**
+  Implemented kernel `TASK_SUSPEND` (95) / `TASK_RESUME` (96) with orthogonal
+  `ShareAccount.suspended` (PR #682 `d3f2f69d`, 6-phase non-Matrix `suspension-test`)
+  and enclosing-seat ordinary desktop lock/unlock (`desktop-lock`, 2 cold boots +
+  `GUARDS OK`), proving interactive gating independently of execution policy (`F9`
+  running vs `F10` subtree-suspended), zero descendant execution while suspended,
+  independent descendant gates surviving parent resume, preserved budget accounting
+  and storage grants without redistribution, unauthorized/stale control rejection,
+  and unsaved draft retention + cold-reboot save persistence.
 - [ ] **Continue lifecycle recovery where it is still incomplete.** Explicit
-  live-session storage retry, display/input/root loss and clearer focus feedback
-  remain. A live storage retry needs delegated authority and a discoverable
-  control without replacing the user's app or expanding an app's service grants.
-  Existing app-owned close protects dirty work, and layout invalidation keeps drafts.
-  Carry the accepted [session-lock boundary](wiki/spec/human_surface/compositor_and_seat.md#session-locking)
-  and [general subtree suspension](wiki/spec/resources/execution_budgets.md#owner-controlled-subtree-suspension)
-  through an ordinary desktop lock/unlock and a non-Matrix parent/child witness.
-  Prove interactive gating independently of execution policy, no descendant
-  execution after suspension completes, independent child gates surviving parent
-  resume, preserved budget accounting/grants, and an external provider remaining
-  eligible. Reject unauthorized control and stale handles; ordinary parent parking
-  must leave children eligible. Do not require realm encryption, key destruction
-  or storage-grant redistribution for lock/unlock. Existing budget-gate evidence
-  does not close this acceptance.
+  display/input/root live-session loss recovery and clearer focus feedback remain.
+  (Explicit live-session storage retry via `RETRY SAVES` and ordinary desktop
+  session lock/unlock + subtree suspension are now landed and verified live.)
 - [x] **Remove desktop requirements from shared matrix machinery.** The stock
   executable/configuration/recovery/control router belong to distribution. Platform
   supplies local authority state with caller-selected child capacity and geometry.

@@ -170,15 +170,27 @@ machine title_lit(
     px: u64,
     py: u64,
     failed: bool,
-    launcher: bool
+    launcher: bool,
+    locked: bool
 ) -> bool
     requires px < 288u64 && py < 112u64
     reaches none
 {
     transition {
+        locked -> draw_locked(px, py),
         launcher -> draw_launcher(px, py),
         failed -> draw_signin(px, py),
         _ -> draw_starting(px, py)
+    }
+    machine draw_locked(
+        px: u64,
+        py: u64
+    ) -> bool
+        requires px < 288u64 && py < 112u64
+        reaches none
+    {
+        let msg: [u8; 14] = "SESSION LOCKED";
+        text_lit(px, py, 16u64, 60u64, @msg[..])
     }
     machine draw_launcher(
         px: u64,
@@ -216,14 +228,27 @@ machine button_label_lit(
     px: u64,
     py: u64,
     failed: bool,
-    launcher: bool
+    launcher: bool,
+    locked: bool
 ) -> bool
     requires px < 288u64 && py < 112u64
     reaches none
 {
-    transition failed {
-        true -> draw_try_again(px, py, label_y(launcher)),
+    transition {
+        locked -> draw_unlock(px, py, label_y(launcher)),
+        failed -> draw_try_again(px, py, label_y(launcher)),
         _ -> (false)
+    }
+    machine draw_unlock(
+        px: u64,
+        py: u64,
+        y2: u64
+    ) -> bool
+        requires px < 288u64 && py < 112u64 && y2 <= 77u64
+        reaches none
+    {
+        let msg: [u8; 6] = "UNLOCK";
+        text_lit(px, py, y2, 108u64, @msg[..])
     }
     machine draw_try_again(
         px: u64,
@@ -242,12 +267,13 @@ machine pixel_color(
     px: u64,
     py: u64,
     failed: bool,
-    launcher: bool
+    launcher: bool,
+    locked: bool
 ) -> u64
     requires px < 288u64 && py < 112u64
     reaches none
 {
-    transition title_lit(px, py, failed, launcher) || button_label_lit(px, py, failed, launcher) {
+    transition title_lit(px, py, failed, launcher, locked) || button_label_lit(px, py, failed, launcher, locked) {
         true -> (TEXT_FG),
         _ -> background_color(px, py, failed, launcher)
     }
@@ -274,14 +300,15 @@ machine write_one_band(
     base_row: u64,
     offset: u64,
     failed: bool,
-    launcher: bool
+    launcher: bool,
+    locked: bool
 ) -> u64
     requires base_row <= 108u64
     reaches none
     blocks?
 {
     mutable chunk: [u64; 1024];
-    fill_rows(@mutable chunk, base_row, 0u64, failed, launcher);
+    fill_rows(@mutable chunk, base_row, 0u64, failed, launcher, locked);
     blocks? |staging|::write(gate, buffer, offset, @chunk, BAND_BYTES)
 
     machine fill_rows(
@@ -289,14 +316,15 @@ machine write_one_band(
         base_row: u64,
         local_row: u64,
         failed: bool,
-        launcher: bool
+        launcher: bool,
+        locked: bool
     )
         requires base_row <= 108u64 && local_row <= BAND_ROWS
         reaches none
         terminates by local_row -> |nat|::Nat::IncreasingTo(4u64)
     {
         transition local_row < BAND_ROWS {
-            true -> do_row(chunk, base_row, local_row, failed, launcher),
+            true -> do_row(chunk, base_row, local_row, failed, launcher, locked),
             _ -> done()
         }
     }
@@ -306,14 +334,15 @@ machine write_one_band(
         base_row: u64,
         local_row: u64,
         failed: bool,
-        launcher: bool
+        launcher: bool,
+        locked: bool
     )
         requires base_row <= 108u64 && local_row < BAND_ROWS
         reaches none
         terminates by local_row -> |nat|::Nat::IncreasingTo(4u64)
     {
-        fill_pairs(chunk, base_row + local_row, local_row * ROW_WORDS, 0u64, failed, launcher);
-        fill_rows(chunk, base_row, local_row + 1u64, failed, launcher)
+        fill_pairs(chunk, base_row + local_row, local_row * ROW_WORDS, 0u64, failed, launcher, locked);
+        fill_rows(chunk, base_row, local_row + 1u64, failed, launcher, locked)
     }
 
     machine fill_pairs(
@@ -322,14 +351,15 @@ machine write_one_band(
         row_word_base: u64,
         pair_x: u64,
         failed: bool,
-        launcher: bool
+        launcher: bool,
+        locked: bool
     )
         requires py < 112u64 && row_word_base <= 432u64 && pair_x <= ROW_WORDS
         reaches none
         terminates by pair_x -> |nat|::Nat::IncreasingTo(144u64)
     {
         transition pair_x < ROW_WORDS {
-            true -> do_pair(chunk, py, row_word_base, pair_x, failed, launcher),
+            true -> do_pair(chunk, py, row_word_base, pair_x, failed, launcher, locked),
             _ -> done()
         }
     }
@@ -340,7 +370,8 @@ machine write_one_band(
         row_word_base: u64,
         pair_x: u64,
         failed: bool,
-        launcher: bool
+        launcher: bool,
+        locked: bool
     )
         requires py < 112u64 && row_word_base <= 432u64 && pair_x < ROW_WORDS
         reaches none
@@ -348,10 +379,10 @@ machine write_one_band(
     {
         let first_pixel_x: u64 = pair_x * 2u64;
         let second_pixel_x: u64 = first_pixel_x + 1u64;
-        let first_pixel_color: u64 = pixel_color(first_pixel_x, py, failed, launcher);
-        let second_pixel_color: u64 = pixel_color(second_pixel_x, py, failed, launcher);
+        let first_pixel_color: u64 = pixel_color(first_pixel_x, py, failed, launcher, locked);
+        let second_pixel_color: u64 = pixel_color(second_pixel_x, py, failed, launcher, locked);
         chunk[row_word_base + pair_x] = (first_pixel_color & 0xffffffffu64) | ((second_pixel_color & 0xffffffffu64) << 32u64);
-        fill_pairs(chunk, py, row_word_base, pair_x + 1u64, failed, launcher)
+        fill_pairs(chunk, py, row_word_base, pair_x + 1u64, failed, launcher, locked)
     }
 
     machine done()
@@ -366,7 +397,8 @@ machine write_bands(
     band: u64,
     bands: u64,
     failed: bool,
-    launcher: bool
+    launcher: bool,
+    locked: bool
 ) -> u64
     requires band <= bands && bands <= 28u64
     reaches none
@@ -374,7 +406,7 @@ machine write_bands(
     terminates by band -> |nat|::Nat::IncreasingTo(28u64)
 {
     transition band < bands {
-        true -> blocks? step(gate, buffer, band, bands, failed, launcher),
+        true -> blocks? step(gate, buffer, band, bands, failed, launcher, locked),
         _ -> (0u64)
     }
     machine step(
@@ -383,16 +415,17 @@ machine write_bands(
         band: u64,
         bands: u64,
         failed: bool,
-        launcher: bool
+        launcher: bool,
+        locked: bool
     ) -> u64
         requires band < bands && bands <= 28u64
         reaches none
         blocks?
         terminates by band -> |nat|::Nat::IncreasingTo(28u64)
     {
-        let status: u64 = blocks? write_one_band(gate, buffer, band * BAND_ROWS, band * BAND_BYTES, failed, launcher);
+        let status: u64 = blocks? write_one_band(gate, buffer, band * BAND_ROWS, band * BAND_BYTES, failed, launcher, locked);
         transition status == 0u64 {
-            true -> blocks? write_bands(gate, buffer, band + 1u64, bands, failed, launcher),
+            true -> blocks? write_bands(gate, buffer, band + 1u64, bands, failed, launcher, locked),
             _ -> (status)
         }
     }
@@ -414,7 +447,8 @@ public machine paint(
     view: [u64; 8],
     surface: u64,
     failed: bool,
-    launcher: bool
+    launcher: bool,
+    locked: bool
 ) -> u64
     reaches none
     blocks?
@@ -425,7 +459,7 @@ public machine paint(
     let total_bytes: u64 = bands * BAND_BYTES;
     let allocated: |staging|::Allocation = blocks? |staging|::allocate(gate, total_bytes);
     transition allocated {
-        |staging|::Allocation::Ready { buffer } -> blocks? render(gate, services, clock, view, surface, height, bands, failed, launcher, buffer),
+        |staging|::Allocation::Ready { buffer } -> blocks? render(gate, services, clock, view, surface, height, bands, failed, launcher, locked, buffer),
         |staging|::Allocation::Failed { code } -> (code)
     }
 
@@ -439,6 +473,7 @@ public machine paint(
         bands: u64,
         failed: bool,
         launcher: bool,
+        locked: bool,
         buffer: |staging|::Buffer
     ) -> u64
         requires bands <= 28u64
@@ -447,7 +482,7 @@ public machine paint(
         terminates?
     {
         mutable staging_buffer: |staging|::Buffer = buffer;
-        let write_bands_status: u64 = blocks? write_bands(gate, @staging_buffer, 0u64, bands, failed, launcher);
+        let write_bands_status: u64 = blocks? write_bands(gate, @staging_buffer, 0u64, bands, failed, launcher, locked);
         transition write_bands_status == 0u64 {
             true -> blocks? seal_and_submit(gate, services, clock, view, surface, height, launcher, @mutable staging_buffer),
             _ -> blocks? abort_buffer(gate, @mutable staging_buffer, write_bands_status)
