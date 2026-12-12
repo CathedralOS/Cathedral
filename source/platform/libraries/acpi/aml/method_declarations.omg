@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Retain the lexical declaration path and the exact span in the owning source unit.
+use model.omg;
+use names.omg;
+use bytes.omg;
+public data Declaration [copy] {
+    outcome: |model|::Outcome;
+    offset: u64;
+    definition: |model|::MethodDefinition;
+}
+public machine read(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    scope: |model|::Path,
+    unit: u64
+) -> Declaration {
+    mutable result: Declaration;
+    let package: |model|::Envelope = |bytes|::envelope(input, end, at);
+    transition package.outcome == |model|::Outcome::Success {
+        false -> {
+            result.outcome = package.outcome;
+            result.offset = package.offset;
+            result
+        },
+        true -> {
+            let path: |model|::PathResult = |names|::declared(@input[..], package.end, package.body, scope);
+            transition path.outcome == |model|::Outcome::Success {
+                false -> {
+                    result.outcome = path.outcome;
+                    result.offset = path.offset;
+                    result
+                },
+                true -> {
+                    let flags: |model|::Read = |bytes|::read_le(input, package.end, path.next, 1);
+                    result.outcome = flags.outcome;
+                    result.offset = flags.offset;
+                    result.definition = |model|::MethodDefinition {
+                        present: flags.outcome == |model|::Outcome::Success,
+                        object_id: 0,
+                        scope: path.value,
+                        flags: (flags.value & 255) as u8,
+                        body: |model|::Span { unit: unit, start: flags.next, end: package.end }
+                    };
+                    result
+                }
+            }
+        }
+    }
+}

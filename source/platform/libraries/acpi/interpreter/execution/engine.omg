@@ -14,6 +14,7 @@ use field_operands.omg;
 use runtime_model.omg;
 use frames.omg;
 use execution_names.omg;
+use method_execution.omg;
 use decode_execution.omg;
 use retire.omg;
 use control.omg;
@@ -514,8 +515,11 @@ machine execution_turn(
     ) -> |execution_model|::ExecutionOutcome
         requires index < 4
     {
-        let result: |execution_model|::ExecutionOutcome = |decode_execution|::decode_stored_term(input, space, runtime.unit, @mutable runtime.frames[index]);
-        result
+        let pc: u64 = runtime.frames[index].pc;
+        transition runtime.frames[index].operation_count == 0 && pc < 1024 && input[pc] == 0x14 {
+            true -> |method_execution|::declare(input, space, definitions, runtime, index),
+            false -> |decode_execution|::decode_stored_term(input, space, runtime.unit, @mutable runtime.frames[index])
+        }
     }
     machine retire(
         input: @[u8; 1024],
@@ -569,10 +573,15 @@ machine invoke_frame(
     {
         let arguments: [|execution_model|::Operand; 7] = operation.operands;
         let method: |model|::Value = |model|::Value::Method { flags: operation.method_flags, body: operation.method_body };
+        let id: u64 = operation.method_id;
+        let source: @[|model|::MethodDefinition; 64] = match id < 64 && runtime.local_methods.entries[id].present {
+            true -> @runtime.local_methods.entries,
+            false -> definitions
+        };
         let started: |execution_model|::FrameResult = |frames|::observed_frame(
             method,
             operation.method_id,
-            definitions,
+            source,
             @arguments,
             operation.value_arity,
             runtime.frames[caller].size,

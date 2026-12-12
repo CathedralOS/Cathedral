@@ -12,6 +12,7 @@ use field_namespace.omg;
 use static_buffer_fields.omg;
 use sync_declarations.omg;
 use external_metadata.omg;
+use method_declarations.omg;
 use values.omg;
 machine fail(
     value: @mutable |model|::LoadState,
@@ -455,84 +456,16 @@ machine method(
     definitions: @mutable |model|::MethodDefinitions,
     at: u64
 ) -> |model|::Outcome {
-    let package: |model|::Envelope = |bytes|::envelope(input, value.end, at);
-    transition package.outcome == |model|::Outcome::Success {
-        true -> name(input, value, definitions, package),
-        _ -> call_fail_0(value, package.outcome, package.offset)
-    }
-    machine name(
-        input: @[u8; 1024],
-        value: @mutable |model|::LoadState,
-        definitions: @mutable |model|::MethodDefinitions,
-        package: |model|::Envelope
-    ) -> |model|::Outcome {
-        let name: |model|::PathResult = declared_name(input, package.end, package.body, value.scope);
-        transition name.outcome == |model|::Outcome::Success {
-            true -> flags(input, value, definitions, package, name),
-            _ -> call_fail_1(value, name.outcome, name.offset)
+    let parsed: |method_declarations|::Declaration = |method_declarations|::read(input, value.end, at, value.scope, value.unit);
+    transition parsed.outcome == |model|::Outcome::Success {
+        false -> fail(value, parsed.outcome, parsed.offset),
+        true -> {
+            mutable observed: |model|::MethodDefinition = parsed.definition;
+            let method: |model|::Value = |model|::Value::Method { flags: observed.flags, body: observed.body };
+            let inserted: |model|::NamespaceResult = |namespace|::insert(value.space, observed.scope, method);
+            observed.object_id = inserted.object;
+            loader_commit_method(value, definitions, inserted, observed, observed.body.end)
         }
-    }
-    machine flags(
-        input: @[u8; 1024],
-        value: @mutable |model|::LoadState,
-        definitions: @mutable |model|::MethodDefinitions,
-        package: |model|::Envelope,
-        name: |model|::PathResult
-    ) -> |model|::Outcome {
-        let flags: |model|::Read = |bytes|::read_le(input, package.end, name.next, 1);
-        transition flags.outcome == |model|::Outcome::Success {
-            true -> put(value, definitions, package, name, flags),
-            _ -> call_fail_2(value, flags.outcome, flags.offset)
-        }
-    }
-    machine put(
-        value: @mutable |model|::LoadState,
-        definitions: @mutable |model|::MethodDefinitions,
-        package: |model|::Envelope,
-        name: |model|::PathResult,
-        flags: |model|::Read
-    ) -> |model|::Outcome {
-        let object: |model|::Value = |model|::Value::Method {
-            flags: (flags.value & 255) as u8,
-            body: |model|::Span { unit: value.unit, start: flags.next, end: package.end }
-        };
-        let inserted: |model|::NamespaceResult = |namespace|::insert(value.space, name.value, object);
-        let observation: |model|::MethodDefinition = |model|::MethodDefinition {
-            present: true,
-            object_id: inserted.object,
-            scope: name.value,
-            flags: (flags.value & 255) as u8,
-            body: |model|::Span { unit: value.unit, start: flags.next, end: package.end }
-        };
-        let result: |model|::Outcome = loader_commit_method(value, definitions, inserted, observation, package.end);
-        result
-    }
-
-    machine call_fail_0(
-        value: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = fail(value, outcome, offset);
-        result
-    }
-
-    machine call_fail_1(
-        value: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = fail(value, outcome, offset);
-        result
-    }
-
-    machine call_fail_2(
-        value: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        let result: |model|::Outcome = fail(value, outcome, offset);
-        result
     }
 }
 // No namespace or observation is committed until the fresh ID slot is free.

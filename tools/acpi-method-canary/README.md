@@ -668,3 +668,20 @@ name and reads a value already in the Device. Calling its method twice produces
 0x82. The pinned Rust interpreter and ACPIExec produce those results. The
 native fixture checks both integer widths and compares namespace counts after
 return and after division by zero. [Scoped method fixtures](method_scopes.omg)
+
+### Methods declared inside a method
+
+An executed Method declaration retains its canonical lexical path, flags and
+body span for that invocation. Calls use the ordinary argument, source-unit,
+depth and synchronization checks. Returning and failing retire the temporary
+name. Each new declaration consumes a bounded namespace object ID.
+
+In the 158-byte DSDT, MAKE declares STEP, calls it with 0x22 and returns
+0x28 after STEP adds its own local named value. MAIN calls MAKE twice and
+returns 0x50. The pinned Rust interpreter and ACPIExec agree with both
+results and with the surviving global value 0x41. Calling a nested
+Serialized method reaches Cathedral’s synchronization boundary. ACPIExec
+can service the lock and returns one. A third check enters a temporary Device
+and defines a method under its parent using `^STEP`. MAIN returns 0x28 in
+Cathedral, ACPICA and the pinned Rust interpreter.
+[Invocation and cleanup checks](nested_methods.omg)
