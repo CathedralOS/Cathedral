@@ -39,12 +39,14 @@ namespace level. Absolute and parent-prefixed paths retain exact lookup rules.
 The root scope is encoded as RootChar/NullName; a bare NullName does not designate
 an object and returns InvalidTarget in this profile.
 
-The complete AML grammar also permits syntactic RefOf, DerefOf and Index
-operands. Their bytecode execution remains excluded here and returns
-UnsupportedOpcode. Preexisting reference descriptors can still be traversed to
-inspect their base type. General TermArg expressions and literal operands are
-not added to ObjectType's admitted grammar. Dynamic declarations, literals and
-other query opcodes remain separate work.
+The native interpreter also accepts RefOf, DerefOf and Index in the SuperName
+position. The operand stack evaluates each reference expression once and
+charges for its nested work. An Index destination is published before the
+query classifies the result. A byte index reports BufferField (14), and a
+package index reports its element's type. General expressions such as Add
+remain outside this operand grammar. The [native tests](../../../../../../tools/acpi-method-canary/reference_object_types.omg)
+exercise this newer path. The historical component receipts below cover the
+original SimpleName and Debug query.
 
 ## Failures and compatibility
 
