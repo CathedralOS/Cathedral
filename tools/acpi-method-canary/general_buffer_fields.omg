@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use objects.omg;
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/loader.omg;
+use {aml}/byte_storage.omg;
+use {integers}/integers.omg;
+use {execution}/execution_model.omg as execution;
+use {execution}/engine.omg;
+
+// Unoptimized DSDT TermList from iASL 20250404, exercised at both Integer widths.
+const TERMS: [u8; 215] = [
+    0x08, 0x42, 0x46, 0x52, 0x30, 0x11, 0x0f, 0x0a, 0x0c, 0x12, 0x34, 0x56,
+    0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11, 0x22, 0x33, 0x44, 0x5b, 0x13, 0x42,
+    0x46, 0x52, 0x30, 0x0a, 0x04, 0x0a, 0x0c, 0x46, 0x30, 0x31, 0x32, 0x5b,
+    0x13, 0x42, 0x46, 0x52, 0x30, 0x01, 0x01, 0x46, 0x30, 0x30, 0x31, 0x5b,
+    0x13, 0x42, 0x46, 0x52, 0x30, 0x0a, 0x03, 0x0a, 0x48, 0x46, 0x30, 0x37,
+    0x32, 0x8f, 0x42, 0x46, 0x52, 0x30, 0x01, 0x46, 0x30, 0x36, 0x34, 0x14,
+    0x0b, 0x52, 0x30, 0x31, 0x32, 0x00, 0xa4, 0x46, 0x30, 0x31, 0x32, 0x14,
+    0x0b, 0x52, 0x30, 0x30, 0x31, 0x00, 0xa4, 0x46, 0x30, 0x30, 0x31, 0x14,
+    0x0b, 0x52, 0x30, 0x37, 0x32, 0x00, 0xa4, 0x46, 0x30, 0x37, 0x32, 0x14,
+    0x0b, 0x52, 0x30, 0x36, 0x34, 0x00, 0xa4, 0x46, 0x30, 0x36, 0x34, 0x14,
+    0x0c, 0x54, 0x30, 0x31, 0x32, 0x00, 0xa4, 0x8e, 0x46, 0x30, 0x31, 0x32,
+    0x14, 0x13, 0x53, 0x30, 0x31, 0x32, 0x00, 0x70, 0x0b, 0x32, 0x54, 0x46,
+    0x30, 0x31, 0x32, 0xa4, 0x46, 0x30, 0x31, 0x32, 0x14, 0x0e, 0x41, 0x30,
+    0x31, 0x32, 0x00, 0xa4, 0x72, 0x46, 0x30, 0x31, 0x32, 0x01, 0x00, 0x14,
+    0x0b, 0x42, 0x41, 0x43, 0x4b, 0x00, 0xa4, 0x42, 0x46, 0x52, 0x30, 0x14,
+    0x0e, 0x41, 0x53, 0x54, 0x52, 0x00, 0xa4, 0x72, 0x01, 0x0d, 0x31, 0x30,
+    0x00, 0x00, 0x14, 0x14, 0x41, 0x4d, 0x49, 0x58, 0x00, 0xa4, 0x74, 0x11,
+    0x05, 0x0a, 0x02, 0x34, 0x12, 0x11, 0x04, 0x0a, 0x01, 0x12, 0x00
+];
+
+public machine check(
+) -> bool {
+    mutable input: [u8; 1024];
+    copy(@mutable input, 0);
+    both(input, |integers|::IntegerSize::FourBytes) && both(input, |integers|::IntegerSize::EightBytes) && failures(@mutable input)
+}
+machine both(
+    input: [u8; 1024],
+    size: |integers|::IntegerSize
+) -> bool {
+    mutable loaded: |program|::Prepared = |program|::prepare_program(input, TERMS.length, 1, 64, 64);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let word: [u8; 2] = [0x41, 0x03];
+    let bit: [u8; 1] = [1];
+    let long: [u8; 9] = [0x82, 0xc6, 0x0a, 0x4f, 0x93, 0xd7, 0x1b, 0x3e, 0x42];
+    let original: [u8; 8] = [0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x11];
+    let stored: [u8; 2] = [0x32, 4];
+    let backing: [u8; 12] = [
+        0x22,
+        0x43,
+        0x56,
+        0x78,
+        0x9a,
+        0xbc,
+        0xde,
+        0xf0,
+        0x11,
+        0x22,
+        0x33,
+        0x44
+    ];
+    let short: bool = bytes(state, 0x32313052, size, @word[..]);
+    let one: bool = bytes(state, 0x31303052, size, @bit[..]);
+    let wide: bool = bytes(state, 0x32373052, size, @long[..]);
+    let fixed: |engine|::ExecutionResult = call(state, 0x34363052, size);
+    let fixed_ok: bool = match size == |integers|::IntegerSize::FourBytes {
+        true -> |objects|::bytes(state, fixed, |byte_storage|::ByteKind::Buffer, @original[..]),
+        false -> number(fixed, 0x11f0debc9a785634)
+    };
+    let typ: |engine|::ExecutionResult = call(state, 0x32313054, size);
+    let add: |engine|::ExecutionResult = call(state, 0x32313041, size);
+    let text: |engine|::ExecutionResult = call(state, 0x52545341, size);
+    let mix: |engine|::ExecutionResult = call(state, 0x58494d41, size);
+    let written: bool = bytes(state, 0x32313053, size, @stored[..]);
+    let neighbor: bool = bytes(state, 0x4b434142, size, @backing[..]);
+    loaded.outcome == |model|::Outcome::Success && short && one && wide && fixed_ok && number(typ, 14) && number(add, 0x342) && number(text, 0x11)
+        && number(mix, 0x1222) && written && neighbor
+}
+machine bytes(
+    state: @mutable |program|::Program,
+    name: u32,
+    size: |integers|::IntegerSize,
+    expected: @[u8]
+) -> bool {
+    let result: |engine|::ExecutionResult = call(state, name, size);
+    |objects|::bytes(state, result, |byte_storage|::ByteKind::Buffer, expected)
+}
+machine call(
+    state: @mutable |program|::Program,
+    name: u32,
+    size: |integers|::IntegerSize
+) -> |engine|::ExecutionResult {
+    mutable path: |model|::Path;
+    path.absolute = true;
+    path.count = 1;
+    path.segments[0] = name;
+    mutable args: [|model|::Value; 7];
+    |program|::run_program_limited(state, path, @args, 0, size, 64, 2, 256)
+}
+machine number(
+    r: |engine|::ExecutionResult,
+    n: u64
+) -> bool {
+    r.outcome == |execution|::ExecutionOutcome::Success && r.has_value && r.value.initialized && r.value.number == n
+}
+machine failures(
+    input: @mutable [u8; 1024]
+) -> bool {
+    let base: |model|::Namespace = |namespace|::empty();
+    input[30] = 0;
+    let zero: |model|::LoadState = |loader|::load(input, TERMS.length, 1, base, 64, 64);
+    input[30] = 93;
+    let over: |model|::LoadState = |loader|::load(input, TERMS.length, 1, base, 64, 64);
+    input[29] = 0x60;
+    let dynamic: |model|::LoadState = |loader|::load(input, TERMS.length, 1, base, 64, 64);
+    input[29] = 0x0a;
+    let cut: |model|::LoadState = |loader|::load(input, 30, 1, base, 64, 64);
+    zero.outcome == |model|::Outcome::BadEncoding && over.outcome == |model|::Outcome::BadEncoding && dynamic.outcome == |model|::Outcome::UnsupportedSyntax
+        && cut.outcome == |model|::Outcome::Truncated && zero.space.object_count == 0 && over.space.object_count == 0 && dynamic.space.object_count == 0
+        && cut.space.object_count == 0
+}
+machine copy(
+    out: @mutable [u8; 1024],
+    i: u64
+)
+    requires i <= 215
+    terminates by 215 - i
+{
+    transition i < TERMS.length {
+        true -> {
+            out[i] = TERMS[i];
+            copy(out, i + 1)
+        },
+        false -> {
+        }
+    }
+}

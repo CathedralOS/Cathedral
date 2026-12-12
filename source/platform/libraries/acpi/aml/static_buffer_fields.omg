@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// ACPI 6.6 section 20.2.5.2. Load-time buffer fields with literal offsets.
+// ACPI 6.6 section 20.2.5.2. Load-time buffer fields with literal offsets and lengths.
 use model.omg;
 use names.omg;
 use namespace.omg;
@@ -38,10 +38,17 @@ machine bounds(
         false -> |loader|::fail(load, offset.outcome, offset.offset),
         true ->
             match opcode {
-                0x8d -> target (input, load, backing, offset.value, 1, offset.next),
+                0x5b13 -> {
+                    let width: |model|::Read = |values|::integer(input, load.end, offset.next);
+                    match width.outcome {
+                        |model|::Outcome::Success -> target (input, load, backing, offset.value, width.value, width.next, true),
+                        _ -> |loader|::fail(load, width.outcome, width.offset)
+                    }
+                },
+                0x8d -> target (input, load, backing, offset.value, 1, offset.next, false),
                 _ ->
                     match offset.value < 256 {
-                        true -> target (input, load, backing, offset.value * 8, fixed_width(opcode), offset.next),
+                        true -> target (input, load, backing, offset.value * 8, fixed_width(opcode), offset.next, false),
                         false -> |loader|::fail(load, |model|::Outcome::BadEncoding, at)
                     }
             }
@@ -64,7 +71,8 @@ machine target(
     backing: u64,
     start: u64,
     width: u64,
-    at: u64
+    at: u64,
+    variable: bool
 ) -> |model|::Outcome {
     let name: |model|::PathResult = |loader|::declared_name(input, load.end, at, load.scope);
     transition {
@@ -75,7 +83,7 @@ machine target(
             match object {
                 |model|::Value::Buffer { buffer_storage } ->
                     match buffer_storage {
-                        |model|::BufferStorage::Source { declared_size, buffer_initializer } -> publish(input, load, backing, start, width, name),
+                        |model|::BufferStorage::Source { declared_size, buffer_initializer } -> publish(input, load, backing, start, width, name, variable),
                         _ -> |loader|::fail(load, |model|::Outcome::UnsupportedSyntax, at)
                     },
                 _ -> |loader|::fail(load, |model|::Outcome::UnsupportedSyntax, at)
@@ -89,12 +97,13 @@ machine publish(
     backing: u64,
     start: u64,
     width: u64,
-    name: |model|::PathResult
+    name: |model|::PathResult,
+    variable: bool
 ) -> |model|::Outcome {
     let declaration: u64 = load.at;
     mutable staged: |model|::ObjectStore;
     staged.space = load.space;
-    let result: |byte_storage|::ByteResult = |byte_storage|::create_buffer_field(input, load.end, load.unit, @mutable staged, backing, start, width);
+    let result: |byte_storage|::ByteResult = |byte_storage|::create_field(input, load.end, load.unit, @mutable staged, backing, start, width, variable);
     transition result.outcome {
         |byte_storage|::ByteOutcome::Success -> {
             let bound: |model|::NamespaceResult = |namespace|::bind(staged.space, name.value, result.object);
