@@ -356,6 +356,17 @@ truncated input, mismatched source unit and invalid parent checks preserve
 the cursor and store. A discarded valid literal consumes no object slots.
 Dynamic counts and executable element expressions remain open.
 
+### Named fields in method-created Packages
+
+Package construction reads a named BufferField at the active Integer width.
+The member owns the resulting Integer or Buffer. In a 351-byte TermList,
+eight methods at each width agreed with ACPIExec 20250404. Clearing the
+backing after package construction preserved 0x5634 for a Word and bytes
+41 03 for a 12-bit field. Clearing the Word before construction produced
+zero. Nested packages captured aliases, and replacing the member left the
+original Word unchanged. A QWord member had type Buffer under a 32-bit DSDT
+and Integer under a 64-bit DSDT. [Method fixture](package_field_values.omg)
+
 ## Variable-width buffer fields
 
 Cathedral and ACPIExec 20250404 ran the same ten methods with 32-bit and
