@@ -24,6 +24,18 @@ cold persistence and disk guards. The packager change in #747 reduced the
 median warm smoke time from 8.98 to 4.32 seconds and the desktop time from
 163.41 to 85.47 seconds on that host.
 
+Use [`--compare-colors`](tools/boot-harness-rs/README.md#comparing-colors-with-the-desktop)
+on one hosted log and one `desktop-colors` log. With Omega `a2c7dfc721a`,
+Psi and native both emitted amber, blue and blue. The QEMU TCG run with
+OVMF matched at all three steps. Both blue reopen checks and guards passed.
+Temporary pixel failures went from 71 in an earlier successful run to zero.
+Starting with a blue disk failed at open. A disposable runner that skipped
+Enter timed out with one pixel failure, saved the full PNG and differed at
+toggle. The ordinary unrestricted toggle also passed from blue to amber.
+Both harness and runner self-tests and both `notes-recovery-test` boots
+passed. The comparison diagnoses a trace and leaves each suite's exit
+status and cold persistence checks separate.
+
 [Native gate issuance](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
 stays with the kernel through installed startup. A parent can substitute
 providers and restrict a nested launch. Foreign hosts use separate adapters.

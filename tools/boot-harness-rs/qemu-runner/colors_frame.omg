@@ -1,0 +1,42 @@
+// Colors samples the background at (13,18) and the save indicator at (40,50).
+// Fail immediately on a broken capture. A different RGB may just be an older frame.
+use qmp.omg as qmp;
+use query.omg as qry;
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg;
+
+public machine palette(rgb: u64) -> u8 {
+    match rgb { 0x315ca8 -> 1, 0xd18b35 -> 2, _ -> 0 }
+}
+
+public machine sample(ppm: @[u8], indicator: bool) -> u64
+blocks? terminates?
+reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError
+    + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+    + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    let op: @[u8] = match indicator { true -> "px:40,50,e5e7eb", false -> "px:13,18,315ca8" };
+    transition |qry|::query_push_op(@mutable q, op) {
+        true -> match blocks? |qry|::inspect_ppm(ppm, "-", "-", @q) {
+            |qry|::Frame::Matched -> match indicator { true -> 0xe5e7eb, false -> 0x315ca8 },
+            |qry|::Frame::Mismatch { operation, row, rgb } -> rgb,
+            |qry|::Frame::Failed -> |qmp|::NOT_FOUND
+        },
+        false -> |qmp|::NOT_FOUND
+    }
+}
+
+public machine trace(stage: @[u8], rgb: u64) reaches |proc_auth|::StandardOutput {
+    match stage.length > 0 && rgb <= 0xffffff {
+        true -> {
+            let text: [u8; 6] = |qry|::rgb_text(rgb);
+            |console|::Console::write("COLORS_GUEST ");
+            |console|::Console::write(stage);
+            |console|::Console::write(" ");
+            |console|::Console::write_line(@text[..]);
+        },
+        false -> {}
+    }
+}

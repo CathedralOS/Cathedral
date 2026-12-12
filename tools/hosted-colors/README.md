@@ -11,10 +11,18 @@ build/hosted-colors/omega-program
 Both runs should print
 
 ```text
+COLORS_HOST open d18b35
+COLORS_HOST toggle 315ca8
+COLORS_HOST reopen 315ca8
 PASS: Colors d18b35 -> 315ca8 -> 315ca8
 PASS: Colors closed reply, reload without a second write
 PASS: Colors held save, owner queries and disconnect
 ```
+
+The trace records the submitted background covering (13, 18) before
+the adapter checks its value. [Compare one run with QEMU](../boot-harness-rs/README.md#comparing-colors-with-the-desktop)
+to find the first differing step. A successful comparison covers only
+these three observations. Keep the individual suite results.
 
 The installed process and this executable share the
 [resumable driver](../../source/distribution/applications/colors/process/driver/application.omg)

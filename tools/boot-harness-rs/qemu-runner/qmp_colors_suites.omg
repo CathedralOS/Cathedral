@@ -5,6 +5,7 @@
 //   - `--run-bootstrap-test` (replaces `bootstrap_test.py::exercise`)
 
 use qmp.omg as qmp;
+use colors_frame.omg as frame;
 use qmp_pointer_session.omg as qps;
 use qmp_suites.omg as qs;
 use query.omg as qry;
@@ -517,10 +518,7 @@ terminates? {
     }
 }
 
-// Save `display.ppm` to `display.png` unconditionally (using a no-op pixel check isn't needed;
-// check_two_ops with a tautology? Better: `nepx:0,0,010203`? No! `px` can fail!
-// Instead we check `px:0,0` only when we want a match, or when saving on failure we use `cmd_check_ppm`
-// with an empty query list which ALWAYS matches and encodes `out_png`!).
+// An empty query encodes the complete frame even after a failed pixel check.
 public machine dump_ppm_to_png(ppm_s: @[u8], png_s: @[u8])
 blocks?
 reaches |proc_auth|::StandardOutput
@@ -568,7 +566,8 @@ machine colors_scan_ops(
     recovery: bool,
     op1: @[u8],
     op2: @[u8],
-    desc: @[u8]
+    desc: @[u8],
+    stage: @[u8]
 ) -> bool
 blocks?
 reaches |proc_auth|::StandardOutput
@@ -581,8 +580,12 @@ reaches |proc_auth|::StandardOutput
     + |net_auth|::NetworkReceive
     + |time_host|::TimeHost
 terminates? {
-    let started: |time|::Instant = |time|::instant_now();
-    blocks? poll(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, op1, op2, desc, started)
+    mutable q: |qry|::QueryList;
+    |qry|::query_init(@mutable q);
+    transition |qry|::query_push_op(@mutable q, op1) && (op2.length == 0 || |qry|::query_push_op(@mutable q, op2)) {
+        true -> blocks? poll(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, @q, desc, stage, |time|::instant_now()),
+        false -> |qps|::fail_msg("invalid Colors scanout query")
+    }
 
     machine poll(
         flow: @|net|::ConnectedFlow,
@@ -592,9 +595,9 @@ terminates? {
         png_s: @[u8],
         sbuf: @mutable |qmp|::SerialBuf,
         recovery: bool,
-        op1: @[u8],
-        op2: @[u8],
+        q: @|qry|::QueryList,
         desc: @[u8],
+        stage: @[u8],
         started: |time|::Instant
     ) -> bool
     blocks?
@@ -613,24 +616,28 @@ terminates? {
         transition colors_serial_bad(txt, recovery) {
             true -> |qps|::fail_msg(desc),
             false -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
-                true -> {
-                    let matched: bool = match op2.length == 0 {
-                        true -> blocks? check_single_op(ppm_s, png_s, op1),
-                        false -> blocks? check_two_ops(ppm_s, "-", png_s, op1, op2)
-                    };
-                    transition matched {
-                        true -> true,
-                        false -> {
-                            let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
-                            transition elapsed >= 15000 {
-                                true -> {
-                                    blocks? dump_ppm_to_png(ppm_s, png_s);
-                                    |qps|::fail_msg(desc)
-                                },
-                                false -> {
-                                    blocks? |time_host|::TimeHost::sleep(50);
-                                    blocks? poll(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, op1, op2, desc, started)
-                                }
+                true -> match blocks? |qry|::inspect_ppm(ppm_s, "-", "-", q) {
+                    |qry|::Frame::Failed -> false,
+                    |qry|::Frame::Matched -> {
+                        let ok: bool = (blocks? |qry|::cmd_check_ppm(ppm_s, "-", png_s, q)) == 0;
+                        match ok && stage.length > 0 {
+                            true -> |frame|::trace(stage, ((q.r[0] as u64) << 16) | ((q.g[0] as u64) << 8) | (q.b[0] as u64)),
+                            false -> {}
+                        };
+                        ok
+                    },
+                    |qry|::Frame::Mismatch { operation, row, rgb } -> {
+                        let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
+                        transition elapsed >= 15000 {
+                            true -> {
+                                match operation == 0 { true -> |frame|::trace(stage, rgb), false -> {} };
+                                |qry|::report_mismatch(operation, row, rgb);
+                                blocks? dump_ppm_to_png(ppm_s, png_s);
+                                |qps|::fail_msg(desc)
+                            },
+                            false -> {
+                                blocks? |time_host|::TimeHost::sleep(50);
+                                blocks? poll(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, q, desc, stage, started)
                             }
                         }
                     }
@@ -663,7 +670,7 @@ terminates? {
     let started: |time|::Instant = |time|::instant_now();
     transition blocks? wait_replaced(serial_s, sbuf, started) {
         true -> blocks? colors_enter(flow, qb)
-            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, true, "px:40,50,e5e7eb", "", "reconciled storage"),
+            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, true, "px:40,50,e5e7eb", "", "reconciled storage", ""),
         false -> false
     }
 
@@ -738,6 +745,7 @@ machine wait_colors_launch(
     png_s: @[u8],
     sbuf: @mutable |qmp|::SerialBuf,
     recovery: bool,
+    stage: @[u8],
     started: |time|::Instant
 ) -> u8
 blocks?
@@ -760,30 +768,40 @@ terminates? {
         },
         false -> match blocks? |qs|::qmp_screendump(flow, qb, ppm_s) {
             true -> {
-                let col: u8 = blocks? detect_colors_bg(ppm_s);
-                let ok_status: bool = match col != 0 {
-                    true -> match recovery {
-                        true -> true,
-                        false -> blocks? check_single_op(ppm_s, "-", "px:40,50,e5e7eb")
-                    },
-                    false -> false
+                let bg: u64 = blocks? |frame|::sample(ppm_s, false);
+                let col: u8 = |frame|::palette(bg);
+                let status: u64 = match col != 0 && !recovery {
+                    true -> blocks? |frame|::sample(ppm_s, true),
+                    false -> 0
                 };
-                transition ok_status {
-                    true -> {
-                        blocks? dump_ppm_to_png(ppm_s, png_s);
-                        col
+                transition {
+                    bg == |qmp|::NOT_FOUND || status == |qmp|::NOT_FOUND -> 0,
+                    col != 0 && (recovery || status == 0xe5e7eb) -> {
+                        // Validate the entire frame and save it before accepting either palette entry.
+                        let ok: bool = match recovery {
+                            true -> blocks? check_single_op(ppm_s, png_s, colors_bg_op(col)),
+                            false -> blocks? check_two_ops(ppm_s, "-", png_s, colors_bg_op(col), "px:40,50,e5e7eb")
+                        };
+                        match ok {
+                            true -> { |frame|::trace(stage, bg); col },
+                            false -> 0
+                        }
                     },
-                    false -> {
+                    _ -> {
                         let elapsed: u64 = |qs|::duration_ms(|time|::elapsed_since(started));
                         transition elapsed >= 15000 {
                             true -> {
+                                match col == 0 {
+                                    true -> { |frame|::trace(stage, bg); |qry|::report_mismatch(0, 18, bg); },
+                                    false -> |qry|::report_mismatch(1, 50, status)
+                                };
                                 blocks? dump_ppm_to_png(ppm_s, png_s);
                                 _ = |qps|::fail_msg("Colors launch timed out");
                                 0
                             },
                             false -> {
                                 blocks? |time_host|::TimeHost::sleep(50);
-                                blocks? wait_colors_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, started)
+                                blocks? wait_colors_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, stage, started)
                             }
                         }
                     }
@@ -862,7 +880,24 @@ terminates? {
     }
 }
 
-public machine colors_exercise(
+data Exercise [copy] {
+    case Toggle;
+    case Compare;
+    case Cold(saved: u8);
+    case Invalid;
+}
+
+machine exercise_kind(spec: @[u8]) -> Exercise {
+    transition {
+        |qmp|::bytes_eq(spec, "-") -> Exercise::Toggle,
+        |qmp|::bytes_eq(spec, "toggle-amber") -> Exercise::Compare,
+        |qmp|::bytes_eq(spec, "315ca8") -> Exercise::Cold { saved: 1 },
+        |qmp|::bytes_eq(spec, "d18b35") -> Exercise::Cold { saved: 2 },
+        _ -> Exercise::Invalid
+    }
+}
+
+machine colors_exercise(
     flow: @|net|::ConnectedFlow,
     qb: @mutable |qs|::QmpConnBuf,
     serial_s: @[u8],
@@ -870,7 +905,7 @@ public machine colors_exercise(
     sbuf: @mutable |qmp|::SerialBuf,
     users: u64,
     user: u64,
-    saved_in: u8,
+    exercise: Exercise,
     recovery: bool,
     emit_result: bool
 ) -> bool
@@ -902,9 +937,9 @@ terminates? {
                     let tile_x: u64 = (1024 - (count * 152 - 24)) / 2 + (user - 1) * 152 + 64;
                     transition tile_x < 1024
                         && blocks? qmp_click_paced(flow, qb, tile_x, 384, 50, 80)
-                        && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, "px:32,712,d6e5ef", "", "user app strip")
+                        && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, "px:32,712,d6e5ef", "", "user app strip", "")
                         && blocks? qmp_click_paced(flow, qb, 96, 720, 50, 80) {
-                        true -> blocks? after_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, saved_in, recovery, emit_result),
+                        true -> blocks? after_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, exercise, recovery, emit_result),
                         false -> false
                     }
                 },
@@ -921,7 +956,7 @@ terminates? {
         ppm_s: @[u8],
         png_s: @[u8],
         sbuf: @mutable |qmp|::SerialBuf,
-        saved_in: u8,
+        exercise: Exercise,
         recovery: bool,
         emit_result: bool
     ) -> bool
@@ -937,7 +972,8 @@ terminates? {
         + |time_host|::TimeHost
     terminates? {
         let launch_start: |time|::Instant = |time|::instant_now();
-        let initial_col: u8 = blocks? wait_colors_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, launch_start);
+        let stage: @[u8] = match exercise in Exercise::Compare { true -> "open", false -> "" };
+        let initial_col: u8 = blocks? wait_colors_launch(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, stage, launch_start);
         let launch_ms: u64 = |qs|::duration_ms(|time|::elapsed_since(launch_start));
         transition initial_col != 0 {
             true -> {
@@ -951,7 +987,7 @@ terminates? {
                     false -> initial_col
                 };
                 transition cur_col != 0 {
-                    true -> blocks? verify_or_toggle(flow, qb, serial_s, ppm_s, png_s, sbuf, saved_in, cur_col, recovery, launch_ms, emit_result),
+                    true -> blocks? verify_or_toggle(flow, qb, serial_s, ppm_s, png_s, sbuf, exercise, cur_col, recovery, launch_ms, emit_result),
                     false -> |qps|::fail_msg("Colors color missing after reconcile")
                 }
             },
@@ -966,7 +1002,7 @@ terminates? {
         ppm_s: @[u8],
         png_s: @[u8],
         sbuf: @mutable |qmp|::SerialBuf,
-        saved_in: u8,
+        exercise: Exercise,
         cur_col: u8,
         recovery: bool,
         launch_ms: u64,
@@ -983,18 +1019,20 @@ terminates? {
         + |net_auth|::NetworkReceive
         + |time_host|::TimeHost
     terminates? {
-        let cold: bool = saved_in != 0;
-        let target_col: u8 = match cold {
-            true -> saved_in,
-            false -> match cur_col == 1 { true -> 2, false -> 1 }
+        let compare: bool = exercise in Exercise::Compare;
+        let cold: bool = exercise in Exercise::Cold;
+        let target_col: u8 = match exercise {
+            Exercise::Cold { saved } -> saved,
+            _ -> match cur_col == 1 { true -> 2, false -> 1 }
         };
         let target_op: @[u8] = colors_bg_op(target_col);
-        let step_ok: bool = match cold {
-            true -> match cur_col == saved_in {
+        let step_ok: bool = match {
+            compare && cur_col != 2 -> |qps|::fail_msg("Colors expected amber d18b35 before toggle"),
+            cold -> match cur_col == target_col {
                 true -> true,
                 false -> |qps|::fail_msg("cold-open lost the saved color")
             },
-            false -> {
+            _ -> {
                 match blocks? colors_enter(flow, qb) {
                     true -> {
                         let rec_ok: bool = match recovery {
@@ -1008,7 +1046,8 @@ terminates? {
                             },
                             false -> true
                         };
-                        rec_ok && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, target_op, "px:40,50,e5e7eb", "saved toggle")
+                        rec_ok && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, target_op, "px:40,50,e5e7eb", "saved toggle",
+                            match compare { true -> "toggle", false -> "" })
                     },
                     false -> |qps|::fail_msg("colors enter failed")
                 }
@@ -1016,9 +1055,10 @@ terminates? {
         };
         transition step_ok
             && blocks? qmp_click_paced(flow, qb, 1002, 18, 50, 80)
-            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, "px:13,18,101827", "", "clean app-owned close")
+            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, "px:13,18,101827", "", "clean app-owned close", "")
             && blocks? qmp_click_paced(flow, qb, 96, 720, 50, 80)
-            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, target_op, "px:40,50,e5e7eb", "reopened color") {
+            && blocks? colors_scan_ops(flow, qb, serial_s, ppm_s, png_s, sbuf, recovery, target_op, "px:40,50,e5e7eb", "reopened color",
+                match compare { true -> "reopen", false -> "" }) {
             true -> {
                 let n_end: u64 = blocks? |qps|::read_serial_stripped(serial_s, sbuf, false);
                 let txt_end: @[u8] = @sbuf.bytes[0..|qmp|::clamp_u64(n_end, |qmp|::SERIAL_CAP)];
@@ -1087,20 +1127,12 @@ terminates? {
                             let user: u64 = |qmp|::parse_u64(@extra[(c1 + 1)..c2]);
                             let saved_s: @[u8] = @extra[(c2 + 1)..c3];
                             let rec_s: @[u8] = @extra[(c3 + 1)..extra.length];
-                            let saved_id: u8 = match |qmp|::bytes_eq(saved_s, "-") {
-                                true -> 0,
-                                false -> match |qmp|::bytes_eq(saved_s, "315ca8") {
-                                    true -> 1,
-                                    false -> match |qmp|::bytes_eq(saved_s, "d18b35") {
-                                        true -> 2,
-                                        false -> 99
-                                    }
-                                }
-                            };
+                            let exercise: Exercise = exercise_kind(saved_s);
                             let rec_valid: bool = |qmp|::bytes_eq(rec_s, "0") || |qmp|::bytes_eq(rec_s, "1");
                             let recovery: bool = |qmp|::bytes_eq(rec_s, "1");
-                            transition users >= 1 && users <= 3 && user >= 1 && user <= users && saved_id <= 2 && rec_valid {
-                                true -> blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, users, user, saved_id, recovery, true),
+                            transition users >= 1 && users <= 3 && user >= 1 && user <= users && !(exercise in Exercise::Invalid) && rec_valid
+                                && (!recovery || !(exercise in Exercise::Compare)) {
+                                true -> blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, users, user, exercise, recovery, true),
                                 false -> |qps|::fail_msg("invalid --run-colors-test spec values")
                             }
                         },
@@ -1144,12 +1176,12 @@ terminates? {
             let ppm_s: @[u8] = @ppm_b.bytes[0..|qmp|::clamp_u64(ppm_b.len, 1024)];
             let png_s: @[u8] = @png_b.bytes[0..|qmp|::clamp_u64(png_b.len, 1024)];
             transition |qmp|::bytes_eq(mode, "renamed") {
-                true -> match blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, 0, false, false) {
+                true -> match blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, Exercise::Toggle, false, false) {
                     true -> blocks? qmp_click_paced(flow, qb, 275, 720, 50, 80)
                         && blocks? colors_scan_ops(
                             flow, qb, serial_s, ppm_s, png_s, sbuf, false,
                             "px:34,727,eeb46a", "px:96,720,101827",
-                            "Fake.exe text object unexpectedly occupied a taskbar tile"
+                            "Fake.exe text object unexpectedly occupied a taskbar tile", ""
                         ),
                     false -> false
                 },
@@ -1451,7 +1483,7 @@ terminates? {
                         let t1: |time|::Instant = |time|::instant_now();
                         blocks? send_retry(flow, qb, false)
                             && blocks? wait_picker_tile(flow, qb, ppm_s, t1)
-                            && blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, 0, false, false)
+                            && blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, Exercise::Toggle, false, false)
                     },
                     false -> {
                         let ok1: bool = blocks? send_retry(flow, qb, false)
@@ -1714,7 +1746,7 @@ terminates? {
                                     false -> |qps|::fail_msg("bootstrap failure banner missing")
                                 }
                             },
-                            false -> blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, 0, false, false)
+                            false -> blocks? colors_exercise(flow, qb, serial_s, out_dir, sbuf, 1, 1, Exercise::Toggle, false, false)
                         };
                         transition phase2_ok {
                             true -> {
@@ -1774,6 +1806,10 @@ reaches none {
     let t_bs_tr_bad: bool = !verify_bootstrap_serial(bs_nonzero_tr, "display", "refusal", false, 32);
 
     t_pf_ok && t_pf_deny_mode && t_pf_wrong_msg && t_pf_partial
+        && (exercise_kind("toggle-amber") in Exercise::Compare)
+        && (exercise_kind("-") in Exercise::Toggle) && (exercise_kind("315ca8") in Exercise::Cold)
+        && (exercise_kind("toggle") in Exercise::Invalid)
+        && |frame|::palette(0xd18b35) == 2 && |frame|::palette(0x315ca8) == 1 && |frame|::palette(0x315ca9) == 0
         && t_bs_once_ok && t_bs_once_bad_dyn && t_bs_once_bad_mode
         && t_bs_rep_ok && t_bs_drift_bad && t_bs_tr_bad
 }
