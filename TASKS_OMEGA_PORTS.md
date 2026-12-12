@@ -947,6 +947,11 @@ CondRefOf (0x5B12) tests named and frame locations. A missing name leaves
 the destination intact. A successful lookup can retain a reference that follows
 subsequent writes to the original object. [ACPICA and native controls](tools/acpi-method-canary/README.md#condrefof)
 
+ObjectType now accepts RefOf, DerefOf and Index as operands. The native
+interpreter agrees with ACPICA on byte-field and package-element types,
+destination publication and an out-of-bounds index.
+[Reference-expression fixture](tools/acpi-method-canary/README.md#objecttype-of-reference-expressions)
+
 The [canonical interaction suite](tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,

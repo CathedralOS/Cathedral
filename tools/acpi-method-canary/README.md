@@ -254,3 +254,13 @@ rollback when the frame cell fits but allocating its reference would exceed
 the 64-object limit. A reference to a typeless level with a destination
 requires an object representation. Publishing a Debug reference requires
 the unresolved debug service.
+
+## ObjectType of reference expressions
+
+The [native fixture](reference_object_types.omg) uses AML assembled with iASL
+20250404. ACPIExec and Cathedral returned Integer (1) for a reference to a
+named Integer, String (2) for a package member, and BufferField (14) for an
+index into a Buffer. Dereferencing a package member returned Buffer (3).
+The Index destination retained the same element and dereferenced to 42 after
+the query. An out-of-bounds package index failed. A separate byte mutation
+checks that ObjectType rejects an Add operand before evaluating it.

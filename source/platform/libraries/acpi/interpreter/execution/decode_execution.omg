@@ -146,7 +146,7 @@ machine decode_read(
             token.value == 0x0e -> literal(input, frame, token.next, 8),
             token.value >= 0x60 && token.value <= 0x67 -> local(input, space, frame, token.next, token.value - 0x60),
             token.value >= 0x68 && token.value <= 0x6e -> argument(input, space, frame, token.next, token.value - 0x68),
-            token.value == 0x8e -> object_type(input, space, frame, token.next),
+            token.value == 0x8e -> object_type(input, space, frame, token),
             token.value == 0xa0 || token.value == 0xa2 -> branch(input, frame, token),
             token.value == 0xa3 -> noop(frame, token.next),
             token.value == 0xa5 || token.value == 0x9f -> loop_control(frame, token),
@@ -223,18 +223,24 @@ machine decode_read(
         let result: |execution_model|::ExecutionOutcome = decode_generic_value(input, space, frame, next, found);
         result
     }
-    // ObjectType's admitted SimpleName/Debug grammar is one metadata token.
-    // It neither invokes a named method nor evaluates an ordinary TermArg.
+    // SimpleName and Debug are metadata queries. A reference expression uses
+    // the ordinary operand stack so its nested work and target are evaluated once.
     machine object_type(
         input: @[u8; 1024],
         space: @|model|::ObjectStore,
         frame: @mutable |execution_model|::Frame,
-        at: u64
+        token: |model|::Read
     ) -> |execution_model|::ExecutionOutcome {
-        let found: |object_type_execution|::ObjectTypeResult = |object_type_execution|::inspect_object_type(input, space, frame, at);
-        transition found.outcome == |execution_model|::ExecutionOutcome::Success {
-            true -> constant(frame, found.next, found.number),
-            _ -> (found.outcome)
+        let operand: |model|::Read = |bytes|::opcode(input, frame.end, token.next);
+        transition operand.outcome == |model|::Outcome::Success && (operand.value == 0x71 || operand.value == 0x83 || operand.value == 0x88) {
+            true -> push(frame, token, 1, 0),
+            false -> {
+                let found: |object_type_execution|::ObjectTypeResult = |object_type_execution|::inspect_object_type(input, space, frame, token.next);
+                transition found.outcome == |execution_model|::ExecutionOutcome::Success {
+                    true -> constant(frame, found.next, found.number),
+                    false -> found.outcome
+                }
+            }
         }
     }
     machine operation(
