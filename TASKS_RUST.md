@@ -10933,7 +10933,17 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   unmodified pressure profile completed fresh and cold boots while competing
   with another desktop on the same CPU. The nested key reached verified
   scanout in 575 ms and both saved colors survived. The cause of the earlier
-  intermittent staged-paint return 422 remains open.
+  intermittent staged-paint return 422 remains open. On failure, the recovery
+  probe now records the route, operation, expected value and either the reply
+  value or the transport error. Two q35 fresh-boot controls reached nested
+  operation 9. Requiring 42 recorded a reply of zero. Closing the connection
+  first recorded transport error 0xffffffffffffffe0 (PEER_CLOSED).
+  With the same peer binaries and the ordinary probe, three runs pinned the
+  pressure desktop and a storage desktop to one host CPU. Both desktops
+  passed all three fresh/cold pairs. The nested key reached verified scanout
+  in 1,709, 1,519 and 1,172 ms. The rebuilt production profile also passed
+  both boots at 524 ms. All four pressure volumes retained their guard bytes
+  and both private colors. None of these boots emitted a recovery error record.
   The cursor and drawing fixtures also boot with an empty executable catalogue.
   Each reads Matrix and its rendering client from two installed objects, with
   storage withheld from the rendering client. On q35, cursor verified all 20
