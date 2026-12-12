@@ -9,6 +9,7 @@ use {field_access}/model.omg as fields;
 use {field_values}/read.omg;
 use {field_values}/model.omg as values;
 use {integer_helpers}/integers.omg;
+use {omega}/language/core/collections/byte_observation.omg;
 use linear_field_location.omg as linear;
 use located_tables.omg;
 
@@ -46,8 +47,7 @@ machine normal(
     base: u64,
     range: |table_locations|::MemoryRange
 ) -> Result {
-    mutable checked: |table_locations|::Locations = |located_tables|::empty();
-    let admitted: |execution_model|::ExecutionOutcome = |located_tables|::add(@mutable checked, table, base, range);
+    let admitted: |execution_model|::ExecutionOutcome = |located_tables|::validate(table, base, range);
     transition {
         admitted != |execution_model|::ExecutionOutcome::Success -> Result::InvalidTable,
         region.base < base -> Result::OutsideTable,
@@ -93,10 +93,10 @@ machine sample(
                 false -> false,
                 true -> {
                     let at: u64 = start + chunk.offset;
-                    match at <= table.length && chunk.width <= table.length - at && chunk.width > 0 && chunk.width <= 8 {
+                    match at <= 4096 && chunk.width > 0 && chunk.width <= 8 && at + chunk.width <= table.length {
                         false -> false,
                         true -> {
-                            words[index] = word(@table[at..at + chunk.width], 0);
+                            words[index] = word(@table[at..at + chunk.width]);
                             sample(table, start, plan, words, index + 1)
                         }
                     }
@@ -106,14 +106,13 @@ machine sample(
     }
 }
 machine word(
-    bytes: @[u8],
-    index: u64
-) -> u64
-    requires index <= 8
-    terminates by 8 - index
-{
-    transition index < bytes.length && index < 8 {
-        true -> ((bytes[index] as u64) << (index * 8)) | word(bytes, index + 1),
-        false -> 0
+    data: @[u8]
+) -> u64 {
+    transition {
+        data.length == 1 -> data [0] as u64,
+        data.length == 2 -> (data [0] as u64) | ((data [1] as u64) << 8),
+        data.length == 4 -> |byte_observation|::load_u32_le(data, 0) as u64,
+        data.length == 8 -> |byte_observation|::load_u64_le(data, 0),
+        _ -> 0
     }
 }

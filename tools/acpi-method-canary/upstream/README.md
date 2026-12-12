@@ -521,3 +521,18 @@ prints `BreakPoint` when the method reaches the statement. The switch selects
 the interpreter profile that requests a debugger service. The caller can
 inspect the pending operation before supplying any host response.
 [Clock and debugger semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#timer-reads-and-debugger-stops)
+
+### Inspect a pending field read in a supplied SDT
+
+Use `--table-field` with `--region-reserved` or `--region-nvs`. Supply the
+AML table followed by the complete SDT whose bytes the host may inspect.
+
+```sh
+cat methods.aml oem-table.aml | upstream-method --region-reserved 0x1000 64 '\FILD' --table-field
+```
+
+The runner prints the original method or module fault, followed by the
+snapshot Integer, Buffer or reason the read could not be satisfied. A read
+of the OEM1 signature prints `Snapshot Integer 0x00000000314d454f`. The
+exit status remains 4 for a stopped method and 3 for a stopped initializer.
+[Read scope and width handling](../../../source/platform/libraries/acpi/aml/operation-regions.PORT.md#reading-a-field-from-a-copied-table)

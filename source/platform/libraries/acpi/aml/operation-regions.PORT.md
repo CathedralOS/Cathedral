@@ -95,5 +95,22 @@ the first two descriptors retain that address even in 32-bit AML. MAIN returns
 ObjectType 10 in Cathedral, ACPICA 20250404 and the pinned Rust interpreter.
 The latter creates a zero-address placeholder. The missing-table method runs
 its selector once and fails. ACPICA's handler reads 0x314d454f from the table
-header. Cathedral reports UnresolvedRegion on the corresponding field read.
+header. Cathedral reports UnresolvedRegion on the corresponding field read. A caller that also supplies the checked table bytes can now decode that pending read as described below.
 [Fixture and registration checks](../../../../../tools/acpi-method-canary/located_regions.omg)
+
+### Reading a Field from a copied table
+
+`table_field_read::decode` accepts a pending normal SystemMemory Field read,
+the AML Integer width and one SDT with its declared base and containing
+reserved or NVS range. It validates the table length, header and checksum,
+checks the full aligned footprint of the native reads, then assembles the
+observed words using the existing Field read rules. A 40-bit field returns
+a five-byte Buffer at the 32-bit AML width and an Integer at the 64-bit width.
+A locked field reports its unmet Global Lock requirement. A Store or an I/O
+port request cannot read the snapshot.
+
+The caller supplies every observed byte. The method remains stopped at its
+field request. The original TABLEONE field returned 0x314d454f from the OEM1
+header. Single-word, partial-bit, multiword and method-local fields matched
+24 ACPICA evaluations across two Integer widths and two table images.
+[Snapshot reader](../pipeline/table_field_read.omg) · [Native regression](../../../../../tools/acpi-method-canary/located_regions.omg)
