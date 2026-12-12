@@ -939,6 +939,11 @@ stores it in its optional destination. ACPICA and the native suite observed
 the same member values, updates through the original backing object,
 and rejection of a named Integer destination. [Method comparisons](tools/acpi-method-canary/README.md#index)
 
+Store accepts an Index destination for package members and individual String or
+Buffer bytes. The method suite compares package type replacement, byte conversions,
+expression results, optional destinations and bounds against ACPICA.
+[Indexed Store methods](tools/acpi-method-canary/README.md#indexed-store-destinations)
+
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an
 argument passed by reference. [Method comparisons](tools/acpi-method-canary/README.md#refof)
