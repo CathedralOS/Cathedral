@@ -14,7 +14,7 @@ the tested programs share only the installed process and service protocols.
 Each case gets its own address spaces, grants and connections.
 
 The [app suite](process/scenarios/apps.omg) reuses the same runner for
-[installed Colors and Notes](../omega-harnesses/README.md). Each fixture
+[installed Colors, Notes and Background](../omega-harnesses/README.md). Each fixture
 borrows just its own app launch. The supervisor can start the next fixture
 only after it collects the previous one and recovers its budget.
 
