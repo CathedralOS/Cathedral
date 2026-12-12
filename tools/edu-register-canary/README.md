@@ -227,7 +227,7 @@ restores the original command word with bus mastering clear. Config writes
 touch only the low 16 bits of command/status.
 
 Before scanning PCI, the guest follows the ACPI 2.0 GUID in the EFI
-configuration table. The [boot reader](../../source/kernel/boot/uefi/firmware/acpi/configuration.omg)
+configuration table. The [boot reader](../../source/kernel/boot/uefi/firmware/configuration/configuration.omg)
 checks the EFI system table header and CRC, bounds the scan to 256 entries,
 and rejects a null or duplicate match. The active firmware session authorizes
 read-only views of the entries and the 36-byte RSDP prefix. The guest passes
@@ -282,6 +282,25 @@ For the multifunction case, use `-device pci-testdev,addr=02.0,multifunction=on
 produce exit 39 and retain both sets of original configuration values. Status 35 means
 the guest observed a restoration mismatch. Userspace admission and interrupt
 waiter retirement still require the dedicated Cathedral guest profile.
+
+### Firmware cache attributes before ExitBootServices
+
+The EFI canary queries the PI DXE Global Coherency Domain for the entire
+first register page before enabling EDU memory decoding. It locates the
+unique DXE Services GUID in the checked EFI system table, checks the DXE
+table signature, revision and header size, then calls
+`GetMemorySpaceDescriptor` through that table. It requires memory-mapped
+I/O with current UC attributes. It also queries its own stack page and
+requires system RAM with current WB attributes.
+[DXE query](../../source/kernel/boot/uefi/firmware/gcd/memory.omg)
+
+On q35/OVMF the BAR at `0x81000000` lay inside the range beginning at
+`0x80200000` with length `0x5fe00000` and attributes `0x01`. A separate
+query at `0x01000000` returned system RAM with attributes `0x08`.
+Hosted cases distinguish capabilities from current attributes and exercise
+conflicting cache bits, partial pages, unaligned addresses and overflowing
+ranges. The firmware result applies before the kernel switches CR3.
+[Descriptor checks](gcd_descriptors.omg)
 
 ### Guest register transfers
 

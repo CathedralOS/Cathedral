@@ -10954,7 +10954,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   [post-switch CPU snapshot](tools/edu-register-canary/README.md#cache-type-of-the-kernels-edu-register-page)
   shows the first EDU page has effective UC type in the q35/Haswell guest.
   The stock EFI backend still needs an architectural footprint for reading
-  MTRRs to check the same state in the kernel. All 128 host-side
+  MTRRs to check the same state in the kernel. Before ExitBootServices, the
+  EFI guest independently queries PI DXE for current cache attributes and
+  checks UC MMIO for the selected BAR and WB system RAM for its stack.
+  [Firmware cache query](tools/edu-register-canary/README.md#firmware-cache-attributes-before-exitbootservices).
+  All 128 host-side
   slot/pin queries matched ACPICA. A ring-3 driver still
   needs a supervisor-only BAR mapping after the page-table switch, a routed
   interrupt waiter, retirement and a fresh lease on relaunch.

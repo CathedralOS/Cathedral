@@ -1,0 +1,142 @@
+use {uefi_memory}/gcd.omg as descriptor;
+// PI specification, volume 2, DXE Services and the Global Coherency Domain.
+// GetMemorySpaceDescriptor is the fifth service after the 24-byte header.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {system}/calling.omg as abi;
+use {system}/targets/uefi_x86_64/calling.omg as uefi_calling;
+use {system}/targets/uefi_x86_64/handoff.omg as boot;
+use {system}/targets/uefi_x86_64/session.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
+use {system}/targets/uefi_x86_64/tables.omg;
+use {uefi_raw}/tables.omg as raw;
+use {configuration_tables}/configuration.omg;
+
+public data TableFields {
+    signature: u64;
+    revision: u32;
+    header_size: u32;
+    crc32: u32;
+    reserved: u32;
+    preceding: [u64; 4];
+    get_memory_space_descriptor: address;
+}
+domain TableFields::Readable access ReadAccess;
+domain TableFields::Discovered access |layout|::IssuedBy<|reflect|::callable(view_table)>;
+domain |extent|::Extent::DxeStorage access |layout|::IssuedBy<|reflect|::callable(query)>;
+ReadAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readable(|reflect|::field(TableFields::signature));
+        plan.fields[1] = readable(|reflect|::field(TableFields::revision));
+        plan.fields[2] = readable(|reflect|::field(TableFields::header_size));
+        plan.fields[3] = readable(|reflect|::field(TableFields::reserved));
+        plan.fields[4] = readable(|reflect|::field(TableFields::get_memory_space_descriptor));
+        plan.field_count = 5;
+        plan
+    }
+}
+machine readable<'t>(
+    field: |reflect|::FieldInfo<'t>
+) -> |layout|::AccessFieldEntry<'t> {
+    |layout|::AccessFieldEntry {
+        field: field,
+        access: |layout|::FieldAccess::Stable {
+            read: true,
+            take: false,
+            write: false,
+            swap: false,
+            exposure: |layout|::Exposure::Exported
+        }
+    }
+}
+
+public boundary trait DescribeSpace: |abi|::Calling<|uefi_calling|::UefiBootServicesCalling> {
+    machine describe(
+        this: @|c_layout|::CLayout<TableFields> in Readable & Discovered,
+        physical: u64,
+        descriptor: @mutable [u64; 7]
+    ) -> u64
+        reaches |boot|::UefiBootServices stack 4096 bytes;
+}
+
+public machine query(
+    active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
+    system_table: @|tables|::EfiSystemTable in |session|::FirmwareArrival,
+    page: u64
+) -> |descriptor|::Cache
+    requires address::Bound == 18446744073709551616
+    reaches |boot|::UefiBootServices + |extent|::ExtentRootProvider
+    invokes DescribeSpace
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition |configuration|::find(active, system_table, |raw|::DXE_SERVICES_GUID) {
+        |configuration|::Candidate::Found { physical } ->
+            match (page & 4095) == 0 && (physical & 7) == 0 && physical <= 0xffffffffffffffbf {
+                true -> {
+                    let storage: |extent|::Extent in |extent|::Extent::Granted & DxeStorage = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                        base: physical as address,
+                        length: 64
+                    }) as + |extent|::Extent::Granted + DxeStorage;
+                    let result: |descriptor|::Cache = inspect(@storage, page);
+                    let raw_storage: |extent|::Extent = storage as - |extent|::Extent::Granted - DxeStorage;
+                    let { base, length } = raw_storage;
+                    result
+                },
+                false -> |descriptor|::Cache::Unavailable
+            },
+        _ -> |descriptor|::Cache::Unavailable
+    }
+}
+
+machine view_table<'storage>(
+    storage: @'storage |extent|::Extent in |extent|::Extent::Granted & DxeStorage
+) -> |layout|::AccessOutcome<@'storage |c_layout|::CLayout<TableFields> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
+    transition |access|::view_extent::<|c_layout|::CLayout<TableFields> in Readable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - DxeStorage) {
+        |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = Readable + Discovered },
+        |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
+    }
+}
+machine inspect(
+    storage: @|extent|::Extent in |extent|::Extent::Granted & DxeStorage,
+    page: u64
+) -> |descriptor|::Cache
+    reaches |boot|::UefiBootServices
+    invokes DescribeSpace
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+{
+    transition view_table(storage) {
+        |layout|::AccessOutcome::Ready { view } -> describe_discovered(view, page),
+        |layout|::AccessOutcome::Rejected { returned, reason } -> |descriptor|::Cache::Unavailable
+    }
+}
+
+machine describe_discovered(
+    view: @|c_layout|::CLayout<TableFields> in Readable & Discovered,
+    page: u64
+) -> |descriptor|::Cache
+    reaches |boot|::UefiBootServices
+    invokes DescribeSpace
+{
+    transition view.signature == 0x565245535f455844 && (view.revision >> 16) == 1 && view.header_size >= 64 && view.reserved == 0 && view.get_memory_space_descriptor != 0 {
+        true -> {
+            mutable descriptor: [u64; 7];
+            let status: u64 = DescribeSpace::describe(view, page, @mutable descriptor);
+            match status == |boot|::EFI_SUCCESS {
+                true -> |descriptor|::classify(@descriptor, page),
+                false -> |descriptor|::Cache::Unavailable
+            }
+        },
+        false -> |descriptor|::Cache::Unavailable
+    }
+}
