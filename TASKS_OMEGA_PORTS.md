@@ -635,6 +635,8 @@ searching enclosing levels. [Cases and limits](source/platform/libraries/acpi/am
 
 The native method suite also executes 32 arithmetic and logical methods at both DSDT widths. All 64 results match ACPICA. [Pinned interpreter comparison](source/platform/libraries/acpi/interpreter/PORT.md#arithmetic-and-logical-methods)
 
+The object metadata query now preserves raw reference types, while the AML ObjectType opcode resolves their targets. [Pinned Rust type map and native checks](source/platform/libraries/acpi/aml/object-queries.PORT.md#raw-types-and-resolved-objecttype)
+
 The FACS Global Lock word transitions match 40 observations from the pinned implementation. Atomic FACS access and firmware notification require the provider. [Exchange contract](source/platform/libraries/acpi/ADAPTER.md#facs-global-lock-exchange)
 
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).

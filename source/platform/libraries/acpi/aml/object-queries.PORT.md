@@ -73,3 +73,19 @@ path/namespace guard fixes retain fresh 96 query runtime and 27 parser pairs in
 `tools/ports/acpi/pci-routing-kernel/regressions/`. Earlier constant and full306
 regression records remain unchanged historical evidence; their verifier is
 intentionally tied to the original source snapshot.
+
+## Raw types and resolved ObjectType
+
+The metadata query classifies the stored value itself. A reference and an
+unresolved package name both have type Reference, even when their target is
+an Integer. The AML ObjectType opcode resolves the target before returning
+its numeric type. Querying Debug returns 16 without a host debug service.
+The pinned numeric map also reserves 17 for its internal RawDataBuffer kind.
+The bounded store has no producer for this internal object or a host closure.
+
+A direct probe constructed all 20 Rust Object variants and recorded the
+original `typ()` results. Native tests cover every bounded Value variant,
+including both fixed- and variable-width buffer fields. Two references to
+the same Integer retain their raw Reference kind and both resolve to code 1.
+The schema cases for Debug and RawDataBuffer have codes 16 and 17.
+[Raw type implementation](object_types.omg) · [Native cases](../../../../../tools/acpi-operator-canary/object_types.omg)
