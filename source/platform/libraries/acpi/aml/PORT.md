@@ -304,3 +304,10 @@ terms require the namespace loader or interpreter. Lookup consumes the whole
 term list and returns an empty span on failure, including a duplicate Name
 for the requested path. The [q35 routing check](../../../../../tools/edu-register-canary/README.md#check-the-raw-routing-package)
 uses this subset to locate a package in the full DSDT.
+
+
+The 1 KiB loader and the full-table static reader share the integer token
+decoder. Structural lookup retains the complete literal and end offset.
+Consumers evaluating the value select the DSDT integer width. ACPICA
+20250404 returned `FFFFFFFF` and `76543210` for Ones and the low half of
+`FEDCBA9876543210` in revision 1. Revision 2 retained all 64 bits.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Extents of constant DataRefObjects in a load-time Name declaration.
 use bytes.omg;
+use {integer_helpers}/integers.omg;
 use model.omg;
 
 public machine integer(
@@ -8,18 +9,43 @@ public machine integer(
     end: u64,
     at: u64
 ) -> |model|::Read {
-    let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
+    integer_sized(input, end, at, |integers|::IntegerSize::EightBytes)
+}
+
+// DataRefObject extents do not depend on integer width. Consumers of the
+// numeric value use the DSDT execution width for Ones and QWord constants.
+public machine integer_sized(
+    input: @[u8],
+    end: u64,
+    at: u64,
+    size: |integers|::IntegerSize
+) -> |model|::Read {
+    let tag: |model|::Read = |bytes|::opcode_slice(input, end, at);
     transition tag.outcome == |model|::Outcome::Success {
         false -> tag,
         true ->
             match tag.value {
                 0 -> tag,
                 1 -> tag,
-                255 -> tag,
+                255 -> |model|::Read {
+                        outcome: tag.outcome,
+                        value: |integers|::integer_mask(size),
+                        next: tag.next,
+                        offset: 0
+                    },
+                0x5b30 -> |model|::Read { outcome: tag.outcome, value: 2, next: tag.next, offset: 0 },
                 0x0a -> |bytes|::read_le_slice(input, end, tag.next, 1),
                 0x0b -> |bytes|::read_le_slice(input, end, tag.next, 2),
                 0x0c -> |bytes|::read_le_slice(input, end, tag.next, 4),
-                0x0e -> |bytes|::read_le_slice(input, end, tag.next, 8),
+                0x0e -> {
+                    let raw: |model|::Read = |bytes|::read_le_slice(input, end, tag.next, 8);
+                    |model|::Read {
+                        outcome: raw.outcome,
+                        value: |integers|::normalize(size, raw.value),
+                        next: raw.next,
+                        offset: raw.offset
+                    }
+                },
                 _ -> |model|::Read {
                         outcome: |model|::Outcome::UnsupportedSyntax,
                         value: 0,

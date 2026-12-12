@@ -3,6 +3,7 @@
 use {aml}/bytes.omg;
 use {aml}/model.omg;
 use {aml}/static_data.omg;
+use {integers}/integers.omg;
 use {aml}/static_declarations.omg as declarations;
 use {routing}/model.omg as routing;
 use {routing}/link_resources.omg;
@@ -31,17 +32,17 @@ machine checked_device(
     expected: u64
 ) -> bool {
     let device: |model|::Envelope = |declarations|::declaration(input, 36, input.length, path, |declarations|::DeclarationKind::Device, 512);
-    transition device.outcome == |model|::Outcome::Success && path.absolute && path.count == 2 {
+    transition input.length > 8 && device.outcome == |model|::Outcome::Success && path.absolute && path.count == 2 {
         true -> {
             mutable child: |model|::Path = path;
             child.count = 3;
             child.segments[2] = 0x4449485f; // _HID
             let hid: |model|::Envelope = |declarations|::find_name(input, 36, input.length, child, 512);
-            let id: |model|::Read = |static_data|::integer(input, hid.end, hid.body);
+            let id: |model|::Read = |static_data|::integer_sized(input, hid.end, hid.body, |integers|::from_revision(input[8]));
             child.segments[2] = 0x5352435f; // _CRS
             let crs: |model|::Envelope = |declarations|::find_name(input, 36, input.length, child, 512);
             hid.outcome == |model|::Outcome::Success && id.outcome == |model|::Outcome::Success && id.next == hid.end && id.value == 0x0f0cd041
-                && crs.outcome == |model|::Outcome::Success && buffer(input, crs, index, expected)
+                && crs.outcome == |model|::Outcome::Success && buffer(input, crs, index, expected, |integers|::from_revision(input[8]))
         },
         false -> false
     }
@@ -51,13 +52,14 @@ machine buffer(
     input: @[u8],
     crs: |model|::Envelope,
     index: u32,
-    expected: u64
+    expected: u64,
+    width: |integers|::IntegerSize
 ) -> bool {
     let tag: |model|::Read = |bytes|::read_le_slice(input, crs.end, crs.body, 1);
     let pkg: |model|::Envelope = |bytes|::envelope_slice(input, crs.end, tag.next);
-    let size: |model|::Read = |static_data|::integer(input, pkg.end, pkg.body);
+    let size: |model|::Read = |static_data|::integer_sized(input, pkg.end, pkg.body, width);
     transition tag.outcome == |model|::Outcome::Success && tag.value == 0x11 && pkg.outcome == |model|::Outcome::Success && pkg.end == crs.end
-            && pkg.end <= input.length && pkg.body < pkg.end && input[pkg.body] != 0xff && size.outcome == |model|::Outcome::Success && size.next <= pkg.end
+            && pkg.end <= input.length && pkg.body < pkg.end && size.outcome == |model|::Outcome::Success && size.next <= pkg.end
             && size.value == pkg.end - size.next && size.value <= 4096 {
         true -> {
             mutable data: [u8; 4096];
