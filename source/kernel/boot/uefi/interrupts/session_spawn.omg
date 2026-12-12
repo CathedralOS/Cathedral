@@ -699,6 +699,7 @@ public machine session_reap_step(
     region_table_frame: u64,
     task_exec: @mutable [|rstate|::TaskExecState; 31],
     ac97_drv: @mutable |ac97|::Ac97Driver,
+    com2_irq_armed: @mutable bool,
     now: u64,
     now_us: u64
 )
@@ -709,7 +710,7 @@ public machine session_reap_step(
 {
     let canceled: bool = |life|::lifecycle_withdraw_canceled(s);
     maybe_wake(s, now, canceled);
-    step_retire(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, now_us);
+    step_retire(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, now_us);
     step_abandon(s);
     |smem|::sweep_unbacked_regions(s, pool, bitmap, region_table_frame);
     maybe_collect(s, now, now_us);
@@ -735,6 +736,7 @@ public machine session_reap_step(
         region_table_frame: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        com2_irq_armed: @mutable bool,
         now_us: u64
     )
         requires pool.length == |aspace|::RAM_POOL_BYTES
@@ -744,7 +746,8 @@ public machine session_reap_step(
     {
         transition |pend|::pending_next(@mutable s.deferred, |pend|::Work::Retire) {
             |pend|::SlotOutcome::None -> done(),
-            |pend|::SlotOutcome::Some { slot } -> check_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, now_us, slot)
+            |pend|::SlotOutcome::Some { slot } ->
+                check_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, now_us, slot)
         }
     }
 
@@ -756,6 +759,7 @@ public machine session_reap_step(
         region_table_frame: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        com2_irq_armed: @mutable bool,
         now_us: u64,
         slot: u64
     )
@@ -765,7 +769,7 @@ public machine session_reap_step(
         reaches |assembly|::PortIo
     {
         transition slot < |sess|::MAX_TASKS {
-            true -> run_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, now_us, slot),
+            true -> run_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, now_us, slot),
             _ -> done()
         }
     }
@@ -778,6 +782,7 @@ public machine session_reap_step(
         region_table_frame: u64,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        com2_irq_armed: @mutable bool,
         now_us: u64,
         slot: u64
     )
@@ -787,6 +792,9 @@ public machine session_reap_step(
             && slot < |sess|::MAX_TASKS
         reaches |assembly|::PortIo
     {
+        let retired: |sess|::RetiredDevice = s.tasks[slot].retired_device;
+        s.tasks[slot].retired_device = |sess|::RetiredDevice::None;
+        reset_retired_uart(retired, com2_irq_armed);
         maybe_stop_ac97(ac97_drv, s, pool, slot);
         _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, now_us);
         mutable cursor: |ret|::ClosingCursor = s.tasks[slot].closing;
@@ -802,6 +810,27 @@ public machine session_reap_step(
         transition step.done {
             true -> finish_space(s, pool, bitmap, pool_base, task_exec, now_us, slot),
             _ -> requeue_retire(s, now_us, slot)
+        }
+    }
+
+    machine reset_retired_uart(
+        retired: |sess|::RetiredDevice,
+        com2_irq_armed: @mutable bool
+    )
+        reaches |assembly|::PortIo
+    {
+        transition retired {
+            |sess|::RetiredDevice::Reset { device_id } ->
+                match device_id == |hw|::DEVICE_ID_COM2 {
+                    true -> {
+                        |hw|::com2_reset();
+                        $com2_irq_armed = false;
+                    },
+                    false -> {
+                    }
+                },
+            _ -> {
+            }
         }
     }
 

@@ -10908,6 +10908,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   delivery independently of the scheduler timer, installed disk and guest RAM
   transfers. QEMU 10.0.13 on q35 enumerated PCI ID `1234:11e8` with a 1 MiB
   memory BAR in a host QMP check. [EDU device contract](https://www.qemu.org/docs/master/specs/edu.html).
+  COM2 retirement now resets the physical UART after a fault, even when
+  there is no next owner. The same user bundle left SCR/IER/MCR at
+  `ee/01/18` on the parent kernel and at `00/00/00` on the revised kernel.
+  [Hosted and QEMU evidence](tools/hosted-session/README.md).
 - [ ] **Qualify a second userspace device in the guest.** In a dedicated EDU
   profile, resolve the assigned BAR and INTx route from platform discovery.
   Keep PCI configuration with the platform and bus mastering disabled. Mediate
