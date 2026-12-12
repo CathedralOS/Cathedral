@@ -185,9 +185,18 @@ public machine search(
     name: |model|::Path,
     scope: |model|::Path
 ) -> |model|::Lookup {
+    search_scoped(space, name, scope, false)
+}
+// A running method may own temporary children while retaining its object type.
+public machine search_scoped(
+    space: |model|::Namespace,
+    name: |model|::Path,
+    scope: |model|::Path,
+    method_scope: bool
+) -> |model|::Lookup {
     let full: |model|::PathResult = |names|::resolve(name, scope);
     transition full.outcome == |model|::Outcome::Success {
-        true -> choose(space, name, scope, full.value),
+        true -> choose(space, name, scope, full.value, method_scope),
         _ ->
             (|model|::Lookup {
                 outcome: full.outcome,
@@ -205,21 +214,31 @@ public machine search(
         space: |model|::Namespace,
         name: |model|::Path,
         scope: |model|::Path,
-        full: |model|::Path
+        full: |model|::Path,
+        method_scope: bool
     ) -> |model|::Lookup {
         transition !name.absolute && name.parents == 0 && name.count == 1 {
-            true -> valid_start(space, name, scope),
+            true -> valid_start(space, name, scope, method_scope),
             _ -> exact(space, full)
         }
     }
     machine valid_start(
         space: |model|::Namespace,
         name: |model|::Path,
-        scope: |model|::Path
+        scope: |model|::Path,
+        method_scope: bool
     ) -> |model|::Lookup {
         let start: |model|::Lookup = level(space, scope);
-        transition start.outcome == |model|::Outcome::Success {
-            true -> upward(space, name, scope),
+        transition {
+            start.outcome == |model|::Outcome::Success -> upward(space, name, scope),
+            method_scope -> {
+                let method: |model|::Lookup = get(space, scope);
+                let id: u64 = method.object;
+                transition method.outcome == |model|::Outcome::Success && id < space.object_count && id < 64 && space.objects[id].value in |model|::Value::Method {
+                    true -> upward(space, name, scope),
+                    false -> start
+                }
+            },
             _ -> (start)
         }
     }

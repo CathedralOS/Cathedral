@@ -62,7 +62,7 @@ The Rust harness and its custom handlers have separate execution status.
   including a method-local CreateByteField after Store. Both engines reached
   DerefOf. Cathedral reported UnsupportedValue at offset 36 for the local
   field, and ACPIExec reported AE_AML_OPERAND_TYPE.
-- Twelve field and region methods reached Cathedral's UnresolvedRegion
-  boundary. ACPIExec returned zero with its simulated handler in all twelve.
-- The remaining method declares its OperationRegion in the method body.
-  Cathedral stopped at that opcode and ACPIExec returned zero.
+- Thirteen field and region methods reached Cathedral's UnresolvedRegion
+  boundary. ACPIExec returned zero with its simulated handler in all thirteen.
+  The method-local OperationRegion fixture declares the region from Arg0 and
+  installs its Field. Cathedral stops at the first Store at TermList offset 38.

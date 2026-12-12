@@ -8,173 +8,121 @@ use field_model.omg;
 use field_declarations.omg;
 use namespace.omg;
 
-// The loader owns this entry. Parse the complete declaration and resolve its
-// required identities once before installing names. Scope/source stay inert.
+public data FieldNames [copy] {
+    case Module;
+    case Method(first_entry: u64);
+}
+
+// Both module-level and method-local declarations resolve the backing once.
+// The loader retains its replacement policy. Method names must be newly bound.
 machine load_field(
     input: @[u8; 1024],
     load: @mutable |model|::LoadState
 ) -> |model|::Outcome {
-    let parsed: |field_model|::DeclarationResult = |field_declarations|::parse_declaration(
-        input,
-        load.end,
-        load.at,
-        load.unit,
-        load.scope,
-        18446744073709551615,
-        load.value_budget
-    );
+    let result: |model|::Read = declare_fields(input, load.end, load.at, load.unit, load.scope, load.value_budget, @mutable load.space, FieldNames::Module);
+    match result.outcome == |model|::Outcome::Success {
+        true -> {
+            load.at = result.next;
+        },
+        false -> {
+            load.outcome = result.outcome;
+            load.offset = result.offset;
+            load.done = true;
+        }
+    };
+    result.outcome
+}
+
+public machine declare_fields(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    unit: u64,
+    scope: |model|::Path,
+    budget: u64,
+    space: @mutable |model|::Namespace,
+    policy: FieldNames
+) -> |model|::Read {
+    let parsed: |field_model|::DeclarationResult = |field_declarations|::parse_declaration(input, end, at, unit, scope, 18446744073709551615, budget);
     transition parsed.outcome == |model|::Outcome::Success {
-        true -> primary(load, parsed),
-        _ -> fail(load, parsed.outcome, parsed.offset)
-    }
-    machine primary(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult
-    ) -> |model|::Outcome {
-        let found: |model|::Lookup = |namespace|::search(load.space, parsed.declaration.primary_name, parsed.declaration.scope);
-        let object_index: u64 = found.object;
-        let count: u64 = load.space.object_count;
-        let declaration_byte_offset: u64 = load.at;
-        transition {
-            found.outcome != |model|::Outcome::Success -> fail(load, found.outcome, declaration_byte_offset),
-            object_index < count && object_index < 64 && count <= 64 -> primary_kind(load, parsed, object_index),
-            _ -> fail(load, |model|::Outcome::InvalidState, declaration_byte_offset)
+        false -> |model|::Read {
+                outcome: parsed.outcome,
+                value: 0,
+                next: 0,
+                offset: parsed.offset
+            },
+        true -> {
+            let found: BindingResult = resolve(space, parsed.declaration, policy);
+            mutable candidate: |model|::Namespace = $space;
+            let result: |model|::Outcome = match found {
+                BindingResult::Failure { reason } -> reason,
+                BindingResult::Bound { binding } ->
+                    install_fields(@mutable candidate, policy, binding, parsed.declaration, @parsed.list, 0, parsed.list.count, |model|::Outcome::Success)
+            };
+            match result == |model|::Outcome::Success {
+                true -> {
+                    $space = candidate;
+                },
+                false -> {
+                }
+            };
+            |model|::Read { outcome: result, value: 0, next: parsed.next, offset: at }
         }
     }
-    machine primary_kind(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        object_index: u64
-    ) -> |model|::Outcome
-        requires object_index < 64
-    {
-        transition parsed.declaration.kind {
-            |field_model|::DeclarationKind::Index -> index_object(load, parsed, object_index),
-            _ -> region_object(load, parsed, object_index)
+}
+data BindingResult [copy] {
+    case Failure(reason: |model|::Outcome);
+    case Bound(binding: |model|::FieldBinding);
+}
+machine resolve(
+    space: @|model|::Namespace,
+    declaration: |field_model|::Declaration,
+    policy: FieldNames
+) -> BindingResult {
+    let indexed: bool = declaration.kind == |field_model|::DeclarationKind::Index;
+    let primary: |model|::Read = backing(space, declaration.primary_name, declaration.scope, indexed, policy);
+    transition {
+        primary.outcome != |model|::Outcome::Success -> BindingResult::Failure { reason: primary.outcome },
+        declaration.kind == |field_model|::DeclarationKind::Field ->
+            BindingResult::Bound {
+                binding: |model|::FieldBinding::Region { region_object: primary.value }
+            },
+        _ -> {
+            let second: |model|::Read = backing(space, declaration.secondary_name, declaration.scope, true, policy);
+            transition {
+                second.outcome != |model|::Outcome::Success -> BindingResult::Failure { reason: second.outcome },
+                indexed -> BindingResult::Bound {
+                        binding: |model|::FieldBinding::Index { index_object: primary.value, data_object: second.value }
+                    },
+                _ -> BindingResult::Bound {
+                        binding: |model|::FieldBinding::Bank { region_object: primary.value, selector_object: second.value }
+                    }
+            }
         }
     }
-    machine index_object(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        object_index: u64
-    ) -> |model|::Outcome
-        requires object_index < 64
-    {
-        let declaration_byte_offset: u64 = load.at;
-        transition load.space.objects[object_index].value {
-            |model|::Value::FieldUnit { binding, declaration, field } -> secondary(load, parsed, object_index),
-            _ -> fail(load, |model|::Outcome::UnsupportedSyntax, declaration_byte_offset)
-        }
-    }
-    machine region_object(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        object_index: u64
-    ) -> |model|::Outcome
-        requires object_index < 64
-    {
-        let declaration_byte_offset: u64 = load.at;
-        transition load.space.objects[object_index].value {
-            |model|::Value::OperationRegion { space, base, length, scope } -> region_kind(load, parsed, object_index),
-            _ -> fail(load, |model|::Outcome::UnsupportedSyntax, declaration_byte_offset)
-        }
-    }
-    machine region_kind(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        object_index: u64
-    ) -> |model|::Outcome {
-        transition parsed.declaration.kind {
-            |field_model|::DeclarationKind::Field -> stage(load, parsed, |model|::FieldBinding::Region { region_object: object_index }),
-            _ -> secondary(load, parsed, object_index)
-        }
-    }
-    machine secondary(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        primary: u64
-    ) -> |model|::Outcome {
-        let found: |model|::Lookup = |namespace|::search(load.space, parsed.declaration.secondary_name, parsed.declaration.scope);
-        let object_index: u64 = found.object;
-        let count: u64 = load.space.object_count;
-        let declaration_byte_offset: u64 = load.at;
-        transition {
-            found.outcome != |model|::Outcome::Success -> fail(load, found.outcome, declaration_byte_offset),
-            object_index < count && object_index < 64 && count <= 64 -> secondary_object(load, parsed, primary, object_index),
-            _ -> fail(load, |model|::Outcome::InvalidState, declaration_byte_offset)
-        }
-    }
-    machine secondary_object(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        primary: u64,
-        object_index: u64
-    ) -> |model|::Outcome
-        requires object_index < 64
-    {
-        let declaration_byte_offset: u64 = load.at;
-        transition load.space.objects[object_index].value {
-            |model|::Value::FieldUnit { binding, declaration, field } -> complete_binding(load, parsed, primary, object_index),
-            _ -> fail(load, |model|::Outcome::UnsupportedSyntax, declaration_byte_offset)
-        }
-    }
-    machine complete_binding(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        primary: u64,
-        secondary: u64
-    ) -> |model|::Outcome {
-        let declaration_byte_offset: u64 = load.at;
-        transition parsed.declaration.kind {
-            |field_model|::DeclarationKind::Bank -> stage(load, parsed, |model|::FieldBinding::Bank { region_object: primary, selector_object: secondary }),
-            |field_model|::DeclarationKind::Index -> stage(load, parsed, |model|::FieldBinding::Index { index_object: primary, data_object: secondary }),
-            _ -> fail(load, |model|::Outcome::InvalidState, declaration_byte_offset)
-        }
-    }
-    machine stage(
-        load: @mutable |model|::LoadState,
-        parsed: |field_model|::DeclarationResult,
-        binding: |model|::FieldBinding
-    ) -> |model|::Outcome {
-        mutable candidate: |model|::Namespace = load.space;
-        let declaration_byte_offset: u64 = load.at;
-        let outcome: |model|::Outcome = install_fields(
-            @mutable candidate,
-            binding,
-            parsed.declaration,
-            @parsed.list,
-            0,
-            parsed.list.count,
-            |model|::Outcome::Success
-        );
-        transition outcome == |model|::Outcome::Success {
-            true -> commit(load, candidate, parsed.next),
-            _ -> fail(load, outcome, declaration_byte_offset)
-        }
-    }
-    machine commit(
-        load: @mutable |model|::LoadState,
-        candidate: |model|::Namespace,
-        next: u64
-    ) -> |model|::Outcome {
-        load.space = candidate;
-        load.at = next;
-        |model|::Outcome::Success
-    }
-    machine fail(
-        load: @mutable |model|::LoadState,
-        outcome: |model|::Outcome,
-        offset: u64
-    ) -> |model|::Outcome {
-        load.outcome = outcome;
-        load.offset = offset;
-        load.done = true;
-        outcome
-    }
+}
+machine backing(
+    space: @|model|::Namespace,
+    name: |model|::Path,
+    scope: |model|::Path,
+    field: bool,
+    policy: FieldNames
+) -> |model|::Read {
+    let found: |model|::Lookup = |namespace|::search_scoped($space, name, scope, policy in FieldNames::Method);
+    let id: u64 = found.object;
+    let status: |model|::Outcome = match {
+        found.outcome != |model|::Outcome::Success -> found.outcome,
+        id >= space.object_count || id >= 64 || space.object_count > 64 -> |model|::Outcome::InvalidState,
+        field && space.objects[id].value in |model|::Value::FieldUnit -> |model|::Outcome::Success,
+        !field && space.objects[id].value in |model|::Value::OperationRegion -> |model|::Outcome::Success,
+        _ -> |model|::Outcome::UnsupportedSyntax
+    };
+    |model|::Read { outcome: status, value: id, next: 0, offset: 0 }
 }
 
 machine install_fields(
     space: @mutable |model|::Namespace,
+    policy: FieldNames,
     binding: |model|::FieldBinding,
     declaration: |field_model|::Declaration,
     list: @|field_model|::ListState,
@@ -184,15 +132,16 @@ machine install_fields(
 ) -> |model|::Outcome
     terminates by (index, count) -> |nat|::Nat::BoundedDistance
 {
-    let outcome: |model|::Outcome = install_field_step(space, binding, declaration, list, index, count, prior);
+    let outcome: |model|::Outcome = install_field_step(space, policy, binding, declaration, list, index, count, prior);
     transition {
         outcome != |model|::Outcome::Success -> (outcome),
-        index < count -> install_fields(space, binding, declaration, list, index + 1, count, outcome),
+        index < count -> install_fields(space, policy, binding, declaration, list, index + 1, count, outcome),
         _ -> (outcome)
     }
 }
 machine install_field_step(
     space: @mutable |model|::Namespace,
+    policy: FieldNames,
     binding: |model|::FieldBinding,
     declaration: |field_model|::Declaration,
     list: @|field_model|::ListState,
@@ -203,11 +152,51 @@ machine install_field_step(
     transition {
         prior != |model|::Outcome::Success -> (prior),
         count > 32 -> (|model|::Outcome::Capacity),
-        index < count && index < 32 -> selected(space, binding, declaration, list.fields[index]),
+        index < count && index < 32 -> selected(space, policy, binding, declaration, list.fields[index]),
         _ -> (|model|::Outcome::Success)
     }
     machine selected(
         space: @mutable |model|::Namespace,
+        policy: FieldNames,
+        binding: |model|::FieldBinding,
+        declaration: |field_model|::Declaration,
+        field: |field_model|::Field
+    ) -> |model|::Outcome {
+        transition policy {
+            FieldNames::Module -> install(space, policy, binding, declaration, field),
+            FieldNames::Method { first_entry } -> {
+                let found: |model|::Lookup = |namespace|::locate($space, field.name);
+                let id: u64 = found.object;
+                transition {
+                    found.outcome == |model|::Outcome::MissingLevel -> install(space, policy, binding, declaration, field),
+                    found.outcome != |model|::Outcome::Success -> found.outcome,
+                    found.index < first_entry || found.index >= space.count || found.index >= 32 || !space.entries[found.index].has_object ->
+                        |model|::Outcome::NameCollision,
+                    id >= space.object_count || id >= 64 -> |model|::Outcome::InvalidState,
+                    _ -> same_field(space.objects[id].value, field.source, declaration.source.start)
+                }
+            }
+        }
+    }
+    // The same Field statement may run again in a loop. Only descriptors
+    // already created by this invocation at exactly this source span qualify.
+    machine same_field(
+        value: |model|::Value,
+        expected: |model|::Span,
+        declaration_start: u64
+    ) -> |model|::Outcome {
+        transition value {
+            |model|::Value::FieldUnit { binding, declaration, field } ->
+                match field.source.unit == expected.unit && field.source.start == expected.start && field.source.end == expected.end && declaration.source.start == declaration_start {
+                    true -> |model|::Outcome::Success,
+                    false -> |model|::Outcome::NameCollision
+                },
+            _ -> |model|::Outcome::NameCollision
+        }
+    }
+    machine install(
+        space: @mutable |model|::Namespace,
+        policy: FieldNames,
         binding: |model|::FieldBinding,
         declaration: |field_model|::Declaration,
         field: |field_model|::Field
@@ -215,8 +204,12 @@ machine install_field_step(
         let value: |model|::Value = |model|::Value::FieldUnit { binding: binding, declaration: declaration, field: field };
         let allocated: |model|::Read = |namespace|::allocate_mut(space, value);
         transition allocated.outcome == |model|::Outcome::Success {
-            true -> bind(space, field, allocated.value),
-            _ -> (allocated.outcome)
+            true ->
+                match policy {
+                    FieldNames::Method { first_entry } -> |namespace|::bind_created(space, declaration.scope, field.name, allocated.value),
+                    FieldNames::Module -> bind(space, field, allocated.value)
+                },
+            false -> allocated.outcome
         }
     }
     machine bind(

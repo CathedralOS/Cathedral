@@ -132,3 +132,13 @@ was retained while FieldUnit gained the explicit UnresolvedRegion arm. The
 [fixture record](../../../../../tools/ports/acpi/aml/field-namespace/README.md) lists
 the receipt and exact input reconciliation. This does not relabel isolated
 loader/constant results as fresh canonical execution.
+
+## Method-local normal fields
+
+The executor uses the shared declaration parser, backing lookup and
+transactional field installer for normal Field statements. The active
+method can own a temporary region and its fields. A repeat visit to the same
+Field source span in one invocation reuses the existing descriptor. Field names
+that collide with another declaration fail without replacing the earlier
+binding. The static loader retains its existing rebinding behavior. Field
+reads and writes still require a region service. [Execution fixture](../../../../../tools/acpi-method-canary/method_regions.omg)
