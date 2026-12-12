@@ -90,15 +90,33 @@ public machine wake(s: @mutable |session|::Session, expected: u64) -> bool {
         && !s.tasks[1].completion.has_result && yield_to(s, 0)
 }
 
+machine close_peer(s: @mutable |session|::Session, index: u64) -> bool {
+    let handle: |session|::SyscallOutcome = ticket(s, 1, index);
+    handle.ok && |channel|::simple(s, 1, |user|::IPC_CLOSE, handle.value, 0, NOW).ok
+}
+
+machine observed_closed(s: @mutable |session|::Session, index: u64) -> bool {
+    let gone: |session|::SyscallOutcome = receive(s, 0, index);
+    !gone.ok && gone.value == |user|::PEER_CLOSED && gone.copyout_len == 0
+}
+
 public machine detach(s: @mutable |session|::Session) -> bool {
-    let reports: |session|::SyscallOutcome = ticket(s, 1, REPORT);
-    let retired: |session|::SyscallOutcome = |channel|::simple(s, 1, |user|::IPC_CLOSE, reports.value, 0, NOW);
-    let owner: |session|::SyscallOutcome = ticket(s, 1, QUERY);
-    let closed: |session|::SyscallOutcome = |channel|::simple(s, 1, |user|::IPC_CLOSE, owner.value, 0, NOW);
-    reports.ok && retired.ok && owner.ok && closed.ok && wake(s, 1) && observed(s) && park(s, false)
-    machine observed(s: @mutable |session|::Session) -> bool {
-        let gone: |session|::SyscallOutcome = receive(s, 0, QUERY);
-        !gone.ok && gone.value == |user|::PEER_CLOSED
+    close_peer(s, REPORT) && close_peer(s, QUERY) && wake(s, 1) && observed_closed(s, QUERY) && park(s, false)
+}
+
+// The peer consumed the write but dropped its only reply right. A readiness
+// wait identifies the channel. A direct receive completes with PEER_CLOSED.
+public machine lose_reply(s: @mutable |session|::Session, owner_connected: bool) -> bool {
+    transition {
+        !close_peer(s, RESULT) -> false,
+        owner_connected -> (wake(s, 0) && observed_closed(s, RESULT)),
+        _ -> {
+            |ops|::session_wake_waits(s, NOW, 3u32);
+            let complete: |session|::TaskCompletion = s.tasks[0].completion;
+            s.tasks[0].completion = |session|::empty_completion();
+            complete.has_result && !complete.ok && complete.value == |user|::PEER_CLOSED && complete.copyout_len == 0
+                && !s.tasks[1].completion.has_result && yield_to(s, 0)
+        }
     }
 }
 
