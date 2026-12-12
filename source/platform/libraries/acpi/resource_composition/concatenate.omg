@@ -5,83 +5,219 @@ use {omega}/language/core/math/nat.omg;
 use {resources}/resource_template.omg;
 use {resources}/resource_model.omg;
 public data Composition [copy] {
- case Capacity;
- case InvalidLeft(reason:|resource_model|::Outcome);
- case InvalidRight(reason:|resource_model|::Outcome);
- case Composed(length:u64,unsupported:u64);
+    case Capacity;
+    case InvalidLeft(reason: |resource_model|::Outcome);
+    case InvalidRight(reason: |resource_model|::Outcome);
+    case Composed(length: u64, unsupported: u64);
 }
-data Input [copy] {outcome:|resource_model|::Outcome;body_length:u64;unsupported:u64;}
+data Input [copy] {
+    outcome: |resource_model|::Outcome;
+    body_length: u64;
+    unsupported: u64;
+}
 // Initialized detached buffers only. Complete preflight precedes every write.
-public machine compose(left:@[u8;4096],left_length:u64,right:@[u8;4096],right_length:u64,capacity:u64,output:@mutable [u8;4096])->Composition {
- transition left_length<=4096 && right_length<=4096 && capacity<=4096 {
-  true -> left_input(left,left_length,right,right_length,capacity,output),
-  _ -> (Composition::Capacity)
- }
- machine left_input(left:@[u8;4096],a:u64,right:@[u8;4096],b:u64,capacity:u64,output:@mutable [u8;4096])->Composition {
-  let first:Input=inspect(left,a);
-  transition first.outcome==|resource_model|::Outcome::Success {
-   true -> right_input(left,first,right,b,capacity,output),
-   _ -> (Composition::InvalidLeft{reason:first.outcome})
-  }
- }
- machine right_input(left:@[u8;4096],first:Input,right:@[u8;4096],b:u64,capacity:u64,output:@mutable [u8;4096])->Composition {
-  let second:Input=inspect(right,b);
-  transition second.outcome==|resource_model|::Outcome::Success {
-   true -> size(left,first,right,second,capacity,output,first.body_length,second.body_length),
-   _ -> (Composition::InvalidRight{reason:second.outcome})
-  }
- }
- machine size(left:@[u8;4096],first:Input,right:@[u8;4096],second:Input,capacity:u64,output:@mutable [u8;4096],a:u64,b:u64)->Composition {
-  transition { a<=4094 && b<=4094 -> total(left,first,right,second,capacity,output,a,b), _ -> (Composition::Capacity) }
- }
- machine total(left:@[u8;4096],first:Input,right:@[u8;4096],second:Input,capacity:u64,output:@mutable [u8;4096],a:u64,b:u64)->Composition
-  requires a<=4094 && b<=4094
- {
-  transition { b<=4094-a && a+b+2<=capacity && first.unsupported<=4096 && second.unsupported<=4096 -> write(left,first,right,second,output,a,b), _ -> (Composition::Capacity) }
- }
- machine write(left:@[u8;4096],first:Input,right:@[u8;4096],second:Input,output:@mutable [u8;4096],a:u64,b:u64)->Composition
-  requires a<=4094 && b<=4094 && a+b<=4094 && first.unsupported<=4096 && second.unsupported<=4096
- {
-  _=copy_prefix(left,output,0,a,0);
-  _=copy_prefix(right,output,0,b,a);
-  let length:u64=finish(output,a+b);
-  Composition::Composed{length:length,unsupported:first.unsupported+second.unsupported}
- }
+public machine compose(
+    left: @[u8; 4096],
+    left_length: u64,
+    right: @[u8; 4096],
+    right_length: u64,
+    capacity: u64,
+    output: @mutable [u8; 4096]
+) -> Composition {
+    transition left_length <= 4096 && right_length <= 4096 && capacity <= 4096 {
+        true -> left_input(left, left_length, right, right_length, capacity, output),
+        _ -> (Composition::Capacity)
+    }
+    machine left_input(
+        left: @[u8; 4096],
+        a: u64,
+        right: @[u8; 4096],
+        b: u64,
+        capacity: u64,
+        output: @mutable [u8; 4096]
+    ) -> Composition {
+        let first: Input = inspect(left, a);
+        transition first.outcome == |resource_model|::Outcome::Success {
+            true -> right_input(left, first, right, b, capacity, output),
+            _ -> (Composition::InvalidLeft { reason: first.outcome })
+        }
+    }
+    machine right_input(
+        left: @[u8; 4096],
+        first: Input,
+        right: @[u8; 4096],
+        b: u64,
+        capacity: u64,
+        output: @mutable [u8; 4096]
+    ) -> Composition {
+        let second: Input = inspect(right, b);
+        transition second.outcome == |resource_model|::Outcome::Success {
+            true -> size(left, first, right, second, capacity, output, first.body_length, second.body_length),
+            _ -> (Composition::InvalidRight { reason: second.outcome })
+        }
+    }
+    machine size(
+        left: @[u8; 4096],
+        first: Input,
+        right: @[u8; 4096],
+        second: Input,
+        capacity: u64,
+        output: @mutable [u8; 4096],
+        a: u64,
+        b: u64
+    ) -> Composition {
+        transition {
+            a <= 4094 && b <= 4094 -> total(left, first, right, second, capacity, output, a, b),
+            _ -> (Composition::Capacity)
+        }
+    }
+    machine total(
+        left: @[u8; 4096],
+        first: Input,
+        right: @[u8; 4096],
+        second: Input,
+        capacity: u64,
+        output: @mutable [u8; 4096],
+        a: u64,
+        b: u64
+    ) -> Composition
+        requires a <= 4094 && b <= 4094
+    {
+        transition {
+            b <= 4094 - a && a + b + 2 <= capacity && first.unsupported <= 4096 && second.unsupported <= 4096 -> write(left, first, right, second, output, a, b),
+            _ -> (Composition::Capacity)
+        }
+    }
+    machine write(
+        left: @[u8; 4096],
+        first: Input,
+        right: @[u8; 4096],
+        second: Input,
+        output: @mutable [u8; 4096],
+        a: u64,
+        b: u64
+    ) -> Composition
+        requires a <= 4094 && b <= 4094 && a + b <= 4094 && first.unsupported <= 4096 && second.unsupported <= 4096
+    {
+        _ = copy_prefix(left, output, 0, a, 0);
+        _ = copy_prefix(right, output, 0, b, a);
+        let length: u64 = finish(output, a + b);
+        Composition::Composed {
+            length: length,
+            unsupported: first.unsupported + second.unsupported
+        }
+    }
 }
 // ACPI19.6.13 admits empty buffers as empty templates; one-byte input fails.
 // Other inputs must meet the existing strict template parser profile.
-machine inspect(input:@[u8;4096],length:u64)->Input {
- transition {length==0 -> (Input { outcome: |resource_model|::Outcome::Success, body_length: 0, unsupported: 0 }), length==1 -> (Input { outcome: |resource_model|::Outcome::BadEncoding, body_length: 0, unsupported: 0 }), _ -> validate(input,length)}
- machine validate(input:@[u8;4096],length:u64)->Input {
-  let parsed:|resource_model|::Template=|resource_template|::validate_template(input,length);
-  transition parsed.outcome==|resource_model|::Outcome::Success && length>=2 {true -> (Input{outcome:|resource_model|::Outcome::Success,body_length:length-2,unsupported:parsed.unsupported}), _ -> (Input { outcome: parsed.outcome, body_length: 0, unsupported: 0 })}
- }
+machine inspect(
+    input: @[u8; 4096],
+    length: u64
+) -> Input {
+    transition {
+        length == 0 -> (Input { outcome: |resource_model|::Outcome::Success, body_length: 0, unsupported: 0 }),
+        length == 1 -> (Input { outcome: |resource_model|::Outcome::BadEncoding, body_length: 0, unsupported: 0 }),
+        _ -> validate(input, length)
+    }
+    machine validate(
+        input: @[u8; 4096],
+        length: u64
+    ) -> Input {
+        let parsed: |resource_model|::Template = |resource_template|::validate_template(input, length);
+        transition parsed.outcome == |resource_model|::Outcome::Success && length >= 2 {
+            true -> (Input { outcome: |resource_model|::Outcome::Success, body_length: length - 2, unsupported: parsed.unsupported }),
+            _ -> (Input { outcome: parsed.outcome, body_length: 0, unsupported: 0 })
+        }
+    }
 }
-machine copy_prefix(input:@[u8;4096],output:@mutable [u8;4096],index:u64,count:u64,start:u64) ->u8 
-terminates by (index,count)->|nat|::Nat::BoundedDistance {
- _=copy_byte(input,output,index,count,start);
- transition index<count {true -> copy_prefix(input,output,index+1,count,start), _ -> (0)}
+machine copy_prefix(
+    input: @[u8; 4096],
+    output: @mutable [u8; 4096],
+    index: u64,
+    count: u64,
+    start: u64
+) -> u8
+    terminates by (index, count) -> |nat|::Nat::BoundedDistance
+{
+    _ = copy_byte(input, output, index, count, start);
+    transition index < count {
+        true -> copy_prefix(input, output, index + 1, count, start),
+        _ -> (0)
+    }
 }
-machine copy_byte(input:@[u8;4096],output:@mutable [u8;4096],index:u64,count:u64,start:u64)->u8 {
- transition { index<count && index<4096 && start<4096 -> bounds(input,output,index,start), _ -> (0) }
- machine bounds(input:@[u8;4096],output:@mutable [u8;4096],index:u64,start:u64)->u8
-  requires index<4096 && start<4096
- {
-  transition { index<4096-start -> write(input,output,index,start+index), _ -> (0) }
- }
- machine write(input:@[u8;4096],output:@mutable [u8;4096],index:u64,target:u64)->u8
-  requires index<4096 && target<4096
- {
-  store(input,output,index,target)
- }
- machine store(input:@[u8;4096],output:@mutable [u8;4096],index:u64,target:u64)->u8
-  requires index<4096 && target<4096
- {output[target]=input[index];0}
+machine copy_byte(
+    input: @[u8; 4096],
+    output: @mutable [u8; 4096],
+    index: u64,
+    count: u64,
+    start: u64
+) -> u8 {
+    transition {
+        index < count && index < 4096 && start < 4096 -> bounds(input, output, index, start),
+        _ -> (0)
+    }
+    machine bounds(
+        input: @[u8; 4096],
+        output: @mutable [u8; 4096],
+        index: u64,
+        start: u64
+    ) -> u8
+        requires index < 4096 && start < 4096
+    {
+        transition {
+            index < 4096 - start -> write(input, output, index, start + index),
+            _ -> (0)
+        }
+    }
+    machine write(
+        input: @[u8; 4096],
+        output: @mutable [u8; 4096],
+        index: u64,
+        target: u64
+    ) -> u8
+        requires index < 4096 && target < 4096
+    {
+        store(input, output, index, target)
+    }
+    machine store(
+        input: @[u8; 4096],
+        output: @mutable [u8; 4096],
+        index: u64,
+        target: u64
+    ) -> u8
+        requires index < 4096 && target < 4096
+    {
+        output[target] = input[index];
+        0
+    }
 }
-machine finish(output:@mutable [u8;4096],at:u64)->u64 {
- transition at<=4094 {true -> endtag(output,at,at+1), _ -> (0)}
- machine endtag(output:@mutable [u8;4096],at:u64,last:u64)->u64 {
-  transition at<4096 && last<4096 {true -> store(output,at,last), _ -> (0)}
- }
- machine store(output:@mutable [u8;4096],at:u64,last:u64)->u64 {output[at]=121;output[last]=0;last+1}
+machine finish(
+    output: @mutable [u8; 4096],
+    at: u64
+) -> u64 {
+    transition at <= 4094 {
+        true -> endtag(output, at, at + 1),
+        _ -> (0)
+    }
+    machine endtag(
+        output: @mutable [u8; 4096],
+        at: u64,
+        last: u64
+    ) -> u64 {
+        transition at < 4096 && last < 4096 {
+            true -> store(output, at, last),
+            _ -> (0)
+        }
+    }
+    machine store(
+        output: @mutable [u8; 4096],
+        at: u64,
+        last: u64
+    ) -> u64
+        requires at < 4096 && last < 4096
+    {
+        output[at] = 121;
+        output[last] = 0;
+        last + 1
+    }
 }

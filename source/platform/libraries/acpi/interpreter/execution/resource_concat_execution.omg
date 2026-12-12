@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Execute ACPI 6.6 ConcatenateResTemplate using the bounded resource parser.
+use {aml}/model.omg;
+use {resource_composition}/concatenate.omg;
+use byte_result.omg;
+use execution_model.omg as execution;
+use to_buffer_execution.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operation: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    let left: |byte_result|::Prepared = |to_buffer_execution|::prepare(input, store, frame, operation.operands[0]);
+    transition left.outcome == |execution|::ExecutionOutcome::Success {
+        true -> {
+            let right: |byte_result|::Prepared = |to_buffer_execution|::prepare(input, store, frame, operation.operands[1]);
+            transition right.outcome == |execution|::ExecutionOutcome::Success {
+                true -> combined(input, store, frame, operation.first_target, @left, @right),
+                false -> right.outcome
+            }
+        },
+        false -> left.outcome
+    }
+}
+machine combined(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    target: |execution|::Target,
+    left: @|byte_result|::Prepared,
+    right: @|byte_result|::Prepared
+) -> |execution|::ExecutionOutcome {
+    mutable first: [u8; 4096];
+    mutable second: [u8; 4096];
+    mutable output: [u8; 4096];
+    transition left.length <= 256 && right.length <= 256 {
+        true -> {
+            copy(@left.bytes[..], @mutable first[..], left.length, 0);
+            copy(@right.bytes[..], @mutable second[..], right.length, 0);
+            let result: |concatenate|::Composition = |concatenate|::compose(@first, left.length, @second, right.length, 256, @mutable output);
+            transition result {
+                |concatenate|::Composition::Composed { length, unsupported } ->
+                    match length <= 256 {
+                        true -> {
+                            mutable bytes: [u8; 256];
+                            copy(@output[..], @mutable bytes[..], length, 0);
+                            let prepared: |byte_result|::Prepared = |byte_result|::Prepared {
+                                outcome: |execution|::ExecutionOutcome::Success,
+                                string: false,
+                                length: length,
+                                bytes: bytes
+                            };
+                            |byte_result|::commit(input, store, frame, prepared, target, false)
+                        },
+                        false -> |execution|::ExecutionOutcome::Capacity
+                    },
+                |concatenate|::Composition::Capacity -> |execution|::ExecutionOutcome::Capacity,
+                _ -> |execution|::ExecutionOutcome::Encoding
+            }
+        },
+        false -> |execution|::ExecutionOutcome::Capacity
+    }
+}
+machine copy(
+    source: @[u8],
+    destination: @mutable [u8],
+    count: u64,
+    index: u64
+)
+    requires count <= source.length && count <= destination.length && index <= count
+    terminates by count - index
+{
+    transition index < count {
+        true -> {
+            destination[index] = source[index];
+            transition {
+                _ -> copy(source, destination, count, index + 1)
+            }
+        },
+        false -> {
+        }
+    }
+}

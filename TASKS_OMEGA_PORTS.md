@@ -517,7 +517,9 @@ generic logical opcode conversion/dispatch remains pending.
 adds 25 checked-interpreter pairs and four focused const pairs, with 23 labelled
 private Rust result-block mirrors and nine accepted-profile byte agreements.
 Complete input preflight precedes writes; all 4096 output bytes are checked.
-Generic ConcatRes opcode/target integration remains pending.
+The [native ConcatRes fixture](tools/acpi-method-canary/README.md#concatenaterestemplate)
+now executes opcode 0x84, checks a Local and an equal-extent named Buffer, and
+preserves the named target on malformed inputs and output overflow.
 [Same-type concatenation](source/platform/libraries/acpi/interpreter/byte_concat.PORT.md)
 adds 63 checked-interpreter pairs and three const pairs, checking all 256 output
 bytes for integer, Buffer and ASCII String results. Reference evidence separates
