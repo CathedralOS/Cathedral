@@ -354,7 +354,29 @@ operand set to One. ACPICA and Cathedral produced these results.
 The narrow-width native control reads 0xffffffff for Ones. Full-store,
 truncated input, mismatched source unit and invalid parent checks preserve
 the cursor and store. A discarded valid literal consumes no object slots.
-Dynamic counts and executable element expressions remain open.
+Executable expressions inside package members remain open.
+
+### Runtime VarPackage counts
+
+The count TermArg runs inside the package envelope and consumes method work.
+A register, named Integer, arithmetic expression or method return can supply
+the count. The runtime converts String and Buffer operands to Integer. It
+pads omitted members and validates surplus initializers in scratch storage.
+Surplus members consume parsing work and leave the public store unchanged.
+[Method fixture](variable_package_counts.omg) · [ACPI 6.6 Package](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#package-declare-package-object)
+
+Ten of fourteen methods agreed with ACPIExec 20250404 at both Integer widths. Counts of zero and one truncated two supplied initializers, a String "03"
+produced three elements, and storing the result of Add while computing the
+count yielded an observable sum of eight. The 349-byte TermList also includes
+three direct method calls as the count. Cathedral returned four, 0x35 and zero.
+ACPIExec reported AE_AML_NO_RETURN_VALUE for these three cases. ACPI 6.6
+defines NumElements as a TermArg that can be resolved at runtime.
+
+A 64-element result requires at least 65 slots for its root and members.
+Cathedral returned Capacity under its 64-object limit. ACPIExec returned 64
+from SizeOf. With just one slot free, Cathedral could still construct an empty
+package while checking a surplus nested package. Shortening the work budget
+or damaging that nested package produced the corresponding parse error.
 
 ### Named fields in method-created Packages
 

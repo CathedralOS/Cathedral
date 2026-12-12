@@ -295,7 +295,7 @@ public machine parse_value(
         allow_reference: allow_reference
     };
     transition end <= 1024 && at <= end && budget <= 1024 {
-        true -> run(input, initial, budget),
+        true -> finish_value(input, initial, budget),
         _ ->
             (|model|::ValueState {
                 outcome: |model|::Outcome::InvalidState,
@@ -326,24 +326,106 @@ public machine parse_value(
                 allow_reference: false
             })
     }
-    machine run(
-        input: @[u8; 1024],
-        initial: |model|::ValueState,
-        budget: u64
-    ) -> |model|::ValueState {
-        let result: |model|::ValueState = value_loop(input, initial, 0, budget);
-        transition result.done {
-            true -> (result),
-            _ -> exhausted(result)
-        }
-    }
-    machine exhausted(
-        value: |model|::ValueState
-    ) -> |model|::ValueState {
-        let result: |model|::ValueState = fail(value, |model|::Outcome::WorkLimit, value.at);
-        result
+}
+// Resume the canonical Package parser after the execution engine has retired
+// VarPackage's count TermArg. Source spans of every member stay unchanged.
+public machine parse_package_members(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64,
+    unit: u64,
+    scope: |model|::Path,
+    space: |model|::Namespace,
+    count: u64,
+    budget: u64
+) -> |model|::ValueState {
+    mutable initial: |model|::ValueState;
+    initial.outcome = |model|::Outcome::Success;
+    initial.space = space;
+    initial.at = at;
+    initial.end = end;
+    initial.unit = unit;
+    initial.scope = scope;
+    transition at <= end && end <= 1024 && budget <= 1024 {
+        true -> {
+            let extent: |model|::Envelope = |model|::Envelope { outcome: initial.outcome, body: at, end: end, offset: 0 };
+            let number: |model|::Read = |model|::Read { outcome: initial.outcome, value: count, next: at, offset: 0 };
+            let opened: |model|::ValueState = open_package(initial, extent, number);
+            variable_members(input, opened, budget)
+        },
+        false -> fail(initial, |model|::Outcome::InvalidState, at)
     }
 }
+// Only an evaluated count can be smaller than a valid initializer list at
+// runtime. Retain its prefix and parse surplus elements in scratch storage.
+// Each value step, including the root close, consumes the same work budget.
+machine variable_members(
+    input: @[u8; 1024],
+    state: |model|::ValueState,
+    fuel: u64
+) -> |model|::ValueState
+    terminates by fuel
+{
+    transition {
+        state.done -> state,
+        fuel == 0 -> fail(state, |model|::Outcome::WorkLimit, state.at),
+        state.depth == 1 && state.frames[0].remaining == 0 && state.at < state.end -> {
+            let scratch: |model|::ValueState = extra_start(state, state.at);
+            extra_members(input, state, scratch, fuel)
+        },
+        _ -> variable_members(input, value_step(input, state), fuel - 1)
+    }
+}
+machine extra_start(
+    prefix: |model|::ValueState,
+    at: u64
+) -> |model|::ValueState {
+    mutable scratch: |model|::ValueState;
+    scratch.outcome = |model|::Outcome::Success;
+    scratch.at = at;
+    scratch.end = prefix.end;
+    scratch.unit = prefix.unit;
+    scratch.scope = prefix.scope;
+    scratch.allow_reference = true;
+    scratch
+}
+machine extra_members(
+    input: @[u8; 1024],
+    prefix: |model|::ValueState,
+    scratch: |model|::ValueState,
+    fuel: u64
+) -> |model|::ValueState
+    terminates by fuel
+{
+    transition {
+        scratch.outcome != |model|::Outcome::Success -> fail(prefix, scratch.outcome, scratch.offset),
+        fuel == 0 -> fail(prefix, |model|::Outcome::WorkLimit, scratch.at),
+        scratch.done && scratch.at == prefix.end -> {
+            mutable committed: |model|::ValueState = prefix;
+            committed.at = prefix.end;
+            value_step(input, committed)
+        },
+        _ -> {
+            let current: |model|::ValueState = match scratch.done {
+                true -> extra_start(prefix, scratch.at),
+                false -> scratch
+            };
+            extra_members(input, prefix, value_step(input, current), fuel - 1)
+        }
+    }
+}
+machine finish_value(
+    input: @[u8; 1024],
+    initial: |model|::ValueState,
+    budget: u64
+) -> |model|::ValueState {
+    let result: |model|::ValueState = value_loop(input, initial, 0, budget);
+    transition result.done {
+        true -> result,
+        false -> fail(result, |model|::Outcome::WorkLimit, result.at)
+    }
+}
+
 machine value_loop(
     input: @[u8; 1024],
     value: |model|::ValueState,

@@ -12,6 +12,7 @@ use operands.omg;
 use byte_literals.omg;
 use {aml}/buffer_field_values.omg as fields;
 use field_operands.omg;
+use implicit_integer_operand.omg;
 
 public machine contribute(
     input: @[u8; 1024],
@@ -24,43 +25,104 @@ public machine contribute(
         frame.source_length > 1024 || frame.end > frame.source_length || frame.pc >= frame.end || store.space.object_count > 64 ->
             |execution|::ExecutionOutcome::InvalidState,
         _ -> {
-            // Each of the 64 object slots can cost one allocation and one package close.
-            let base: |model|::Namespace = match frame.operation_count == 0 {
-                true -> |namespace|::empty(),
-                false -> store.space
-            };
+            let base: |model|::Namespace = base_namespace(store, frame);
             let parsed: |model|::ValueState = |values|::parse_value(input, frame.end, frame.pc, unit, frame.scope, base, false, 128);
-            transition {
-                parsed.outcome == |model|::Outcome::Depth -> |execution|::ExecutionOutcome::Depth,
-                parsed.outcome == |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
-                parsed.outcome == |model|::Outcome::UnsupportedSyntax -> |execution|::ExecutionOutcome::UnsupportedOpcode,
-                parsed.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(parsed.outcome),
-                base.object_count > 64 || parsed.object >= parsed.space.object_count || parsed.space.object_count > 64 || parsed.at <= frame.pc || parsed.at > frame.end ->
-                    |execution|::ExecutionOutcome::InvalidState,
-                _ -> {
-                    mutable staged: |model|::ObjectStore = $store;
-                    staged.space = parsed.space;
-                    let status: |execution|::ExecutionOutcome = members(input, @mutable staged, store, frame, base.object_count, parsed.space.object_count);
-                    transition {
-                        status != |execution|::ExecutionOutcome::Success -> status,
-                        frame.operation_count == 0 -> {
-                            frame.pc = parsed.at;
+            let start: u64 = frame.pc;
+            publish(input, store, frame, parsed, base.object_count, start)
+        }
+    }
+}
+machine base_namespace(
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame
+) -> |model|::Namespace {
+    match frame.operation_count == 0 {
+        true -> |namespace|::empty(),
+        false -> store.space
+    }
+}
+machine variable(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    transition {
+        frame.end != op.body_end || frame.pc > frame.end || op.predicate >= frame.pc || op.parent_end < frame.end || op.parent_end > frame.source_length ->
+            |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let converted: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                frame.size,
+                op.operands[0]
+            );
+            transition converted.outcome {
+                |execution|::ExecutionOutcome::Success -> {
+                    let base: |model|::Namespace = base_namespace(store, frame);
+                    let parsed: |model|::ValueState = |values|::parse_package_members(
+                        input,
+                        frame.end,
+                        frame.pc,
+                        frame.body.unit,
+                        frame.scope,
+                        base,
+                        converted.slot.number,
+                        128
+                    );
+                    let status: |execution|::ExecutionOutcome = publish(input, store, frame, parsed, base.object_count, op.predicate);
+                    transition status {
+                        |execution|::ExecutionOutcome::Success -> {
+                            frame.end = op.parent_end;
                             status
                         },
-                        _ -> {
-                            let accepted: |execution|::ExecutionOutcome = |operands|::contribute_operand(
-                                frame,
-                                |execution|::Operand::Object { object_id: parsed.object }
-                            );
-                            transition accepted {
-                                |execution|::ExecutionOutcome::Success -> {
-                                    $store = staged;
-                                    frame.pc = parsed.at;
-                                    accepted
-                                },
-                                _ -> accepted
-                            }
-                        }
+                        _ -> status
+                    }
+                },
+                _ -> converted.outcome
+            }
+        }
+    }
+}
+machine publish(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    parsed: |model|::ValueState,
+    first: u64,
+    start: u64
+) -> |execution|::ExecutionOutcome {
+    transition {
+        parsed.outcome == |model|::Outcome::Depth -> |execution|::ExecutionOutcome::Depth,
+        parsed.outcome == |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
+        parsed.outcome == |model|::Outcome::UnsupportedSyntax -> |execution|::ExecutionOutcome::UnsupportedOpcode,
+        parsed.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(parsed.outcome),
+        first > 64 || parsed.object >= parsed.space.object_count || parsed.space.object_count > 64 || parsed.at <= start || parsed.at > frame.end ->
+            |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            mutable staged: |model|::ObjectStore = $store;
+            staged.space = parsed.space;
+            let status: |execution|::ExecutionOutcome = members(input, @mutable staged, store, frame, first, parsed.space.object_count);
+            transition {
+                status != |execution|::ExecutionOutcome::Success -> status,
+                frame.operation_count == 0 -> {
+                    frame.pc = parsed.at;
+                    status
+                },
+                _ -> {
+                    let accepted: |execution|::ExecutionOutcome = |operands|::contribute_operand(
+                        frame,
+                        |execution|::Operand::Object { object_id: parsed.object }
+                    );
+                    transition accepted {
+                        |execution|::ExecutionOutcome::Success -> {
+                            $store = staged;
+                            frame.pc = parsed.at;
+                            accepted
+                        },
+                        _ -> accepted
                     }
                 }
             }
