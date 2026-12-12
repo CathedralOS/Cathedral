@@ -10,7 +10,8 @@ use {runtime}/waiting.omg;
 use {runtime}/time.omg;
 use {protocol}/matrix.omg;
 use {protocol}/storage/scope.omg;
-use {protocol}/storage/timing.omg;
+use {storage_contracts}/storage.omg as timing;
+use {protocol}/storage/operations.omg;
 use {world}/scopes.omg;
 use storage/binding.omg;
 
@@ -35,15 +36,17 @@ public machine link_of(
         _ -> (2u64)
     }
 }
-// Root provider links cap at STORAGE_DEADLINE_TICKS; upstream matrix links
-// preserve EXCHANGE_TICKS so the root times out a stalled provider first and
-// returns its TIMED_OUT verdict over a healthy upstream link.
+// A sealed bulk reply may read an entire installed executable. Leave half
+// the normal provider window for its failure verdict to travel back upstream.
 public machine budget(
-    index: u64
+    index: u64,
+    request_word: u64
 ) -> u64 {
-    transition index == 2u64 {
-        true -> (|timing|::EXCHANGE_TICKS),
-        _ -> (|matrix|::STORAGE_DEADLINE_TICKS)
+    let request: u64 = |scope|::operation(request_word);
+    transition {
+        index == 2u64 -> |timing|::EXCHANGE_TICKS,
+        request == |matrix|::STORAGE_BASE + |operations|::BULK || request == |matrix|::STORAGE_BASE + |operations|::BULK_PIN -> |timing|::BULK_TICKS,
+        _ -> |matrix|::STORAGE_DEADLINE_TICKS
     }
 }
 public machine idle(
@@ -120,7 +123,7 @@ machine begin(
     terminates?
 {
     let index: u64 = link_of(context, source);
-    let deadline: u64 = |scope|::deadline(now, request[7], budget(index));
+    let deadline: u64 = |scope|::deadline(now, request[7], budget(index, request[0]));
     transition {
         source >= 2u64 || index > 2u64 || owner == 0u64 || owner > OWNER_READ -> (|kernel|::DENIED),
         deadline == 0u64 -> (|kernel|::TIMED_OUT),

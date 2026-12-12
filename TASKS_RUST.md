@@ -10857,6 +10857,21 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   cold saves, in depth order, with two flushes per save and zero collection
   passes. Every boot finished all 43 fresh or 39 cold steps. The revised driver
   also passed both boots on the older kernel through its scalar fallback.
+
+  Under same-CPU contention the root once retired storage during a 1,288-sector
+  executable read. Its old 1,200-tick limit expired 19 ticks before the
+  provider reported success. Whole-image BULK and BULK_PIN now get 1,800 ticks
+  at a root. An earlier caller deadline still wins. The desktop's asynchronous
+  provider health probe allows 1,900 ticks because the provider answers between
+  requests. Ordinary operations keep their 1,200-tick failure deadline.
+
+  Two guests sharing one host CPU completed 43 fresh and 39 cold desktop
+  steps apiece with this change. In a separate q35 control, the same traced
+  provider parked for 1,315 guest ticks before its first bulk read. The parent
+  build sent at tick 80 and retired storage at 1,280. The revised build sent
+  at 124, received the provider completion at 1,473 and finished all 43 steps.
+  Notes recovery verified both private notes, guard sectors and all 442
+  records. The historical ATA transport timeout remains a separate open issue.
 - [x] **Let the lab desktops run from the store too.** Both Notes fixtures
   install and launch Matrix and Notes from the store. Each fresh/cold pair
   verifies both private notes and all 442 expected records. The recovery
