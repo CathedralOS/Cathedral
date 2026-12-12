@@ -777,6 +777,10 @@ Register widths remain independent, selector overflow rejects before a recipe,
 and lock requirements stay unmet. Payload transfers, namespace installation,
 synchronization and provider/opcode execution remain pending; ACPI-005 stays
 open and aggregate source counts are unchanged.
+The ACPI resource inventory accounts for all 87 source anchors, including its
+five original Rust tests. Native checks cover all 256 DMA flags.
+[Flag counts and reproduction](tools/acpi-resource-canary/README.md#dma-flag-coverage)
+
 [Resource descriptor parsing](source/platform/libraries/acpi/resources/PORT.md) adds 210
 checked-interpreter pairs, four const pairs and 187 actual public Rust observations,
 including 64 normalized supported-result agreements.

@@ -12,6 +12,10 @@ This is a staged ACPI-004 implementation, **not a complete AML interpreter or a 
 
 The source is translated and adapted from [rust-osdev/acpi](https://github.com/rust-osdev/acpi/tree/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml), exact revision `257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5` (crate 6.1.1). Upstream copyright is 2018 Isaac Woods, licensed MIT OR Apache-2.0; exact texts remain in `licenses/rust-osdev/acpi/LICENCE-MIT` and `LICENCE-APACHE`. Omega representations, resource profiles, transactional errors and original fixtures are Cathedral adaptations, not unmodified upstream code. `inventory.json` binds all six pinned AML source files and every scanner anchor; `tools/ports/acpi/aml/coverage.json` additionally maps all 113 opcode/range facts to the supported static subset or pending behavior; incomplete operations remain **pending**, not omitted or blocked.
 
+Buffer spans exposed by the static loader can be passed to the separate
+resource-template decoder. Its source map covers the full pinned Rust module
+and its five tests. [Resource decoder](../resources/PORT.md)
+
 ## Implemented boundary
 
 - Bounds-checked little-endian reads; extended and negated opcode tokenization; all pinned raw opcode/range facts; validated package envelopes and every encoded NameString form.
