@@ -11310,6 +11310,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   Four IPC guests varied the actual EDU MSI enable bit at those boundaries.
   Only the guest using INTx throughout reported GSI 16.
   [PCI mode changes during boot](tools/edu-register-canary/README.md#pci-mode-changes-during-boot).
+  After the CR3 switch the kernel checks the controller page's translation and
+  effective UC type, then reads the selected I/O APIC entry. Four IPC guests
+  preserved the selector and both redirection words, including an unmasked
+  entry that the kernel rejected.
+  [Post-exit controller checks](tools/edu-register-canary/README.md#inspecting-the-selected-io-apic-entry-after-exit).
   The ring-3 driver still needs a live register lease, a routed interrupt
   waiter, retirement and a fresh lease on relaunch.
   Omega `2bc3a70c706` builds and runs lifetime-qualified static callbacks

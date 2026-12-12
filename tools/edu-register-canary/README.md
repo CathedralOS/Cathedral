@@ -832,3 +832,20 @@ Every guest verified hardware UC and returned zero after all five IPC
 phases. Parent kernel `e471556a` still reported GSI 16 with MSI enabled
 throughout or enabled after exit. These tests qualify route reporting.
 Hardware interrupt delivery to the driver still needs its own guest witness.
+
+### Inspecting the selected I/O APIC entry after exit
+
+For the supported q35 topology, the kernel checks that the firmware UC MMIO
+interval covers the full I/O APIC page at `0xfec00000`. It walks the active
+CR3 for a writable, supervisor-only, execute-disabled identity translation
+and checks PAT and MTRRs for effective UC. It then reads the controller ID,
+version and the selected redirection entry. The EDU protocol requires the
+entry to be masked, with both delivery status and remote IRR clear.
+
+Four q35/Haswell boots completed all five IPC phases. At PCI 19.0 the kernel
+reported a masked, idle entry for GSI 16. Moving EDU to 18.0 or 18.1 produced
+the same observation for GSI 20. A fourth boot used an unmasked GSI 16 entry
+with vector 81 and no asserted line. The kernel reported the entry unavailable.
+In all four guests, QEMU independently read back the original selector (2)
+and both redirection words after the workload returned. This check neither
+programs the route nor grants it to a driver.

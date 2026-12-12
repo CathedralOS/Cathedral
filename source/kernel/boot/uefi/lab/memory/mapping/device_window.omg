@@ -1,7 +1,13 @@
+use {boot_storage}/user_pool_storage.omg as upool;
 // Verify the translation and effective hardware cache type for a discovered
 // EDU BAR under the active kernel root before a driver may use it. Reading
 // page-table words and MTRR/PAT MSRs grants no BAR access.
 use {arch}/isa/x86_64/memory/mtrr.omg;
+use {arch}/board/pc/ioapic.omg;
+use {bootstrap_interrupts}/ioapic_window.omg as io_window;
+use {bootstrap_interrupts}/mmio_word.omg as mmio;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
 use {uefi_memory}/gcd_inventory.omg as ranges;
 use lab/memory/bundle_stage.omg as stage;
 use {boot_storage}/pci_interrupt.omg;
@@ -19,6 +25,9 @@ data LeafCheck [copy] {
     case Valid(pat_index: u64);
 }
 
+// The boot route is issued only after the q35 MADT check identifies this controller.
+const Q35_IO_APIC: u64 = 0xfec00000;
+
 machine qualify(
     root: u64,
     bundle: @|bundle_v2|::ParsedBundle,
@@ -26,6 +35,10 @@ machine qualify(
     route: u64
 )
     requires address::Bound == 18446744073709551616
+    invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
+    invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
     crashes? Trap
     crashes? Abort
 {
@@ -43,6 +56,7 @@ machine qualify(
                             |serial|::serial_slice("EDU firmware interrupt GSI ");
                             |serial|::serial_u64(gsi as u64);
                             |serial|::serial_slice("\r\n");
+                            report_controller(root, uc_mmio, gsi as u32);
                         },
                         _ -> |serial|::serial_slice("EDU firmware interrupt route unavailable\r\n")
                     };
@@ -52,6 +66,72 @@ machine qualify(
             },
         false -> {
         }
+    }
+}
+// Inspect only the selected entry. The exclusive boot path restores IOREGSEL
+// after each transfer. All redirection words stay under firmware ownership.
+machine report_controller(
+    root: u64,
+    uc_mmio: @[u64; 32],
+    gsi: u32
+)
+    requires address::Bound == 18446744073709551616
+    invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
+    invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
+    crashes? Trap
+    crashes? Abort
+{
+    mutable active: u64 = 0;
+    asm { read_cr3 active }
+    transition root != 0 && root == active && |ranges|::contains (uc_mmio, Q35_IO_APIC) {
+        true ->
+            match walk(root, Q35_IO_APIC, 39, false) {
+                LeafCheck::Valid { pat_index } ->
+                    match verify_hardware_mtrr_uc(Q35_IO_APIC, pat_index) {
+                        true -> inspect_entry(gsi),
+                        false -> |serial|::serial_slice("EDU I/O APIC cache type unavailable\r\n")
+                    },
+                _ -> |serial|::serial_slice("EDU I/O APIC translation unavailable\r\n")
+            },
+        false -> |serial|::serial_slice("EDU I/O APIC firmware UC range unavailable\r\n")
+    }
+}
+machine inspect_entry(
+    gsi: u32
+)
+    requires address::Bound == 18446744073709551616
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|mmio|::ReadRole>
+    invokes |layout|::ResourceProfileSupply<|mmio|::WriteRole>
+    crashes? Trap
+    crashes? Abort
+{
+    let id: |mmio|::Read = |io_window|::access(Q35_IO_APIC, 0, |io_window|::Transfer::Read);
+    let version: |mmio|::Read = match id {
+        |mmio|::Read::Value { bits } ->
+            match bits == 0 {
+                true -> |io_window|::access(Q35_IO_APIC, 1, |io_window|::Transfer::Read),
+                false -> |mmio|::Read::Unavailable
+            },
+        _ -> |mmio|::Read::Unavailable
+    };
+    let available: bool = match version {
+        |mmio|::Read::Value { bits } ->
+            match |ioapic|::fixed_route(0, gsi, bits, 81, 0, false, true) {
+                |ioapic|::Route::Fixed { low_select,.. } ->
+                    match |io_window|::access(Q35_IO_APIC, low_select, |io_window|::Transfer::Read) {
+                        |mmio|::Read::Value { bits as low } -> |ioapic|::masked_and_idle(low),
+                        _ -> false
+                    },
+                _ -> false
+            },
+        _ -> false
+    };
+    match available {
+        true -> |serial|::serial_slice("EDU I/O APIC entry masked and idle\r\n"),
+        false -> |serial|::serial_slice("EDU I/O APIC entry unavailable\r\n")
     }
 }
 machine requested(
