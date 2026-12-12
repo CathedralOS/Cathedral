@@ -321,11 +321,11 @@ machine evaluate(
         query.field_query == FieldQuery::Address -> show_address(query.path, |pci_region_address|::identify(state, id, 1024)),
         query.field_query == FieldQuery::Field -> pci_field(state, query.path, id),
         query.field_query == FieldQuery::Linear -> linear_field(state, query.path, id),
-        named -> {
-            let selected: |model|::ReferenceState = |package_query|::select(@state.store.space, id, @query.indices, 0);
-            transition selected.outcome == |model|::Outcome::Success && selected.object < state.store.space.object_count && selected.object < 64 {
-                true -> object(state, query, size, selected.object),
-                false -> { |console|::Console::write_line("package element unavailable"); 4 }
+        named && id < 64 -> {
+            let value: |model|::Value = state.store.space.objects[id].value;
+            match query.indices.count == 0 && !display_value(value) || value in |model|::Value::Method {
+                true -> method(state, query, size),
+                false -> show_selected(state, query, size, id)
             }
         },
         _ -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
@@ -408,40 +408,42 @@ machine show_address(region: |model|::Path, result: |pci_region_address|::Observ
         }
     }
 }
-machine object(state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, id: u64) -> i32
-    requires id < 64
+machine display_value(value: |model|::Value) -> bool {
+    value in |model|::Value::Integer || value in |model|::Value::String || value in |model|::Value::Buffer
+        || value in |model|::Value::Device || value in |model|::Value::OperationRegion || value in |model|::Value::Package
+}
+machine show_selected(state: @|program|::Program, query: Query, size: |integers|::IntegerSize, id: u64) -> i32
     reaches |proc_auth|::StandardOutput
 {
-    let value: |model|::Value = state.store.space.objects[id].value;
-    transition value {
-        |model|::Value::Integer { number } -> {
+    let selected: |model|::ReferenceState = |package_query|::select(@state.store.space, id, @query.indices, 0);
+    let object: u64 = selected.object;
+    transition selected.outcome == |model|::Outcome::Success && object < state.store.space.object_count && object < 64 {
+        false -> { |console|::Console::write_line("package element unavailable"); 4 },
+        true -> {
             |report|::label(query.path, true);
-            |console|::Console::write("Integer ");
-            |report|::hex(number & |integers|::integer_mask(size));
-            0
-        },
-        |model|::Value::String { string_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
-        |model|::Value::Buffer { buffer_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
-        |model|::Value::Device -> { |report|::label(query.path, true); |console|::Console::write_line("Device"); 0 },
-        |model|::Value::OperationRegion { space, base, length, scope } -> {
-            |report|::label(query.path, true);
-            |report|::region(|operation_regions|::describe(value))
-        },
-        |model|::Value::Package { first, count } -> {
-            |report|::label(query.path, true);
-            |console|::Console::write("Package length ");
-            |report|::hex(count);
-            0
-        },
-        _ -> match query.indices.count == 0 {
-            true -> method(state, query, size),
-            false -> {
-                |report|::label(query.path, true);
-                match value {
-                    |model|::Value::NameReference { name, scope } -> |package_query|::reference(@state.store.space, name, scope),
-                    |model|::Value::Uninitialized -> { |console|::Console::write_line("Uninitialized"); 0 },
-                    _ -> { |console|::Console::write_line("unsupported package member"); 4 }
-                }
+            let value: |model|::Value = state.store.space.objects[object].value;
+            match value {
+                |model|::Value::Integer { number } -> {
+                    |console|::Console::write("Integer ");
+                    |report|::hex(number & |integers|::integer_mask(size));
+                    0
+                },
+                |model|::Value::String { string_storage } -> show_bytes(state, object),
+                |model|::Value::Buffer { buffer_storage } -> show_bytes(state, object),
+                |model|::Value::Device -> { |console|::Console::write_line("Device"); 0 },
+                |model|::Value::OperationRegion { space, base, length, scope } -> |report|::region(|operation_regions|::describe(value)),
+                |model|::Value::Package { first, count } -> {
+                    |console|::Console::write("Package length ");
+                    |report|::hex(count);
+                    0
+                },
+                |model|::Value::NameReference { name, scope } -> |package_query|::reference(@state.store.space, name, scope),
+                |model|::Value::Reference { kind, object_id } -> match kind == |model|::ReferenceKind::Named {
+                    true -> |package_query|::bound_name(@state.store.space, object_id, 0),
+                    false -> { |console|::Console::write_line("unsupported package member"); 4 }
+                },
+                |model|::Value::Uninitialized -> { |console|::Console::write_line("Uninitialized"); 0 },
+                _ -> { |console|::Console::write_line("unsupported package member"); 4 }
             }
         }
     }
@@ -457,7 +459,7 @@ machine method(
             |report|::method_error(result.outcome, result.fault_offset);
             4
         },
-        query.named -> named_result(state, query.path, result),
+        query.named -> named_result(state, query, size, result),
         !result.has_value || !result.value.initialized -> fail("MAIN did not return an Integer"),
         _ -> {
             |console|::Console::write("MAIN returned ");
@@ -471,31 +473,21 @@ machine method(
 }
 
 machine named_result(
-    state: @|program|::Program,
-    path: |model|::Path,
-    result: |engine|::ExecutionResult
-) -> i32
-    reaches |proc_auth|::StandardOutput
-{
-    |report|::label(path, true);
+    state: @|program|::Program, query: Query, size: |integers|::IntegerSize, result: |engine|::ExecutionResult
+) -> i32 reaches |proc_auth|::StandardOutput {
     transition {
-        !result.has_value -> fail("returned no value"),
+        !result.has_value -> { |report|::label(query.path, true); fail("returned no value") },
+        result.value.initialized && query.indices.count != 0 -> { |console|::Console::write_line("package element unavailable"); 4 },
         result.value.initialized -> {
+            |report|::label(query.path, true);
             |console|::Console::write("Integer ");
             |report|::hex(result.value.number);
             0
         },
-        _ ->
-            match result.operand {
-                |execution|::Operand::Object { object_id } -> match object_id < state.store.space.object_count && object_id < 64 {
-                    true -> match state.store.space.objects[object_id].value {
-                        |model|::Value::Device -> { |console|::Console::write_line("Device"); 0 },
-                        _ -> show_bytes(state, object_id)
-                    },
-                    false -> fail("returned an invalid object")
-                },
-                _ -> fail("returned an unsupported value")
-            }
+        _ -> match result.operand {
+            |execution|::Operand::Object { object_id } -> show_selected(state, query, size, object_id),
+            _ -> { |report|::label(query.path, true); fail("returned an unsupported value") }
+        }
     }
 }
 
