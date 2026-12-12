@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// All length-0 through length-4 words over AAAA, BBBB, and Parent, with and
+// without Root. Values come from the pinned Rust AmlName::normalize result.
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {aml}/path_components.omg as parts;
+const A: u32 = 0x41414141;
+const B: u32 = 0x42424242;
+const EXPECTED: [u16; 242] = [
+    1, 4, 5, 65535, 13, 16, 65535, 14, 17, 65535, 1, 1, 65535, 40,
+    49, 65535, 43, 52, 65535, 4, 4, 65535, 41, 50, 65535, 44, 53, 65535,
+    5, 5, 65535, 4, 5, 65535, 4, 5, 65535, 65535, 65535, 65535, 121, 148,
+    65535, 130, 157, 65535, 13, 13, 65535, 124, 151, 65535, 133, 160, 65535, 16,
+    16, 65535, 13, 16, 65535, 13, 16, 65535, 65535, 65535, 65535, 122, 149, 65535,
+    131, 158, 65535, 14, 14, 65535, 125, 152, 65535, 134, 161, 65535, 17, 17,
+    65535, 14, 17, 65535, 14, 17, 65535, 65535, 65535, 65535, 13, 16, 65535, 14,
+    17, 65535, 1, 1, 65535, 13, 16, 65535, 14, 17, 65535, 1, 1, 65535,
+    1, 1, 65535, 1, 1, 65535, 65535, 65535, 65535, 4097, 4100, 4101, 65535, 4109,
+    4112, 65535, 4110, 4113, 65535, 4097, 4097, 65535, 4136, 4145, 65535, 4139, 4148, 65535,
+    4100, 4100, 65535, 4137, 4146, 65535, 4140, 4149, 65535, 4101, 4101, 65535, 4100, 4101,
+    65535, 4100, 4101, 65535, 65535, 65535, 65535, 4217, 4244, 65535, 4226, 4253, 65535, 4109,
+    4109, 65535, 4220, 4247, 65535, 4229, 4256, 65535, 4112, 4112, 65535, 4109, 4112, 65535,
+    4109, 4112, 65535, 65535, 65535, 65535, 4218, 4245, 65535, 4227, 4254, 65535, 4110, 4110,
+    65535, 4221, 4248, 65535, 4230, 4257, 65535, 4113, 4113, 65535, 4110, 4113, 65535, 4110,
+    4113, 65535, 65535, 65535, 65535, 4109, 4112, 65535, 4110, 4113, 65535, 4097, 4097, 65535,
+    4109, 4112, 65535, 4110, 4113, 65535, 4097, 4097, 65535, 4097, 4097, 65535, 4097, 4097,
+    65535, 65535, 65535, 65535
+];
+public machine check() -> bool {
+    cases(0) && boundaries()
+}
+machine cases(index: u64) -> bool
+    requires index <= 242
+    terminates by 242 - index
+{
+    transition index < 242 {
+        false -> true,
+        true -> {
+            let absolute: bool = index >= 121;
+            let n: u64 = index % 121;
+            let length: u64 = match { n == 0 -> 0, n < 4 -> 1, n < 13 -> 2, n < 40 -> 3, _ -> 4 };
+            let first: u64 = match length { 0 -> 0, 1 -> 1, 2 -> 4, 3 -> 13, _ -> 40 };
+            let start: u64 = match absolute { true -> 1, false -> 0 };
+            mutable input: [|parts|::Component; 5];
+            input[0] = |parts|::Component::Root;
+            let count: u64 = start + length;
+            fill(@mutable input, start, count, n -% first);
+            let text: @[|parts|::Component] = @input[0..count];
+            let normal: |model|::PathResult = |parts|::normalize(text);
+            let required: |model|::PathResult = |parts|::normalize_absolute(text);
+            let observed: u64 = match normal.outcome {
+                |model|::Outcome::Success -> encode(normal.value, 0, 1),
+                |model|::Outcome::InvalidName -> 65535,
+                _ -> 65536
+            };
+            let normalized: bool = |parts|::is_normal(text) == no_prefix(n -% first, length);
+            let qualified: bool = match absolute {
+                true -> required.outcome == normal.outcome && |names|::path_equal(required.value, normal.value),
+                false -> required.outcome == |model|::Outcome::NotAbsolute
+            };
+            transition normalized && |parts|::is_absolute(text) == absolute && qualified && observed == EXPECTED[index] as u64 {
+                true -> cases(index + 1),
+                false -> false
+            }
+        }
+    }
+}
+machine no_prefix(digits: u64, length: u64) -> bool
+    terminates by length
+{
+    transition { length == 0 -> true, digits % 3 == 2 -> false, _ -> no_prefix(digits / 3, length - 1) }
+}
+machine fill(input: @mutable [|parts|::Component; 5], at: u64, count: u64, mask: u64)
+    requires at <= 5
+    terminates by 5 - at
+{
+    transition at < count && at < 5 {
+        false -> {},
+        true -> {
+            input[at] = match mask % 3 { 0 -> |parts|::Component::Segment { value: A }, 1 -> |parts|::Component::Segment { value: B }, _ -> |parts|::Component::Prefix };
+            fill(input, at + 1, count, mask / 3)
+        }
+    }
+}
+machine encode(path: |model|::Path, at: u64, code: u64) -> u64
+    requires at <= 4
+    terminates by 4 - at
+{
+    let root_bit: u64 = match path.absolute { true -> 4096, false -> 0 };
+    transition {
+        path.parents != 0 || path.count > 4 || |names|::search_rules_apply(path) != (!path.absolute && path.count == 1) -> 65536,
+        at == path.count -> (code +% root_bit),
+        at >= 4 -> 65536,
+        path.segments[at] == A -> encode(path, at + 1, code *% 3 +% 1),
+        path.segments[at] == B -> encode(path, at + 1, code *% 3 +% 2),
+        _ -> 65536
+    }
+}
+machine boundaries() -> bool {
+    mutable many: [|parts|::Component; 1025];
+    let exhausted: |model|::PathResult = |parts|::normalize(@many[..]);
+    many[0] = |parts|::Component::Segment { value: A };
+    many[1] = |parts|::Component::Root;
+    let misplaced: |model|::PathResult = |parts|::normalize(@many[0..2]);
+    many[0] = |parts|::Component::Segment { value: 0x41414130 };
+    let invalid: |model|::PathResult = |parts|::normalize(@many[0..1]);
+    segments(@mutable many, 0);
+    let full: |model|::PathResult = |parts|::normalize(@many[0..16]);
+    let deep: |model|::PathResult = |parts|::normalize(@many[0..17]);
+    exhausted.outcome == |model|::Outcome::WorkLimit && misplaced.outcome == |model|::Outcome::InvalidName && misplaced.offset == 1
+        && invalid.outcome == |model|::Outcome::InvalidName && full.outcome == |model|::Outcome::Success && full.value.count == 16
+        && deep.outcome == |model|::Outcome::Depth && deep.offset == 16
+}
+machine segments(input: @mutable [|parts|::Component; 1025], at: u64)
+    requires at <= 17
+    terminates by 17 - at
+{
+    transition at < 17 { true -> { input[at] = |parts|::Component::Segment { value: A }; segments(input, at + 1) }, false -> {} }
+}
