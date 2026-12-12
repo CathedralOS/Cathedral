@@ -175,7 +175,7 @@ machine stage(
     let image: [u8; 256] = $bytes;
     let root: |model|::Lookup = |namespace|::level(staged.store.space, placement.root);
     let loaded: |init|::LoadResult = match root.outcome == |model|::Outcome::Success {
-        true -> |secondary_tables|::append_at(@mutable staged, unit, @image[36..length], fuel, fuel, placement.root),
+        true -> |secondary_tables|::append_checked_at(@mutable staged, unit, @image[0..length], fuel, fuel, placement.root),
         false -> |init|::LoadResult {
                 outcome: |init|::InitializationOutcome::NamespaceFailure { reason: root.outcome },
                 steps: 0,
@@ -186,7 +186,7 @@ machine stage(
     transition loaded.outcome {
         |init|::InitializationOutcome::ExecutionFailure { reason } -> reason,
         |init|::InitializationOutcome::NamespaceFailure { reason } -> |execution_names|::declaration_outcome(reason),
-        |init|::InitializationOutcome::Loaded -> publish(state, runtime, @mutable staged, base, target, bytes, placement.parameter)
+        |init|::InitializationOutcome::Loaded -> publish(state, runtime, @mutable staged, base, target, placement.parameter)
     }
 }
 machine publish(
@@ -195,14 +195,12 @@ machine publish(
     staged: @mutable |program|::Program,
     base: u64,
     target: |exec|::Target,
-    bytes: @[u8; 256],
     parameter: |table_placement|::Parameter
 ) -> |exec|::ExecutionOutcome {
     let permanent: u64 = staged.store.space.count;
-    let slot: u64 = state.sources.count;
     let count: u64 = runtime.count;
     transition {
-        permanent < base || slot >= 16 || count == 0 || count > 4 -> |exec|::ExecutionOutcome::InvalidState,
+        permanent < base || count == 0 || count > 4 -> |exec|::ExecutionOutcome::InvalidState,
         _ -> {
             let restored: |exec|::ExecutionOutcome = restore(@state.store.space, @mutable staged.store.space, base);
             transition restored == |exec|::ExecutionOutcome::Success {
@@ -216,9 +214,6 @@ machine publish(
                     transition status == |exec|::ExecutionOutcome::Success {
                         false -> status,
                         true -> {
-                            mutable header: [u8; 36];
-                            |table_sources|::keep_header(@mutable header, bytes, 0);
-                            staged.sources.headers[slot] = header;
                             runtime.length = staged.length;
                             relocate_frames(runtime, permanent - base, 0);
                             $state = $staged;
