@@ -11009,6 +11009,12 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   by [lifetime-qualified static callback selection](tools/edu-register-canary/README.md#borrowed-state-in-the-installed-interrupt-work-callback).
   The reduced Linux program and both passing controls isolate this dependency
   independently of PCI, page tables and interrupt delivery.
+  An owned RAM run can enter a static callback. The hosted control passed
+  on the guest compiler and on Omega `bc8c9a65642`. An implementation that
+  reopens the EDU view during each syscall needs a profile-provider invocation
+  outside the installed callback's contract. Retaining the view before
+  installation still needs a supported way to pass its original borrow.
+  [Owned-state control and compiler diagnostics](tools/edu-register-canary/README.md#owning-the-ram-run-in-interrupt-work)
 
 The ATA PIO driver now samples the clock before alternate status. A q35
 guest forced a 56-tick pause after observing BSY during WRITE completion.

@@ -1,0 +1,74 @@
+use {system}/virtual_memory.omg as vm;
+use {omega}/language/core/memory/run.omg;
+use {omega}/language/core/memory/extent.omg;
+domain<T> T::Page;
+data Cell {
+    number: u64;
+}
+machine write_first(
+    cells: @mutable [Cell],
+    n: u64
+) -> u64 {
+    transition cells.length >= 1 {
+        true -> set_cell(@mutable cells[0], n),
+        false -> 0
+    }
+}
+machine set_cell(
+    cell: @mutable Cell,
+    value: u64
+) -> u64 {
+    cell.number = value;
+    cell.number
+}
+
+// The callback owns the RAM allocation and its adjacent scalar.
+data State {
+    ram: |run|::Run<Cell in Page, Cell> in |run|::Run::Live<Cell in Page, Cell>;
+    value: u64;
+}
+trait Work<T> {
+    machine run(
+        state: @mutable T
+    ) -> u64;
+}
+machine invoke<T, const F: Work<T>::run>(
+    state: @mutable T
+) -> u64 {
+    F(state)
+}
+Worker satisfies Work<State> {
+    machine run(
+        state: @mutable State
+    ) -> u64 {
+        let cells: @mutable [Cell] = |run|::Run::as_mut_slice(@mutable state.ram);
+        state.value = 42;
+        write_first(cells, state.value)
+    }
+}
+public machine entry()
+    reaches |vm|::OsPageMemory
+    crashes? Trap
+    crashes? Abort
+{
+    transition |vm|::VirtualMemoryHost::try_allocate(4096) {
+        |vm|::VirtualMemoryResult::Ok { extent } -> {
+            let ram: |run|::Run<Cell in Page, Cell> in |run|::Run::Live<Cell in Page, Cell> = |run|::Run::initialize_zeroed::<Cell in Page, Cell>(move extent);
+            mutable state: State = State { ram: move ram, value: 0 };
+            let result: u64 = invoke::<State, Worker::run>(@mutable state);
+            let { ram as final, value } = state;
+            let retired: |extent|::Extent in |extent|::Extent::Granted & |extent|::Extent::Vacant = |run|::Run::retire_plain(move final);
+            |vm|::VirtualMemoryHost::deallocate(move retired);
+            transition result == 42 && value == 42 {
+                true -> {
+                },
+                false -> {
+                    crash Trap;
+                }
+            }
+        },
+        |vm|::VirtualMemoryResult::Failed { code } -> {
+            crash Trap;
+        }
+    }
+}
