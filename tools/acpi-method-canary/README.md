@@ -223,6 +223,12 @@ label and returns `ab[Package]`. ACPICA returned `ab[Package Object]`.
 Concatenating two 160-byte buffers exceeds Cathedral's 256-byte result
 limit. The failed method leaves the prior three bytes in DEST.
 
+With an Integer on the left, a Package or an OperationRegion on the right
+contributes zero through the implicit conversion of its bracketed type name.
+The fixture compares the resulting eight or sixteen bytes at both DSDT
+widths. It also checks `[Operation Region]:`, an unresolved Field read, and
+the direct helper with a Device operand. [Method fixture](concat.omg)
+
 ### DerefOf
 
 The method fixture runs opcode `0x83` on both string names and explicit

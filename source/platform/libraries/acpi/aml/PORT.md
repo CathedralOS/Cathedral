@@ -228,9 +228,9 @@ transparent references and fresh field/reference identities. Source evaluation,
 target Store and opcode retirement remain pending; source counts are unchanged.
 
 [Description-aware Concatenate](object-concat-described.PORT.md) composes the eleven represented nonbasic labels with canonical basic-data conversion.
-All 472 checked pairs, three constant pairs and 52 actual public opcode observations
-pass. Integer plus a description remains explicitly outside this bounded profile;
-reference/field evaluation, target application and retirement remain pending.
+The original 472 checked pairs, three constant pairs and 52 pinned opcode observations
+preceded Integer-plus-description support. The method executor now converts the
+type-name String to an Integer when the first operand is an Integer.
 Aggregate source counts are unchanged.
 
 [Atomic named-value Store](named-value-store.PORT.md) admits existing direct Integer/String/Buffer destinations, prepares canonical conversion,

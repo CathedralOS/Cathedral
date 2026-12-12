@@ -1141,9 +1141,9 @@ transparent references and fresh field/reference identities. Source evaluation,
 target Store and opcode retirement remain pending; source counts are unchanged.
 
 [Description-aware Concatenate](source/platform/libraries/acpi/aml/object-concat-described.PORT.md) composes the eleven represented nonbasic labels with canonical basic-data conversion.
-All 472 checked pairs, three constant pairs and 52 actual public opcode observations
-pass. Integer plus a description remains explicitly outside this bounded profile;
-reference/field evaluation, target application and retirement remain pending.
+The historical corpus covered 472 checked pairs, three constant pairs and 52 pinned opcode observations.
+Integer followed by a described object now concatenates two width-sized Integers.
+The second is zero under the standard implicit hexadecimal conversion.
 Aggregate source counts are unchanged.
 
 [Atomic named-value Store](source/platform/libraries/acpi/aml/named-value-store.PORT.md) admits existing direct Integer/String/Buffer destinations, prepares canonical conversion,

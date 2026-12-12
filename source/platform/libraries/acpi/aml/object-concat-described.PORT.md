@@ -1,8 +1,9 @@
 # Description-aware Concatenate composition
 
-Status: tested at final repository paths: all 472 actual checked behavior/control
-pairs, three constant proof pairs and 52 public pinned observations passed. This is a
-bounded direct-object composition, not an AML opcode executor.
+The direct-object helper and the method executor share the operand conversion
+rules below. The original direct-helper run covered 472 behavior/control
+pairs, three constant pairs and 52 pinned interpreter observations. That
+historical run preceded support for Integer followed by a description.
 
 `object_concat_described::concatenate(input, length, unit, store, left, right,
 size)` reuses `object_concat::Concatenated`: Failure(reason), String(length,
@@ -25,16 +26,24 @@ Table 19.31 text through `object_descriptions::describe`.
 | Buffer | D | Buffer containing left bytes followed by description ASCII and NUL |
 | D | Integer/String/Buffer | String containing the description followed by primary implicit String conversion |
 | D | D | String containing the two descriptions |
-| Integer | D | UnsupportedValue under this local bounded profile |
+| Integer | D | Buffer containing the two little-endian Integers at the selected width |
 
-Integer × D is a **local exclusion, not a normative ACPI rejection**. The prose
-first describes other object types as Strings, while the Integer row of Table
-19.30 explicitly lists only Integer/String/Buffer as its second operand. Applying
-the preprocessing prose first would feed a leading `[` into Table 19.7's implicit
-hexadecimal parser, which can yield zero after no valid digits. This adapter does
-not silently settle that interpretation or inherit the pin's rejection as an
-ACPI rule. References and NameReference are excluded on both sides. No fake
-FieldUnit or Debug model variants are introduced.
+Section 19.6.12 converts a nonbasic operand to its type-name String before
+applying Table 19.30. With an Integer on the left, Table 19.7 starts the
+right-hand Integer at zero and consumes hexadecimal digits up to the first
+nonhexadecimal character. Every Table 19.31 label starts with `[`, so the
+second Integer is zero. The direct helper and opcode use the same String
+conversion as an explicit `"[Package]"` operand. The method executor can use
+an OperationRegion's descriptor for Concatenate. A Field still needs its
+value and exposes the normal pending read.
+
+ACPICA 20250404 and Cathedral returned identical result bytes for 126 AML
+evaluations spanning both DSDT widths. These cover eight namespace object
+kinds or declarations, a method returning a Package, three Integer sources,
+equal-length named Buffer and Local targets, and explicit String controls.
+The parent rejected 90 of those evaluations. Another 54 checks compared both
+String operand orders and a Buffer prefix with the Table 19.31 labels. ACPICA
+uses longer labels (for example, `[Package Object]`).
 
 Primary implicit String conversion means width-normalized 8/16-digit uppercase
 hexadecimal Integer text without `0x`, and two uppercase hexadecimal digits per
@@ -73,8 +82,7 @@ Those differences are retained explicitly in public opcode observations rather
 than treated as agreement. No private Rust mirror is needed or claimed.
 
 The aggregate Concatenate and formatter anchors remain pending: unresolved
-references/context, unrepresented types, the excluded Integer × description
-profile, target application and opcode retirement are outside this helper.
+references/context, unrepresented types, target application and opcode retirement are outside this helper.
 
 Validation corpus: 472 behavior/control pairs retain 304 applicable basic cases
 and add 168 description cases. It covers every represented label on either side,
@@ -93,7 +101,7 @@ at width 32. These are separate observations of pin behavior, not assertions tha
 all results equal the primary helper. Each probe records exact synthetic AML,
 zero forbidden service calls and the normal interpreter mutex construction.
 
-Reproduce with `tools/ports/acpi/aml/object-concat-described/README.md`. Runtime
+The [original runner and fixtures](https://github.com/CathedralOS/Cathedral/tree/a92afd34/tools/ports/acpi/aml/object-concat-described) reproduce the historical run. Runtime
 and constant receipts bind the resolved execution root, exact generated build
 text/hash, the complete 20-file source/build closure, authored fixture bodies,
 control bodies and compiler/runner binaries. The verifier rejects changed root
