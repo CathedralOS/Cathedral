@@ -400,3 +400,32 @@ and `_STR` declarations. A caller SSDT invoked the retained `_SCP` method.
 The native regression uses a locked field spanning the final two controller
 bytes and checks both masks, both Preserve reads and the outstanding lock.
 [Regression fixture](../../../../../tools/acpi-method-canary/controller_fields.omg)
+
+## GenericSerialBus protocols and command values
+
+The serial Field query describes one whole, byte-aligned virtual register
+in a 256-byte GenericSerialBus region. Effective BufferAcc and a Connection
+are required. The seven fixed access attributes and the three length-bearing
+attributes map to the names in ACPI table 5.223. Both ExtendedAccessField
+and the two-byte AccessField operands can encode a read length. The host
+runner shows it for AttribBytes, AttribRawBytes and AttribRawProcessBytes.
+[ACPI 6.6 §5.5.2.4.7](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html#declaring-genericserialbus-operation-regions)
+· [AML FieldElement encodings](https://uefi.org/specs/ACPI/6.6/20_AML_Specification.html#accessfield)
+
+Command-addressed protocols add the region base to the Field's absolute
+byte offset, up to command 255. A second Connection continues the offset
+within the Field declaration. A new Field declaration starts at the region
+base. Quick and SendReceive have one commandless register at offset zero.
+Raw protocols carry the encoded read length and omit the command byte.
+The same query accepts the metadata from a read or a Buffer Store and
+leaves handler execution at UnresolvedRegion. [Implementation](serial_field.omg)
+
+An original 450-byte DSDT exercises all ten protocols. ACPICA 20250404
+reported command addresses 20h, 21h, 22h, 28h, 29h and 2Ah, then 20h on
+the new declaration. Its simulator reports internal handler offsets 2Bh
+and 2Ch for raw accesses. The ACPI raw transfer sends no command byte.
+The full table exceeds Cathedral's firmware-namespace entry budget.
+A 326-byte version retains all the Field declarations and two query methods.
+Both AML integer widths and a separate caller SSDT exercise the same fields.
+The native suite also checks the last command, an overflow, compact lengths,
+the region boundary and a missing Connection. [Native checks](../../../../../tools/acpi-method-canary/serial_protocols.omg)
