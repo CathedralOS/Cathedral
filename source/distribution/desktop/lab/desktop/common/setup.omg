@@ -334,8 +334,8 @@ public machine launch_inner(
         3u64,
         cpu
     ];
-    let o2: bool = blocks? |control|::owner(gate, matrix, clock, run);
-    transition o1 && o2 {
+    let admitted: bool = o1 && blocks? |control|::owner(gate, matrix, clock, run);
+    transition admitted {
         true -> blocks? await_inner(gate, matrix, clock),
         false -> false
     }
@@ -548,9 +548,9 @@ public machine inner(
     terminates?
 {
     // Fund the inner Omega matrix's load+stack (~553 frames) plus its child app(s).
-    let m0: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::RUN_MEMORY, 0u64, 1152u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    let l1: bool = blocks? launch_inner(gate, matrix, clock, cfg, pressure);
-    let o1: bool = blocks? |control|::owner(
+    let funded: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::RUN_MEMORY, 0u64, 1152u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let ready: bool = funded && blocks? launch_inner(gate, matrix, clock, cfg, pressure);
+    let offered: bool = ready && blocks? |control|::owner(
         gate,
         matrix,
         clock,
@@ -566,30 +566,59 @@ public machine inner(
         0u64,
         0u64
     ];
-    let o2: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route(run, 0u64));
-    let o3: bool = blocks? maybe_spinner(gate, matrix, clock, pressure);
-    let o6: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::SURFACE_LIMIT, 0u64, |protocol|::MATRIX_SURFACES, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    let o7: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 110u64, 140u64, 280u64, 220u64, |protocol|::keys_mask(cfg), 0u64]);
-    let o8: bool = blocks? |control|::owner(
+    let admitted: bool = offered && blocks? |control|::owner(gate, matrix, clock, |protocol|::route(run, 0u64));
+    let spinner: bool = admitted && blocks? maybe_spinner(gate, matrix, clock, pressure);
+    let limited: bool = spinner && blocks? |control|::owner(
+        gate,
+        matrix,
+        clock,
+        [
+            |matrix|::SURFACE_LIMIT,
+            0u64,
+            |protocol|::MATRIX_SURFACES,
+            0u64,
+            0u64,
+            0u64,
+            0u64,
+            0u64
+        ]
+    );
+    let placed: bool = limited && blocks? |control|::owner(
+        gate,
+        matrix,
+        clock,
+        [
+            |matrix|::PLACE,
+            0u64,
+            110u64,
+            140u64,
+            280u64,
+            220u64,
+            |protocol|::keys_mask(cfg),
+            0u64
+        ]
+    );
+    let app_limited: bool = placed && blocks? |control|::owner(
         gate,
         matrix,
         clock,
         |protocol|::route([|matrix|::SURFACE_LIMIT, 0u64, |protocol|::app_surfaces(cfg), 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)
     );
-    let o9: bool = blocks? maybe_stalls_peer(gate, matrix, clock, cfg, pressure);
+    let peer_ready: bool = app_limited && blocks? maybe_stalls_peer(gate, matrix, clock, cfg, pressure);
     let child_keys: u64 = pick_child_keys(cfg);
-    let o10: bool = blocks? |control|::owner(
+    let app_placed: bool = peer_ready && blocks? |control|::owner(
         gate,
         matrix,
         clock,
         |protocol|::route([|matrix|::PLACE, 0u64, 24u64, 40u64, 200u64, 130u64, child_keys, 0u64], 0u64)
     );
     transition {
-        !m0 || !l1 -> failure(gate, "inner Matrix launch failed\n"),
-        !o1 -> failure(gate, "nested app page offer failed\n"),
-        !o2 -> failure(gate, "nested app launch failed\n"),
-        !o3 -> failure(gate, "stored spinner launch failed\n"),
-        _ -> (o6 && o7 && o8 && o9 && o10)
+        !funded -> failure(gate, "inner Matrix funding failed\n"),
+        !ready -> failure(gate, "inner Matrix startup failed\n"),
+        !offered -> failure(gate, "nested app page offer failed\n"),
+        !admitted -> failure(gate, "nested app launch failed\n"),
+        !spinner -> failure(gate, "stored spinner launch failed\n"),
+        _ -> app_placed
     }
 
     machine failure(

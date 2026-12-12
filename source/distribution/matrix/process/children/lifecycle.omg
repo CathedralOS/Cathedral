@@ -1307,7 +1307,7 @@ machine opening_slot(
         transition {
             status == 0u64 -> blocks? finishing(gate, context, slot, deadline),
             status == |kernel|::TIMED_OUT && !|time|::reached(now, deadline) -> done(),
-            _ -> abandoned(context, slot)
+            _ -> abandoned(gate, context, slot, 12, status)
         }
     }
     machine finishing(
@@ -1322,10 +1322,9 @@ machine opening_slot(
         terminates?
     {
         let status: u64 = blocks? |connection_main|::connect_resume(gate, @mutable context.controls[slot], deadline);
-        context.opening[slot] = 0u64;
         transition status == 0u64 {
             true -> control_opened(gate, context, slot),
-            _ -> request_retirement(context, slot)
+            _ -> abandoned(gate, context, slot, 13, status)
         }
         machine control_opened(
             gate: @|kernel|::Gate,
@@ -1335,6 +1334,7 @@ machine opening_slot(
             reaches none
             requires slot <= 4u64
         {
+            context.opening[slot] = 0u64;
             |report|::child_control_ready(gate);
             refresh_listener_deadline(gate, context, slot);
         }
@@ -1380,11 +1380,15 @@ machine opening_slot(
         }
     }
     machine abandoned(
+        gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        slot: u64
+        slot: u64,
+        stage: u64,
+        status: u64
     )
         requires slot <= 4u64
     {
+        |report|::launch_stage(gate, slot, stage, status);
         context.opening[slot] = 0u64;
         request_retirement(context, slot);
     }
