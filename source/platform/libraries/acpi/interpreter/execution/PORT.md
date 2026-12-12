@@ -454,3 +454,23 @@ no serial Buffer write. A Field read on the source side stops first.
 ACPICA 20250404's simulated region handler received Word protocol writes
 at offset 0x20. Its source Buffer remained 00 00 54 16 CC after the first
 write and read back as 00 00 5A 16 CC after the explicit byte update.
+
+## Integer conversion in If and While predicates
+
+The interpreter evaluates each predicate using the DSDT integer width before
+choosing its branch. An eight-byte Buffer with only bit 32 set is false in a
+revision-1 DSDT and true at 64 bits. The String "A" converts to hexadecimal
+ten and the String "0" to zero. Method and table-scope conditions share the
+same conversion. A While predicate that returns "A" and then a zero Buffer
+runs its body once and evaluates its predicate twice.
+[If](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#if-conditional-execution) · [While](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#while-conditional-loop) · [Implicit source conversion](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#implicit-source-operand-conversion)
+
+ACPICA 20250404 matched those branch choices at both widths. Cathedral's
+existing empty operand rule reports Empty for a zero-length Buffer or String.
+ACPICA rejected the empty Buffer and treated the empty String as zero.
+Both rejected a Package. The pinned Rust interpreter rejected the six
+String and Buffer method cases. Seven integer controls covering nested
+branches, skipped Else arms and an absent Else agreed across the three
+interpreters. The source inventory maps the two original DEF_ELSE_OP
+lookaheads to the bounded Else envelope check.
+[Native predicate suite](../../../../../../tools/acpi-method-canary/conditional_predicates.omg)
