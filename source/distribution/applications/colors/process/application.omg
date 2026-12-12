@@ -1,24 +1,42 @@
-// The app chooses work. This driver performs it through the supplied runtime and
-// resumes with the real result; no duplicate phase machine or oversized packet.
+// The native service adapter retains custody of the installed gate.
 use main.omg;
 use {runtime}/kernel.omg;
-use {app}/state.omg as app_state;
 use {app}/operations.omg;
-use {app}/main.omg as app_main;
+use {driver}/application.omg as driver;
 use operations.omg as operations_file;
 
-public machine run(gate: @|kernel|::Gate, context: @mutable |main|::Context) -> u64 reaches none blocks? terminates? {
-    mutable session: |app_state|::State;
-    transition { _ -> (blocks? drive(gate, context, @mutable session, |operations|::Completion { transport_status: 0u64, reply: |operations|::Reply::Complete })) }
-}
-machine drive(gate: @|kernel|::Gate, context: @mutable |main|::Context, session: @mutable |app_state|::State, event: |operations|::Completion) -> u64 reaches none blocks? terminates? {
-    let command: |operations|::Command = |app_main|::advance(session, @event);
-    transition command {
-        |operations|::Command::Exit -> (0u64),
-        _ -> blocks? execute(gate, context, session, command)
+public machine run(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable process: |driver|::Process;
+    |driver|::start(@mutable process);
+    transition {
+        _ -> blocks? drive(gate, context, @mutable process)
     }
 }
-machine execute(gate: @|kernel|::Gate, context: @mutable |main|::Context, session: @mutable |app_state|::State, command: |operations|::Command) -> u64 reaches none blocks? terminates? {
-    let event: |operations|::Completion = blocks? |operations_file|::execute(gate, context, session, command);
-    transition { _ -> (blocks? drive(gate, context, session, event)) }
+
+machine drive(
+    gate: @|kernel|::Gate,
+    context: @mutable |main|::Context,
+    process: @mutable |driver|::Process
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition |driver|::running(process) {
+        true -> {
+            let event: |operations|::Completion = blocks? |operations_file|::execute(gate, context, @process.state, process.pending);
+            |driver|::complete(process, @event);
+            transition {
+                _ -> blocks? drive(gate, context, process)
+            }
+        },
+        _ -> (0u64)
+    }
 }

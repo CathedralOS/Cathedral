@@ -87,6 +87,13 @@ before investing in CPU acceleration.
 
 ## First integration decision
 
+The [hosted Colors test](../../tools/hosted-colors/README.md) exercises the
+shared process driver one completion at a time. The installed loop retains
+the native gate. The hosted loop owns a mutable kernel session and checks
+the scheduled task at every turn. This covers the held save and the
+toggle, close and reopen sequence below. Running the native startup and
+service transport unchanged on a host remains open.
+
 Try one hosted process once the app and session checks work. Build the
 [Colors process](../../source/distribution/applications/colors/process/application.omg)
 for the host and keep its real service loop. Start with a headless Linux

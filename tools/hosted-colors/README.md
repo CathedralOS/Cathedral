@@ -1,0 +1,87 @@
+# Colors on a hosted kernel session
+
+Run from the Cathedral root on Linux x86-64.
+
+```sh
+omega run --psi-work-budget 1000000000 --target linux_x86_64 tools/hosted-colors/build.omg
+omega build --target linux_x86_64 --build-dir build/hosted-colors tools/hosted-colors/build.omg
+build/hosted-colors/omega-program
+```
+
+Both runs should print
+
+```text
+PASS: Colors d18b35 -> 315ca8 -> 315ca8
+PASS: Colors held save, owner queries and disconnect
+```
+
+The installed process and this executable share the
+[resumable driver](../../source/distribution/applications/colors/process/driver/application.omg)
+and [owner protocol](../../source/distribution/applications/colors/process/driver/owner.omg).
+Starting from a fresh process, [main.omg](main.omg) dispatches the pending
+command and gives its completion back to the driver. Each run allows 40
+commands. Unexpected commands, incomplete scenarios and extra writes fail.
+
+- [Display](display.omg) feeds real input events and checks submitted
+  rectangles at the coordinates sampled by
+  [desktop-colors](../boot-harness-rs/qemu-runner/qmp_colors_suites.omg).
+  Enter turns amber into blue. Close by clicking the glyph. Start a fresh
+  process and session with only the revision and six bytes received by
+  storage. The first frame must be blue, with no second write.
+- [Storage](storage.omg) can hold the single publish. Slot 0 blocks on its
+  reply and owner traffic. Slot 1 asks for LOSS and HEALTH in turn.
+  [Owner](owner.omg) checks both replies, including BUSY and the original
+  revision. Reject the save and require a red error indicator over the
+  unchanged amber document. With a live owner, query LOSS again through the
+  app's idle control path and require IO_ERROR. In the other run, close both
+  owner endpoints before rejecting the save. Both runs require confirmation
+  before close.
+- [Transport](transport.omg) uses two tasks and four bootstrap channels on
+  the [hosted session fixture](../hosted-session/README.md). It checks the
+  scheduled caller, blocking event, resumed task, readiness index, delivered
+  payloads, empty queues and final grant and channel accounting.
+
+This is a source-level test. Input, acquisition, storage metadata and
+presentation acknowledgements are scripted. The test sends the small
+document directly through IPC. It bypasses the installed storage object's
+mapping, startup, native gate and service handshakes. No kernel-issued gate
+is constructed on the host. An actual compositor, guarded disk and cold
+boot still need the [guest suite](../boot-harness-rs/README.md).
+
+## Why expose the pending command?
+
+The process holds one outstanding command while its adapter waits. This
+keeps a shared read-only gate in the installed adapter and a mutable session
+in the host. It needs no new authority or language feature.
+
+A second experiment passed the adapter as a static callback across packages.
+Omega `e1d91b054fd` rejected even the following smaller case. In a package
+named `lane_driver`, put these declarations in `wait.omg`.
+
+```omega
+public data Wait = machine(caller: u64) -> u64;
+public machine resume<const Park: Wait>(caller: u64) -> u64 {
+    Park(caller)
+}
+```
+
+Give a Linux application a direct dependency on that package and bind this
+entry in its build plan.
+
+```omega
+use {lane_driver}/wait.omg;
+
+machine poll(caller: u64) -> u64 { caller }
+
+machine entry() crashes? Trap {
+    let chosen: u64 = |wait|::resume::<poll>(1);
+    transition chosen == 1 { true -> {}, false -> { crash Trap; } }
+}
+```
+
+`omega run --target linux_x86_64 build.omg` reports that the specialized
+driver selected the caller's package “without direct dependency authority”.
+The driver names only the parameter. See Omega's
+[package selection rules](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/packages/boundaries.md#selection-versus-carrying-a-type).
+The reduced case isolates the compiler behavior from the separate decision
+about native gate issuance.

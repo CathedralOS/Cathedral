@@ -1,0 +1,75 @@
+// Send complete owner frames through the two control endpoints. The process
+// driver validates and encodes the reply while the app still awaits storage.
+use {app}/state.omg as local_state;
+use {app}/operations.omg;
+use {driver}/owner.omg as handler;
+use {protocol}/main.omg as protocol;
+use {hosted}/channel.omg;
+use {session}/session.omg;
+use transport.omg;
+
+public machine query(s: @mutable |session|::Session, state: @|local_state|::State, op: u64, expected: u64) -> bool {
+    ask(s, op) && answer(s, state, op, expected)
+}
+
+machine ask(s: @mutable |session|::Session, op: u64) -> bool {
+    mutable packet: [u8; 80];
+    |session|::put_le64_80(@mutable packet, 0, op);
+    |transport|::send(s, 1, |transport|::QUERY, @packet[0..64]) && |transport|::wake(s, 1)
+}
+
+// After the write, go through the ordinary Wait -> Control -> Wait path.
+public machine request_loss(s: @mutable |session|::Session) -> bool {
+    |transport|::park(s, true) && ask(s, |protocol|::LOSS) && received(s)
+    machine received(s: @mutable |session|::Session) -> bool {
+        let msg: |session|::SyscallOutcome = |transport|::receive(s, 0, |transport|::QUERY);
+        msg.ok && msg.copyout_len == 64 && |channel|::word(@msg.copyout, 0) == |protocol|::LOSS
+    }
+}
+
+public machine confirm_loss(s: @mutable |session|::Session, report: |operations|::Report) -> bool {
+    let reply: [u64; 8] = |handler|::encode(report);
+    mutable packet: [u8; 80];
+    encode(@mutable packet, @reply, 8);
+    |transport|::send(s, 0, |transport|::REPORT, @packet[0..64])
+        && |transport|::yield_to(s, 1) && inspect(s, |protocol|::LOSS, |protocol|::IO_ERROR)
+        && |transport|::yield_to(s, 0)
+}
+
+machine answer(s: @mutable |session|::Session, state: @|local_state|::State, op: u64, expected: u64) -> bool {
+    let request: |session|::SyscallOutcome = |transport|::receive(s, 0, |transport|::QUERY);
+    let reply: [u64; 8] = |handler|::response(state, request.copyout_len, words(@request.copyout));
+    mutable packet: [u8; 80];
+    encode(@mutable packet, @reply, 8);
+    request.ok && request.copyout_len == 64 && |transport|::send(s, 0, |transport|::REPORT, @packet[0..64])
+        && |transport|::park(s, true) && inspect(s, op, expected)
+}
+
+machine inspect(s: @mutable |session|::Session, op: u64, expected: u64) -> bool {
+    let report: |session|::SyscallOutcome = |transport|::receive(s, 1, |transport|::REPORT);
+    let frame: [u64; 8] = words(@report.copyout);
+    transition {
+        !report.ok || report.copyout_len != 64 || frame[0] != 0 -> false,
+        op == |protocol|::LOSS -> (frame[1] == expected && frame[2] == 0 && frame[3] == 0
+            && frame[4] == 0 && frame[5] == 0 && frame[6] == 0 && frame[7] == 0),
+        _ -> (op == |protocol|::HEALTH && frame[1] == 1 && frame[2] == 1 && frame[3] == 0
+            && frame[4] == 1 && frame[5] == 0 && frame[6] == 0 && frame[7] == 27)
+    }
+}
+
+machine encode(bytes: @mutable [u8; 80], frame: @[u64; 8], remaining: u64)
+requires remaining <= 8
+terminates by remaining {
+    transition remaining > 0 {
+        true -> {
+            |session|::put_le64_80(bytes, (remaining - 1) * 8, frame[remaining - 1]);
+            transition { _ -> encode(bytes, frame, remaining - 1) }
+        },
+        _ -> {}
+    }
+}
+
+machine words(bytes: @[u8; 80]) -> [u64; 8] {
+    [|channel|::word(bytes, 0), |channel|::word(bytes, 8), |channel|::word(bytes, 16), |channel|::word(bytes, 24),
+        |channel|::word(bytes, 32), |channel|::word(bytes, 40), |channel|::word(bytes, 48), |channel|::word(bytes, 56)]
+}

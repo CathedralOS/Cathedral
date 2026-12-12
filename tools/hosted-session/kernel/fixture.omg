@@ -15,13 +15,17 @@ public machine start(s: @mutable |session|::Session, tick: u64) -> bool {
     let endpoints: [|table|::EndpointSpec; 1] = [
         |table|::EndpointSpec { sender: 1u64, receiver: 0u64, has_revoker: false, revoker: 0u64 }
     ];
+    start_with(s, tick, @endpoints[..])
+}
+
+public machine start_with(s: @mutable |session|::Session, tick: u64, endpoints: @[|table|::EndpointSpec]) -> bool {
     let supervisors: [|composition|::SupervisionSpec; 0] = [];
     let links: [|link|::LinkSpec; 0] = [];
     let grants: [|regions|::MemoryGrant; 0] = [];
     let empty: [u64; 0] = [];
     let clock_readers: [u64; 1] = [0u64];
     let prepared: |composition|::PrepareOutcome = |composition|::composition_prepare(
-        s, 2u64, 0u64, 0u64, @supervisors[..], @endpoints[..], @links[..],
+        s, 2u64, 0u64, 0u64, @supervisors[..], endpoints, @links[..],
         @empty[..], @empty[..], @grants[..], @clock_readers[..], 0u64, false, false
     );
     prepared in |composition|::PrepareOutcome::Ok
@@ -71,10 +75,19 @@ public machine finish(s: @mutable |session|::Session, tick: u64) -> bool {
         && retire(s, 1u64, tick)
         && |sch|::scheduler_finished(@s.scheduler)
         && !|pending|::pending_any(@s.deferred)
-        && s.ipc.alive == 0u32 && !s.ipc.boot_grants[0].active && !s.ipc.boot_grants[1].active
+        && s.ipc.alive == 0u32 && released(@s.ipc, |table|::BOOT_GRANTS)
         && empty(@s.ipc, |table|::MAX_DYNAMIC_HANDLES)
         && |budget|::ipc_charged_channels(@s.ipc, 0u64) == 0u64
         && |budget|::ipc_charged_channels(@s.ipc, 1u64) == 0u64
+    machine released(ipc: @|table|::Ipc, remaining: u64) -> bool
+    requires remaining <= |table|::BOOT_GRANTS
+    terminates by remaining {
+        transition {
+            remaining == 0 -> true,
+            ipc.boot_grants[remaining - 1].active -> false,
+            _ -> released(ipc, remaining - 1)
+        }
+    }
     machine empty(ipc: @|table|::Ipc, remaining: u64) -> bool
     requires remaining <= |table|::MAX_DYNAMIC_HANDLES
     terminates by remaining {

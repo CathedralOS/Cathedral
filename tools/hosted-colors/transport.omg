@@ -1,0 +1,131 @@
+// Slot 0 owns Colors. Slot 1 drives storage and the independent owner.
+// Endpoint numbers below are bootstrap ordinals. Resolve each ticket under
+// the currently scheduled task, including when the peer closes a channel.
+use {hosted}/fixture.omg;
+use {hosted}/channel.omg;
+use {session}/session.omg;
+use {session}/ipc_ops.omg as ops;
+use {scheduler}/scheduler.omg as sch;
+use {ipc}/table.omg;
+use {contracts}/user.omg;
+
+public const WRITE: u64 = 0;
+public const RESULT: u64 = 1;
+public const QUERY: u64 = 2;
+public const REPORT: u64 = 3;
+const NOW: u64 = 10;
+const DEADLINE: u64 = 20;
+
+public machine start(s: @mutable |session|::Session) -> bool {
+    let outbound: |table|::EndpointSpec = |table|::EndpointSpec { sender: 0, receiver: 1, has_revoker: false, revoker: 0 };
+    let inbound: |table|::EndpointSpec = |table|::EndpointSpec { sender: 1, receiver: 0, has_revoker: false, revoker: 0 };
+    let endpoints: [|table|::EndpointSpec; 4] = [outbound, inbound, inbound, outbound];
+    |fixture|::start_with(s, NOW, @endpoints[..])
+}
+
+public machine running(s: @|session|::Session, slot: u64) -> bool {
+    s.scheduler.has_current && s.scheduler.current == slot
+}
+
+machine ticket(s: @mutable |session|::Session, slot: u64, index: u64) -> |session|::SyscallOutcome {
+    transition running(s, slot) {
+        true -> |channel|::simple(s, slot, |user|::IPC_HANDLE, index, 0, NOW),
+        _ -> |session|::syscall_err(|user|::BAD_HANDLE)
+    }
+}
+
+public machine send(s: @mutable |session|::Session, slot: u64, index: u64, bytes: @[u8]) -> bool {
+    let handle: |session|::SyscallOutcome = ticket(s, slot, index);
+    transition handle.ok {
+        true -> {
+            let out: |session|::SyscallOutcome = |channel|::invoke(s, slot, |user|::IPC_SEND, handle.value, bytes.length, bytes, 0, NOW);
+            out.ok && out.value == bytes.length
+        },
+        _ -> false
+    }
+}
+
+public machine receive(s: @mutable |session|::Session, slot: u64, index: u64) -> |session|::SyscallOutcome {
+    let handle: |session|::SyscallOutcome = ticket(s, slot, index);
+    transition handle.ok {
+        true -> |channel|::simple(s, slot, |user|::IPC_RECEIVE, handle.value, 64, NOW),
+        _ -> handle
+    }
+}
+
+public machine yield_to(s: @mutable |session|::Session, slot: u64) -> bool {
+    |fixture|::select_slot(s, |sch|::Event::Yield, NOW, slot)
+}
+
+// Only wait on storage once the owner has disconnected.
+public machine park(s: @mutable |session|::Session, connected: bool) -> bool {
+    let storage: |session|::SyscallOutcome = ticket(s, 0, RESULT);
+    transition {
+        !storage.ok || s.tasks[0].completion.has_result -> false,
+        connected -> either(s, storage.value),
+        _ -> {
+            let wait: |session|::SyscallOutcome = |channel|::simple(s, 0, |user|::IPC_RECEIVE_UNTIL, storage.value, DEADLINE, NOW);
+            suspend_task(s, wait)
+        }
+    }
+    machine either(s: @mutable |session|::Session, storage: u64) -> bool {
+        let owner: |session|::SyscallOutcome = ticket(s, 0, QUERY);
+        let empty: [u8; 0] = [];
+        let waits: |session|::ReadinessWait;
+        let wait: |session|::SyscallOutcome = |ops|::session_ipc_op(s, 0, |user|::IPC_WAIT_TWO, storage,
+            owner.value, DEADLINE, @empty[..], 0, @waits, true, NOW);
+        owner.ok && suspend_task(s, wait)
+    }
+    machine suspend_task(s: @mutable |session|::Session, wait: |session|::SyscallOutcome) -> bool {
+        wait.ok && wait.event in |sch|::Event::Block && |fixture|::select_slot(s, wait.event, NOW, 1)
+            && s.scheduler.states[0] in |sch|::TaskState::Blocked
+    }
+}
+
+public machine wake(s: @mutable |session|::Session, expected: u64) -> bool {
+    |ops|::session_wake_waits(s, NOW, 3u32);
+    let complete: |session|::TaskCompletion = s.tasks[0].completion;
+    s.tasks[0].completion = |session|::empty_completion();
+    complete.has_result && complete.ok && complete.value == expected && complete.copyout_len == 0
+        && !s.tasks[1].completion.has_result && yield_to(s, 0)
+}
+
+public machine detach(s: @mutable |session|::Session) -> bool {
+    let reports: |session|::SyscallOutcome = ticket(s, 1, REPORT);
+    let retired: |session|::SyscallOutcome = |channel|::simple(s, 1, |user|::IPC_CLOSE, reports.value, 0, NOW);
+    let owner: |session|::SyscallOutcome = ticket(s, 1, QUERY);
+    let closed: |session|::SyscallOutcome = |channel|::simple(s, 1, |user|::IPC_CLOSE, owner.value, 0, NOW);
+    reports.ok && retired.ok && owner.ok && closed.ok && wake(s, 1) && observed(s) && park(s, false)
+    machine observed(s: @mutable |session|::Session) -> bool {
+        let gone: |session|::SyscallOutcome = receive(s, 0, QUERY);
+        !gone.ok && gone.value == |user|::PEER_CLOSED
+    }
+}
+
+public machine finish_reply(s: @mutable |session|::Session, connected: bool, status: u64) -> bool {
+    mutable packet: [u8; 80];
+    |session|::put_le64_80(@mutable packet, 0, status);
+    transition {
+        !send(s, 1, RESULT, @packet[0..8]) -> false,
+        connected -> (wake(s, 0) && consume(s, status)),
+        _ -> direct(s, status)
+    }
+    machine consume(s: @mutable |session|::Session, status: u64) -> bool {
+        let result_msg: |session|::SyscallOutcome = receive(s, 0, RESULT);
+        result_msg.ok && result_msg.copyout_len == 8 && |channel|::word(@result_msg.copyout, 0) == status
+    }
+    machine direct(s: @mutable |session|::Session, status: u64) -> bool {
+        |ops|::session_wake_waits(s, NOW, 3u32);
+        let complete: |session|::TaskCompletion = s.tasks[0].completion;
+        s.tasks[0].completion = |session|::empty_completion();
+        complete.has_result && complete.ok && complete.value == 8 && complete.copyout_len == 8
+            && |channel|::word(@complete.copyout, 0) == status && yield_to(s, 0)
+    }
+}
+
+public machine finish(s: @mutable |session|::Session) -> bool {
+    running(s, 0) && !s.tasks[0].completion.has_result && !s.tasks[1].completion.has_result
+        && !s.ipc.endpoints[0].message.active && !s.ipc.endpoints[1].message.active
+        && !s.ipc.endpoints[2].message.active && !s.ipc.endpoints[3].message.active
+        && |fixture|::finish(s, NOW)
+}
