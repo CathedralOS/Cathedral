@@ -356,8 +356,28 @@ pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
 
 ## Normal Field requests at the region boundary
 
-When a method reaches a direct named Store of an evaluated Integer into a normal Field, its `UnresolvedRegion` result carries the source Integer, Field metadata and declaring OperationRegion. An alias identifies the same Field. The snapshot is taken at the rejection, while the method's private namespace still exists. Reading the result performs no I/O. Bank, Index, computed targets and other region operations retain their existing unresolved results. A prior operand failure or work limit returns no Store request.
+When a method reaches a direct named Store of an evaluated Integer into a normal Field, its `UnresolvedRegion` result carries the source Integer, Field metadata and declaring OperationRegion. An alias identifies the same Field. The snapshot is taken at the rejection, while the method's private namespace still exists. Reading the result performs no I/O. Index, computed targets and other region operations retain their existing unresolved results. A prior operand failure or work limit returns no Store request.
 
 The original `tests/operation_region.rs::test_region_in_method` declares a SystemMemory region inside RDWR from Arg0. The recording Rust handler writes and then reads 0xa5 at 0x40000, then at 0x50000 on the second call. Calling Cathedral's RDWR with each of those arguments returns a separate request for the same byte and value at the corresponding address. In both cases the named Field and OperationRegion have left the namespace when the caller receives the request. The original MAIN stops at its first Store, at TermList offset 0x26. [Native method and lifetime checks](../../../../../../tools/acpi-method-canary/field_requests.omg)
 
 When evaluation of a named Field operand requires a region read, the request identifies the same Field and OperationRegion with a Read operation. A separate DSDT declares a word field at bit 7 inside READ, then returns it through an alias. Its caller receives the 0x60000 address and eight-bit field after the private names retire. ACPICA returned zero from its initially empty simulated region.
+
+## Bank selection at the Field service boundary
+
+A named BankField read or integer Store retains two ordered parts of the
+request. First the selector's normal Field takes the declaration's evaluated
+BankValue. The payload then reads or stores at its own bit position in the
+banked region. Each part retains its own OperationRegion, declaring scope,
+access flags, bit range and connection metadata. A bank selector that
+itself requires indirect field resolution remains outside this profile.
+
+In the original `tests/bank_fields.rs` MAIN, the recording Rust handler
+wrote zero to the selector byte at 0x40000 and 0xa55a to the payload word at
+0x40006. Cathedral reports this first pair at TermList offset 0x69. A separate
+202-byte DSDT gives the method a SystemIO selector byte at port 0x81 and an
+eight-bit payload starting at bit 20 in SystemMemory. Returning the field
+through its alias retains both descriptions after the method scope closes.
+The Word Store requires one partial Preserve read. ACPICA read zero from
+its simulated region, wrote and read back 0xa5, and evaluated the BankValue
+method twice across the two calls.
+[Original and method-private fixtures](../../../../../../tools/acpi-method-canary/banked_requests.omg)
