@@ -3,6 +3,7 @@
 // both operands of Load have been evaluated, including a computed target.
 use {omega}/language/core/math/nat.omg;
 use program.omg;
+use {execution}/field_request.omg;
 use secondary_tables.omg;
 use table_sources.omg;
 use table_placement.omg;
@@ -46,15 +47,26 @@ machine run(
         true -> {
             runtime.table_service = state.initialized_for_width && !state.device_initialization_started;
             runtime.catalog_service = runtime.table_service && state.catalog.supplied;
-            drive(state, @mutable runtime, budget);
-            |engine|::finish_method_with_source(@state.source, @mutable state.store, @runtime, size)
+            mutable child_fault: |engine|::FieldFault;
+            drive(state, @mutable runtime, budget, @mutable child_fault);
+            mutable result: |engine|::ExecutionResult = |engine|::finish_method_with_source(@state.source, @mutable state.store, @runtime, size);
+            match !(child_fault.request in |field_request|::Request::None) {
+                true -> {
+                    result.field_request = child_fault.request;
+                    result.connection = child_fault.connection;
+                },
+                false -> {
+                }
+            };
+            result
         }
     }
 }
 machine drive(
     state: @mutable |program|::Program,
     runtime: @mutable |runtime_model|::Runtime,
-    remaining: u64
+    remaining: u64,
+    child_fault: @mutable |engine|::FieldFault
 )
     terminates by remaining
 {
@@ -77,7 +89,7 @@ machine drive(
                         |table_selection|::Choice::Failure { reason } -> reason,
                         |table_selection|::Choice::Missing -> complete_missing(runtime),
                         |table_selection|::Choice::Install { image, target, placement } ->
-                            install(state, runtime, @image.bytes, image.length, target, fuel, placement)
+                            install(state, runtime, @image.bytes, image.length, target, fuel, placement, child_fault)
                     };
                     let after: u64 = runtime.steps;
                     transition {
@@ -88,7 +100,7 @@ machine drive(
                         },
                         _ -> {
                             let left: u64 = fuel - (after - prior);
-                            drive(state, runtime, left)
+                            drive(state, runtime, left, child_fault)
                         }
                     }
                 }
@@ -112,14 +124,15 @@ machine install(
     length: u64,
     target: |exec|::Target,
     fuel: u64,
-    placement: |table_placement|::Placement
+    placement: |table_placement|::Placement,
+    child_fault: @mutable |engine|::FieldFault
 ) -> |exec|::ExecutionOutcome {
     let base: u64 = runtime.frames[0].namespace_base;
     let checked: |exec|::ExecutionOutcome = |table_selection|::can_install(state, runtime, bytes, length);
     transition {
         checked != |exec|::ExecutionOutcome::Success -> checked,
         length < 36 || length > 256 -> |exec|::ExecutionOutcome::InvalidState,
-        _ -> stage(state, runtime, base, target, bytes, length, fuel, placement)
+        _ -> stage(state, runtime, base, target, bytes, length, fuel, placement, child_fault)
     }
 }
 machine stage(
@@ -130,7 +143,8 @@ machine stage(
     bytes: @[u8; 256],
     length: u64,
     fuel: u64,
-    placement: |table_placement|::Placement
+    placement: |table_placement|::Placement,
+    child_fault: @mutable |engine|::FieldFault
 ) -> |exec|::ExecutionOutcome
     requires length >= 36 && length <= 256
 {
@@ -143,15 +157,14 @@ machine stage(
     let root: |model|::Lookup = |namespace|::level(staged.store.space, placement.root);
     let loaded: |init|::LoadResult = match root.outcome == |model|::Outcome::Success {
         true -> |secondary_tables|::append_checked_at(@mutable staged, unit, @image[0..length], fuel, fuel, placement.root),
-        false -> |init|::LoadResult {
-                outcome: |init|::InitializationOutcome::NamespaceFailure { reason: root.outcome },
-                steps: 0,
-                offset: 0
-            }
+        false -> |init|::result(root.outcome, |exec|::ExecutionOutcome::Success, 0, 0)
     };
     runtime.steps = runtime.steps +% loaded.steps;
     transition loaded.outcome {
-        |init|::InitializationOutcome::ExecutionFailure { reason } -> reason,
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> {
+            $child_fault = loaded.field_fault;
+            reason
+        },
         |init|::InitializationOutcome::NamespaceFailure { reason } -> |execution_names|::declaration_outcome(reason),
         |init|::InitializationOutcome::Loaded -> {
             let status: |exec|::ExecutionOutcome = complete_install(@state.store.space, @mutable staged, runtime, base, target, placement.parameter);

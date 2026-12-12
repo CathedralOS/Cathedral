@@ -263,9 +263,7 @@ machine finish(prepared: @mutable |module_initialization|::Initialized, remainin
     reaches |proc_auth|::StandardOutput {
     transition prepared.outcome {
         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
-            |console|::Console::write("module ");
-            |report|::method_error(reason, prepared.offset);
-            3
+            module_error(query,size,reason,prepared.offset,prepared.field_fault)
         },
         |module_initialization|::InitializationOutcome::NamespaceFailure { reason } -> {
             |report|::load_error(reason, prepared.offset);
@@ -316,7 +314,7 @@ machine append_tables(
                     transition installed.outcome {
                         |module_initialization|::InitializationOutcome::Loaded -> append_tables(state, @remaining[end..remaining.length], query, size, count + 1),
                         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
-                            |console|::Console::write("module "); |report|::method_error(reason, installed.offset); 3
+                            module_error(query,size,reason,installed.offset,installed.field_fault)
                         },
                         |module_initialization|::InitializationOutcome::NamespaceFailure { reason } -> { |report|::load_error(reason, installed.offset); 3 }
                     }
@@ -505,41 +503,53 @@ machine field_fault(result: |engine|::ExecutionResult, path: |model|::Path, size
         true -> { |console|::Console::write_line("method completed without a field request"); 4 },
         false -> {
             |report|::method_error(result.outcome, result.fault_offset);
-            match result.field_request {
-                |field_request|::Request::Normal { region, field, access } -> {
-                    show_transfer(region, @field, access, size);
-                    show_connection(region, @field, result.connection);
-                },
-                |field_request|::Request::SerialStore { register, length, bytes } -> {
-                    match length <= 256 {
-                        true -> { |console|::Console::write("Store buffer "); |report|::byte_result(@bytes, length); },
-                        false -> |console|::Console::write_line("Invalid Store buffer length")
-                    };
-                    _ = |report|::region(|regions|::Description::Region { descriptor: register.region });
-                    show_connection(register.region, @register.field, result.connection);
-                },
-                |field_request|::Request::Bank { selector, bank_value, payload, access } -> {
-                    |console|::Console::write_line("Bank selector");
-                    show_transfer(selector.region, @selector.field, |field_request|::Access::Store { value: bank_value }, size);
-                    |console|::Console::write_line("Bank payload");
-                    show_transfer(payload.region, @payload.field, access, size);
-                },
-                |field_request|::Request::Index { selector, data_register, field, access } -> {
-                    |console|::Console::write_line("IndexField");
-                    access_value(access);
-                    show_indices(@result.field_request,size,access);
-                    |console|::Console::write_line("Declared index register");
-                    show_register(selector,size);
-                    |console|::Console::write_line("Declared data register");
-                    show_register(data_register,size);
-                },
-                _ -> {}
-            };
+            show_request(result.field_request,result.connection,size);
             4
         }
     }
 }
 
+machine module_error(query: Query,size: |integers|::IntegerSize,reason: |execution|::ExecutionOutcome,offset: u64,fault: |engine|::FieldFault) -> i32 reaches |proc_auth|::StandardOutput {
+    |console|::Console::write("module ");
+    |report|::method_error(reason,offset);
+    match query.field_query == FieldQuery::Request {
+        true -> show_request(fault.request,fault.connection,size),
+        false -> {}
+    };
+    3
+}
+machine show_request(request: |field_request|::Request,connection: |connection_buffer|::Snapshot,size: |integers|::IntegerSize) reaches |proc_auth|::StandardOutput {
+    match request {
+    |field_request|::Request::Normal { region, field, access } -> {
+        show_transfer(region, @field, access, size);
+        show_connection(region, @field, connection);
+    },
+    |field_request|::Request::SerialStore { register, length, bytes } -> {
+        match length <= 256 {
+            true -> { |console|::Console::write("Store buffer "); |report|::byte_result(@bytes, length); },
+            false -> |console|::Console::write_line("Invalid Store buffer length")
+        };
+        _ = |report|::region(|regions|::Description::Region { descriptor: register.region });
+        show_connection(register.region, @register.field, connection);
+    },
+    |field_request|::Request::Bank { selector, bank_value, payload, access } -> {
+        |console|::Console::write_line("Bank selector");
+        show_transfer(selector.region, @selector.field, |field_request|::Access::Store { value: bank_value }, size);
+        |console|::Console::write_line("Bank payload");
+        show_transfer(payload.region, @payload.field, access, size);
+    },
+    |field_request|::Request::Index { selector, data_register, field, access } -> {
+        |console|::Console::write_line("IndexField");
+        access_value(access);
+        show_indices(@request,size,access);
+        |console|::Console::write_line("Declared index register");
+        show_register(selector,size);
+        |console|::Console::write_line("Declared data register");
+        show_register(data_register,size);
+    },
+    _ -> {}
+}
+}
 machine show_connection(region: |regions|::Descriptor, field: @|field_model|::Field, connection: |connection_buffer|::Snapshot) reaches |proc_auth|::StandardOutput {
     match connection {
         |connection_buffer|::Snapshot::None -> {},

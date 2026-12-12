@@ -28,6 +28,7 @@ public data InitializationOutcome [copy] {
 }
 public data Initialized {
     outcome: InitializationOutcome;
+    field_fault: |engine|::FieldFault;
     offset: u64;
     steps: u64;
     program: |program|::Program;
@@ -145,6 +146,7 @@ machine prepare_seeded(
             result.program.sources = |table_sources|::first(unit, length);
             let loaded: LoadResult = load_scoped(@mutable result.program, 0, term_budget, value_budget, |names|::root());
             result.outcome = loaded.outcome;
+            result.field_fault = loaded.field_fault;
             result.steps = loaded.steps;
             result.offset = loaded.offset;
             transition result.outcome in InitializationOutcome::Loaded {
@@ -164,6 +166,7 @@ machine prepare_seeded(
 
 public data LoadResult [copy] {
     outcome: InitializationOutcome;
+    field_fault: |engine|::FieldFault;
     steps: u64;
     offset: u64;
 }
@@ -180,8 +183,26 @@ machine load_scoped(
     let status: |model|::Outcome = scan(@image, state, @mutable cursor, term_budget, term_budget);
     transition status == |model|::Outcome::Success && cursor.execution == |execution|::ExecutionOutcome::Success && !(cursor.runtime.table_request in |runtime_model|::TableRequest::None) {
         true -> |module_tables|::suspended(state, cursor, term_budget),
-        false -> result(status, cursor.execution, cursor.load.offset, cursor.work)
+        false -> cursor_result(state, @cursor, status, cursor.execution, cursor.load.offset, cursor.work)
     }
+}
+machine cursor_result(
+    state: @|program|::Program,
+    cursor: @Cursor,
+    status: |model|::Outcome,
+    execution: |execution|::ExecutionOutcome,
+    offset: u64,
+    work: u64
+) -> LoadResult {
+    mutable loaded: LoadResult = result(status, execution, offset, work);
+    match execution == |execution|::ExecutionOutcome::UnresolvedRegion {
+        true -> {
+            loaded.field_fault = |engine|::capture_field(@state.source, @state.store, @cursor.runtime);
+        },
+        false -> {
+        }
+    };
+    loaded
 }
 machine result(
     status: |model|::Outcome,
@@ -194,7 +215,13 @@ machine result(
         status != |model|::Outcome::Success -> InitializationOutcome::NamespaceFailure { reason: status },
         _ -> InitializationOutcome::Loaded
     };
-    LoadResult { outcome: outcome, steps: work, offset: offset }
+    let empty: |engine|::FieldFault;
+    LoadResult {
+        outcome: outcome,
+        steps: work,
+        offset: offset,
+        field_fault: empty
+    }
 }
 
 machine begin(

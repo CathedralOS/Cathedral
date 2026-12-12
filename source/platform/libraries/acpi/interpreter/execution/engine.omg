@@ -361,32 +361,54 @@ public machine admission_failure(
     result.outcome = reason;
     result
 }
+public data FieldFault [copy] {
+    request: |field_request|::Request;
+    connection: |connection_buffer|::Snapshot;
+}
+machine pending_field(
+    runtime: @|runtime_model|::Runtime
+) -> |execution_model|::FieldOperand {
+    let count: u64 = runtime.count;
+    match runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && count > 0 && count <= 4 {
+        true -> runtime.frames[count - 1].field_operand,
+        false -> |execution_model|::FieldOperand::None
+    }
+}
+public machine capture_field(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    runtime: @|runtime_model|::Runtime
+) -> FieldFault {
+    let pending: |execution_model|::FieldOperand = pending_field(runtime);
+    FieldFault {
+        request: |field_request|::snapshot(@store.space, pending),
+        connection: |connection_buffer|::capture(input, runtime.length, runtime.unit, store, pending)
+    }
+}
 public machine finish_method_with_source(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     runtime: @|runtime_model|::Runtime,
     size: |integers|::IntegerSize
 ) -> ExecutionResult {
-    let count: u64 = runtime.count;
-    let connection: |connection_buffer|::Snapshot = match runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && count > 0
-            && count <= 4 {
-        true -> |connection_buffer|::capture(input, runtime.length, runtime.unit, store, runtime.frames[count - 1].field_operand),
-        false -> |connection_buffer|::Snapshot::None
-    };
-    mutable result: ExecutionResult = finish_method(store, runtime, size);
-    result.connection = connection;
-    result
+    let fault: FieldFault = capture_field(input, store, runtime);
+    finish(store, runtime, size, fault)
 }
 public machine finish_method(
     space: @mutable |model|::ObjectStore,
     runtime: @|runtime_model|::Runtime,
     size: |integers|::IntegerSize
 ) -> ExecutionResult {
-    let count: u64 = runtime.count;
-    let request: |field_request|::Request = match runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && count > 0 && count <= 4 {
-        true -> |field_request|::snapshot(@space.space, runtime.frames[count - 1].field_operand),
-        false -> |field_request|::Request::None
-    };
+    mutable fault: FieldFault;
+    fault.request = |field_request|::snapshot(@space.space, pending_field(runtime));
+    finish(space, runtime, size, fault)
+}
+machine finish(
+    space: @mutable |model|::ObjectStore,
+    runtime: @|runtime_model|::Runtime,
+    size: |integers|::IntegerSize,
+    fault: FieldFault
+) -> ExecutionResult {
     |namespace|::retire_created(@mutable space.space, runtime.frames[0].namespace_base);
     let status: |execution_model|::ExecutionOutcome = match !runtime.finished && runtime.outcome == |execution_model|::ExecutionOutcome::Success {
         true -> |execution_model|::ExecutionOutcome::WorkLimit,
@@ -400,8 +422,8 @@ public machine finish_method(
         operand: runtime.result,
         steps: runtime.steps,
         fault_offset: runtime.fault_offset,
-        field_request: request,
-        connection: |connection_buffer|::Snapshot::None
+        field_request: fault.request,
+        connection: fault.connection
     }
 }
 public machine execution_run_scan(
