@@ -3,6 +3,7 @@
 // nested calls and loops share it. No synchronization or external handler exists.
 use {omega}/language/core/math/nat.omg;
 use {aml}/model.omg;
+use {aml}/object_metadata.omg;
 use {aml}/bytes.omg;
 use {aml}/namespace.omg;
 use {aml}/names.omg;
@@ -83,7 +84,10 @@ public machine begin_method(
     let placeholders: [|execution_model|::Operand; 7];
     let frame: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, @placeholders, count, size, budget);
     transition frame.outcome == |execution_model|::ExecutionOutcome::Success {
-        false -> frame.outcome,
+        false -> {
+            runtime.frames[0].host_request = frame.frame.host_request;
+            frame.outcome
+        },
         true -> {
             let prepared: |external_arguments|::ExternalArguments = |external_arguments|::prepare_external_arguments(
                 input,
@@ -310,7 +314,10 @@ machine begin_operands(
 ) -> |execution_model|::ExecutionOutcome {
     let frame: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, arguments, count, size, budget);
     transition frame.outcome == |execution_model|::ExecutionOutcome::Success {
-        false -> frame.outcome,
+        false -> {
+            runtime.frames[0].host_request = frame.frame.host_request;
+            frame.outcome
+        },
         true -> {
             let admitted: |execution_model|::ExecutionOutcome = execution_admit_arguments(
                 input,
@@ -348,7 +355,7 @@ machine run_started(
     started: |execution_model|::ExecutionOutcome
 ) -> ExecutionResult {
     transition started == |execution_model|::ExecutionOutcome::Success {
-        false -> admission_failure(started),
+        false -> admission_result(started, runtime),
         true -> {
             _ = execution_run_scan(input, space, definitions, runtime, 0, budget);
             finish_method_with_source(input, space, runtime, size)
@@ -360,6 +367,20 @@ public machine admission_failure(
 ) -> ExecutionResult {
     mutable result: ExecutionResult;
     result.outcome = reason;
+    result
+}
+public machine admission_result(
+    reason: |execution_model|::ExecutionOutcome,
+    runtime: @|runtime_model|::Runtime
+) -> ExecutionResult {
+    mutable result: ExecutionResult = admission_failure(reason);
+    match reason == |execution_model|::ExecutionOutcome::UnresolvedSynchronization {
+        true -> {
+            result.host_request = runtime.frames[0].host_request;
+        },
+        false -> {
+        }
+    };
     result
 }
 public data FieldFault [copy] {
@@ -692,7 +713,8 @@ machine invoke_frame(
                 transition child.outcome == |execution_model|::ExecutionOutcome::Success {
                     false -> child.outcome,
                     true -> {
-                        let gate: |execution_model|::ExecutionOutcome = |private_sync|::enter(@mutable runtime.locks, id, declaration.flags >> 4);
+                        let facts: |object_metadata|::MethodFacts = |object_metadata|::method_flags(declaration.flags);
+                        let gate: |execution_model|::ExecutionOutcome = |private_sync|::enter(@mutable runtime.locks, id, facts.sync_level);
                         match gate == |execution_model|::ExecutionOutcome::Success {
                             true -> {
                                 mutable frame: |execution_model|::Frame = child.frame;
@@ -703,6 +725,10 @@ machine invoke_frame(
                         }
                     }
                 }
+            },
+            started.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization -> {
+                runtime.frames[caller].host_request = started.frame.host_request;
+                started.outcome
             },
             _ -> started.outcome
         }

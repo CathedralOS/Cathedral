@@ -513,6 +513,13 @@ and its SyncLevel. Operations on the predefined firmware mutex report
 `UnresolvedSynchronization` result.
 [Lock semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
 
+A shared Serialized method can require synchronization at entry. With
+`--service-request`, the runner prints the method's absolute declaration path
+and its SyncLevel. A direct call to a method declared at level three produces
+`Serialized Method \GLOB level 0x0000000000000003`. Calls through aliases and
+methods in loaded tables retain the declaring name.
+[Entry and rollback checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-serialized-method-entry)
+
 ### Timer reads and debugger stops
 
 A Timer read with `--service-request` prints `Timer 100-nanosecond ticks`.

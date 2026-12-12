@@ -564,3 +564,20 @@ value 0x81 in both interpreters. Primary and nested table initialization
 retain the request across rollback. A bad receiver or value produces its
 operand error before a notification is recorded.
 [Native checks](../../../../../../tools/acpi-method-canary/notify_operands.omg)
+
+## Shared Serialized method entry
+
+When a shared Serialized method needs its implicit mutex, the execution result
+carries the method's absolute declaration path and four-bit SyncLevel. A call
+through an alias identifies the original declaration. The provider request
+precedes the first instruction of the callee. A caller can inspect it after a
+direct invocation, a nested call, or the rollback of a definition block loaded
+by AML. An invocation-private Serialized method still runs under its existing
+local lock when its declaration is confined to the calling frame.
+
+The pinned Rust interpreter reported matching argument counts, serialization
+flags and all 16 SyncLevels for the declaration and alias. It ran the argument
+and the method body once each. Cathedral stops before entering the shared
+method. The hosted comparisons check both AML widths, argument-count errors,
+a Timer in the argument, skipped calls, private calls and two levels of Load.
+[Native method checks](../../../../../../tools/acpi-method-canary/private_serialized_methods.omg)

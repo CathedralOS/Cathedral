@@ -4,6 +4,7 @@
 use {omega}/language/core/math/nat.omg;
 use {aml}/model.omg;
 use {aml}/names.omg;
+use {aml}/object_metadata.omg;
 use {integer_helpers}/integers.omg;
 use execution_model.omg;
 public machine scalar_slot(
@@ -87,13 +88,20 @@ public machine new_frame(
         let start: u64 = body.start;
         let end: u64 = body.end;
         let source_unit: u64 = body.unit;
-        let required: u64 = (flags & 7) as u64;
-        let serialized: bool = (flags & 8) != 0;
+        let facts: |object_metadata|::MethodFacts = |object_metadata|::method_flags(flags);
         transition {
             source_unit != unit -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::SourceUnit, frame: empty_frame() }),
             start > end || end > length -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::Truncated, frame: empty_frame() }),
-            required != count -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::ArgumentCount, frame: empty_frame() }),
-            serialized -> (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::UnresolvedSynchronization, frame: empty_frame() }),
+            (facts.argument_count as u64) != count ->
+                (|execution_model|::FrameResult { outcome: |execution_model|::ExecutionOutcome::ArgumentCount, frame: empty_frame() }),
+            facts.serialized -> {
+                mutable frame: |execution_model|::Frame = empty_frame();
+                frame.host_request = |execution_model|::HostRequest::SerializedMethod { path: scope, sync_level: facts.sync_level };
+                |execution_model|::FrameResult {
+                    outcome: |execution_model|::ExecutionOutcome::UnresolvedSynchronization,
+                    frame: frame
+                }
+            },
             _ -> bind_arguments(scope, arguments, count, size, body, length)
         }
     }
