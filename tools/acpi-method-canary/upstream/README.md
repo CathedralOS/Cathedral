@@ -80,7 +80,7 @@ ACPIExec’s debugger reported AE_TYPE for that return. [Per-fixture results](..
 | `logical_not` | 11 | 32 | 0 |
 | `string_logic` | 558 | 32 | Empty at 0x1dd while converting an empty String for LAnd |
 | `to_integer` | 502 | 64 | Encoding at 0xa4 for a decimal String with leading whitespace |
-| `complex_package` | 205 | 64 | UnresolvedService at 0xca after GPKG returns, when MAIN writes the Package to Debug |
+| `complex_package` | 205 | 64 | 0 |
 | `fields` | 265 | 32 | UnresolvedRegion at 0xd1 on the first SystemMemory FieldUnit read |
 
 ACPIExec returned zero for each of these inputs using its emulated regions.
@@ -91,11 +91,11 @@ cannot grant access to a memory or I/O region.
 [Implicit conversion](../../../source/platform/libraries/acpi/interpreter/implicit-integer.PORT.md) ·
 [Explicit conversion](../../../source/platform/libraries/acpi/interpreter/string_numbers.PORT.md)
 
-The nested Package in `complex_package` now completes with its original
-Local-sized VarPackage and Buffer initializers. In a separate control, four
-Noops replace only `Store(Local0, Debug)` starting at offset 0xc6. MAIN then
-returns zero. The unmodified table retains its Debug service boundary.
-[Nested-size and rollback checks](../nested_sizes.omg)
+The hosted runner declares that it has no kernel debugger. The original
+`complex_package` MAIN builds its eight-level Package, writes it to Debug and
+returns zero. The default library mode still exposes an unresolved debug
+service. Module and method code share the selected mode.
+[Debug output and BreakPoint checks](../debug_output.omg) · [Nested-size checks](../nested_sizes.omg)
 
 The pinned `package_sizeof` regression has its own
 [reference-expression fixture](../size_references.omg). The remaining ASL

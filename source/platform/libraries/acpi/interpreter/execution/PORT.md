@@ -198,3 +198,23 @@ Omega native ABI/artifacts, iASL/external interpreter comparison, firmware/hardw
 and production integration are not run. Full generic values/references, packages,
 fields, conversions and dynamic namespace behavior,
 multi-unit source lifetime management and external service policy remain pending.
+
+## AML execution without a kernel debugger
+
+A host can explicitly select `NoDebugger` during table preparation. A write to
+Debug then discards the destination after evaluating its source. This applies
+to Store and to output targets such as both destinations of Divide. BreakPoint
+advances as a Noop. ObjectType(Debug) still returns 16. Reading a FieldUnit to
+produce a Debug value still requires the region service. RefOf and CopyObject
+retain their target grammars. The existing preparation entry point keeps
+`RequireService` for callers that have not specified the debugger state.
+[ACPI 6.6 Debug](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#debug-debugger-output)
+and [BreakPoint](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#breakpoint-execution-break-point)
+
+The hosted upstream runner selects `NoDebugger`. The unmodified
+`complex_package.asl` now returns zero, including its final write of the
+eight-level package to Debug. The other 27 outcomes in the original MAIN
+suite agree with their earlier observations. A separate DSDT checks an argument
+side effect, a package write, Divide, ToInteger, ObjectType and the region
+boundary. A second table executes Store and BreakPoint during module loading.
+[Executable fixtures](../../../../../../tools/acpi-method-canary/debug_output.omg)

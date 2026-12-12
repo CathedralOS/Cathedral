@@ -514,8 +514,8 @@ installs descriptors over temporary or previously declared regions. The first
 attempted region read or write reports UnresolvedRegion. [Method and lifetime checks](tools/acpi-method-canary/README.md#operationregion-and-field-inside-methods)
 
 Nested Package initializers now evaluate register-sized Buffer and VarPackage
-members. The pinned complex_package method builds its eight-level package and
-reaches the Debug service. [Corpus run and control](tools/acpi-method-canary/upstream/README.md)
+members. The hosted runner executes the unmodified complex_package method
+through its Debug write with no debugger attached and returns zero. [Corpus run and control](tools/acpi-method-canary/upstream/README.md)
 
 Methods can open existing namespace scopes and create Device, Processor,
 PowerResource and ThermalZone blocks. Two DSDTs exercise repeated calls,
