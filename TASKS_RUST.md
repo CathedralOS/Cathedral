@@ -33,6 +33,23 @@ Omega `a2c7dfc721a`. Source layout found 809 Omega package edges and
 zero Rust edges. The [design chapter](wiki/design/part_8_developer/02_testing_and_simulation.md#running-several-scenarios-in-one-boot)
 records how to reuse a boot and which experiments need separate designs.
 
+The [installed app scenarios](source/distribution/lab/omega-harnesses/README.md)
+run Colors twice and Notes three times in one `omega-apps-test` boot.
+Both fixtures now admit the shipping processes through their Matrix
+connector and require collection and budget recovery after every case.
+On QEMU TCG with OVMF and Omega `a2c7dfc721a`, three warm runs reached
+the terminal marker in 9.98–10.15 seconds from launch. The first version
+of the host check incorrectly demanded adjacent pass lines. The runner
+now accepts intervening Notes diagnostics and rejects missing, reversed
+or overlapping evidence. Both self-tests, formatting and source layout
+passed with 813 Omega edges and zero Rust edges.
+
+Hosted Colors and Notes also passed in Psi and native execution. The
+guest fixtures inject an explicit storage rejection. The hosted scenarios
+below exercise a missing reply after commit. Neither checks persistence
+through a reboot. The separate desktop and Notes cold suites have yet
+to be repeated for this revision.
+
 The [supervisor](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
 runs four successive parents in `omega-matrix-upstream-test`. A compact
 Matrix with no keyboard grant and a one-surface limit runs between two

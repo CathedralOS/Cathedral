@@ -67,9 +67,12 @@ An optional `link.json` declares `stack_pages` (1..256), written into PT_GNU_STA
 
 Because the compiler rejects raw `int` in checked user assembly as a hidden jump, native wrappers use Omega's declared `TableFunction` boundary until a native Cathedral target replaces this adapter.
 
-Focused standalone app tests against controlled Rust peers:
+Run [`omega-apps-test`](../../source/distribution/lab/omega-harnesses/README.md)
+for installed Colors and Notes against controlled Omega providers. It checks
+owner replies during held saves, idle and wake behavior, rejected mutations,
+image contents and budget recovery for both processes in one boot.
 
-- `colors_test.py`: holds a save while checking owner HEALTH/LOSS, rejects the save, checks pixels/loss, tests checker/close images, repeats with owner control closed, verifies idle parking, single-wake drain past the app batch limit, and full budget refund on cancel.
-- `notes_test.py`: checks keystrokes arriving with first placement survive document load, single-wake drain past eight inputs, idle parking, owner HEALTH/LOSS during held/rejected saves, full-size 4-chunk reads and exact writes, owner-control close with storage alive, and cancel refunds (fixture funds 20 private / 4 reader pages without altering defaults).
+Historical standalone comparisons
+
 - `chooser_test.py`: checks 51-row directory pages and continuation, malformed metadata/order/count refusal, owner HEALTH/LOSS during held listings, image bytes/padding, refresh without extra wakes, and cancel refunds.
 - `connection_test.py --service` ([service witness](../../source/distribution/lab/user-entry/README.md#independent-service-clients)) and `connection_test.py --admission` ([admission witness](../../source/distribution/lab/user-entry/README.md#child-admission)): test multi-client v4 transport and child admission/reclamation used by the [independent Omega matrix](../../source/distribution/lab/matrix-composition/README.md) (`tools/boot-harness-rs/matrix_composition_test.py --omega` and `--upstream`). Normal F5 still runs the Rust stock matrix while `tools/boot-harness-rs/omega_desktop_test.py` tests the standalone Omega replacement.

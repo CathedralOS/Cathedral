@@ -478,7 +478,9 @@ reaches |proc_auth|::StandardOutput
     + |launch_auth|::ProgramLaunch
     + |time_host|::TimeHost
 terminates? {
-    // argv: [0]=exe, [1]=--protocol, [2]=output_dir, [3]=timeout_ms, [4]=abrupt, [5]=marker, [6]=--, [7]=child_exe, [8..]=args
+    // --witness-protocol uses slot 4 for a required earlier serial message.
+    // Other protocol modes retain the legacy abrupt flag in that slot.
+    // argv: [0]=exe, [1]=mode, [2]=output_dir, [3]=timeout_ms, [4]=witness/abrupt, [5]=marker, [6]=--, [7]=child_exe, [8..]=args
     transition slab.count >= 8 && |qmp|::bytes_eq(arg_at(slab, 6), "--") {
         true -> blocks? setup(slab),
         false -> fail("qemu-runner: invalid --protocol arguments")
@@ -504,6 +506,7 @@ terminates? {
         let out_dir: @[u8] = arg_at(slab, 2);
         let timeout_ms: u64 = |qmp|::parse_u64(arg_at(slab, 3));
         let marker: @[u8] = arg_at(slab, 5);
+        let supplied: bool = |qmp|::bytes_eq(arg_at(slab, 1), "--witness-protocol");
         let witness: @[u8] = match |qmp|::bytes_eq(arg_at(slab, 1), "--edu-protocol") {
             true -> "EDU firmware UC MMIO handoff verified", false -> ""
         };
@@ -511,15 +514,16 @@ terminates? {
         mutable serial_p: PathBuf;
         mutable log_p: PathBuf;
         mutable cargs: ChildArgSlab;
-        let ok_prep: bool = timeout_ms != |qmp|::NOT_FOUND
+        let ok_prep: bool = timeout_ms != |qmp|::NOT_FOUND && (!supplied || (arg_at(slab, 4).length > 0 && marker.length > 0))
             && join_path(out_dir, "serial.log", @mutable serial_p)
             && join_path(out_dir, "qemu.log", @mutable log_p)
             && copy_tail_args(slab, 8, @mutable cargs)
             && child_push_arg(@mutable cargs, "-serial")
             && child_push_arg(@mutable cargs, "file:serial.log");
-        transition ok_prep {
-            true -> blocks? launch(out_dir, timeout_ms, marker, witness, child_exe, @cargs, @serial_p, @log_p),
-            false -> fail("qemu-runner: failed to prepare protocol arguments")
+        transition {
+            !ok_prep -> fail("qemu-runner: failed to prepare protocol arguments"),
+            supplied -> blocks? launch(out_dir, timeout_ms, marker, arg_at(slab, 4), child_exe, @cargs, @serial_p, @log_p),
+            _ -> blocks? launch(out_dir, timeout_ms, marker, witness, child_exe, @cargs, @serial_p, @log_p)
         }
     }
 
@@ -2355,7 +2359,7 @@ terminates? {
                         true -> { |console|::Console::write_line("self-test ok"); 0 },
                         false -> { |stderr|::ErrorConsole::write_line("self-test failed"); 1 }
                     },
-                    false -> match |qmp|::bytes_eq(cmd, "--protocol") || |qmp|::bytes_eq(cmd, "--uart-protocol") || |qmp|::bytes_eq(cmd, "--edu-protocol") {
+                    false -> match |qmp|::bytes_eq(cmd, "--protocol") || |qmp|::bytes_eq(cmd, "--uart-protocol") || |qmp|::bytes_eq(cmd, "--edu-protocol") || |qmp|::bytes_eq(cmd, "--witness-protocol") {
                         true -> blocks? run_protocol(slab),
                         false -> match |qmp|::bytes_eq(cmd, "--capture") {
                             true -> blocks? run_capture(slab),

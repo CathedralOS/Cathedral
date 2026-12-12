@@ -13,6 +13,11 @@ startup word and checks the fixture's completion value. The supervisor and
 the tested programs share only the installed process and service protocols.
 Each case gets its own address spaces, grants and connections.
 
+The [app suite](process/scenarios/apps.omg) reuses the same runner for
+[installed Colors and Notes](../omega-harnesses/README.md). Each fixture
+borrows just its own app launch. The supervisor can start the next fixture
+only after it collects the previous one and recovers its budget.
+
 The [runner](process/scenarios/runner.omg) starts one fixture under ordinary
 owner control. It lends up to fourteen launch handles, checks that the first
 loan cannot be used by the lender, then waits with a deadline. A timeout
