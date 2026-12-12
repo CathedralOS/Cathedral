@@ -49,3 +49,44 @@ machine mutate_selected(
     let result: |execution_model|::BindingResult = |generic_target_values|::apply_target_action(input, length, unit, size, store, action, operand);
     $outcome = result.outcome;
 }
+
+public machine original_target(
+    store: @|model|::ObjectStore,
+    frame: @|execution_model|::Frame,
+    target: |execution_model|::Target,
+    replace_type: bool
+) -> |execution_model|::ExecutionOutcome {
+    let selected: |generic_target_model|::TargetSelection = |generic_targets|::select_target(frame, target);
+    let action: |generic_target_model|::TargetAction = |generic_target_values|::classify_target(
+        store,
+        selected,
+        |execution_model|::Operand::Uninitialized,
+        replace_type
+    );
+    transition action {
+        |generic_target_model|::TargetAction::Failure { outcome } -> (outcome),
+        |generic_target_model|::TargetAction::CopyTo { object_id, result_binding } -> existing(store, object_id),
+        |generic_target_model|::TargetAction::StoreNamed { object_id } -> existing(store, object_id),
+        |generic_target_model|::TargetAction::Replace { binding } -> check_binding(store, binding),
+        |generic_target_model|::TargetAction::NoWrite -> (|execution_model|::ExecutionOutcome::Success)
+    }
+    machine check_binding(
+        store: @|model|::ObjectStore,
+        binding: |execution_model|::Binding
+    ) -> |execution_model|::ExecutionOutcome {
+        transition binding {
+            |execution_model|::Binding::Cell { cell_id } -> existing(store, cell_id),
+            _ -> (|execution_model|::ExecutionOutcome::Success)
+        }
+    }
+    machine existing(
+        store: @|model|::ObjectStore,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let count: u64 = store.space.object_count;
+        transition count <= 64 && id < count && id < 64 {
+            true -> (|execution_model|::ExecutionOutcome::Success),
+            _ -> (|execution_model|::ExecutionOutcome::MissingObject)
+        }
+    }
+}

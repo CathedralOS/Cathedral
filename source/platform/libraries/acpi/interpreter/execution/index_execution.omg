@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 Index retains the selected package element or byte field identity.
+use {aml}/model.omg;
+use {aml}/object_conversions.omg;
+use {aml}/byte_storage.omg;
+use {aml}/package_index.omg;
+use {aml}/implicit_conversions.omg as convert;
+use execution_model.omg as execution;
+use generic_values.omg;
+use generic_target_bridge.omg as targets;
+use named_store.omg;
+use operands.omg;
+use {integer_helpers}/integers.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    let src: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[0]);
+    let position: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[1]);
+    transition {
+        src.outcome != |execution|::ExecutionOutcome::Success -> src.outcome,
+        src.value in |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+        !src.has_object -> |execution|::ExecutionOutcome::UnsupportedValue,
+        position.outcome != |execution|::ExecutionOutcome::Success -> position.outcome,
+        position.value in |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+        _ -> {
+            let index: |convert|::ImplicitResult = match position.has_object {
+                true ->
+                    |convert|::convert(input, frame.source_length, frame.body.unit, store, position.object, frame.size, |convert|::ConversionTarget::Integer),
+                false ->
+                    match position.value {
+                        |model|::Value::Integer { number } -> |convert|::ImplicitResult::Integer { number: |integers|::normalize(frame.size, number) },
+                        _ -> |convert|::ImplicitResult::Failure {
+                                reason: |object_conversions|::ConversionFailure::UnsupportedValue
+                            }
+                    }
+            };
+            transition index {
+                |convert|::ImplicitResult::Integer { number } -> stage(input, store, frame, src, number, op.first_target),
+                |convert|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+                _ -> |execution|::ExecutionOutcome::InvalidState
+            }
+        }
+    }
+}
+machine stage(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    src: |execution|::ValueResult,
+    index: u64,
+    target: |execution|::Target
+) -> |execution|::ExecutionOutcome {
+    let admitted: |execution|::ExecutionOutcome = |targets|::original_target(store, frame, target, false);
+    transition admitted == |execution|::ExecutionOutcome::Success {
+        false -> admitted,
+        true -> {
+            mutable staged: |model|::ObjectStore = $store;
+            mutable next: |execution|::Frame = $frame;
+            let selected: |execution|::OperandResult = match src.value {
+                |model|::Value::Package { first, count } -> {
+                    let member: |model|::Read = |package_index|::make_package_index(@mutable staged, src.object, index);
+                    let status: |execution|::ExecutionOutcome = match member.outcome {
+                        |model|::Outcome::MissingObject -> |execution|::ExecutionOutcome::Bounds,
+                        |model|::Outcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
+                        _ -> |generic_values|::object_outcome(member.outcome)
+                    };
+                    |execution|::OperandResult {
+                        outcome: status,
+                        operand: |execution|::Operand::Object { object_id: member.value }
+                    }
+                },
+                |model|::Value::String { string_storage } -> byte_index(input, @mutable staged, frame, src.object, index),
+                |model|::Value::Buffer { buffer_storage } -> byte_index(input, @mutable staged, frame, src.object, index),
+                _ -> |execution|::OperandResult {
+                        outcome: |execution|::ExecutionOutcome::UnsupportedValue,
+                        operand: |execution|::Operand::Uninitialized
+                    }
+            };
+            transition selected.outcome == |execution|::ExecutionOutcome::Success {
+                false -> selected.outcome,
+                true -> {
+                    let wrote: |execution|::ExecutionOutcome = |targets|::write_generic_target(
+                        input,
+                        @mutable staged,
+                        @mutable next,
+                        target,
+                        selected.operand,
+                        false
+                    );
+                    let status: |execution|::ExecutionOutcome = match wrote == |execution|::ExecutionOutcome::Success {
+                        true -> |operands|::contribute_operand(@mutable next, selected.operand),
+                        false -> wrote
+                    };
+                    transition status == |execution|::ExecutionOutcome::Success {
+                        true -> {
+                            $store = staged;
+                            $frame = next;
+                            status
+                        },
+                        false -> status
+                    }
+                }
+            }
+        }
+    }
+}
+machine byte_index(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @|execution|::Frame,
+    id: u64,
+    index: u64
+) -> |execution|::OperandResult {
+    let selected: |byte_storage|::ByteResult = |byte_storage|::make_byte_index(input, frame.source_length, frame.body.unit, store, id, index);
+    let status: |execution|::ExecutionOutcome = match selected.outcome {
+        |byte_storage|::ByteOutcome::Bounds -> |execution|::ExecutionOutcome::Bounds,
+        |byte_storage|::ByteOutcome::Encoding -> |execution|::ExecutionOutcome::Encoding,
+        |byte_storage|::ByteOutcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
+        _ -> |generic_values|::bytes_outcome(selected.outcome)
+    };
+    |execution|::OperandResult {
+        outcome: status,
+        operand: |execution|::Operand::Object { object_id: selected.object }
+    }
+}

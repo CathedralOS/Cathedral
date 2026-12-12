@@ -204,3 +204,24 @@ The prepared argument cases exercise a reference to BASE and an indexed
 eight-bit field in DATA at bit offset 8. ACPICA methods passing
 `RefOf (BASE)` and `Index (DATA, One)` to `Return (DerefOf (Arg0))`
 returned 42 and 66 respectively.
+
+### Index
+
+The native method fixture checks opcode `0x88` against ACPICA 20250404.
+Index keeps the identity of a package element or creates an eight-bit field
+in the source buffer or string. A reference saved in Local0 still reads the
+new byte after the method overwrites the named buffer. The integer-index
+conversion accepts both the string `"01"` and a one-byte buffer.
+[Method fixture](indexed.omg)
+
+| Expression | Result |
+| --- | --- |
+| `DerefOf (Index (Buffer () {0x41, 0x42, 0x43}, One))` | Integer 66 |
+| `DerefOf (Index ("abc", 2))` | Integer 99 |
+| Two elements of `Package () {0x2A, "end"}` | Integer 42 and String `end` |
+| Index with a Local0 or Arg0 destination | DerefOf reads the selected byte |
+| Out-of-bounds index or scalar collection | Method fails before returning a value |
+| Trying to store the reference into a named Integer | Method fails and the integer retains its prior value |
+
+The failing cases also check that the method kept its original object count.
+Computed references in the target grammar of other operators remain open.

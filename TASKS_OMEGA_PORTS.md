@@ -931,6 +931,11 @@ and follows explicit references, including byte-index fields. The native
 method suite checks root and nearest bindings, single lookup of a named
 string, and rejected operands. [ACPICA comparisons](tools/acpi-method-canary/README.md#derefof)
 
+Index (0x88) constructs a reference to a package element or byte field and
+stores it in its optional destination. ACPICA and the native suite observed
+the same member values, updates through the original backing object,
+and rejection of a named Integer destination. [Method comparisons](tools/acpi-method-canary/README.md#index)
+
 The [canonical interaction suite](tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
