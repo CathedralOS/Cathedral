@@ -414,6 +414,8 @@ ACPI-004 normalizes ordered AML name components and shares the one-segment
 search predicate across namespace, interpreter and routing lookups.
 [242 pinned Rust path results](source/platform/libraries/acpi/aml/PORT.md#component-path-normalization)
 
+The static loader distinguishes recognized opcodes from reserved encodings. Its lexer matches 768 pinned Rust token streams and the empty stream. [Opcode coverage](source/platform/libraries/acpi/aml/PORT.md#opcode-vocabulary)
+
 Raw AML name formatting now preserves the original components, including interior
 prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-text.PORT.md#ordered-component-text)
 

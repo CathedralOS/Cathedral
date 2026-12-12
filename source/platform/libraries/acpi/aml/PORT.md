@@ -493,3 +493,20 @@ a sibling subtree. All five sequences match the pinned Rust
 `Namespace::traverse`. A stale index, an invalid path and a count exceeding
 the namespace limit produce explicit failures.
 [Traversal fixtures](../../../../../tools/acpi-loader-canary/level_walk.omg)
+
+## Opcode vocabulary
+
+The static loader reads each leading token through `wire_tokens::read`.
+The decoder selects fixed instructions by their wire value, preserves digit
+and name bytes, and converts the Local and Arg families to zero-based slots.
+A reserved encoding reports UnsupportedSyntax at the original opcode offset
+and retains the wire value and consumed cursor. A lone extended prefix
+reports truncation at the missing byte. Standalone LNot uses one byte.
+Only the three negated comparisons consume a second byte.
+
+The loader canary covers all 256 single bytes, all 256 extended suffixes
+and all 256 LNot lookaheads at a nonzero offset, plus an empty input.
+The success masks, token classes, values and consumed lengths come from
+the pinned Rust MethodContext::opcode running on those streams. This
+lexical coverage applies independently of whether a method can execute
+a recognized instruction. [Loader cases](../../../../../tools/acpi-loader-canary/wire_tokens.omg)
