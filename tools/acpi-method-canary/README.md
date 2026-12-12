@@ -316,3 +316,32 @@ Return(Store(...)) preserves the full Integer 0x4321, the one-byte Buffer
 45, and the String "XY". Passing a Package to the same Word destination
 fails in both interpreters. The following method still reads 0x5958, the
 value written by "XY" before the failed call.
+
+## Inline Package operands
+
+Methods can construct Package literals and VarPackage literals with a constant
+count. The runtime validates the nested graph before adding its root to the
+parent expression. Integer members use the active DSDT width. String and
+Buffer members keep the method's source unit. A named Integer, String, Buffer
+or Package member refers to the existing namespace object. Replacing the
+member through Index changes the member alone.
+
+The native fixture combines 309 bytes assembled by iASL 20250404 with a
+20-byte VarPackage method. The latter uses the same iASL term with its count
+operand set to One. ACPICA and Cathedral produced these results.
+[Method fixture](inline_packages.omg)
+
+| Expression or method action | Result |
+| --- | --- |
+| Select the first Integer or select a String from a nested Package | 0x1234 or "AB" |
+| Inspect a Buffer element or read its padded bytes | ObjectType 3 or 41 42 00 00 |
+| Pass a four-element, empty or two-element Package to a method | SizeOf 4, 0 or 2 |
+| Dereference an omitted member or index past the last member | Uninitialized element or bounds failure |
+| Change DATA after creating a Package that names it | The member reads the new value 2 |
+| Replace that member with 42 through Index | DATA remains 1 and the member reads 42 |
+| Select the first literal VarPackage member | 42 |
+
+The narrow-width native control reads 0xffffffff for Ones. Full-store,
+truncated input, mismatched source unit and invalid parent checks preserve
+the cursor and store. A discarded valid literal consumes no object slots.
+Dynamic counts and executable element expressions remain open.
