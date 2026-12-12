@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A package Index selects a replaceable member. A byte Index selects an
+// eight-bit field of its original String or Buffer.
+use {aml}/model.omg;
+use {aml}/byte_storage.omg;
+use execution_model.omg as execution;
+use generic_values.omg;
+use operands.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    reference: u64,
+    byte_field: bool,
+    source: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    let count: u64 = store.space.object_count;
+    transition count <= 64 && reference < count && reference < 64 {
+        false -> |execution|::ExecutionOutcome::InvalidState,
+        true -> {
+            let stored_reference: |model|::Value = store.space.objects[reference].value;
+            match stored_reference {
+                |model|::Value::Reference { kind, object_id } ->
+                    match kind == |model|::ReferenceKind::RefOf && object_id < count && object_id < 64 {
+                        true -> stage(input, store, frame, object_id, byte_field, source),
+                        false -> |execution|::ExecutionOutcome::InvalidTarget
+                    },
+                _ -> |execution|::ExecutionOutcome::InvalidTarget
+            }
+        }
+    }
+}
+machine stage(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    destination: u64,
+    byte_field: bool,
+    source: |execution|::Operand
+) -> |execution|::ExecutionOutcome
+    requires destination < 64
+{
+    mutable staged: |model|::ObjectStore = $store;
+    mutable next: |execution|::Frame = $frame;
+    let status: |execution|::ExecutionOutcome = match byte_field {
+        true ->
+            match staged.space.objects[destination].value {
+                |model|::Value::BufferField { backing_object, bit_offset, bit_length } ->
+                    match bit_length == 8 {
+                        true -> write_byte(input, @mutable staged, frame, destination, source),
+                        false -> |execution|::ExecutionOutcome::InvalidTarget
+                    },
+                _ -> |execution|::ExecutionOutcome::InvalidTarget
+            },
+        false -> |generic_values|::copy_into(input, frame.source_length, frame.body.unit, @mutable staged, destination, source)
+    };
+    let result: |execution|::ExecutionOutcome = match status == |execution|::ExecutionOutcome::Success {
+        true -> |operands|::contribute_operand(@mutable next, source),
+        false -> status
+    };
+    transition result == |execution|::ExecutionOutcome::Success {
+        true -> {
+            $store = staged;
+            $frame = next;
+            result
+        },
+        false -> result
+    }
+}
+machine write_byte(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @|execution|::Frame,
+    destination: u64,
+    source: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    let value: |execution|::ValueResult = |generic_values|::read_value(store, source);
+    transition value.outcome == |execution|::ExecutionOutcome::Success {
+        false -> value.outcome,
+        true ->
+            match value.value {
+                |model|::Value::Integer { number } -> put(input, store, frame, destination, number),
+                |model|::Value::String { string_storage } -> bytes(input, store, frame, destination, value, true),
+                |model|::Value::Buffer { buffer_storage } -> bytes(input, store, frame, destination, value, false),
+                |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+                _ -> |execution|::ExecutionOutcome::UnsupportedValue
+            }
+    }
+}
+machine bytes(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @|execution|::Frame,
+    destination: u64,
+    source: |execution|::ValueResult,
+    string: bool
+) -> |execution|::ExecutionOutcome {
+    let data: |byte_storage|::ByteRead = |generic_values|::byte_snapshot(input, frame.source_length, frame.body.unit, store, source);
+    transition {
+        data.outcome != |byte_storage|::ByteOutcome::Success -> |generic_values|::bytes_outcome(data.outcome),
+        data.length > 0 -> put(input, store, frame, destination, data.bytes[0] as u64),
+        string -> put(input, store, frame, destination, 0),
+        _ -> |execution|::ExecutionOutcome::Empty
+    }
+}
+machine put(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @|execution|::Frame,
+    destination: u64,
+    number: u64
+) -> |execution|::ExecutionOutcome {
+    let write: |byte_storage|::ByteResult = |byte_storage|::write_field_integer(
+        input,
+        frame.source_length,
+        frame.body.unit,
+        store,
+        destination,
+        frame.size,
+        number
+    );
+    |generic_values|::bytes_outcome(write.outcome)
+}

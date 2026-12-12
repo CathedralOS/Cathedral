@@ -264,3 +264,25 @@ index into a Buffer. Dereferencing a package member returned Buffer (3).
 The Index destination retained the same element and dereferenced to 42 after
 the query. An out-of-bounds package index failed. A separate byte mutation
 checks that ObjectType rejects an Add operand before evaluating it.
+
+## Indexed Store destinations
+
+The native fixture loads 397 bytes of unoptimized AML from iASL 20250404.
+It runs the methods through the public Program API. ACPIExec returned the
+following results for the same bytecode. [Method fixture](indexed_stores.omg)
+
+| Operation | Observation |
+| --- | --- |
+| Replace the String in package slot 1 with 42, then read it | ObjectType 1, value 42 |
+| Replace the Integer in slot 0 with a String | ObjectType 2 |
+| Write 0x4321 or a Buffer beginning with 0x7E to byte 1 | 0x21 or 0x7E |
+| Write to a String byte or to the Buffer inside a package | 0x58 or 0x78 |
+| Return Store of 0x4321 or `"XY"` to a Buffer byte | Original Integer 0x4321 or String `"XY"` |
+| Save the package Index in Local0 during Store and dereference it | 0x45 |
+| Select byte 4 of a three-byte Buffer | ACPIExec AE_AML_BUFFER_LIMIT and Cathedral Bounds |
+| Read the outer bytes after the rejected write | 0x11 and 0x33 |
+| Write `"XY"` or the empty String to a Buffer byte | 0x58 or 0 |
+
+The package member keeps its position when its value changes type. A byte
+write updates exactly eight bits of the original backing object. Whole-object
+Store into an existing named Buffer has its own conversion rules.
