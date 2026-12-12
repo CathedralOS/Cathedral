@@ -36,9 +36,19 @@ const MUTABILITY: [u8; 84] = [
     0x00, 0x92, 0x93, 0x56, 0x41, 0x4c, 0x5f, 0x0d, 0x46, 0x4f, 0x4f, 0x00
 ];
 
+const MODULE_PACKAGE: [u8; 13] = [
+    0x70, 0x12, 0x04, 0x01, 0x0a, 0x01, 0x60, 0x88, 0x60, 0x0a, 0x00, 0x5b,
+    0x31
+];
+const RETAINED_MEMBER: [u8; 35] = [
+    0x08, 0x53, 0x41, 0x56, 0x45, 0x00, 0x70, 0x12, 0x04, 0x01, 0x0a, 0x01,
+    0x60, 0x70, 0x83, 0x88, 0x60, 0x00, 0x00, 0x53, 0x41, 0x56, 0x45, 0x14,
+    0x0b, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x53, 0x41, 0x56, 0x45
+];
+
 public machine check() -> bool {
     run(@EXPRESSIONS[..], 0, true) && run(@REBIND[..], 0xffffffff, false)
-        && run(@CAST[..], 0xffffffff, false) && run(@MUTABILITY[..], 0, false)
+        && run(@CAST[..], 0xffffffff, false) && run(@MUTABILITY[..], 0, false) && module_package() && run(@RETAINED_MEMBER[..], 1, false)
 }
 machine run(body: @[u8], expected: u64, expression: bool) -> bool {
     mutable input: [u8; 1024];
@@ -50,4 +60,19 @@ machine run(body: @[u8], expected: u64, expression: bool) -> bool {
         true -> result.outcome == |exec|::ExecutionOutcome::BadEncoding && result.fault_offset == 12,
         false -> |methods|::number(result, expected)
     }
+}
+
+// The original table has no MAIN. Requiring a debugger proves that the
+// following Index actually reached its Debug target during initialization.
+machine module_package() -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@MODULE_PACKAGE[..], @mutable input, 0);
+    let size: |integers|::IntegerSize = |integers|::IntegerSize::FourBytes;
+    let detached: |init|::Initialized = |init|::prepare_with_debug_output(input, MODULE_PACKAGE.length, 1, size, 256, 128, |model|::DebugOutput::NoDebugger);
+    let guarded: |init|::Initialized = |init|::prepare(input, MODULE_PACKAGE.length, 1, size, 256, 128);
+    detached.outcome in |init|::InitializationOutcome::Loaded && detached.program.loaded && !guarded.program.loaded
+        && match guarded.outcome {
+            |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |exec|::ExecutionOutcome::UnresolvedService,
+            _ -> false
+        }
 }
