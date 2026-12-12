@@ -1272,7 +1272,6 @@ machine opening_slot(
         context.retire_after_present[slot] -> done(),
         deadline == 0u64 -> done(),
         !context.slots[slot].live -> forgotten(context, slot),
-        |time|::reached(now, deadline) -> abandoned(context, slot),
         window < 0x8000000000000000u64 -> blocks? probed(gate, context, now, slot, deadline, window),
         _ -> done()
     }
@@ -1298,17 +1297,17 @@ machine opening_slot(
         terminates?
     {
         // `now` is from turn start, so earlier work may have passed this short window.
-        // Wait directly so the kernel checks readiness before timeout; setup::ready
-        // would reject the stale deadline and starve queued replies on busy turns.
+        // Observe the first reply even on the last turn. Every handshake phase
+        // uses the same absolute deadline, including when that reply is queued.
         mutable wait: |waiting|::Set;
         |waiting|::reset(@mutable wait, |time|::after(now, window));
         |waiting|::expire_by(@mutable wait, deadline);
         |waiting|::add(@mutable wait, |waiting|::IPC, context.controls[slot].receiver);
         let status: u64 = blocks? |waiting|::wait(gate, @wait);
-        let answered: bool = status == 0u64;
-        transition answered {
-            true -> blocks? finishing(gate, context, slot, deadline),
-            _ -> done()
+        transition {
+            status == 0u64 -> blocks? finishing(gate, context, slot, deadline),
+            status == |kernel|::TIMED_OUT && !|time|::reached(now, deadline) -> done(),
+            _ -> abandoned(context, slot)
         }
     }
     machine finishing(
