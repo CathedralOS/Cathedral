@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 §§19.6.2, 19.6.89, 19.6.117. Only mutexes declared directly
+// under an active method belong exclusively to this synchronous invocation.
+use {aml}/model.omg;
+use {aml}/bytes.omg;
+use execution_model.omg as exec;
+use execution_names.omg;
+use runtime_model.omg;
+use supername_operands.omg;
+use operands.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    runtime: @mutable |runtime_model|::Runtime,
+    index: u64,
+    op: |exec|::Operation
+) -> |exec|::ExecutionOutcome
+    requires index < 4
+{
+    let frame: @|exec|::Frame = @runtime.frames[index];
+    // Acquire's two timeout bytes are WordData, even when they resemble opcodes.
+    let width: u64 = match op.opcode == 0x5b23 {
+        true -> 2,
+        false -> 0
+    };
+    let timeout: |model|::Read = |bytes|::read_le(input, frame.end, frame.pc, width);
+    let found: |exec|::ValueResult = |supername_operands|::object(store, op.operands[0]);
+    transition {
+        timeout.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(timeout.outcome),
+        found.outcome != |exec|::ExecutionOutcome::Success -> found.outcome,
+        found.object >= 64 -> |exec|::ExecutionOutcome::InvalidState,
+        _ ->
+            match found.value {
+                |model|::Value::GlobalLock -> |exec|::ExecutionOutcome::UnresolvedSynchronization,
+                |model|::Value::Mutex { sync_level } -> {
+                    let bit: u64 = 1u64 <<% found.object;
+                    let local: bool = visible(runtime, bit, 0);
+                    transition {
+                        !local -> |exec|::ExecutionOutcome::UnresolvedSynchronization,
+                        op.opcode == 0x5b27 -> release(@mutable runtime.locks, found.object),
+                        _ -> acquire(runtime, index, found.object, sync_level, timeout.next)
+                    }
+                },
+                _ -> |exec|::ExecutionOutcome::UnsupportedValue
+            }
+    }
+}
+
+machine visible(
+    runtime: @|runtime_model|::Runtime,
+    bit: u64,
+    at: u64
+) -> bool
+    requires at <= 4
+    terminates by 4 - at
+{
+    transition {
+        at >= 4 || at >= runtime.count -> false,
+        (runtime.frames[at].private_mutexes & bit) != 0 -> true,
+        _ -> visible(runtime, bit, at + 1)
+    }
+}
+
+machine acquire(
+    runtime: @mutable |runtime_model|::Runtime,
+    index: u64,
+    id: u64,
+    level: u8,
+    next: u64
+) -> |exec|::ExecutionOutcome
+    requires index < 4
+{
+    let count: u64 = runtime.locks.count;
+    transition {
+        count >= 64 -> |exec|::ExecutionOutcome::Capacity,
+        count > 0 && runtime.locks.levels[count - 1] > level -> |exec|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let status: |exec|::ExecutionOutcome = |operands|::contribute_integer(@mutable runtime.frames[index], 0);
+            match status == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    runtime.locks.objects[count] = id;
+                    runtime.locks.levels[count] = level;
+                    runtime.locks.count = count + 1;
+                    runtime.frames[index].pc = next;
+                },
+                false -> {
+                }
+            };
+            status
+        }
+    }
+}
+
+machine release(
+    locks: @mutable |runtime_model|::HeldMutexes,
+    id: u64
+) -> |exec|::ExecutionOutcome {
+    let count: u64 = locks.count;
+    transition {
+        count == 0 || count > 64 -> |exec|::ExecutionOutcome::InvalidState,
+        locks.objects[count - 1] != id -> |exec|::ExecutionOutcome::InvalidState,
+        _ -> {
+            locks.count = count - 1;
+            |exec|::ExecutionOutcome::Success
+        }
+    }
+}
+
+public machine holds_private(
+    locks: @|runtime_model|::HeldMutexes,
+    private_ids: u64,
+    at: u64
+) -> bool
+    requires at <= 64
+    terminates by 64 - at
+{
+    transition {
+        at >= locks.count || at >= 64 -> false,
+        (private_ids & (1u64 <<% locks.objects[at])) != 0 -> true,
+        _ -> holds_private(locks, private_ids, at + 1)
+    }
+}
