@@ -1,3 +1,6 @@
+use {gcd}/memory.omg as gcd;
+use {omega}/language/core/process/external_binding.omg as native;
+use {omega}/language/core/types/reflect.omg;
 use {system}/targets/uefi_x86_64/handoff.omg as boot;
 use {firmware_tables}/tables.omg as firmware_tables;
 use {omega}/build/dependency.omg;
@@ -10,7 +13,7 @@ use {omega}/language/core/memory/layout.omg;
 use {system}/targets/uefi_x86_64/table_views.omg;
 use {core_memory}/extent.omg as roots;
 
-machine build(
+machine build<'selection>(
     builder: @mutable BuildPlan
 ) {
     builder.product = BuildProduct::Application { name: "cathedral_edu_pci_probe" };
@@ -18,6 +21,9 @@ machine build(
     let system: DependencyDescription = |dependency|::from_source(Source::Bundled { name: "system" });
     let services: [BoundaryServiceReference; 1] = [Build::service::<|boot|::UefiBootServices>(builder)];
     _ = |dependency|::add(builder, system, @services[..]);
+    mutable memory_contract: DependencyDescription = |dependency|::from_source(Source::Path {location: "../../../source/contracts/uefi/memory"});
+    |dependency|::with_alias(@mutable memory_contract, "uefi_memory");
+    _ = Build::dependency(builder, memory_contract);
     mutable table_access: DependencyDescription = |dependency|::from_source(Source::Path { location: "../../../source/kernel/boot/uefi/firmware/table_access" });
     |dependency|::with_alias(@mutable table_access, "firmware_tables");
     let extent_access: [BoundaryServiceReference; 1] = [Build::service::<|extent|::ExtentRootProvider>(builder)];
@@ -52,5 +58,14 @@ machine build(
     Build::select_provider::<|layout|::ResourceProfileSupply<|mmio_word|::ReadRole>, |mmio_word|::ReadProfile>(builder, uefi_x86_64);
     Build::select_provider::<|layout|::ResourceProfileSupply<|mmio_word|::WriteRole>, |mmio_word|::WriteProfile>(builder, uefi_x86_64);
     Build::select_provider::<|layout|::ResourceProfileSupply<|edu_aperture|::Role>, |edu_aperture|::Profile>(builder, uefi_x86_64);
+    mutable gcd_reader: DependencyDescription = |dependency|::from_source(Source::Path {location: "../../../source/kernel/boot/uefi/firmware/gcd"});
+    |dependency|::with_alias(@mutable gcd_reader, "gcd");
+    let dxe_services: [BoundaryServiceReference; 2] = [Build::service::<|extent|::ExtentRootProvider>(builder), Build::service::<|boot|::UefiBootServices>(builder)];
+    _ = |dependency|::add(builder, gcd_reader, @dxe_services[..]);
+    let describe: |native|::FunctionFieldBinding<'selection> = |native|::FunctionFieldBinding {
+        table: |reflect|::parameter(|gcd|::DescribeSpace::describe::this),
+        field: |reflect|::field(|gcd|::TableFields::get_memory_space_descriptor)
+    };
+    Build::bind_native::<|gcd|::DescribeSpace::describe>(builder, uefi_x86_64, describe);
     Build::bind(builder, uefi_x86_64::PhysicalEntry, |app|::efi_main);
 }

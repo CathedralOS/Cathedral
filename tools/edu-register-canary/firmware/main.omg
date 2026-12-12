@@ -1,3 +1,5 @@
+use {uefi_memory}/gcd.omg as descriptor;
+use {gcd}/memory.omg as gcd;
 use guest_tables.omg;
 use {tables}/sdt.omg;
 use {q35}/table_methods.omg;
@@ -35,6 +37,7 @@ public machine efi_main(
     invokes |layout|::ResourceProfileSupply<|edu_aperture|::Role>
     invokes |layout|::ResourceProfileSupply<|mmio_word|::ReadRole>
     invokes |layout|::ResourceProfileSupply<|mmio_word|::WriteRole>
+    invokes |gcd|::DescribeSpace
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
     crashes? Trap
@@ -43,7 +46,9 @@ public machine efi_main(
     mutable prefix: [u8; 4096];
     mutable dsdt: [u8; 16384];
     let chain: bool = |guest_tables|::snapshot(@session, system_table, @mutable prefix, @mutable dsdt);
-    probe(chain && damaged_dsdt(@mutable dsdt), @mutable prefix, @dsdt);
+    let stack_page: u64 = (address_of(@prefix) as u64) & 0xfffffffffffff000;
+    let ram: bool = |gcd|::query(@session, system_table, stack_page) in |descriptor|::Cache::WriteBackRam;
+    probe(@session, system_table, chain && ram && damaged_dsdt(@mutable dsdt), @mutable prefix, @dsdt);
     |firmware|::return_to_firmware(session, 0u64)
 }
 
@@ -63,12 +68,16 @@ machine damaged_dsdt(dsdt: @mutable [u8; 16384]) -> bool {
 }
 
 machine probe(
+    active: @|firmware|::EfiBootSession in |session|::EfiBootSession::Active,
+    st: @|firmware|::EfiSystemTable in |session|::FirmwareArrival,
     read: bool,
     prefix: @mutable [u8; 4096],
     dsdt: @[u8; 16384]
 )
     requires address::Bound == 18446744073709551616
-    reaches |assembly|::PortIo + |extent|::ExtentRootProvider
+    reaches |boot|::UefiBootServices + |assembly|::PortIo + |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    invokes |gcd|::DescribeSpace
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|edu_aperture|::Role>
     invokes |layout|::ResourceProfileSupply<|mmio_word|::ReadRole>
@@ -90,7 +99,7 @@ machine probe(
             let packages: |interrupt_model|::Packages = |table_methods|::selected(input);
             transition packages {
                 |interrupt_model|::Packages::Selected {apic_start, apic_end, pic_start, pic_end} -> match apic_start < apic_end && apic_end <= length && |table_methods|::checked(input, packages, false) {
-                    true -> probe_endpoint(input, @dsdt[apic_start..apic_end]),
+                    true -> probe_endpoint(active, st, input, @dsdt[apic_start..apic_end]),
                     false -> |hw_io|::qemu_debug_exit(0x12u32)
                 },
                 _ -> |hw_io|::qemu_debug_exit(0x12u32)
@@ -100,9 +109,12 @@ machine probe(
     }
 }
 
-machine probe_endpoint(dsdt: @[u8], package: @[u8])
+machine probe_endpoint(active: @|firmware|::EfiBootSession in |session|::EfiBootSession::Active,
+    st: @|firmware|::EfiSystemTable in |session|::FirmwareArrival, dsdt: @[u8], package: @[u8])
     requires address::Bound == 18446744073709551616
-    reaches |assembly|::PortIo + |extent|::ExtentRootProvider
+    reaches |boot|::UefiBootServices + |assembly|::PortIo + |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    invokes |gcd|::DescribeSpace
     invokes |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|edu_aperture|::Role>
     invokes |layout|::ResourceProfileSupply<|mmio_word|::ReadRole>
@@ -122,7 +134,8 @@ machine probe_endpoint(dsdt: @[u8], package: @[u8])
                 let index: u64 = (device as u64) * 8 + (function as u64);
                 transition irq {
                     |link_current|::Current::Interrupt {gsi} -> match gsi < 256 && index < 256 && |edu|::is_edu(id) && base == restored
-                            && (command & |pci|::CMD_BUS_MASTER) == 0 && |guest_ioapic|::exercise(gsi) && |guest_registers|::exercise(endpoint, command) && |config_snapshot|::matches(@before, 0, index) {
+                            && (command & |pci|::CMD_BUS_MASTER) == 0 && (|gcd|::query(active, st, base as u64) in |descriptor|::Cache::UncachedMmio)
+                            && |guest_ioapic|::exercise(gsi) && |guest_registers|::exercise(endpoint, command) && |config_snapshot|::matches(@before, 0, index) {
                         true -> {
                             // Capture the GSI independently of the slot/function exit code.
                             |hw_io|::port_out8(0xe9, gsi as u8);
