@@ -453,3 +453,27 @@ A 326-byte version retains all the Field declarations and two query methods.
 Both AML integer widths and a separate caller SSDT exercise the same fields.
 The native suite also checks the last command, an overflow, compact lengths,
 the region boundary and a missing Connection. [Native checks](../../../../../tools/acpi-method-canary/serial_protocols.omg)
+
+## SMBus field protocols and buffers
+
+An SMBus OperationRegion packs the unshifted seven-bit slave address into
+the high byte of its base and the initial command into the low byte. Its
+length covers the remaining commands through 255. Each BufferAcc Field
+occupies one byte-aligned virtual register. Quick and SendReceive use
+register zero. Byte, Word, Block, ProcessCall and BlockProcessCall use the
+initial command plus the Field's byte offset. SMBus gets its address from
+the region itself. [ACPI 6.6 §13.2.3](https://uefi.org/specs/ACPI/6.6/13_System_Mgmt_Bus_Interface_Specification.html#declaring-smbus-operation-regions)
+
+On a Buffer Store the interpreter retains the input bytes at the unresolved
+access. The ACPI transaction buffer has a status byte, a length byte and
+32 data bytes. Reads report the requested protocol and address. Completing
+a transaction and returning controller status requires an SMBus handler.
+[Field description](serial_field.omg)
+
+With an initial command of 0x10 and a Field at byte offset 0x20, ACPICA's
+simulated handler received the packed address 0x4230 for each of the five
+command-addressed protocols. Quick and SendReceive reported 0x4200. The
+native Word case retains all 34 input bytes and reads the original named
+Buffer after both unresolved accesses. It also checks the last command for
+slave 0x7F and rejects an out-of-range register or slave.
+[Native regression](../../../../../tools/acpi-method-canary/smbus_fields.omg)

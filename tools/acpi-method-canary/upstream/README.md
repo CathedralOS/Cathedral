@@ -470,3 +470,12 @@ After the bytes, the runner reports the GPIO controller and its ordered
 descriptor pins, or the I²C controller, address and speed. A failed
 descriptor check prints its diagnostic without any decoded pins or bus
 address. [Resource and template checks](../../../source/platform/libraries/acpi/resources/PORT.md#resource-descriptors-on-connected-field-requests)
+
+### SMBus field requests
+
+Use `--field-request` on a method that reads or writes an SMBus Field.
+For a Word Field at byte offset 0x20 in region 0x4210, the runner reports
+slave address 0x42, AttribWord and command 0x30. A Store also prints the
+captured input Buffer. An invalid Field declaration leaves the address and
+command undecoded. A method awaiting the controller exits with code 4.
+[Protocol and Buffer checks](../../../source/platform/libraries/acpi/pipeline/PORT.md#smbus-field-protocols-and-buffers)
