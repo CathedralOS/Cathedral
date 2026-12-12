@@ -30,4 +30,9 @@ Fixture-only probe wrappers live under `probes/{recovery,launcher-startup-fault,
 
 ## Verification
 
-`tools/omega-user/chooser_test.py` tests the standalone binary against stalled/malformed peers, images, refresh, and budget refunds. QEMU acceptance covers F5 login, taskbar close, settings/lost-save recovery, cold boot, startup/launcher recovery, force-stop management, and nested startup failures ([the handoff](../../../../TASKS_RUST.md)).
+Run [`omega-chooser-test`](../../lab/omega-harnesses/README.md#chooser-catalogue)
+for six installed picker runs with controlled providers. The fixture checks
+catalogue continuation, malformed pages, launch selection, owner replies,
+image transfers, refresh and budget recovery. The [desktop tests](../../../../tools/boot-harness-rs/README.md)
+exercise login, taskbar close, settings recovery, cold boot, launcher
+recovery, force-stop management and nested startup failures.

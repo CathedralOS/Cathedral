@@ -85,6 +85,13 @@ retire it and check the grants and budget before the next launch. The
 runs standard, restricted, stalled and restored environments in one boot.
 It waits for a live peer to answer before testing cancellation, so a
 startup failure cannot pass for a successful recovery.
+
+The [installed app suites](../../../source/distribution/lab/omega-harnesses/README.md)
+use the same approach. One boot runs Colors, Notes and Background against
+controlled services. A separate boot lets the same parent launch Chooser
+six times with different directory replies. The parent records launch
+requests, so selecting an item needs no additional executable grant.
+
 Choose a fresh QEMU boot for firmware, initial
 hardware grants, kernel startup or recovery from disk. Check real device
 behavior on the target hardware.

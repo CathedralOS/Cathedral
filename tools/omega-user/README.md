@@ -71,8 +71,10 @@ Run [`omega-apps-test`](../../source/distribution/lab/omega-harnesses/README.md)
 for installed Colors, Notes and Background against controlled Omega providers.
 It checks owner replies during held requests, idle and wake behavior,
 storage errors, refused access, display changes and budget recovery in one boot.
+Run [`omega-chooser-test`](../../source/distribution/lab/omega-harnesses/README.md#chooser-catalogue)
+for picker selection, directory pagination, corrupt catalogue refusal, owner
+queries, image transfer and collection of each installed picker.
 
 Historical standalone comparisons
 
-- `chooser_test.py`: checks 51-row directory pages and continuation, malformed metadata/order/count refusal, owner HEALTH/LOSS during held listings, image bytes/padding, refresh without extra wakes, and cancel refunds.
 - `connection_test.py --service` ([service witness](../../source/distribution/lab/user-entry/README.md#independent-service-clients)) and `connection_test.py --admission` ([admission witness](../../source/distribution/lab/user-entry/README.md#child-admission)): test multi-client v4 transport and child admission/reclamation used by the [independent Omega matrix](../../source/distribution/lab/matrix-composition/README.md) (`tools/boot-harness-rs/matrix_composition_test.py --omega` and `--upstream`). Normal F5 still runs the Rust stock matrix while `tools/boot-harness-rs/omega_desktop_test.py` tests the standalone Omega replacement.
