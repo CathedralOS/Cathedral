@@ -443,6 +443,8 @@ Named evaluation now distinguishes an absent object from a method that fails dur
 
 Four original uACPI README examples now have a pinned MIT source, compiled fixtures and three-way results. [Provenance and observations](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
 
+Eight conversion, concatenation and slicing operators now accept computed package or byte destinations. Both widths preserve the full expression result across a one-byte target write. [Method fixtures and reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#computed-result-targets)
+
 DefLoad now evaluates the destination and checks the named source before requesting a region reader or the running Program's installer. [Buffer and region cases](source/platform/libraries/acpi/interpreter/execution/PORT.md#load-source-and-destination)
 
 The namespace cursor traverses levels in NameSeg byte order and supports

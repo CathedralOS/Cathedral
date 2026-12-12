@@ -305,3 +305,20 @@ requirements of ACPI 6.6 §§19.6.89 and 19.6.117. The pinned Rust interpreter
 passes timeouts 0, 41983 and 65535 to the recording handler and releases
 the same handles. It contributes no integer result from Acquire, so the
 method's addition fails with an Uninitialized operand.
+
+## Computed result targets
+
+Concatenate, ConcatenateResTemplate, Mid, ToBuffer, ToDecimalString,
+ToHexString, ToInteger and ToString can write to an Index expression.
+A package slot takes the result value and type. A byte destination receives
+the low byte of an Integer or the first byte of a String or Buffer. The
+parent expression receives the full result. Destination selection runs once.
+Byte and String result allocation, assignment and parent contribution use
+the same staged store as simple destinations.
+
+A 452-byte iASL DSDT exercises all eight operators, a computed index with
+an observable counter, an out-of-range package slot, and a Mid expression
+whose two-byte result writes one byte to a Buffer. The 32-bit and 64-bit
+Cathedral and ACPICA runs agree. The pinned Rust interpreter rejects these
+computed stores with StoreToInvalidReferenceType.
+[Native method fixtures](../../../../../../tools/acpi-method-canary/indexed_results.omg)
