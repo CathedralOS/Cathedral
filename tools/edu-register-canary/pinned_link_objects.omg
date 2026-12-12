@@ -2,7 +2,10 @@
 // Pinned PRTTST observations use the parsed namespace and each link's own _CRS.
 use {tables}/sdt.omg;
 use {tables}/headers.omg;
-use {aml}/loader.omg;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/evaluation.omg;
+use {execution}/execution_model.omg as exec;
+use {integer_helpers}/integers.omg;
 use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {aml}/names.omg;
@@ -12,6 +15,32 @@ use {routing}/link_resources.omg;
 use {resources}/resource_irq.omg;
 use {resources}/resource_model.omg as resources;
 
+// PRTTST method/alias variant of rust-osdev/acpi tests/package_name_references.rs
+// at 257aa561, Copyright 2018 Isaac Woods. Assembled with iASL 20250404 -oa.
+const COMPUTED: [u8; 212] = [
+    0x44, 0x53, 0x44, 0x54, 0xd4, 0x00, 0x00, 0x00, 0x02, 0xb0, 0x52, 0x53,
+    0x41, 0x43, 0x50, 0x49, 0x50, 0x52, 0x54, 0x54, 0x53, 0x54, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x49, 0x4e, 0x54, 0x4c, 0x04, 0x04, 0x25, 0x20,
+    0x10, 0x4f, 0x0a, 0x5c, 0x5f, 0x53, 0x42, 0x5f, 0x5b, 0x82, 0x25, 0x4c,
+    0x4e, 0x4b, 0x41, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0c, 0x41, 0xd0, 0x0c,
+    0x0f, 0x08, 0x5f, 0x55, 0x49, 0x44, 0x0a, 0x01, 0x08, 0x5f, 0x43, 0x52,
+    0x53, 0x11, 0x09, 0x0a, 0x06, 0x23, 0x00, 0x08, 0x18, 0x79, 0x00, 0x5b,
+    0x82, 0x25, 0x4c, 0x4e, 0x4b, 0x42, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0c,
+    0x41, 0xd0, 0x0c, 0x0f, 0x08, 0x5f, 0x55, 0x49, 0x44, 0x0a, 0x02, 0x08,
+    0x5f, 0x43, 0x52, 0x53, 0x11, 0x09, 0x0a, 0x06, 0x23, 0x00, 0x04, 0x18,
+    0x79, 0x00, 0x06, 0x4c, 0x4e, 0x4b, 0x41, 0x4c, 0x41, 0x4c, 0x53, 0x5b,
+    0x82, 0x4f, 0x04, 0x50, 0x43, 0x49, 0x30, 0x08, 0x5f, 0x48, 0x49, 0x44,
+    0x0c, 0x41, 0xd0, 0x0a, 0x03, 0x14, 0x3e, 0x5f, 0x50, 0x52, 0x54, 0x00,
+    0xa4, 0x12, 0x36, 0x03, 0x12, 0x15, 0x04, 0x0c, 0xff, 0xff, 0x01, 0x00,
+    0x0a, 0x00, 0x5c, 0x2e, 0x5f, 0x53, 0x42, 0x5f, 0x4c, 0x41, 0x4c, 0x53,
+    0x0a, 0x00, 0x12, 0x0f, 0x04, 0x0c, 0xff, 0xff, 0x02, 0x00, 0x0a, 0x01,
+    0x4c, 0x4e, 0x4b, 0x42, 0x0a, 0x00, 0x12, 0x0d, 0x04, 0x0c, 0xff, 0xff,
+    0x03, 0x00, 0x0a, 0x02, 0x0a, 0x00, 0x0a, 0x13
+];
+machine computed() -> bool {
+    check(@COMPUTED[..])
+}
+
 machine check(input: @[u8]) -> bool {
     let header: |headers|::SdtResult = |sdt|::parse(input, |headers|::SIGNATURE_DSDT);
     transition header.error == |headers|::ERROR_OK && header.value.length == input.length && input.length >= 36 && input.length <= 1060 {
@@ -20,16 +49,27 @@ machine check(input: @[u8]) -> bool {
             let length: u64 = input.length - 36;
             mutable terms: [u8; 1024];
             copy(@input[36..input.length], @mutable terms, 0);
+            let size: |integers|::IntegerSize = match header.value.revision < 2 {
+                true -> |integers|::IntegerSize::FourBytes, false -> |integers|::IntegerSize::EightBytes
+            };
+            mutable ready: |init|::Initialized = |init|::prepare_firmware(terms, length, 1, size, 1024, 1024, |model|::DebugOutput::NoDebugger);
             let sb: |model|::Path = |namespace|::child(|names|::root(), 0x5f42535f).value;
-            let initial: |model|::NamespaceResult = |namespace|::add_level(|namespace|::empty(), sb, |model|::LevelKind::Scope);
-            let loaded: |model|::LoadState = |loader|::load(@terms, length, 1, initial.space, 1024, 64);
             let pci: |model|::Path = |namespace|::child(sb, 0x30494350).value;
-            let prt: |model|::Lookup = |namespace|::get(loaded.space, |namespace|::child(pci, 0x5452505f).value);
-            mutable store: |model|::ObjectStore;
-            store.space = loaded.space;
-            transition initial.outcome == |model|::Outcome::Success && loaded.outcome == |model|::Outcome::Success && prt.outcome == |model|::Outcome::Success {
-                true -> check_routes(@terms, length, @store, prt.object),
-                false -> false
+            let prt: |model|::Path = |namespace|::child(pci, 0x5452505f).value;
+            mutable args: [|model|::Value; 7];
+            transition ready.outcome in |init|::InitializationOutcome::Loaded {
+                false -> false,
+                true -> {
+                    let evaluated: |evaluation|::Evaluation = |evaluation|::evaluate_if_present(@mutable ready.program, prt, @args, 0, size, 256);
+                    match evaluated {
+                        |evaluation|::Evaluation::Object { object_id } -> check_routes(@terms, length, @ready.program.store, object_id),
+                        |evaluation|::Evaluation::Method { result } -> result.outcome == |exec|::ExecutionOutcome::Success && match result.operand {
+                            |exec|::Operand::Object { object_id } -> check_routes(@terms, length, @ready.program.store, object_id),
+                            _ -> false
+                        },
+                        _ -> false
+                    }
+                }
             }
         }
     }

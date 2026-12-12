@@ -659,6 +659,10 @@ after an invalid ASCII byte.
 Explicit field references retain their identity through AML method returns. Ordinary operands
 read the field at the DSDT Integer width. [Field reference checks](tools/acpi-method-canary/README.md#explicit-field-references)
 
+Method-created PCI routing packages can now resolve link Devices through
+aliases and use the canonical device’s current IRQ resource.
+[Decoder and verification](source/platform/libraries/acpi/pci_routing/PORT.md#device-references-returned-by-a-routing-method)
+
 Computed Packages retain references to all eight non-data namespace types.
 A FieldUnit used as package data reports its required read.
 [Namespace node and quota checks](tools/acpi-method-canary/README.md#non-data-namespace-references-in-method-packages)

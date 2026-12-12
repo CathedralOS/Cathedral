@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Modified pure _PRT decode/selection from rust-osdev/acpi
 // 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5; copyright 2018 Isaac Woods.
-// Strict ACPI6.6: four members, DWORD widths, functionFFFF, NameReference/Zero.
+// Strict ACPI6.6: four members, DWORD widths, functionFFFF, link reference/Zero.
 use {omega}/language/core/math/nat.omg;
 use {aml}/model.omg;
 use {aml}/names.omg;
@@ -392,7 +392,7 @@ public machine decode_row(
     ) -> RowRead {
         let source: |model|::ReferenceState = |object_references|::unwrap_all(@store.space, c, budget);
         transition source.outcome == |model|::Outcome::Success && source.object < 64 {
-            true -> source_value(store, store.space.objects[source.object].value, route, index),
+            true -> source_value(store, source.object, source.object != c, route, index),
             _ ->
                 (RowRead {
                     outcome: source.outcome,
@@ -403,13 +403,17 @@ public machine decode_row(
     }
     machine source_value(
         store: @|model|::ObjectStore,
-        field: |model|::Value,
+        object: u64,
+        referenced: bool,
         route: |model_file|::Route,
         index: u32
-    ) -> RowRead {
-        transition field {
+    ) -> RowRead
+        requires object < 64
+    {
+        transition store.space.objects[object].value {
             |model|::Value::Integer { number } -> zero(number, route, index),
-            |model|::Value::NameReference { name, scope } -> link(store, name, scope, route, index),
+            |model|::Value::NameReference { name, scope } -> linked(resolve_level(store, name, scope), route, index),
+            |model|::Value::Device -> device_link(store, object, referenced, route, index),
             _ ->
                 (RowRead {
                     outcome: |model|::Outcome::BadEncoding,
@@ -442,14 +446,30 @@ public machine decode_row(
                 })
         }
     }
-    machine link(
+    machine device_link(
         store: @|model|::ObjectStore,
-        name: |model|::Path,
-        scope: |model|::Path,
+        object: u64,
+        referenced: bool,
         route: |model_file|::Route,
         index: u32
     ) -> RowRead {
-        let found: |model|::Lookup = resolve_level(store, name, scope);
+        let found: |model|::Lookup = |namespace|::primary_name(@store.space, object, 0);
+        let entry: |model|::Entry = |namespace|::entry_at(store.space, found.index);
+        transition referenced && found.outcome == |model|::Outcome::Success && entry.has_level && entry.level == |model|::LevelKind::Device {
+            true -> linked(found, route, index),
+            false ->
+                RowRead {
+                    outcome: |model|::Outcome::MissingLevel,
+                    fault: |model_file|::Fault::LinkLevel,
+                    route: |model_file|::Route { device: 0, pin: 0, target: |model_file|::Target::None }
+                }
+        }
+    }
+    machine linked(
+        found: |model|::Lookup,
+        route: |model_file|::Route,
+        index: u32
+    ) -> RowRead {
         transition found.outcome == |model|::Outcome::Success {
             true ->
                 (RowRead {

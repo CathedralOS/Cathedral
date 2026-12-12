@@ -191,3 +191,22 @@ The 117-pair receipt is bound to commit `7629bb8`. Its broad package snapshot
 predates the additive `aml/name_text.omg` module; that new unused module makes
 the whole-package hash set historical without changing the routing bodies.
 The retained record and hashes are preserved, not relabeled as a fresh run.
+
+
+### Device references returned by a routing method
+
+A bounded reference walk can end at a named Device in a method-created
+`_PRT` package. The decoder looks up the surviving Device declaration by
+object ID and uses its absolute path for `_CRS`. This also handles an alias
+whose name has no resource children of its own. A Device with no bound
+Device level cannot supply a link. Integers and lexical NameReferences use
+their existing decoding rules.
+
+The `links` canary evaluates the named Package or the zero-argument method
+through the same firmware Program. The pinned 200-byte DSDT, a 203-byte
+method variant and its 212-byte alias variant select IRQs 11 and 10 and
+direct GSI 19. ACPICA 20250404 returned the same two Device references
+and direct GSI for the alias variant. Both integer widths exercise altered
+IRQ masks, a missing resource index, a non-Device source, a changed direct
+GSI and a truncated table.
+[Native canary](../../../../../tools/edu-register-canary/pinned_link_objects.omg)
