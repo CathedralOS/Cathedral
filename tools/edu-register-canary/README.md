@@ -450,3 +450,18 @@ asm { rdmsr bits, selector }
 ```
 
 Changing only the selector to `0x277` produced an EFI image.
+
+
+### Firmware cache attributes in the kernel boot record
+
+The EFI kernel queries PI DXE GetMemorySpaceMap before acquiring its final
+UEFI memory map. It copies up to sixteen UC MMIO ranges into the checksummed
+boot record and releases the firmware allocation. After switching to its
+own page tables, the kernel checks the entire selected register page against
+these ranges. The dedicated EDU profile requires the cache-range witness
+and the five shared IPC phases.
+
+On q35, moving EDU to 18.0 produced both the supervisor translation and UC
+MMIO witnesses. With EDU absent, the shared IPC guest returned zero and
+device verification failed. Firmware-reported attributes and the CPU PAT/MTRR
+observations above were collected independently. [Boot record](../../source/kernel/boot/uefi/handoff/README.md)

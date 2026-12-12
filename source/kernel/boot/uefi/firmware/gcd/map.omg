@@ -1,0 +1,216 @@
+// PI volume 2, GetMemorySpaceMap. Firmware owns the returned pool. Only
+// copied UC MMIO intervals survive FreePool and the final UEFI memory map.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {system}/calling.omg as abi;
+use {system}/targets/uefi_x86_64/calling.omg as uefi_calling;
+use {system}/targets/uefi_x86_64/handoff.omg as boot;
+use {system}/targets/uefi_x86_64/handoff_session.omg as handoff;
+use {system}/targets/uefi_x86_64/session.omg;
+use {system}/targets/uefi_x86_64/table_views.omg;
+use {system}/targets/uefi_x86_64/tables.omg;
+use {uefi_memory}/gcd_inventory.omg as ranges;
+use {uefi_raw}/tables.omg as raw;
+use {configuration_tables}/configuration.omg;
+
+public data MapTable {
+    signature: u64;
+    revision: u32;
+    header_size: u32;
+    crc: u32;
+    reserved: u32;
+    preceding: [u64; 6];
+    get_memory_space_map: address;
+}
+data Descriptor {
+    base_address: u64;
+    byte_count: u64;
+    capabilities: u64;
+    attributes: u64;
+    kind: u32;
+    padding: u32;
+    image: u64;
+    device: u64;
+}
+domain MapTable::Readable access MapAccess;
+domain Descriptor::ReadableRow access RowAccess;
+domain MapTable::Discovered access |layout|::IssuedBy<|reflect|::callable(view_table)>;
+domain |extent|::Extent::MapTableStorage access |layout|::IssuedBy<|reflect|::callable(capture)>;
+MapAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readable(|reflect|::field(MapTable::signature));
+        plan.fields[1] = readable(|reflect|::field(MapTable::revision));
+        plan.fields[2] = readable(|reflect|::field(MapTable::header_size));
+        plan.fields[3] = readable(|reflect|::field(MapTable::reserved));
+        plan.fields[4] = readable(|reflect|::field(MapTable::get_memory_space_map));
+        plan.field_count = 5;
+        plan
+    }
+}
+RowAccess satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        plan.fields[0] = readable(|reflect|::field(Descriptor::base_address));
+        plan.fields[1] = readable(|reflect|::field(Descriptor::byte_count));
+        plan.fields[2] = readable(|reflect|::field(Descriptor::attributes));
+        plan.fields[3] = readable(|reflect|::field(Descriptor::kind));
+        plan.field_count = 4;
+        plan
+    }
+}
+machine readable<'t>(
+    field: |reflect|::FieldInfo<'t>
+) -> |layout|::AccessFieldEntry<'t>
+    reaches none
+{
+    |layout|::AccessFieldEntry {
+        field: field,
+        access: |layout|::FieldAccess::Stable {
+            read: true,
+            take: false,
+            write: false,
+            swap: false,
+            exposure: |layout|::Exposure::Exported
+        }
+    }
+}
+public boundary trait GetMap: |abi|::Calling<|uefi_calling|::UefiBootServicesCalling> {
+    machine get(
+        this: @|c_layout|::CLayout<MapTable> in Readable & Discovered,
+        count: @mutable u64,
+        descriptors: @mutable u64
+    ) -> u64
+        reaches |boot|::UefiBootServices stack 4096 bytes;
+}
+
+public machine capture(
+    active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
+    st: @|tables|::EfiSystemTable in |session|::FirmwareArrival,
+    bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance
+) -> [u64; 32]
+    requires address::Bound == 18446744073709551616
+    reaches |boot|::UefiBootServices + |extent|::ExtentRootProvider
+    invokes GetMap
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
+    crashes? Abort
+    crashes? Trap
+{
+    let empty: [u64; 32];
+    transition |configuration|::find(active, st, |raw|::DXE_SERVICES_GUID) {
+        |configuration|::Candidate::Found { physical } ->
+            match (physical & 7) == 0 && physical <= 0xffffffffffffffaf {
+                true -> {
+                    let storage: |extent|::Extent in |extent|::Extent::Granted & MapTableStorage = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                        base: physical as address,
+                        length: 80
+                    }) as + |extent|::Extent::Granted + MapTableStorage;
+                    let result: [u64; 32] = match view_table(@storage) {
+                        |layout|::AccessOutcome::Ready { view } -> enumerate(active, bs, view),
+                        _ -> empty
+                    };
+                    let raw_storage: |extent|::Extent = storage as - |extent|::Extent::Granted - MapTableStorage;
+                    let { base, length } = raw_storage;
+                    result
+                },
+                false -> empty
+            },
+        _ -> empty
+    }
+}
+machine view_table<'a>(
+    storage: @'a |extent|::Extent in |extent|::Extent::Granted & MapTableStorage
+) -> |layout|::AccessOutcome<@'a |c_layout|::CLayout<MapTable> in Readable & Discovered, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure> {
+    transition |access|::view_extent::<|c_layout|::CLayout<MapTable> in Readable, |table_views|::EfiFirmwareTableRole>(storage as = |extent|::Extent::Granted - MapTableStorage) {
+        |layout|::AccessOutcome::Ready { view } -> |layout|::AccessOutcome::Ready { view: view as = Readable + Discovered },
+        |layout|::AccessOutcome::Rejected { returned, reason } -> |layout|::AccessOutcome::Rejected { returned: returned, reason: reason }
+    }
+}
+machine enumerate(
+    active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
+    bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
+    table: @|c_layout|::CLayout<MapTable> in Readable & Discovered
+) -> [u64; 32]
+    requires address::Bound == 18446744073709551616
+    crashes? Abort
+    crashes? Trap
+{
+    let empty: [u64; 32];
+    transition table.signature == 0x565245535f455844 && table.reserved == 0 && (table.revision >> 16) == 1 && table.header_size >= 80 && table.get_memory_space_map != 0 {
+        true -> {
+            mutable count: u64 = 0;
+            mutable ptr: u64 = 0;
+            let status: u64 = GetMap::get(table, @mutable count, @mutable ptr);
+            transition status == |boot|::EFI_SUCCESS && ptr != 0 {
+                true -> {
+                    mutable observed: |ranges|::Inventory;
+                    let valid: bool = match (ptr & 7) == 0 && count > 0 && count <= 512 {
+                        true -> scan(ptr, count, @mutable observed),
+                        false -> false
+                    };
+                    let released: u64 = |handoff|::free_pool(|handoff|::active_memory_allocation(active), bs, ptr);
+                    match valid && released == |boot|::EFI_SUCCESS {
+                        true -> observed.spans,
+                        false -> empty
+                    }
+                },
+                false -> empty
+            }
+        },
+        false -> empty
+    }
+}
+machine scan(
+    ptr: u64,
+    left: u64,
+    map: @mutable |ranges|::Inventory
+) -> bool
+    requires address::Bound == 18446744073709551616 && left <= 512
+    terminates by left
+    crashes? Abort
+    crashes? Trap
+{
+    transition {
+        left == 0 -> true,
+        ptr > 0xffffffffffffffc7 -> false,
+        _ -> {
+            let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: ptr as address,
+                length: 56
+            }) as + |extent|::Extent::Granted;
+            let valid: bool = match |access|::view_extent::<|c_layout|::CLayout<Descriptor> in Descriptor::ReadableRow, |table_views|::EfiFirmwareTableRole>(@storage) {
+                |layout|::AccessOutcome::Ready { view } -> observe_descriptor(map, view),
+                _ -> false
+            };
+            let raw_storage: |extent|::Extent = storage as - |extent|::Extent::Granted;
+            let { base, length } = raw_storage;
+            transition valid {
+                true -> scan(ptr + 56, left - 1, map),
+                false -> false
+            }
+        }
+    }
+}
+
+machine observe_descriptor(
+    map: @mutable |ranges|::Inventory,
+    row: @|c_layout|::CLayout<Descriptor> in Descriptor::ReadableRow
+) -> bool {
+    let physical: u64 = row.base_address;
+    let bytes: u64 = row.byte_count;
+    let kind: u32 = row.kind;
+    let attrs: u64 = row.attributes;
+    |ranges|::observe(map, physical, bytes, kind, attrs)
+}

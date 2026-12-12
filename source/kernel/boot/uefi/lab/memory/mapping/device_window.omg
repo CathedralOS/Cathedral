@@ -1,6 +1,7 @@
 // Verify the translation for a discovered EDU BAR under the active kernel
 // root before a driver may use it. Reading page-table words grants no BAR
 // access. The register lease must separately establish its cache attributes.
+use {uefi_memory}/gcd_inventory.omg as ranges;
 use lab/memory/bundle_stage.omg as stage;
 use {bootstrap_interrupts}/bundle_v2.omg;
 use {bootstrap_interrupts}/edu_discovery.omg as discovery;
@@ -11,7 +12,8 @@ const NX: u64 = 0x8000000000000000;
 
 machine qualify(
     root: u64,
-    bundle: @|bundle_v2|::ParsedBundle
+    bundle: @|bundle_v2|::ParsedBundle,
+    uc_mmio: @[u64; 32]
 )
     requires address::Bound == 18446744073709551616
     crashes? Trap
@@ -20,7 +22,7 @@ machine qualify(
     transition requested(bundle, 0) {
         true ->
             match |discovery|::root_bus() {
-                |discovery|::Endpoint::Found { device, function, base, pin } -> report(root, base),
+                |discovery|::Endpoint::Found { device, function, base, pin } -> report(root, base, uc_mmio),
                 _ -> {
                 }
             },
@@ -44,7 +46,8 @@ machine requested(
 
 machine report(
     root: u64,
-    base: u32
+    base: u32,
+    uc_mmio: @[u64; 32]
 )
     requires address::Bound == 18446744073709551616
     crashes? Trap
@@ -54,7 +57,13 @@ machine report(
     asm { read_cr3 active }
     let valid: bool = root != 0 && active == root && base != 0 && (base & 0xfffff) == 0 && walk(root, base as u64, 39, false);
     transition valid {
-        true -> |serial|::serial_slice("EDU supervisor translation verified\r\n"),
+        true -> {
+            |serial|::serial_slice("EDU supervisor translation verified\r\n");
+            transition |ranges|::contains (uc_mmio, base as u64) {
+                true -> |serial|::serial_slice("EDU firmware UC MMIO handoff verified\r\n"),
+                false -> |serial|::serial_slice("EDU firmware UC MMIO handoff unavailable\r\n")
+            }
+        },
         false -> |serial|::serial_slice("EDU supervisor translation unavailable\r\n")
     }
 }
