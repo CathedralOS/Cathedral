@@ -57,7 +57,7 @@ The crate grant is not treated as a blanket grant for external fixtures:
 | Input | Audit finding / handling |
 | --- | --- |
 | `tests/pc-bios_acpi-dsdt.asl` | Disassembled firmware with Intel ACPICA disassembler notice; firmware origin/license unresolved. Hash/scenario metadata only; no fixture import or translation. |
-| `tests/uacpi_examples.rs` | Explicit adaptations from the uACPI README; exact original revision/license notices need separate review before copying those scenarios. |
+| `tests/uacpi_examples.rs` | The pinned source credits nine uACPI README examples. Their MIT origin, retained license and four compiled fixtures are documented below. |
 | `tests/global_lock.rs::uacpi_global_lock_test` | Explicit adaptation of uACPI `tests/test-cases/global-lock.asl`; separate original provenance review required. Other tests in that file remain separately listed. |
 | External uACPI suite | Not present or pinned by this checkout; no suite/source license or execution result inferred. |
 | `tools/no-alloc-check` | README credits an external zulinx86 example; implementation would require that provenance review before translation. Only metadata inventoried. |
@@ -515,3 +515,29 @@ receipts retain their original source identities.
 [Operation region descriptors](aml/operation-regions.PORT.md) cover the pinned
 space conversion for all 256 inputs and record the source-level boundary
 between namespace metadata and live provider dispatch.
+
+## uACPI README examples
+
+The header of the pinned Rust file identifies the source as uACPI commit
+`1ca45f3`. Its full revision is `1ca45f34f3364344db0622615fb72a94a17b967a`.
+The README contains the corresponding nine named examples. The upstream MIT
+notice credits Daniil Tatianin. Cathedral retains it alongside the existing
+Rust source licenses. The inventory records SHA-256 hashes of the README,
+notice and four original compiled DSDTs. [Original README](https://github.com/uACPI/uACPI/blob/1ca45f34f3364344db0622615fb72a94a17b967a/README.md) · [MIT notice](../../../../licenses/uacpi/LICENSE) · [Rust adaptations](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/uacpi_examples.rs)
+
+These four fixtures use the original revision-1 tables and their 32-bit
+Integer width. The Rust column records explicit MAIN evaluations, including
+the reference-rebinding case that upstream excludes from its default run.
+The ACPICA column uses acpiexec 20250404.
+
+| Rust example | Cathedral | Pinned Rust | ACPICA |
+| --- | --- | --- | --- |
+| Expressions within a Package | BadEncoding at AML offset 12 | 0 | AE_SUPPORT |
+| Store through a local reference | 0xffffffff | InvalidOperationOnObject (Store, Reference) | 0xffffffff |
+| Implicit cast on Store | 0xffffffff | 0 | 0xffffffff |
+| Existing String extent | 0 | 0 | 0 |
+
+The existing String extent example now has permanent three-way coverage.
+The other three fixtures retain explicit outcome differences. The global
+lock example and the separate external test suite have independent provenance
+entries. [Native fixtures](../../../../tools/acpi-method-canary/readme_examples.omg)
