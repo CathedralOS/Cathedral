@@ -585,6 +585,11 @@ PowerResource header and the initializer of its child Name. ACPICA returns 7
 for that child. Truncated headers and a request for the wrong container kind
 are refused. [Static AML namespace coverage](source/platform/libraries/acpi/aml/PORT.md)
 
+Static declaration lookup recognizes Event and Mutex objects by kind and
+returns their complete encoded spans. An iASL fixture with both objects and a
+trailing Name matched ACPICA namespace types and the value 42. The native
+scanner checks name collisions, truncated definitions and wrong-kind lookups.
+
 Static namespace lookup also walks named members of IndexField and constant-bank
 BankField packages. On three iASL-compiled extensions of the captured q35 DSDT,
 unrelated field names preserved the slot 1 route to GSI 21. A local GSIF in
