@@ -11025,6 +11025,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   outside the installed callback's contract. Retaining the view before
   installation still needs a supported way to pass its original borrow.
   [Owned-state control and compiler diagnostics](tools/edu-register-canary/README.md#owning-the-ram-run-in-interrupt-work)
+  Omega `9ab265bbc6f` checked the unchanged UEFI kernel and ran the three
+  Linux controls. The lifetime-qualified static callback and the split-state
+  helper still fail, and the owned-mapping kernel experiment stops at the same
+  backing-path check. [Five-case qualification](tools/edu-register-canary/README.md#callback-qualification-on-omega-9ab265bbc6f)
 
 The ATA PIO driver now samples the clock before alternate status. A q35
 guest forced a 56-tick pause after observing BSY during WRITE completion.
