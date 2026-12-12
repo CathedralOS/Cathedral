@@ -121,6 +121,12 @@ The Rust harness and its custom handlers have separate execution status.
   The method-local OperationRegion fixture declares the region from Arg0 and
   installs its Field. Cathedral stops at the first Store at TermList offset 38.
 
+The native method suite also includes the original TermLists for the two
+successful DerefOf cases above and the pinned four-opcode stray-One body
+wrapped in MAIN. Each returns zero at both AML widths. The three pinned
+Rust tests pass independently, and ACPIExec returns zero for each table.
+[Native fixtures](../pinned_returns.omg)
+
 ### Embedded String Store examples
 
 The runner also executed two original `const ASL` tables from
