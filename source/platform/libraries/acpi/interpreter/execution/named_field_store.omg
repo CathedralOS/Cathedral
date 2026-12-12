@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A named BufferField retains its declaration. Store returns its source
+// expression after updating the selected bits of the original backing object.
+use {aml}/model.omg;
+use {aml}/byte_storage.omg;
+use {aml}/buffer_field_store.omg;
+use execution_model.omg as execution;
+use operands.omg;
+use generic_values.omg;
+
+public machine is_field(
+    store: @|model|::ObjectStore,
+    id: u64
+) -> bool {
+    match id < 64 && id < store.space.object_count && store.space.object_count <= 64 {
+        true -> store.space.objects[id].value in |model|::Value::BufferField,
+        false -> false
+    }
+}
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    id: u64,
+    source: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    let src: |execution|::ValueResult = |generic_values|::read_value(store, source);
+    transition {
+        src.outcome != |execution|::ExecutionOutcome::Success -> src.outcome,
+        src.value in |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+        _ -> {
+            // Validate the result slot before changing the backing. Both field
+            // writers finish their bounds and encoding checks before committing.
+            mutable next: |execution|::Frame = $frame;
+            let pushed: |execution|::ExecutionOutcome = |operands|::contribute_operand(@mutable next, source);
+            transition pushed == |execution|::ExecutionOutcome::Success {
+                false -> pushed,
+                true -> {
+                    let status: |execution|::ExecutionOutcome = write(input, store, frame, id, src);
+                    transition status == |execution|::ExecutionOutcome::Success {
+                        true -> {
+                            $frame = next;
+                            status
+                        },
+                        false -> status
+                    }
+                }
+            }
+        }
+    }
+}
+machine write(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @|execution|::Frame,
+    field: u64,
+    src: |execution|::ValueResult
+) -> |execution|::ExecutionOutcome {
+    transition src.has_object {
+        true -> {
+            let result: |byte_storage|::ByteResult = |buffer_field_store|::store_value(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                field,
+                src.object,
+                frame.size
+            );
+            |generic_values|::bytes_outcome(result.outcome)
+        },
+        false ->
+            match src.value {
+                |model|::Value::Integer { number } -> {
+                    let result: |byte_storage|::ByteResult = |byte_storage|::write_field_integer(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        field,
+                        frame.size,
+                        number
+                    );
+                    |generic_values|::bytes_outcome(result.outcome)
+                },
+                _ -> |execution|::ExecutionOutcome::UnsupportedValue
+            }
+    }
+}

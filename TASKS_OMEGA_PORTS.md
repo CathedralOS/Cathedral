@@ -952,6 +952,10 @@ expression results, optional destinations and bounds against ACPICA.
 The interpreter reads named fixed-width BufferFields in Return and arithmetic
 expressions. The public method suite checks aliases, nested declarations and
 changes to the backing Buffer. [Named field operands](tools/acpi-method-canary/README.md#named-buffer-field-operands)
+Named Store destinations now write through the backing Buffer, including
+through an alias. Ten method results cover Integer, Buffer and String inputs,
+bit preservation, the original expression result and a rejected Package.
+[Named field stores](tools/acpi-method-canary/README.md#named-buffer-field-store-destinations)
 
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an

@@ -10,64 +10,160 @@ use {integer_helpers}/buffer_fields.omg;
 // Failure leaves the entire store unchanged. Payload is staged before mutation;
 // outer field references require caller resolution, backing references follow
 // canonical read_bytes transparency. Source-backed values materialize on commit.
-public machine write(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,field:u64,payload:@[u8;256],payload_length:u64)->|byte_storage|::ByteResult {
- transition payload_length<=256 {true -> snapshot(input,length,unit,store,field,payload,payload_length), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Capacity, object: 0, length: 0, value: 0 })}
- machine snapshot(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,field:u64,payload:@[u8;256],payload_length:u64)->|byte_storage|::ByteResult {
-  mutable bytes:[u8;256];let copied:|integers|::IntegerResult=|conversions|::mid(payload,payload_length,0,payload_length,@mutable bytes);
-  transition copied.error==0 {true -> admission(input,length,unit,store,field,bytes,payload_length), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::InvalidState, object: 0, length: 0, value: 0 })}
- }
- machine admission(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,field:u64,payload:[u8;256],payload_length:u64)->|byte_storage|::ByteResult {
-  let count:u64=store.space.object_count;
-  transition count<=64 && field<count && field<64 {true -> field_value(input,length,unit,store,field,payload,payload_length), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::InvalidState, object: 0, length: 0, value: 0 })}
- }
- machine field_value(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,field:u64,payload:[u8;256],payload_length:u64)->|byte_storage|::ByteResult
-  requires field<64
- {
-  let value:|model|::Value=store.space.objects[field].value;
-  transition value {
-   |model|::Value::BufferField {backing_object,bit_offset,bit_length} -> backing(input,length,unit,store,backing_object,bit_offset,bit_length,payload,payload_length),
-   _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::UnsupportedValue, object: 0, length: 0, value: 0 })
-  }
- }
- machine backing(input:@[u8;1024],length:u64,unit:u64,store:@mutable |model|::ObjectStore,object:u64,start:u64,count:u64,payload:[u8;256],payload_length:u64)->|byte_storage|::ByteResult {
-  let found:|byte_storage|::ByteRead=|byte_storage|::read_bytes(input,length,unit,store,object);
-  transition found.outcome==|byte_storage|::ByteOutcome::Success {true -> extent(store,found,start,count,payload,payload_length), _ -> (|byte_storage|::ByteResult { outcome: found.outcome, object: 0, length: 0, value: 0 })}
- }
- machine extent(store:@mutable |model|::ObjectStore,found:|byte_storage|::ByteRead,start:u64,count:u64,payload:[u8;256],payload_length:u64)->|byte_storage|::ByteResult {
-  let length:u64=found.length;
-  transition length<=256 {true -> start_bound(store,found,start,count,payload,payload_length,length*8), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Capacity, object: 0, length: 0, value: 0 })}
- }
- machine start_bound(store:@mutable |model|::ObjectStore,found:|byte_storage|::ByteRead,start:u64,count:u64,payload:[u8;256],payload_length:u64,bits:u64)->|byte_storage|::ByteResult {
-  transition start<=bits && count>0 {true -> count_bound(store,found,start,count,payload,payload_length,bits-start), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Bounds, object: 0, length: 0, value: 0 })}
- }
- machine count_bound(store:@mutable |model|::ObjectStore,found:|byte_storage|::ByteRead,start:u64,count:u64,payload:[u8;256],payload_length:u64,remaining:u64)->|byte_storage|::ByteResult {
-  transition count<=remaining {true -> stage(store,found,start,count,payload,payload_length), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Bounds, object: 0, length: 0, value: 0 })}
- }
- machine stage(store:@mutable |model|::ObjectStore,found:|byte_storage|::ByteRead,start:u64,count:u64,payload:[u8;256],payload_length:u64)->|byte_storage|::ByteResult {
-  mutable staged:|byte_storage|::ByteRead=found;
-  let error:u8=|buffer_fields|::copy_bits(@payload,payload_length,0,@mutable staged.bytes,staged.length,start,count);
-  transition error==0 {true -> encoding(store,staged), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Bounds, object: 0, length: 0, value: 0 })}
- }
- machine encoding(store:@mutable |model|::ObjectStore,staged:|byte_storage|::ByteRead)->|byte_storage|::ByteResult {
-  transition staged.kind==|byte_storage|::ByteKind::String {true -> string(store,staged), _ -> commit(store,staged)}
- }
- machine string(store:@mutable |model|::ObjectStore,staged:|byte_storage|::ByteRead)->|byte_storage|::ByteResult {
-  mutable validated:[u8;256];let checked:|integers|::IntegerResult=|conversions|::string_to_buffer(@staged.bytes,staged.length,false,@mutable validated);
-  transition checked.error==0 {true -> commit(store,staged), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Encoding, object: 0, length: 0, value: 0 })}
- }
- machine commit(store:@mutable |model|::ObjectStore,staged:|byte_storage|::ByteRead)->|byte_storage|::ByteResult {
-  let target:u64=staged.object;let count:u64=store.space.object_count;let length:u64=staged.length;
-  transition target<count && target<64 && count<=64 && length<=256 {true -> owned(store,target,staged), _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::InvalidState, object: 0, length: 0, value: 0 })}
- }
- machine owned(store:@mutable |model|::ObjectStore,target:u64,staged:|byte_storage|::ByteRead)->|byte_storage|::ByteResult {
-  transition staged.kind {
-   |byte_storage|::ByteKind::Buffer -> publish(store,target,staged,|model|::Value::Buffer {buffer_storage:|model|::BufferStorage::Owned {buffer_owner:target}}),
-   |byte_storage|::ByteKind::String -> publish(store,target,staged,|model|::Value::String {string_storage:|model|::StringStorage::Owned {string_owner:target}})
-  }
- }
- machine publish(store:@mutable |model|::ObjectStore,target:u64,staged:|byte_storage|::ByteRead,value:|model|::Value)->|byte_storage|::ByteResult {
-  store.bytes.blocks[target]=|model|::ByteBlock {initialized:true,length:staged.length,bytes:staged.bytes};
-  store.space.objects[target].value=value;
-  |byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Success, object: target, length: staged.length, value: 0 }
- }
+public machine write(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    field: u64,
+    payload: @[u8; 256],
+    payload_length: u64
+) -> |byte_storage|::ByteResult {
+    transition payload_length <= 256 {
+        true -> snapshot(input, length, unit, store, field, payload, payload_length),
+        _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Capacity, object: 0, length: 0, value: 0 })
+    }
+    machine snapshot(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        field: u64,
+        payload: @[u8; 256],
+        payload_length: u64
+    ) -> |byte_storage|::ByteResult {
+        mutable bytes: [u8; 256];
+        let copied: |integers|::IntegerResult = |conversions|::mid(payload, payload_length, 0, payload_length, @mutable bytes);
+        transition copied.error == 0 {
+            true -> admission(input, length, unit, store, field, bytes, payload_length),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::InvalidState, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine admission(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        field: u64,
+        payload: [u8; 256],
+        payload_length: u64
+    ) -> |byte_storage|::ByteResult {
+        let count: u64 = store.space.object_count;
+        transition count <= 64 && field < count && field < 64 {
+            true -> field_value(input, length, unit, store, field, payload, payload_length),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::InvalidState, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine field_value(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        field: u64,
+        payload: [u8; 256],
+        payload_length: u64
+    ) -> |byte_storage|::ByteResult
+        requires field < 64
+    {
+        let value: |model|::Value = store.space.objects[field].value;
+        transition value {
+            |model|::Value::BufferField { backing_object, bit_offset, bit_length } ->
+                backing(input, length, unit, store, backing_object, bit_offset, bit_length, payload, payload_length),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::UnsupportedValue, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine backing(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @mutable |model|::ObjectStore,
+        object: u64,
+        start: u64,
+        count: u64,
+        payload: [u8; 256],
+        payload_length: u64
+    ) -> |byte_storage|::ByteResult {
+        let found: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, object);
+        transition found.outcome == |byte_storage|::ByteOutcome::Success {
+            true -> extent(store, found, start, count, payload, payload_length),
+            _ -> (|byte_storage|::ByteResult { outcome: found.outcome, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine extent(
+        store: @mutable |model|::ObjectStore,
+        found: |byte_storage|::ByteRead,
+        start: u64,
+        count: u64,
+        payload: [u8; 256],
+        payload_length: u64
+    ) -> |byte_storage|::ByteResult {
+        let length: u64 = found.length;
+        transition length <= 256 {
+            true -> start_bound(store, found, start, count, payload, payload_length, length * 8),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Capacity, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine start_bound(
+        store: @mutable |model|::ObjectStore,
+        found: |byte_storage|::ByteRead,
+        start: u64,
+        count: u64,
+        payload: [u8; 256],
+        payload_length: u64,
+        bits: u64
+    ) -> |byte_storage|::ByteResult {
+        transition start <= bits && count > 0 {
+            true -> count_bound(store, found, start, count, payload, payload_length, bits - start),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Bounds, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine count_bound(
+        store: @mutable |model|::ObjectStore,
+        found: |byte_storage|::ByteRead,
+        start: u64,
+        count: u64,
+        payload: [u8; 256],
+        payload_length: u64,
+        remaining: u64
+    ) -> |byte_storage|::ByteResult {
+        transition count <= remaining {
+            true -> stage(store, found, start, count, payload, payload_length),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Bounds, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine stage(
+        store: @mutable |model|::ObjectStore,
+        found: |byte_storage|::ByteRead,
+        start: u64,
+        count: u64,
+        payload: [u8; 256],
+        payload_length: u64
+    ) -> |byte_storage|::ByteResult {
+        mutable staged: |byte_storage|::ByteRead = found;
+        let error: u8 = |buffer_fields|::copy_bits(@payload, payload_length, 0, @mutable staged.bytes, staged.length, start, count);
+        transition error == 0 {
+            true -> encoding(store, staged),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Bounds, object: 0, length: 0, value: 0 })
+        }
+    }
+    machine encoding(
+        store: @mutable |model|::ObjectStore,
+        staged: |byte_storage|::ByteRead
+    ) -> |byte_storage|::ByteResult {
+        transition staged.kind == |byte_storage|::ByteKind::String {
+            true -> string(store, staged),
+            _ -> |byte_storage|::bs_commit(store, staged.object, staged)
+        }
+    }
+    machine string(
+        store: @mutable |model|::ObjectStore,
+        staged: |byte_storage|::ByteRead
+    ) -> |byte_storage|::ByteResult {
+        mutable validated: [u8; 256];
+        let checked: |integers|::IntegerResult = |conversions|::string_to_buffer(@staged.bytes, staged.length, false, @mutable validated);
+        transition checked.error == 0 {
+            true -> |byte_storage|::bs_commit(store, staged.object, staged),
+            _ -> (|byte_storage|::ByteResult { outcome: |byte_storage|::ByteOutcome::Encoding, object: 0, length: 0, value: 0 })
+        }
+    }
 }
