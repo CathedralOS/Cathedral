@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use {aml}/model.omg;
+use {aml}/name_text.omg;
 use {execution}/execution_model.omg as execution;
 use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {system}/console.omg;
@@ -27,10 +28,7 @@ machine encode(
     transition i < 16 {
         true -> {
             let n: u8 = (value & 15) as u8;
-            out[17 - i] = match n < 10 {
-                true -> 48 + n,
-                false -> 87 + n
-            };
+            out[17 - i] = digit(n);
             encode(out, value >> 4, i + 1)
         },
         false -> {
@@ -72,7 +70,6 @@ machine method_error(
 )
     reaches |proc_auth|::StandardOutput
 {
-    |console|::Console::write("MAIN ");
     match reason {
         |execution|::ExecutionOutcome::Success -> |console|::Console::write("Success"),
         |execution|::ExecutionOutcome::Truncated -> |console|::Console::write("Truncated"),
@@ -102,4 +99,68 @@ machine method_error(
     };
     |console|::Console::write(" at TermList offset ");
     hex(at);
+}
+
+machine label(
+    path: |model|::Path,
+    named: bool
+)
+    reaches |proc_auth|::StandardOutput
+{
+    match named {
+        true ->
+            match |name_text|::format(path) {
+                |name_text|::TextResult::Text { length, bytes } ->
+                    match length <= 256 {
+                        true -> |console|::Console::write(@bytes[0..length]),
+                        false -> {
+                        }
+                    },
+                _ -> {
+                }
+            },
+        false -> |console|::Console::write("MAIN")
+    };
+    |console|::Console::write(" ");
+}
+machine byte_result(
+    bytes: @[u8; 256],
+    length: u64
+)
+    requires length <= 256
+    reaches |proc_auth|::StandardOutput
+{
+    mutable out: [u8; 512];
+    encode_bytes(bytes, @mutable out, 0, length);
+    |console|::Console::write_line(@out[0..length * 2]);
+}
+machine encode_bytes(
+    bytes: @[u8; 256],
+    out: @mutable [u8; 512],
+    at: u64,
+    length: u64
+)
+    requires at <= length && length <= 256
+    terminates by length - at
+{
+    transition at < length {
+        true -> {
+            let byte: u8 = bytes[at];
+            out[at * 2] = digit(byte >> 4);
+            out[at * 2 + 1] = digit(byte & 15);
+            encode_bytes(bytes, out, at + 1, length)
+        },
+        false -> {
+        }
+    }
+}
+machine digit(
+    value: u8
+) -> u8
+    requires value < 16
+{
+    match value < 10 {
+        true -> 48 + value,
+        false -> 87 + value
+    }
 }

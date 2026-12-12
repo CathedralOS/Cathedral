@@ -133,3 +133,10 @@ The published slice contains `name_text.omg`, this report, its inventory and
 the owned name-text tools. The canonical name/namespace guard correction landed
 separately. Test receipts now bind only the used text-conversion import closure
 and package build recipes, instead of the earlier scratch whole-package snapshot.
+
+The hosted upstream method runner uses this parser and formatter for absolute
+method paths. Native output from the lowercase input `\_sb.tpd0._crs`
+labels the 47-byte resource Buffer `\_SB_.TPD0._CRS`. Sixteen name
+segments reach method lookup. Seventeen segments, a parent-relative or bare
+root path, an empty segment and an oversized argument fail before execution.
+[Named method runs](../../../../../tools/acpi-method-canary/upstream/README.md#named-methods-in-pinned-fixtures)

@@ -1,7 +1,7 @@
 # Pinned upstream AML method runs
 
 This hosted Omega canary executes an assembled DSDT or SSDT from standard
-input through the public bounded Program. It calls the root method `MAIN`
+input through the public bounded Program. By default it calls the root method `MAIN`
 with zero arguments and expects an Integer failure count. It validates the
 table checksum, signature, exact length and 1024-byte TermList limit before
 loading it. Fault offsets start at the first byte following the table header.
@@ -23,6 +23,30 @@ The runner exits with 0 for a zero failure count, 1 for a nonzero count, 2
 for an invalid invocation, input table or return type, 3 for a namespace
 load failure and 4 for a method execution failure. The interpreter retains
 its 1024-turn work budget and its ordinary object and returned-graph limits.
+
+An optional absolute ASL path selects a zero-argument method. In this mode
+success returns exit 0 for any admitted Integer, String or Buffer. The
+output gives the canonical path and type. String and Buffer data use two
+hexadecimal digits per byte so embedded control bytes remain visible.
+
+```sh
+build/acpi-upstream/omega-program 32 '\_SB.TPD0._CRS' < /tmp/touchpad.aml
+```
+
+### Named methods in pinned fixtures
+
+The unmodified 153-byte TermList from `concatenate_res_template.rs` returned
+the same 47 resource bytes in Cathedral and ACPIExec 20250404. They contain
+one 0x79 end tag and no 0x78 byte, satisfying both upstream assertions.
+The sibling _HID method returned the eight String bytes for "ELAN0630".
+
+The 195-byte forward-reference fixture from `package_name_references.rs`
+declares its package before the target Device. From a different scope, both
+engines returned 6 (Device) for TYP0. Both rejected SizeOf on that Device.
+GET0 reached the returned Device boundary: Cathedral reported UnsupportedValue
+and ACPIExec’s debugger reported AE_TYPE. [Per-fixture results](../../../source/platform/libraries/acpi/test-scenarios.json)
+
+### Root MAIN methods
 
 | Upstream ASL | TermList bytes | Width | Cathedral result |
 | --- | ---: | ---: | --- |
