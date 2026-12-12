@@ -672,7 +672,8 @@ Runtime Buffer size expressions share the same bounded TermArg evaluation as Var
 [Buffer construction and ACPICA observations](tools/acpi-method-canary/README.md#runtime-buffer-sizes)
 
 Nested Buffer and VarPackage sizes resolve named objects and aliases in their
-declaring scope. Region-backed sizes return a detached Field read request.
+declaring scope. A method or arithmetic expression used as a nested size shares
+the caller’s work budget. Region-backed sizes return a detached Field read request.
 [Named size inputs and outcomes](tools/acpi-method-canary/README.md#sizes-inside-nested-package-initializers)
 
 FromBCD and ToBCD run through the method executor with a null, named or

@@ -4,6 +4,7 @@ use {aml}/bytes.omg;
 use {aml}/values.omg;
 use execution_model.omg as execution;
 use execution_names.omg;
+use package_size_terms.omg;
 use decode_execution.omg;
 use field_operands.omg;
 use named_field_store.omg;
@@ -31,6 +32,7 @@ machine read(
     store: @|model|::ObjectStore,
     frame: @mutable |execution|::Frame,
     base: |model|::Namespace,
+    start: u64,
     sized: bool,
     count: u64
 ) -> Parsed {
@@ -38,20 +40,20 @@ machine read(
     cursor.value.space = base;
     cursor.value.unit = frame.body.unit;
     cursor.value.scope = frame.scope;
-    cursor.value.at = frame.pc;
+    cursor.value.at = start;
     cursor.value.end = frame.end;
     match sized {
         true -> {
             let body: |model|::Envelope = |model|::Envelope {
                 outcome: |model|::Outcome::Success,
-                body: frame.pc,
+                body: start,
                 end: frame.end,
                 offset: 0
             };
             let n: |model|::Read = |model|::Read {
                 outcome: |model|::Outcome::Success,
                 value: count,
-                next: frame.pc,
+                next: start,
                 offset: 0
             };
             cursor.value = |values|::open_package(cursor.value, body, n);
@@ -142,7 +144,7 @@ machine walk(
                     },
                 _ -> {
                     let status: |execution|::ExecutionOutcome = advance(input, store, frame, @mutable state.active, end, complete, outer);
-                    transition status == |execution|::ExecutionOutcome::Success {
+                    transition status == |execution|::ExecutionOutcome::Success && frame.package_sizes.pending_end == 0 {
                         true -> walk(input, store, frame, state, fuel - 1),
                         false -> Parsed { outcome: status, value: state.active.value }
                     }
@@ -171,8 +173,13 @@ machine advance(
             let count: |model|::Read = |bytes|::read_le(input, body.end, body.body, 1);
             transition {
                 body.outcome != |model|::Outcome::Success || count.outcome != |model|::Outcome::Success -> ordinary(input, cursor),
+                |package_size_terms|::cached(@frame.package_sizes, body.body) -> {
+                    let recorded: |execution|::PackageSize = |package_size_terms|::consume(@mutable frame.package_sizes);
+                    apply_size(cursor, token.value, body, recorded.number, recorded.next)
+                },
                 count.value >= 0x60 && count.value <= 0x6e -> register_size(input, store, frame, cursor, token.value, body, count),
                 |decode_execution|::name_token(count.value) -> named_size(input, store, frame, cursor, token.value, body),
+                |package_size_terms|::expression(input, body) -> |package_size_terms|::request(@mutable frame.package_sizes, body),
                 _ -> ordinary(input, cursor)
             }
         },
@@ -198,7 +205,7 @@ machine ordinary(
 machine register_size(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
-    frame: @|execution|::Frame,
+    frame: @mutable |execution|::Frame,
     cursor: @mutable Cursor,
     opcode: u64,
     body: |model|::Envelope,
@@ -229,11 +236,11 @@ machine named_size(
     transition {
         name.outcome != |execution|::ExecutionOutcome::Success -> name.outcome,
         id >= 64 || id >= store.space.object_count -> |execution|::ExecutionOutcome::InvalidState,
-        store.space.objects[id].value in |model|::Value::Method -> |execution|::ExecutionOutcome::UnsupportedOpcode,
+        store.space.objects[id].value in |model|::Value::Method -> |package_size_terms|::request(@mutable frame.package_sizes, body),
         |named_field_store|::is_field(store, id) -> {
             let size: |execution|::SlotResult = |field_operands|::integer(input, store, frame, id);
             match size.outcome == |execution|::ExecutionOutcome::Success {
-                true -> apply_size(cursor, opcode, body, size.slot.number, name.next),
+                true -> remember_size(frame, cursor, opcode, body, size.slot.number, name.next),
                 false -> size.outcome
             }
         },
@@ -268,7 +275,7 @@ machine named_size(
 machine operand_size(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
-    frame: @|execution|::Frame,
+    frame: @mutable |execution|::Frame,
     cursor: @mutable Cursor,
     opcode: u64,
     body: |model|::Envelope,
@@ -288,10 +295,24 @@ machine operand_size(
                 operand
             );
             match size.outcome == |execution|::ExecutionOutcome::Success {
-                true -> apply_size(cursor, opcode, body, size.slot.number, next),
+                true -> remember_size(frame, cursor, opcode, body, size.slot.number, next),
                 false -> size.outcome
             }
         }
+    }
+}
+machine remember_size(
+    frame: @mutable |execution|::Frame,
+    cursor: @mutable Cursor,
+    opcode: u64,
+    body: |model|::Envelope,
+    number: u64,
+    next: u64
+) -> |execution|::ExecutionOutcome {
+    let status: |execution|::ExecutionOutcome = |package_size_terms|::append(@mutable frame.package_sizes, body.body, next, number);
+    match status == |execution|::ExecutionOutcome::Success {
+        true -> apply_size(cursor, opcode, body, number, next),
+        false -> status
     }
 }
 machine apply_size(
