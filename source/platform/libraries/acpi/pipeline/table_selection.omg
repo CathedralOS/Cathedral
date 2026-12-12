@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Resolve a suspended method or module Load request against the owned Program.
+use program.omg;
+use table_sources.omg;
+use table_placement.omg;
+use table_catalog.omg;
+use {execution}/table_requests.omg;
+use {execution}/runtime_model.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/execution_names.omg;
+
+data Choice [copy] {
+    case Missing;
+    case Failure(reason: |exec|::ExecutionOutcome);
+    case Install(image: |table_catalog|::Image, target: |exec|::Target, placement: |table_placement|::Placement);
+}
+machine resolve(
+    state: @|program|::Program,
+    request: |runtime_model|::TableRequest
+) -> Choice {
+    transition request {
+        |runtime_model|::TableRequest::Catalog { query } -> from_catalog(state, @query),
+        |runtime_model|::TableRequest::Buffer { bytes, length, target } ->
+            Choice::Install {
+                image: |table_catalog|::Image { bytes: bytes, length: length },
+                target: target,
+                placement: |table_placement|::at_root()
+            },
+        |runtime_model|::TableRequest::None -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState }
+    }
+}
+machine from_catalog(
+    state: @|program|::Program,
+    query: @|table_requests|::Query
+) -> Choice {
+    let found: |table_catalog|::Found = |table_catalog|::find(@state.catalog, query, 0);
+    transition found {
+        |table_catalog|::Found::Invalid -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState },
+        |table_catalog|::Found::Missing -> Choice::Missing,
+        |table_catalog|::Found::Match { index } ->
+            match index < 16 && index < state.catalog.count {
+                false -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState },
+                true -> {
+                    let image: |table_catalog|::Image = state.catalog.images[index];
+                    transition image.length >= 36 && image.length <= 256 {
+                        false -> Choice::Failure { reason: |exec|::ExecutionOutcome::InvalidState },
+                        true -> {
+                            let checked: |exec|::ExecutionOutcome = |table_catalog|::validate(@image.bytes[0..image.length]);
+                            transition checked == |exec|::ExecutionOutcome::Success {
+                                false -> Choice::Failure { reason: checked },
+                                true ->
+                                    match |table_placement|::select(@state.store.space, query) {
+                                        |table_placement|::Selection::Failure { reason } ->
+                                            Choice::Failure { reason: |execution_names|::declaration_outcome(reason) },
+                                        |table_placement|::Selection::Ready { placement } ->
+                                            Choice::Install {
+                                                image: image,
+                                                target: |exec|::Target::Null,
+                                                placement: placement
+                                            }
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+    }
+}
+machine can_install(
+    state: @|program|::Program,
+    runtime: @|runtime_model|::Runtime,
+    bytes: @[u8; 256],
+    length: u64
+) -> |exec|::ExecutionOutcome {
+    let base: u64 = runtime.frames[0].namespace_base;
+    transition {
+        base > state.store.space.count || state.store.space.count > 32 || runtime.count == 0 || runtime.count > 4 || length < 36 || length > 256 ->
+            |exec|::ExecutionOutcome::InvalidState,
+        |table_sources|::loaded_buffer(@state.sources, @state.source, bytes, length, 0) -> |exec|::ExecutionOutcome::InvalidTarget,
+        state.sources.count >= 16 -> |exec|::ExecutionOutcome::Capacity,
+        _ -> |exec|::ExecutionOutcome::Success
+    }
+}

@@ -12,6 +12,7 @@ use {pipeline}/linear_field_location.omg as linear;
 use {aml}/operation_regions.omg as regions;
 use {pipeline}/module_initialization.omg;
 use {pipeline}/secondary_tables.omg;
+use {pipeline}/table_sources.omg;
 use {pipeline}/table_catalog.omg;
 use {pipeline}/located_tables.omg;
 use {aml}/table_locations.omg;
@@ -301,14 +302,15 @@ machine append_tables(
 ) -> i32 requires count <= 16 reaches |proc_auth|::StandardOutput terminates by 16 - count {
     transition {
         remaining.length == 0 -> evaluate(state, query, size),
-        count >= 16 -> fail("more than 16 AML tables"),
+        count >= 16 || state.sources.count >= 16 -> fail("more than 16 AML tables"),
         _ -> {
             let header: |headers|::SdtResult = |sdt|::parse(remaining, |headers|::SIGNATURE_SSDT);
             let end: u64 = header.value.length as u64;
             transition header.error == 0 && end >= 36 && end <= remaining.length {
                 false -> fail("invalid secondary SSDT header, length, or checksum"),
                 true -> {
-                    let installed: |module_initialization|::LoadResult = |secondary_tables|::append_checked_at(state, count + 1, @remaining[0..end], 1024, 1024, |names|::root());
+                    let unit: u64 = |table_sources|::next_unit(@state.sources);
+                    let installed: |module_initialization|::LoadResult = |secondary_tables|::append_checked_at(state, unit, @remaining[0..end], 1024, 1024, |names|::root());
                     transition installed.outcome {
                         |module_initialization|::InitializationOutcome::Loaded -> append_tables(state, @remaining[end..remaining.length], query, size, count + 1),
                         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {

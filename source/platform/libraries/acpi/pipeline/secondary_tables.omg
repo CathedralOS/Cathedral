@@ -131,38 +131,45 @@ machine install(
     scope: |model|::Path,
     header: @[u8; 36]
 ) -> |initialization|::LoadResult {
-    let start: u64 = state.length;
-    let count: u64 = state.sources.count;
-    transition {
-        start > 1024 || count >= 16 -> failure(|model|::Outcome::Capacity),
-        terms.length > 1024 - start -> failure(|model|::Outcome::Capacity),
-        _ -> {
-            let end: u64 = start + terms.length;
-            mutable image: [u8; 1024] = state.source;
-            copy(@mutable image, start, terms, 0);
-            mutable staged: |program|::Program;
-            staged.loaded = true;
-            staged.initialized_for_width = true;
-            staged.initial_size = state.initial_size;
-            staged.unit = state.unit;
-            staged.length = end;
-            staged.store = state.store;
-            staged.definitions = state.definitions;
-            staged.sources = state.sources;
-            staged.catalog = state.catalog;
-            let loaded: |initialization|::LoadResult = |initialization|::load_scoped(@image, @mutable staged, start, term_budget, value_budget, scope);
+    mutable staged: |program|::Program = $state;
+    let start: u64 = staged.length;
+    let saved: |model|::Outcome = reserve(@mutable staged, unit, terms, header);
+    transition saved == |model|::Outcome::Success {
+        false -> failure(saved),
+        true -> {
+            let loaded: |initialization|::LoadResult = |initialization|::load_scoped(@mutable staged, start, term_budget, value_budget, scope);
             match loaded.outcome in |initialization|::InitializationOutcome::Loaded {
                 true -> {
-                    staged.source = image;
-                    staged.sources.ranges[count] = |model|::Span { unit: unit, start: start, end: end };
-                    staged.sources.headers[count] = $header;
-                    staged.sources.count = count + 1;
                     $state = staged;
                 },
                 false -> {
                 }
             };
             loaded
+        }
+    }
+}
+// The entire enclosing load is transactional. Reserve the bytes and identity
+// before the first instruction so a nested load sees every active table.
+machine reserve(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    header: @[u8; 36]
+) -> |model|::Outcome {
+    let start: u64 = state.length;
+    let slot: u64 = state.sources.count;
+    transition {
+        start > 1024 || slot >= 16 -> |model|::Outcome::Capacity,
+        terms.length > 1024 - start -> |model|::Outcome::Capacity,
+        _ -> {
+            let end: u64 = start + terms.length;
+            copy(@mutable state.source, start, terms, 0);
+            state.sources.ranges[slot] = |model|::Span { unit: unit, start: start, end: end };
+            state.sources.headers[slot] = $header;
+            state.sources.count = slot + 1;
+            state.length = end;
+            |model|::Outcome::Success
         }
     }
 }
