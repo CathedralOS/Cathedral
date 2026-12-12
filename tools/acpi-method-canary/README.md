@@ -470,8 +470,26 @@ A size that reads an OperationRegion Field produces a detached read request,
 including inside a method-local Name initializer. The public runner checks
 the one-byte SystemMemory access at 0x40000. A missing name, truncated
 NameSeg and oversized Buffer report MissingObject, Truncated and Capacity
-respectively. Method calls and arithmetic inside these nested size operands
-still need execution support. [Named-size fixture](named_package_sizes.omg)
+respectively. [Named-size fixture](named_package_sizes.omg)
+
+Computed sizes inside a method’s package run on the ordinary method operand
+stack with the caller’s remaining work budget. A size method in PKGTERMS
+changes a namespace Integer from two to four. Three successive Buffers in
+the same Package retained lengths two, four and four. SNAP encodes those
+lengths as 244. ACPIExec 20250404 returned 244 as well. Both implementations
+also returned three for a nested SizeOf whose operand constructs another
+Package, and four-byte Buffers for a method-local Name and a size method
+returning the String "04".
+
+During materialization the parser remembers up to 128 evaluated sizes in a
+frame. A later size method cannot repeat an earlier call or change the
+length of an earlier Buffer. A new loop iteration evaluates its sizes again.
+The checked cases cover an outer runtime VarPackage, an omitted member, a
+surplus initializer, the enclosing byte limit, DivideByZero and the original
+SystemMemory read request from inside Add. The public runner also exercises
+an isolated no-argument size method with a counter. A direct method call as
+a VarPackage count still produces AE_AML_NO_RETURN_VALUE in ACPIExec on the
+MIXD and OUTR fixtures. [Computed-size fixture](computed_package_sizes.omg)
 
 ### Named fields in method-created Packages
 

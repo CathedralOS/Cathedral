@@ -22,6 +22,7 @@ use dereference.omg;
 use reference_of.omg;
 use index_execution.omg;
 use package_literals.omg;
+use package_size_terms.omg;
 use byte_literals.omg;
 use indexed_store.omg;
 use relation_execution.omg;
@@ -46,6 +47,7 @@ public machine retire_operation(
     operation: |execution_model|::Operation
 ) -> |execution_model|::ExecutionOutcome {
     transition operation.opcode {
+        |package_size_terms|::SIZE_OPERAND -> |package_size_terms|::resume(input, space, frame, operation),
         0x5b21 -> integer_service(input, space, frame, operation.operands[0]),
         0x5b22 -> integer_service(input, space, frame, operation.operands[0]),
         0x5b32 -> integer_service(input, space, frame, operation.operands[2]),
@@ -647,14 +649,24 @@ machine sized_object(
                 |execution_model|::ExecutionOutcome::Success -> {
                     let status: |execution_model|::ExecutionOutcome = match op.opcode {
                         0x11 -> |byte_literals|::sized_buffer(input, store, frame, converted.slot.number, op.predicate),
-                        _ -> |package_literals|::sized(input, store, frame, converted.slot.number, op.predicate)
+                        _ -> {
+                            let context: |execution_model|::PackageParse = |execution_model|::PackageParse {
+                                mode: |execution_model|::PackageMode::Counted { count: converted.slot.number },
+                                start: op.predicate,
+                                members: frame.pc,
+                                end: op.body_end,
+                                parent_end: op.parent_end,
+                                mark: frame.package_sizes.count
+                            };
+                            |package_literals|::construct(input, store, frame, context)
+                        }
                     };
-                    transition status {
-                        |execution_model|::ExecutionOutcome::Success -> {
+                    transition status == |execution_model|::ExecutionOutcome::Success && op.opcode == 0x11 {
+                        true -> {
                             frame.end = op.parent_end;
                             status
                         },
-                        _ -> status
+                        false -> status
                     }
                 },
                 _ -> converted.outcome

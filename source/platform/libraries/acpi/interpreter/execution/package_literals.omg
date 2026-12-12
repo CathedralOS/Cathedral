@@ -13,6 +13,8 @@ use {aml}/buffer_field_values.omg as fields;
 use field_operands.omg;
 use package_members.omg;
 use generic_values.omg;
+use name_declarations.omg;
+use package_size_terms.omg;
 
 public machine contribute(
     input: @[u8; 1024],
@@ -25,37 +27,65 @@ public machine contribute(
         frame.source_length > 1024 || frame.end > frame.source_length || frame.pc >= frame.end || store.space.object_count > 64 ->
             |execution|::ExecutionOutcome::InvalidState,
         _ -> {
-            let base: |model|::Namespace = base_namespace(store, frame);
-            let parsed: |package_members|::Parsed = |package_members|::read(input, store, frame, base, false, 0);
-            let start: u64 = frame.pc;
-            match parsed.outcome == |execution|::ExecutionOutcome::Success {
-                true -> publish(input, store, frame, parsed.value, base.object_count, start),
-                false -> parsed.outcome
-            }
+            let context: |execution|::PackageParse = |execution|::PackageParse {
+                mode: |execution|::PackageMode::Literal,
+                start: frame.pc,
+                members: frame.pc,
+                end: frame.end,
+                parent_end: frame.end,
+                mark: frame.package_sizes.count
+            };
+            construct(input, store, frame, context)
         }
     }
 }
-machine base_namespace(
-    store: @|model|::ObjectStore,
-    frame: @|execution|::Frame
-) -> |model|::Namespace {
-    match frame.operation_count == 0 {
-        true -> |namespace|::empty(),
-        false -> store.space
-    }
-}
-machine sized(
+
+machine construct(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
-    count: u64,
-    start: u64
+    context: |execution|::PackageParse
 ) -> |execution|::ExecutionOutcome {
-    let base: |model|::Namespace = base_namespace(store, frame);
-    let parsed: |package_members|::Parsed = |package_members|::read(input, store, frame, base, true, count);
-    match parsed.outcome == |execution|::ExecutionOutcome::Success {
-        true -> publish(input, store, frame, parsed.value, base.object_count, start),
-        false -> parsed.outcome
+    let base: |model|::Namespace = match frame.operation_count == 0 && !(context.mode in |execution|::PackageMode::Declaration) {
+        true -> |namespace|::empty(),
+        false -> store.space
+    };
+    let count: u64 = match context.mode {
+        |execution|::PackageMode::Counted { count } -> count,
+        _ -> 0
+    };
+    frame.package_sizes.cursor = context.mark;
+    frame.package_sizes.pending_end = 0;
+    let parsed: |package_members|::Parsed = |package_members|::read(
+        input,
+        store,
+        frame,
+        base,
+        context.members,
+        context.mode in |execution|::PackageMode::Counted,
+        count
+    );
+    transition frame.package_sizes.pending_end != 0 && parsed.outcome == |execution|::ExecutionOutcome::Success {
+        true -> |package_size_terms|::suspend(frame, context),
+        false -> {
+            frame.package_sizes.count = context.mark;
+            let status: |execution|::ExecutionOutcome = match parsed.outcome == |execution|::ExecutionOutcome::Success {
+                false -> parsed.outcome,
+                true ->
+                    match context.mode {
+                        |execution|::PackageMode::Declaration { name } -> |name_declarations|::publish(input, store, frame, context, parsed.value, name),
+                        _ -> publish(input, store, frame, parsed.value, base.object_count, context.start)
+                    }
+            };
+            match status == |execution|::ExecutionOutcome::Success {
+                true -> {
+                    frame.end = context.parent_end;
+                },
+                false -> {
+                }
+            };
+            status
+        }
     }
 }
 machine publish(
