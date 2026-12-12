@@ -424,7 +424,7 @@ PCI_Config regions expose their scope-local AML address properties with individu
 
 Normal SystemMemory and x86 SystemIO fields expose their checked native address interval and bit masks. Three pinned Rust handler tests provide the word, byte and partial-word reference cases. [Results and range limits](source/platform/libraries/acpi/pipeline/PORT.md#systemmemory-and-systemio-field-addresses)
 
-An unresolved integer Store into a named normal Field retains its declaring OperationRegion and operand. The original method-local region test reports the supplied base even after the method drops its private namespace. [Reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#normal-field-requests-at-the-region-boundary)
+An unresolved integer Store into a named normal Field retains its declaring OperationRegion and operand. Arithmetic result destinations report the first required read or write, including Divide’s ordered remainder and quotient. The original method-local region test reports the supplied base even after the method drops its private namespace. [Reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#normal-field-requests-at-the-region-boundary)
 
 A named BankField request retains the selector Store and the following payload read or Store, including both declaring regions. [Original recording-handler comparison](source/platform/libraries/acpi/interpreter/execution/PORT.md#bank-selection-at-the-field-service-boundary)
 
