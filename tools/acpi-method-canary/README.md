@@ -520,6 +520,25 @@ the String "four" via CopyObject. Both reject a second Name at the same path
 within one invocation. A duplicate, a source-unit mismatch, and a one-slot
 shortfall leave the new binding unpublished.
 
+## Aliases inside methods
+
+Alias resolves its source in the executing method's namespace and installs
+the target name for that invocation. A write through the alias reaches the
+original object. Retirement removes the alias name on success and error.
+The referenced object retains its own lifetime, including when a method
+creates a Name and then aliases it.
+
+A 144-byte DSDT assembled with iASL 20250404 calls a method twice to
+increment a global from three to five. A second method increments its
+own temporary Name through an alias and returns 0x13. A third creates
+an alias and divides by zero. The global remains readable at five.
+Cathedral and ACPIExec agree on all four results.
+
+In a second table, Add takes two calls to a method that increments and
+returns the aliased global. Cathedral snapshots each returned Integer and
+adds four and five. ACPIExec reports ten. The pinned Rust interpreter
+reports a name collision on the second invocation. [Native checks](method_aliases.omg)
+
 ## OperationRegion and Field inside methods
 
 OperationRegion evaluates its base and length in the active method. Field

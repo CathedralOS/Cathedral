@@ -487,6 +487,9 @@ Nested Package initializers now evaluate register-sized Buffer and VarPackage
 members. The pinned complex_package method builds its eight-level package and
 reaches the Debug service. [Corpus run and control](tools/acpi-method-canary/upstream/README.md)
 
+Method-local Alias declarations share their source object. Returning or
+failing removes the alias name and preserves its source. [Invocation and lifetime checks](tools/acpi-method-canary/README.md#aliases-inside-methods)
+
 The interpreter can now execute method-local Name declarations. Returned
 data survives namespace retirement. Two unmodified embedded String Store
 examples match ACPIExec. [Name declaration checks](tools/acpi-method-canary/README.md#name-declarations-inside-methods)
