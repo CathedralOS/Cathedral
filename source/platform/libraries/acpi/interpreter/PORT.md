@@ -423,3 +423,20 @@ widths. A separate String duration reached the service after Integer
 conversion in Cathedral and ran to completion in ACPICA. The pinned interpreter
 rejected the String before invoking its handler.
 [Timing cases](../../../../../tools/acpi-method-canary/timing_operands.omg)
+
+## Full-method conversion comparisons
+
+A 326-byte original DSDT defines 17 methods that convert, slice or inspect
+named data. Its revision 1 and revision 2 forms share the same AML body.
+The public caller checks each result's type and complete bytes or integer.
+The table exercises explicit ToBuffer, ToInteger, ToString, ToDecimalString
+and ToHexString, Mid on a String and Buffer, SizeOf on both kinds and a
+ToHexString write to Local0. ToBuffer of 0x12345678 returns four or eight
+little-endian bytes according to the DSDT revision.
+
+All 34 results match ACPICA 20250404. The pinned Rust interpreter matches 32.
+Its ToString includes the first zero byte when the requested maximum reaches
+the terminator. ACPICA and Cathedral return the two bytes 0x41 and 0x42 from
+the four-byte source 0x41, 0x42, 0x00, 0x44. A one-byte requested maximum
+returns 0x41 on all three interpreters.
+[Executable DSDT and expected values](../../../../../tools/acpi-method-canary/conversion_methods.omg)
