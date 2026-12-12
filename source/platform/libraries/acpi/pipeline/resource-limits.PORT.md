@@ -66,8 +66,10 @@ integration is claimed by this resource milestone.
 DefLoadTable uses the ordinary bounded evaluator for six TermArgs. The first
 five operands undergo implicit String conversion for the signature, OEM ID,
 table ID, root path and parameter path. The last operand is the parameter
-object. A complete request reaches UnresolvedService because the interpreter
-has a single supplied definition block. The table provider owns signature
+object. ACPI 6.6 section 19.6.78 limits the converted signature to four
+characters, the OEM ID to six and the OEM table ID to eight. Longer header
+selectors return Bounds. The two namespace paths retain their separate
+String limits. Without a supplied catalog a valid request reaches UnresolvedService. The table provider owns signature
 matching, root lookup and installation of an additional table. A failure
 during module initialization discards the candidate namespace.
 
@@ -78,6 +80,11 @@ interpreter returned LibUnimplemented. At both integer widths Cathedral
 returned UnresolvedService and retained the same counter without installing
 a table. Additional cases cover an integer selector, an unsupported package
 selector, a missing sixth argument and module rollback.
+A 288-byte table tests exact-width IDs, empty OEM selectors, longer paths
+and each overlong header selector using a shared six-call counter. ACPICA
+20250404 reported AE_AML_STRING_LIMIT for the seven-character OEM ID and
+nine-character table ID. It returned zero for a five-character signature.
+Cathedral applies the four-character signature limit in the specification.
 [LoadTable fixture](../../../../../tools/acpi-method-canary/load_table.omg)
 
 Firmware preparation reserves eight namespace entries and two object slots for the root, standard scopes, predefined revision and Global Lock identity. [Starting namespace](PORT.md#initial-firmware-namespace)
