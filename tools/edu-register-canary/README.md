@@ -117,6 +117,13 @@ GSI 19 directly. Each link returns exactly one IRQ. The check rejects a
 truncated DSDT and checksum-correct variants changing any of the three IRQs.
 [Native check](pinned_link_objects.omg)
 
+The same command accepts a method-defined `_PRT`. The default host run also
+checks a 212-byte variant of PRTTST in which the method returns the three
+rows and its first row names an alias of LNKA. After method return, the
+decoder finds the original Device and its `_CRS`. The native check and ACPICA
+20250404 identify LNKA and LNKB. Replacing the second link
+with an Event or selecting a missing resource index fails the host check.
+
 ### Check the raw routing package
 
 The disassembly identifies `\_SB.PCI0.PRTA` as the static package returned
