@@ -2,6 +2,8 @@
 // iASL -oa. EVT0 and ALIA address the same counter. NEXT records timeout evaluation.
 use {aml}/model.omg;
 use {aml}/namespace.omg;
+use {aml}/names.omg;
+use {execution}/engine.omg;
 use {execution}/execution_model.omg as exec;
 use {integers}/integers.omg;
 use {pipeline}/program.omg;
@@ -43,7 +45,7 @@ machine width(size: |integers|::IntegerSize) -> bool {
     let poll: bool = |methods|::number(|methods|::call(st, size, 0x4c4c4f50), 0);
     let empty: bool = |methods|::number(|methods|::call(st, size, 0x54504d45), ones);
     let used: bool = |methods|::number(|methods|::call(st, size, 0x44455355), ones);
-    let pending: bool = |methods|::error(|methods|::call(st, size, 0x454d4954), |exec|::ExecutionOutcome::UnresolvedService);
+    let pending: bool = finite_wait(|methods|::call(st, size, 0x454d4954));
     let calls: bool = |methods|::number(|methods|::call(st, size, 0x44414552), 1);
     let reference: bool = |methods|::number(|methods|::call(st, size, 0x30464552), 0);
     let temporary: bool = |methods|::number(|methods|::call(st, size, 0x504d4554), 0) && |methods|::number(|methods|::call(st, size, 0x504d4554), 0);
@@ -61,7 +63,36 @@ machine width(size: |integers|::IntegerSize) -> bool {
         },
         false -> false
     };
-    ready.outcome == |model|::Outcome::Success && pairs && poll && empty && used && pending && calls && reference && temporary && saturated && wrong_object(input, size)
+    ready.outcome == |model|::Outcome::Success && pairs && poll && empty && used && pending && calls && reference && temporary && saturated && wrong_object(input, size) && private_wait(input, size)
+}
+
+machine finite_wait(result: |engine|::ExecutionResult) -> bool {
+    |methods|::error(result, |exec|::ExecutionOutcome::UnresolvedService) && match result.host_request {
+        |exec|::HostRequest::EventWait {named, path, timeout} ->
+            named && |names|::path_equal(path, |methods|::path(0x30545645)) && match timeout {
+                |exec|::WaitTimeout::Finite {milliseconds} -> milliseconds == 1,
+                _ -> false
+            },
+        _ -> false
+    }
+}
+
+// Reset the method-local event in TEMP where the original fixture signals it.
+// Its namespace entry retires before the caller inspects the pending wait.
+machine private_wait(input: [u8; 1024], size: |integers|::IntegerSize) -> bool {
+    mutable changed: [u8; 1024] = input;
+    changed[203] = 0x26;
+    mutable ready: |program|::Prepared = |program|::prepare_program(changed, BODY.length, 1, 128, 128);
+    let result: |engine|::ExecutionResult = |methods|::call(@mutable ready.program, size, 0x504d4554);
+    mutable expected: |model|::Path = |methods|::path(0x504d4554);
+    expected.count = 2;
+    expected.segments[1] = 0x30434f4c;
+    ready.outcome == |model|::Outcome::Success && |methods|::error(result, |exec|::ExecutionOutcome::UnresolvedService)
+        && match result.host_request {
+            |exec|::HostRequest::EventWait {named, path, timeout} ->
+                named && |names|::path_equal(path, expected) && (timeout in |exec|::WaitTimeout::Indefinite),
+            _ -> false
+        }
 }
 
 // Use a Method name in the Event position of POLL. Reading SuperName must

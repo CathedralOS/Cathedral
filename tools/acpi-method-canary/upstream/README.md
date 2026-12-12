@@ -498,3 +498,9 @@ alias to a nested device can produce `Notify Device \PARN.CHD0
 0x0000000000000080` on one line. The request remains available after an
 initializer fails or a method's private names retire.
 [Receiver and alias checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#notification-receivers-at-the-service-boundary)
+
+
+An empty Event with a positive timeout reports its resolved receiver and
+either a millisecond count or an indefinite wait under `--service-request`.
+Polling an empty Event and consuming an available signal complete immediately.
+[Event wait examples and limits](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)

@@ -233,6 +233,22 @@ current integer width. A positive or indefinite wait on an empty event
 requires the scheduler and returns UnresolvedService. Signal reports Capacity
 if the counter is full. Method-local events have invocation lifetime.
 
+When a wait needs the scheduler, the request includes the primary name of
+the Event and its effective timeout. Aliases and references identify the
+same Event. A method-local name survives in the report after the method
+namespace retires. Timeouts from 1 through 65,534 specify milliseconds.
+Values of 65,535 and above wait indefinitely after conversion to the DSDT
+Integer width. For example, 0x100000001 requests one millisecond with
+32-bit Integers and an indefinite wait with 64-bit Integers.
+
+The public runner passed 156 checks across both widths and three table
+arrangements, including nested Load rollback, polling and invalid operands.
+With the original Rust interpreter at the pin, a 65,534 ms wait timed out
+after 6,554 simulated 10 ms sleeps. Values at and above the cutoff still
+acquired the signal posted by the handler on its 6,600th sleep. ACPICA
+agreed on both the immediately available signal and the empty poll.
+[ACPI 6.6 Wait](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#wait-wait-for-a-synchronization-event)
+
 A 280-byte iASL table covers paired signals, alias reset, polling, timeout
 method effects and method-local events. The pinned Rust interpreter agrees
 on repeated signals and acquiring a signaled event with a positive timeout.
