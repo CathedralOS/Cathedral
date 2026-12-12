@@ -148,7 +148,9 @@ device presence. [ACPI 6.6 §6.5.1](https://uefi.org/specs/ACPI/6.6/06_Device_Co
 and [§7.2.4](https://uefi.org/specs/ACPI/6.6/07_Power_and_Performance_Mgmt.html#sta-power-resource-status)
 
 The first failure records its path, outcome, method offset and consumed steps.
-Earlier AML effects remain in the Program. A second attempt on that Program
+A method failure also retains its detached host request or Field request and
+connection bytes. This includes values created in a nested method before its
+private names retire. Earlier AML effects remain in the Program. A second attempt on that Program
 reports `AlreadyStarted`. Invalid input bounds or a mismatched DSDT width
 are rejected before the stage starts. Region reads stop at the existing
 service boundary. The live kernel has no automatic invocation of this stage.

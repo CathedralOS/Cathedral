@@ -5,6 +5,9 @@ use {pipeline}/program.omg;
 use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {execution}/execution_model.omg as exec;
+use {execution}/field_request.omg as requests;
+use {execution}/connection_buffer.omg as connections;
+use {aml}/operation_regions.omg as regions;
 use {integers}/integers.omg;
 use module_terms.omg as terms;
 use method_regions.omg as methods;
@@ -70,6 +73,18 @@ const KINDS: [u8; 176] = [
     0x53, 0x54, 0x41, 0x00, 0xa4, 0x0a, 0x09, 0x14, 0x0c, 0x5f, 0x49, 0x4e,
     0x49, 0x00, 0x4d, 0x41, 0x52, 0x4b, 0x0a, 0x04
 ];
+const DEBUG: [u8; 109] = [
+    0x08, 0x54, 0x52, 0x43, 0x45, 0x00, 0x14, 0x23, 0x48, 0x45, 0x4c, 0x50,
+    0x00, 0x08, 0x54, 0x45, 0x4d, 0x50, 0x11, 0x06, 0x0a, 0x03, 0x11, 0x00,
+    0x8f, 0x75, 0x54, 0x52, 0x43, 0x45, 0x70, 0x54, 0x45, 0x4d, 0x50, 0x5b,
+    0x31, 0x75, 0x54, 0x52, 0x43, 0x45, 0x5b, 0x82, 0x1e, 0x44, 0x45, 0x56,
+    0x30, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x43, 0x41, 0x54, 0x30, 0x30,
+    0x30, 0x31, 0x00, 0x14, 0x0a, 0x5f, 0x49, 0x4e, 0x49, 0x00, 0x48, 0x45,
+    0x4c, 0x50, 0x5b, 0x82, 0x21, 0x5a, 0x5a, 0x5a, 0x30, 0x08, 0x5f, 0x48,
+    0x49, 0x44, 0x0d, 0x43, 0x41, 0x54, 0x30, 0x30, 0x30, 0x32, 0x00, 0x14,
+    0x0d, 0x5f, 0x49, 0x4e, 0x49, 0x00, 0x70, 0x0a, 0x77, 0x54, 0x52, 0x43,
+    0x45
+];
 public machine check() -> bool {
     width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
 }
@@ -99,7 +114,7 @@ machine width(size: |integers|::IntegerSize) -> bool {
         },
         false -> false
     };
-    success && refused && stopped && shared && short.steps == 1 && short.visited == 0 && trace(@limited.program) == 0 && boundary(size) && kinds(size)
+    success && refused && stopped && shared && short.steps == 1 && short.visited == 0 && trace(@limited.program) == 0 && boundary(size) && kinds(size) && debugger(size)
 }
 machine boundary(size: |integers|::IntegerSize) -> bool {
     mutable input: [u8; 1024];
@@ -109,6 +124,13 @@ machine boundary(size: |integers|::IntegerSize) -> bool {
     let repeat: |devices|::Progress = |devices|::initialize(@mutable initialized.program, size, 1024);
     let failed: bool = match result.outcome { |devices|::Outcome::MethodFailure { reason } -> (reason == |exec|::ExecutionOutcome::UnresolvedRegion), _ -> false };
     initialized.outcome in |init|::InitializationOutcome::Loaded && failed && result.steps > 0 && result.initialized_devices == 0
+        && result.host_request in |exec|::HostRequest::None && repeat.host_request in |exec|::HostRequest::None
+        && result.field_fault.connection in |connections|::Snapshot::None && repeat.field_fault.request in |requests|::Request::None
+        && match result.field_fault.request {
+            |requests|::Request::Normal {region, field, access} -> region.space in |regions|::Space::SystemMemory && region.base == 0 && region.length == 4
+                && field.bit_offset == 0 && field.bit_length == 8 && access in |requests|::Access::Read,
+            _ -> false
+        }
         && result.path.count == 2 && result.path.segments[0] == 0x30564544 && result.path.segments[1] == 0x4154535f && repeat.outcome in |devices|::Outcome::AlreadyStarted && repeat.steps == 0 && trace(@initialized.program) == 1
 }
 machine trace(state: @|program|::Program) -> u64 {
@@ -125,4 +147,23 @@ machine kinds(size: |integers|::IntegerSize) -> bool {
     let result: |devices|::Progress = |devices|::initialize(@mutable initialized.program, size, 1024);
     initialized.outcome in |init|::InitializationOutcome::Loaded && result.outcome in |devices|::Outcome::Complete
         && result.visited == 5 && result.initialized_devices == 3 && trace(@initialized.program) == 0x134
+}
+
+machine debugger(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@DEBUG[..], @mutable input, 0);
+    mutable loaded: |init|::Initialized = |init|::prepare(input, DEBUG.length, 1, size, 512, 512);
+    let before: u64 = loaded.program.store.space.count;
+    let result: |devices|::Progress = |devices|::initialize(@mutable loaded.program, size, 1024);
+    let repeated: |devices|::Progress = |devices|::initialize(@mutable loaded.program, size, 1024);
+    loaded.outcome in |init|::InitializationOutcome::Loaded
+        && match result.outcome { |devices|::Outcome::MethodFailure {reason} -> reason == |exec|::ExecutionOutcome::UnresolvedService, _ -> false }
+        && match result.host_request {
+            |exec|::HostRequest::DebugBytes {string, length, bytes} -> !string && length == 3 && bytes[0] == 0x11 && bytes[1] == 0 && bytes[2] == 0x8f,
+            _ -> false
+        }
+        && result.path.count == 2 && result.path.segments[0] == 0x30564544 && result.path.segments[1] == 0x494e495f
+        && result.field_fault.request in |requests|::Request::None && result.field_fault.connection in |connections|::Snapshot::None
+        && result.initialized_devices == 0 && trace(@loaded.program) == 1 && loaded.program.store.space.count == before
+        && repeated.outcome in |devices|::Outcome::AlreadyStarted && repeated.steps == 0 && repeated.host_request in |exec|::HostRequest::None
 }

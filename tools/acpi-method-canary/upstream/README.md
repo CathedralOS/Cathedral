@@ -46,6 +46,24 @@ packed TermLists, excluding every 36-byte table header.
 cat base.aml devices.aml methods.aml | build/acpi-upstream/omega-program --tables 64 '\LAST'
 ```
 
+### Running device initialization
+
+Pass `--initialize-devices` after the width to run the root, system-bus and
+device initializers after loading the supplied tables. With an absolute path,
+the query sees the resulting Program. Without a path, the runner prints the
+number of initialized devices.
+
+```sh
+cat base.aml devices.aml | upstream-method --tables 64 --initialize-devices '\TRCE'
+```
+
+An initializer that stops on a Field, wait, or host operation reports the
+initializer path and fault offset before any subsequent query runs. A serial
+Store includes the payload and connection descriptor. With `--debugger`, a
+write to Debug includes the detached value. The library retains changes made
+before the stop and refuses a second initialization of that Program.
+[Initialization order and bounds](../../../source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
+
 ### Selecting package members
 
 Append up to eight zero-based decimal indices (0 through 63) to a named
