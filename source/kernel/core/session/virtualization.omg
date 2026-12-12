@@ -1,0 +1,97 @@
+// Parent-selected syscall views. A tree spawn encodes a VK descriptor
+// in the loan count word. The old untagged counts retain their meaning.
+// No user pointers or executable callbacks cross this boundary.
+use session.omg as sess;
+
+const CLOCK_TAG: u64 = 0x564b000000000000u64;
+const HEADER_MASK: u64 = 0xffff00000000fe00u64;
+
+public machine loan_count(
+    word: u64
+) -> u64 {
+    transition word & HEADER_MASK == CLOCK_TAG {
+        true -> (word & 0xffu64),
+        _ -> (word)
+    }
+}
+
+public machine shift_ticks(
+    word: u64
+) -> u64 {
+    transition word & HEADER_MASK == CLOCK_TAG {
+        true -> ((word >> 16u64) & 0xffffffffu64),
+        _ -> (0u64)
+    }
+}
+
+public machine redirects(
+    word: u64
+) -> bool {
+    word & HEADER_MASK == CLOCK_TAG && word & 0x100u64 != 0u64
+}
+
+// A descendant may supply a new local endpoint. It cannot re-open COM1
+// by omitting the descriptor or inheriting another process's handle.
+public machine child_diagnostics(
+    s: @|sess|::Session,
+    owner: u64,
+    redirect: bool
+) -> |sess|::Diagnostics {
+    transition {
+        redirect -> (|sess|::Diagnostics::Endpoint),
+        diagnostics(s, owner) in |sess|::Diagnostics::Serial -> (|sess|::Diagnostics::Serial),
+        _ -> (|sess|::Diagnostics::Disabled)
+    }
+}
+
+public machine diagnostics(
+    s: @|sess|::Session,
+    slot: u64
+) -> |sess|::Diagnostics {
+    transition {
+        slot >= |sess|::MAX_TASKS -> (|sess|::Diagnostics::Disabled),
+        !s.child_launch_present[slot] -> (|sess|::Diagnostics::Serial),
+        _ -> lookup(s, s.child_launch[slot])
+    }
+    machine lookup(
+        s: @|sess|::Session,
+        index: u64
+    ) -> |sess|::Diagnostics {
+        transition index < |sess|::MAX_LAUNCHES {
+            true -> (s.launches[index].diagnostics),
+            _ -> (|sess|::Diagnostics::Disabled)
+        }
+    }
+}
+
+// Root tasks use the physical clock. Every successful spawn composes a
+// fresh view from the actual launcher, even when reusing a lent launch.
+public machine offset(
+    s: @|sess|::Session,
+    slot: u64
+) -> u64 {
+    transition {
+        slot >= |sess|::MAX_TASKS -> (0u64),
+        !s.child_launch_present[slot] -> (0u64),
+        _ -> lookup(s, s.child_launch[slot])
+    }
+    machine lookup(
+        s: @|sess|::Session,
+        index: u64
+    ) -> u64 {
+        transition index < |sess|::MAX_LAUNCHES {
+            true -> (s.launches[index].tick_offset),
+            _ -> (0u64)
+        }
+    }
+}
+
+// Convert once on syscall entry. The wake queues and scheduler keep
+// enclosing time, including across u64 wrap, cancellation and suspension.
+public machine deadline(
+    s: @|sess|::Session,
+    slot: u64,
+    local: u64
+) -> u64 {
+    local -% offset(s, slot)
+}

@@ -24,13 +24,23 @@ For a user-installed LLVM toolchain, append its binary directory after the Omega
 ## VS Code launches
 
 Choose a [launch](../../.vscode/launch.json) in Run and Debug before pressing
-F5. The two desktop choices use the same distribution and AC'97 audio.
+F5. **Native Windows** opens the [interactive workspace](../native-desktop/README.md)
+with three linked apps. The QEMU choices below use the full distribution and AC'97 audio.
 Close the previous window before starting another run.
 
 | Desktop | Windows | Linux and macOS | Data disk under `build/boot-harness-rs/` |
 | --- | --- | --- | --- |
 | Fresh disk every run | `interactive-fresh` | `interactive-fresh-stage` | Replaces only `<mode>/guest.raw` on each launch. |
+| Hardware acceleration | `interactive-hardware` | `interactive-hardware-stage` on Linux x86-64 only | Replaces only `<mode>/guest.raw` on each launch. |
+| Try build/preview.elf | `interactive-app` | `interactive-app-stage` | Adds Preview to a fresh `<mode>/guest.raw`. |
 | Keep changes on saved disk | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. Guest writes persist. |
+
+Hardware acceleration runs the full guest kernel and independently built
+Cathedral executables. QEMU supplies the virtual machine and opens the window.
+On Windows x86-64 enable Windows Hypervisor Platform and check that
+`qemu-system-x86_64 -accel help` lists `whpx`. On Linux x86-64 the user
+needs access to `/dev/kvm`. A missing accelerator fails the launch. For a
+software reference run on any supported host, choose **Fresh disk every run**.
 
 The staged modes write `qemu.args` so the terminal can start QEMU with the
 host's graphics and audio settings. Windows starts QEMU from the harness.
@@ -47,6 +57,29 @@ run `cargo build --locked --release -p omega --bin omega --target-dir ../Cathedr
 from the Omega repository. Other installs can use `omega` on PATH.
 For guests, install QEMU x86-64, OVMF and LLVM. Windows also searches
 `%ProgramFiles%\qemu`. Use `OVMF` and `LLVM_BIN` to override discovery.
+
+## Try an independently built app
+
+Put a trusted, prebuilt Cathedral x86-64 app at `build/preview.elf`.
+For a local example use the `program.elf` produced by the
+[Colors native package](../../source/distribution/applications/colors/native/build.omg)
+under `build/omega-user/distribution/applications/colors/native/` after a
+desktop build. Choose **Desktop · QEMU · Try build/preview.elf · Fresh disk**
+and press **F5**. Create a user and enter that workspace. Use the arrow at
+the right edge of the last app tile to page through the catalogue. Open
+**Preview** on the second page, next to Tone.
+Replace the file between runs to try a different program.
+
+Only these two modes read that file. The installer trims a copy, assigns a
+display title and installs it under `Preview` in the user template. The
+guest's ordinary Matrix and ELF admission paths handle the executable
+and its declared imports. An app must support the services of the stock
+desktop. A missing or untrimmable file stops staging. A guest can still
+refuse a structurally valid executable or an unsatisfied service request.
+
+This tests an installed app in the full QEMU guest. The Windows launcher
+never maps the supplied app into its own address space. Network installation
+and replacing a live application are separate operations.
 
 ## Choosing a test
 
@@ -237,7 +270,7 @@ disk verification can fall outside these intervals. Reject failed runs
 from a timing sample and retain their diagnostics. The serial, pixel and
 disk assertions still determine success.
 
-Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `interactive-app`, `interactive-app-stage`, `interactive-hardware`, `interactive-hardware-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.
 

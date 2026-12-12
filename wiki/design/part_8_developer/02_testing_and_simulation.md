@@ -76,8 +76,13 @@ controlled implementation. For example, the parent can offer a smaller
 display and withdraw it mid-request. The same programs can run at boot
 or inside this subtree if the parent supplies what they need. The
 [native gate](../../spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
-still comes through normal process startup. A foreign test adapter can
-exercise the service protocol separately.
+still comes through normal process startup. A matrix may virtualize
+syscalls at that boundary. In the [upstream scenario](../../../source/distribution/lab/supervision/process/scenarios/matrix.omg)
+the same installed program observes two different clock origins across
+launches. Its timed waits use its local ticks while the supervisor's timeout
+stays independent. A foreign runtime may implement the same ABI if it
+enforces the same isolation and safety constraints. The application-level
+test adapters exercise a smaller service protocol separately.
 
 Keep the supervising process alive. Launch the subtree, run one scenario,
 retire it and check the grants and budget before the next launch. The

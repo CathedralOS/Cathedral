@@ -1,0 +1,69 @@
+// Exercise the session's public syscall boundary on both sides of tick wrap.
+// The real spawn path and loan reuse run in omega-matrix-upstream-test.
+use {contracts}/user.omg;
+use {session}/session.omg;
+use {session}/tasks.omg;
+use {session}/time_resources.omg as time;
+use {session}/virtualization.omg as view;
+use {hosted}/channel.omg;
+use {hosted}/fixture.omg;
+
+public machine run() -> bool {
+    mutable s: |session|::Session;
+    let start: u64 = 0xfffffffffffffffeu64;
+    transition {
+        !records() || !|fixture|::start(@mutable s, start) -> false,
+        _ -> exercise(@mutable s, start)
+    }
+}
+
+machine records() -> bool {
+    mutable bytes: [u8; 176];
+    bytes[63] = 0x56;
+    bytes[62] = 0x4b;
+    bytes[58] = 9;
+    let tagged: bool = match |tasks|::parse_spawn_bytes(@bytes[..], true) {
+        |tasks|::SpawnParseOutcome::Ok { req } -> req.shift_ticks == 9 && req.delegated_count == 0,
+        _ -> false
+    };
+    bytes[57] = 1;
+    let missing: bool = |tasks|::parse_spawn_bytes(@bytes[..], true) in |tasks|::SpawnParseOutcome::Err;
+    bytes[8] = 1;
+    bytes[16] = 42;
+    let redirected: bool = match |tasks|::parse_spawn_bytes(@bytes[..], true) {
+        |tasks|::SpawnParseOutcome::Ok { req } -> req.redirect && req.initial[0] == 42,
+        _ -> false
+    };
+    bytes[57] = 2;
+    let reserved: bool = |tasks|::parse_spawn_bytes(@bytes[..], true) in |tasks|::SpawnParseOutcome::Err;
+    bytes[57] = 0;
+    bytes[56] = 15;
+    let oversized: bool = |tasks|::parse_spawn_bytes(@bytes[..], true) in |tasks|::SpawnParseOutcome::Err;
+    bytes[56] = 0;
+    bytes[63] = 0;
+    let unknown: bool = |tasks|::parse_spawn_bytes(@bytes[..], true) in |tasks|::SpawnParseOutcome::Err;
+    bytes[62] = 0;
+    bytes[58] = 0;
+    tagged && missing && redirected && reserved && oversized && unknown && match |tasks|::parse_spawn_bytes(@bytes[..], true) {
+        |tasks|::SpawnParseOutcome::Ok { req } -> req.shift_ticks == 0 && req.delegated_count == 0,
+        _ -> false
+    }
+}
+
+machine exercise(s: @mutable |session|::Session, start: u64) -> bool {
+    s.child_launch_present[0] = true;
+    s.child_launch[0] = 0;
+    s.launches[0].tick_offset = 9;
+    s.child_launch_present[1] = true;
+    s.child_launch[1] = 1;
+    s.launches[1].tick_offset = 18;
+    let handle: |session|::SyscallOutcome = |time|::session_time_op(s, 0, |user|::CLOCK_HANDLE, 0, 0, start, 23, true);
+    let clock: |session|::SyscallOutcome = |time|::session_time_op(s, 0, |user|::CLOCK_READ, handle.value, 8, start, 23, true);
+    let denied: |session|::SyscallOutcome = |time|::session_time_op(s, 1, |user|::CLOCK_HANDLE, 0, 0, start, 23, true);
+    let rx: |session|::SyscallOutcome = |channel|::simple(s, 0, |user|::IPC_HANDLE, 0, 0, start);
+    let wait: |session|::SyscallOutcome = |channel|::simple(s, 0, |user|::IPC_RECEIVE_UNTIL, rx.value, 10, start);
+    handle.ok && clock.ok && clock.copyout_len == 8 && clock.copyout[0] == 7 && clock.copyout[7] == 0
+        && !denied.ok && denied.value == |user|::DENIED
+        && |view|::deadline(s, 1, 10) == 0xfffffffffffffff8u64
+        && rx.ok && wait.ok && s.tasks[0].has_receive && s.tasks[0].receive_wait.deadline == 1
+}

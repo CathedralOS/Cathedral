@@ -44,17 +44,55 @@ Ancestors never have to forward each allocation hop by hop.
 
 ## Native gate issuance and hosted execution
 
-Only the Cathedral kernel, through installed native process startup, may
-issue the native kernel gate. This applies at boot and at every depth of
-the tree. Startup can pass a read-only table of syscall entry points from
-the executable. The table identifies how to call the kernel. The kernel
-identifies the calling task and checks the authority for each operation.
+A matrix may provide a virtual kernel to its descendants. A compatible
+foreign host may also implement the Cathedral syscall ABI. Both can choose
+the results of virtual operations, create local objects and supply synthetic
+services, even a complete environment in which the child has root authority.
+This policy can be selected at launch. It gives the child no right to
+discover the enclosing environment.
 
-A parent can substitute services at the child's supplied interfaces while
-the child keeps its own native gate. Neither a parent nor a foreign host
-may issue a replacement native gate. A host running Cathedral code outside
-the kernel must provide a distinct runtime or test adapter. In a virtual
-machine the guest kernel remains the issuer.
+A virtual handle resolves in the issuing environment. Crossing into the
+enclosing environment requires a real grant and the enclosing authority's
+checks. In particular, a virtual identity cannot impersonate another task
+at an independent endpoint. An enclosing scheduler charges real work and
+memory to the subtree and retains control of suspension and teardown.
+A simulated successful operation must preserve the ABI's safety guarantees.
+For example, a provider reporting a successful mapping must supply valid
+backing for the promised lifetime.
+
+The execution boundary that enforces isolation establishes the gate at
+startup. In an installed Cathedral task, that boundary is the Cathedral
+kernel. It may mediate virtual operations while using the executable's
+read-only trap table unchanged. The kernel identifies the actual caller
+even on direct traps. In a foreign runtime the host must enforce containment
+even if a program bypasses the supplied table. Selecting a provider confers
+no right to inject code into an independently isolated child, manufacture
+trusted Omega values or replace an already installed gate.
+
+### Virtual clock at launch
+
+A parent may shift the origin of the monotonic clock its child observes.
+The shift is relative to the launching task, composes through descendants
+and expires with the instance. A new launch with no shift inherits its
+current launcher's clock. Clock access still requires a grant. A shift
+changes neither the rate nor the CPU charged for execution.
+
+The tick and microsecond views advance by the same nominal duration.
+Absolute deadlines in that clock use the caller's local coordinates.
+The kernel converts them once to the enclosing clock before comparing
+or queuing them. Arithmetic wraps at 64 bits and the half-range validity
+rule still applies. Exchanging absolute timestamps across different clock
+origins requires agreement between the parties.
+
+### Virtual diagnostic output
+
+A launcher may direct diagnostic writes to an explicitly transferred send
+endpoint. The kernel applies the child's current IPC rights and queue limits
+to each write. Failure, loss of the endpoint and oversized writes never
+fall back to an enclosing console. Each write is one message. A recipient
+must treat it as ordinary untrusted data. A child of a redirected process
+without its own sink has no diagnostic output. The launch policy transfers
+no new ability to read another process's memory.
 
 ## Supplied interfaces do not reveal upstream construction
 

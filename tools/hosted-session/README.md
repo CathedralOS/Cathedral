@@ -12,6 +12,13 @@ Both executions must print `PASS: hosted session`. The work budget above
 limits the Psi interpreter. The smaller replay budget counts scheduled turns
 in the race, independent of backend speed.
 
+[Virtual clock checks](virtual_clock.omg) cover tagged and ordinary spawn
+records, denial without a clock grant and timed receive across wraparound.
+[Diagnostic routing](diagnostics.omg) exercises actual copied IPC, bad
+ranges, oversized messages and a closed sender. Run
+`omega-matrix-upstream-test` for the corresponding installed executables,
+including the launch transfer, a timed park and reclamation.
+
 [main.omg](main.omg) holds the replay records. Each starts a fresh
 [fixture](kernel/fixture.omg) with a clock reader at slot 0 and its peer at
 slot 1. The only initial endpoint goes from 1 to 0. The records supply the

@@ -702,6 +702,34 @@ reaches none {
         && |u|::p_append(dst, ".elf")
 }
 
+// Only the explicit preview launch may consume a locally supplied ELF.
+// Install through the normal realm path so the stock Matrix discovers
+// and admits the new program without an application-specific host adapter.
+public machine preview_mode(mode: @[u8]) -> bool reaches none {
+    |u|::bytes_eq(mode, "interactive-app") || |u|::bytes_eq(mode, "interactive-app-stage")
+}
+
+machine stage_preview(repo: @[u8], out_dir: @[u8], tp: @ToolPaths, dest: @mutable |u|::PathBuf) -> bool
+blocks? terminates?
+reaches |launch_auth|::ProgramLaunch + |fs_auth|::FilesystemMetadataQuery + |proc_auth|::StandardError {
+    mutable src: |u|::PathBuf;
+    let ready: bool = |u|::p_join(repo, "build/preview.elf", @mutable src)
+        && (blocks? |u|::is_regular_file(|u|::pslice(@src)))
+        && |u|::p_join(out_dir, "programs/preview.elf", dest);
+    transition ready && (blocks? trim_and_check(repo, |u|::pslice(@src), |u|::pslice(dest), "PREVIEW", tp)) {
+        true -> true,
+        false -> {
+            |stderr|::ErrorConsole::write_line("Preview requires a Cathedral x86-64 executable at build/preview.elf");
+            false
+        }
+    }
+}
+
+machine append_preview(args: @mutable |u|::OutBuf, path: @[u8], install: bool) -> bool reaches none {
+    path.length == 0 || (|u|::o_append(args, "Preview\n") && |u|::o_append(args, path)
+        && |u|::o_append(args, match install { true -> "\n-\n", false -> "\n" }))
+}
+
 machine stage_disk_volume(
     repo: @[u8], out_dir: @[u8], mode: @[u8], plan: @EntryPlan, tp: @ToolPaths,
     persistent_disk: bool, write_verify: bool, res: @mutable StageResult
@@ -815,8 +843,10 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         let nr: u64 = |u|::clamp_u64(plan.realm_count, MAX_REALM);
         let ok_tp: bool = ok_pd && (blocks? trim_progs(repo, out_dir, mode, plan, tp, 0, np));
         let ok_tr: bool = ok_tp && (blocks? trim_realms(repo, out_dir, plan, tp, 0, nr));
-        transition ok_tr {
-            true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, write_verify, res),
+        mutable preview: |u|::PathBuf;
+        let extra: bool = !preview_mode(mode) || (plan.realm_count < MAX_REALM && (blocks? stage_preview(repo, out_dir, tp, @mutable preview)));
+        transition ok_tr && extra {
+            true -> blocks? write_and_install(repo, out_dir, disk_p, plan, tp, |u|::pslice(@preview), write_verify, res),
             false -> false
         }
     }
@@ -955,7 +985,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
 
     machine write_and_install(
         repo: @[u8], out_dir: @[u8], disk_p: @[u8], plan: @EntryPlan, tp: @ToolPaths,
-        write_verify: bool, res: @mutable StageResult
+        preview: @[u8], write_verify: bool, res: @mutable StageResult
     ) -> bool
     blocks? terminates?
     reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
@@ -965,6 +995,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         mutable args_path: |u|::PathBuf;
         mutable at_arg: |u|::PathBuf;
         let ok_w: bool = build_install_args(repo, out_dir, disk_p, plan, @mutable args_buf)
+            && append_preview(@mutable args_buf, preview, true)
             && |u|::p_join(out_dir, "install.args", @mutable args_path)
             && (blocks? |u|::write_file(|u|::pslice(@args_path), |u|::oslice(@args_buf)))
             && |u|::p_set(@mutable at_arg, "@")
@@ -972,6 +1003,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         let ok_v: bool = match ok_w && write_verify {
             true -> {
                 let ok_vb: bool = build_verify_args(out_dir, disk_p, plan, @mutable args_buf)
+                    && append_preview(@mutable args_buf, preview, false)
                     && |u|::p_join(out_dir, "verify-desktop.args", @mutable res.verify_args_path)
                     && (blocks? |u|::write_file(|u|::pslice(@res.verify_args_path), |u|::oslice(@args_buf)));
                 res.has_verify = ok_vb;

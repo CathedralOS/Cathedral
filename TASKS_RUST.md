@@ -50,6 +50,27 @@ app close and reopen. A physical Windows desktop still needs qualification.
 The window does not load external binaries. That requires isolated guest
 execution, syscall mediation and support for the other startup services.
 
+### Virtual launches and desktop preview
+
+[Launch policy](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
+permits a contained virtual kernel. The installed implementation supports
+composing a monotonic offset and redirecting writes to an IPC sender.
+The [upstream Matrix profile](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
+tests grant reuse across launches. General syscall delegation and an
+isolated foreign ELF runtime remain open.
+
+Omega `a2c7dfc721a` passed the hosted session checks and the boot harness
+self-test on Linux x86-64 and as Windows x86-64 executables under Wine.
+Source layout and boundary checks passed. This compiler lacks the MSR
+read footprints needed for the current UEFI kernel. Guest verification
+of the new launch policy is pending a newer compiler.
+
+The [preview launch](tools/boot-harness-rs/README.md#try-an-independently-built-app)
+installs an extra ELF on a fresh disk. A manually staged Colors ELF opened
+as Preview on the second page under QEMU 8.2 with an earlier kernel. WHPX
+and KVM selection have harness coverage only. Neither accelerator is
+available on this builder.
+
 ### Hosted session replay
 
 Start with [Choosing a test](tools/boot-harness-rs/README.md#choosing-a-test)
@@ -92,8 +113,8 @@ passed. The comparison diagnoses a trace and leaves each suite's exit
 status and cold persistence checks separate.
 
 [Native gate issuance](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
-stays with the kernel through installed startup. A parent can substitute
-providers and restrict a nested launch. Foreign hosts use separate adapters.
+stays with the kernel through installed startup. A parent can select
+virtual syscall behavior. An isolated foreign runtime may implement the ABI.
 The runtime keeps all three issuance domains closed. Formatting, ELF
 admission, both ABI checks and the 120-entry gate tables passed with
 Omega `a2c7dfc721a`. Source layout found 809 Omega package edges and

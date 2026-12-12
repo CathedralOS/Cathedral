@@ -29,6 +29,50 @@ public data Parent {
     failed: bool;
 }
 
+// Read both clock ABIs and sleep in the supplied time domain. The outer
+// supervisor's independent timeout bounds a missing deadline conversion.
+machine verify_clock(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    shifted: bool
+) -> bool
+    reaches none
+    blocks?
+{
+    let start: |time|::Stamp = |time|::stamp(gate, clock);
+    transition start {
+        |time|::Stamp::Read { ticks, micros, cpu } -> {
+            let until: u64 = |time|::after(ticks, 2u64);
+            let parked: u64 = blocks? |time|::park_until(gate, until);
+            let finish: |time|::Tick = |time|::read(gate, clock);
+            transition finish {
+                |time|::Tick::Read { value } ->
+                    (parked == |kernel|::TIMED_OUT && (ticks >= 0x40000000u64) == shifted && (micros >= 10737418240000u64) == shifted && (value >= 0x40000000u64) == shifted
+                        && |time|::reached(value, until)),
+                _ -> (false)
+            }
+        },
+        _ -> (false)
+    }
+}
+
+// This ordinary diagnostic write must reach only the supervisor's
+// supplied sink. The launch never passes a callback into this image.
+machine report_clock(
+    gate: @|kernel|::Gate,
+    shifted: bool
+) -> bool
+    reaches none
+{
+    mutable bytes: [u8; 256];
+    bytes[0] = 86u8;
+    bytes[1] = 75u8;
+    transition shifted {
+        true -> (|kernel|::Kernel::write_bytes(gate, @bytes, 2u64) == 2u64),
+        _ -> (true)
+    }
+}
+
 public machine run(
     gate: @|kernel|::Gate,
     scenario: u64
@@ -40,7 +84,8 @@ public machine run(
     let clock: u64 = |kernel|::Kernel::clock(gate);
     mutable before: [u64; 8];
     let initial_budget_status: u64 = |kernel|::Kernel::resource_budget(gate, @mutable before);
-    transition clock < |kernel|::ERROR_BASE && initial_budget_status == 0u64 {
+    let advanced: bool = blocks? verify_clock(gate, clock, scenario == 1u64);
+    transition clock < |kernel|::ERROR_BASE && initial_budget_status == 0u64 && advanced && report_clock(gate, scenario == 1u64) {
         true -> blocks? initialized(gate, clock, @before, scenario),
         _ -> (|util|::fail(gate, 7001u64))
     }

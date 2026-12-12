@@ -11,6 +11,8 @@ use {cathedral_core_user_tasks}/pending.omg as pend;
 use {cathedral_core_user_tasks}/queue.omg;
 use {cathedral_core_user_tasks}/regions.omg;
 use session.omg as sess;
+use virtualization.omg as view;
+use ipc_ops.omg as iops;
 
 machine clamp_launches(
     v: u64
@@ -245,6 +247,61 @@ public machine session_memory_op(
 // =========================================================================
 // 2. Diagnostic write validation (`syscalls/diagnostics.rs`)
 // =========================================================================
+
+// Serial is an explicit hardware plan. A virtual sink never falls
+// through to that plan, even on a stale name, full channel or bad range.
+public data WritePlan [copy] {
+    serial: bool;
+    outcome: |sess|::SyscallOutcome;
+}
+
+public machine route_write(
+    s: @mutable |sess|::Session,
+    slot: u64,
+    payload: @[u8],
+    readable: bool
+) -> WritePlan
+    reaches none
+{
+    transition {
+        !readable || slot >= |sess|::MAX_TASKS || payload.length > |user|::MAX_WRITE ->
+            (WritePlan { serial: false, outcome: session_write_op(s, slot, payload.length, readable, false) }),
+        _ -> select_sink(s, slot, payload)
+    }
+    machine select_sink(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        payload: @[u8]
+    ) -> WritePlan
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
+        transition |view|::diagnostics(s, slot) {
+            |sess|::Diagnostics::Serial -> (WritePlan { serial: true, outcome: session_write_op(s, slot, payload.length, true, true) }),
+            |sess|::Diagnostics::Disabled -> (WritePlan { serial: false, outcome: |sess|::syscall_err(|user|::DENIED) }),
+            |sess|::Diagnostics::Endpoint -> send(s, slot, payload)
+        }
+    }
+    machine send(
+        s: @mutable |sess|::Session,
+        slot: u64,
+        payload: @[u8]
+    ) -> WritePlan
+        requires slot < |sess|::MAX_TASKS
+        reaches none
+    {
+        let sender: u64 = s.ipc.initial[slot].names[0];
+        let empty: |sess|::ReadinessWait;
+        let result: |sess|::SyscallOutcome = match payload.length > |user|::MAX_MESSAGE {
+            true -> |sess|::syscall_err(|user|::TOO_SMALL),
+            false -> |iops|::session_ipc_op(s, slot, |user|::IPC_SEND, sender, 0u64, payload.length, payload, 0u64, @empty, true, 0u64)
+        };
+        transition result.ok {
+            true -> (WritePlan { serial: false, outcome: session_write_op(s, slot, payload.length, true, true) }),
+            _ -> (WritePlan { serial: false, outcome: result })
+        }
+    }
+}
 
 public machine session_write_op(
     s: @mutable |sess|::Session,
@@ -680,15 +737,19 @@ public machine session_device_op(
         reaches none
     {
         let is_until: bool = number == |user|::KEYBOARD_READ_UNTIL;
+        let deadline: u64 = match is_until {
+            true -> |view|::deadline(s, slot, first),
+            false -> first
+        };
         let clk_ok: bool = !is_until || clk_has(|clock|::clock_handle(@s.clock, slot));
         transition {
             !s.has_keyboard_owner || s.keyboard_owner != slot -> dev_done(|sess|::syscall_err(|user|::DENIED)),
             number == |user|::KEYBOARD_WRITE && !has_kbd_hw -> dev_done(|sess|::syscall_err(|user|::DENIED)),
             number == |user|::KEYBOARD_WRITE -> dev_act(DeviceAction::KeyboardWrite { first: first, second: second }),
             !clk_ok -> dev_done(|sess|::syscall_err(|user|::DENIED)),
-            is_until && !|clock|::deadline_valid(now, first) -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
+            is_until && !|clock|::deadline_valid(now, deadline) -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
             !is_until && first > 1u64 -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
-            _ -> try_pop(s, slot, is_until, first, now)
+            _ -> try_pop(s, slot, is_until, deadline, now)
         }
         machine clk_has(
             o: |clock|::ClockHandleOutcome
