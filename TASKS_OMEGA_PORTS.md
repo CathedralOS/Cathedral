@@ -410,6 +410,9 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+For ACPI-004 the bounded loader now applies namespace search rules to the
+source of an Alias, with [nested-scope checks](source/platform/libraries/acpi/aml/PORT.md#alias-source-lookup).
+
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
 External fixture provenance remains explicit; no firmware dumps or externally
