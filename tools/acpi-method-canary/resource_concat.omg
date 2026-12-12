@@ -4,6 +4,10 @@ use {aml}/byte_storage.omg;
 use {execution}/engine.omg;
 use {execution}/execution_model.omg;
 use objects.omg;
+use {integers}/integers.omg;
+use {pipeline}/module_initialization.omg as init;
+use original_initializers.omg as originals;
+use method_regions.omg as methods;
 
 // Resource templates and methods assembled by ACPICA 20250404 with iasl -oa.
 const PAIR: u32 = 0x52494150;
@@ -48,6 +52,15 @@ const METHODS: [u8; 372] = [
     0x00, 0xa4, 0x84, 0x42, 0x49, 0x47, 0x52, 0x42, 0x49, 0x47, 0x52, 0x00
 ];
 
+// Two nonzero input checksums and a 0x79 byte inside a vendor descriptor.
+const CHECKSUMS: [u8; 51] = [
+    0x14, 0x1b, 0x50, 0x41, 0x49, 0x52, 0x00, 0xa4, 0x84, 0x11, 0x08, 0x0a,
+    0x05, 0x72, 0x79, 0x11, 0x79, 0x8b, 0x11, 0x08, 0x0a, 0x05, 0x22, 0x20,
+    0x00, 0x79, 0x45, 0x00, 0x14, 0x16, 0x4d, 0x49, 0x53, 0x53, 0x00, 0xa4,
+    0x84, 0x11, 0x05, 0x0a, 0x02, 0x79, 0x87, 0x11, 0x06, 0x0a, 0x03, 0x72,
+    0x79, 0x11, 0x00
+];
+
 public machine check() -> bool {
     mutable input: [u8; 1024];
     _ = copy(@mutable input, 0);
@@ -62,7 +75,8 @@ public machine check() -> bool {
     let malformed: |engine|::ExecutionResult = |objects|::call(state, FAIL, 1, 256);
     let wrong_right: |engine|::ExecutionResult = |objects|::call(state, RERR, 1, 256);
     let oversized: |engine|::ExecutionResult = |objects|::call(state, OVER, 1, 256);
-    ok && oversized.outcome == |execution_model|::ExecutionOutcome::Capacity && !oversized.has_value
+    ok && end_tags(|integers|::IntegerSize::FourBytes) && end_tags(|integers|::IntegerSize::EightBytes)
+        && oversized.outcome == |execution_model|::ExecutionOutcome::Capacity && !oversized.has_value
         && wrong_right.outcome == |execution_model|::ExecutionOutcome::Encoding && !wrong_right.has_value
         && malformed.outcome == |execution_model|::ExecutionOutcome::Encoding && !malformed.has_value && expect(state, READ, @irq_io[..])
 }
@@ -77,4 +91,15 @@ machine copy(input: @mutable [u8; 1024], index: u64) -> bool
         true -> { input[index] = METHODS[index]; copy(input, index + 1) },
         false -> true
     }
+}
+
+machine end_tags(size: |integers|::IntegerSize) -> bool {
+    mutable loaded: |init|::Initialized = |originals|::load(@CHECKSUMS[..], size);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let pair: |engine|::ExecutionResult = |methods|::call(state, size, PAIR);
+    let expected: [u8; 8] = [0x72, 0x79, 0x11, 0x22, 0x20, 0, 0x79, 0];
+    let matches: bool = |objects|::bytes(state, pair, |byte_storage|::ByteKind::Buffer, @expected[..]);
+    let missing: |engine|::ExecutionResult = |methods|::call(state, size, 0x5353494d);
+    loaded.outcome in |init|::InitializationOutcome::Loaded && matches
+        && missing.outcome == |execution_model|::ExecutionOutcome::Encoding && !missing.has_value
 }

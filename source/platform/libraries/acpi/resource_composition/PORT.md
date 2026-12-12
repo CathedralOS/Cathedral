@@ -64,3 +64,21 @@ right descriptor validation, the output limit and Store into a named Buffer.
 The final byte-write helper explicitly requires both EndTag indexes to be below
 4096. Its caller checks those bounds before writing. The component receipts
 above describe the earlier source revision.
+
+## EndTags in complete AML methods
+
+A 256-byte DSDT exercised the pinned Rust interpreter through its public
+`load_table` and `evaluate` methods. Its two input descriptors have nonzero
+checksums and the vendor descriptor contains a payload byte of 0x79. For
+the forward concatenation, Cathedral, ACPICA and the pin all returned
+`72 79 11 22 20 00 79 00`. Reversing the order, storing into a named
+Buffer and combining empty or EndTag-only inputs also agreed. Both AML
+integer widths produced the same bytes.
+
+A one-byte input and a vendor descriptor missing its EndTag both fail in
+Cathedral and ACPICA. In the second case the pin strips the last two vendor
+bytes because the penultimate byte is 0x79. Cathedral checks descriptor
+boundaries before stripping the EndTag. The native method suite covers this
+case and the successful nonzero-checksum pair at both widths.
+[Native checks](../../../../../tools/acpi-method-canary/resource_concat.omg) ·
+[Pinned Rust helper](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L551-L557)
