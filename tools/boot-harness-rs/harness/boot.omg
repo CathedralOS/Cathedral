@@ -199,8 +199,17 @@ reaches none {
     }
 }
 
-machine interactive_mode(mode: @[u8]) -> bool reaches none {
+// Only the original interactive modes may open the user's saved volume.
+machine uses_saved_disk(mode: @[u8]) -> bool reaches none {
     |u|::bytes_eq(mode, "interactive") || |u|::bytes_eq(mode, "interactive-stage")
+}
+
+machine stage_window(mode: @[u8]) -> bool reaches none {
+    |u|::bytes_eq(mode, "interactive-stage") || |u|::bytes_eq(mode, "interactive-fresh-stage")
+}
+
+machine interactive_mode(mode: @[u8]) -> bool reaches none {
+    uses_saved_disk(mode) || stage_window(mode) || |u|::bytes_eq(mode, "interactive-fresh")
 }
 
 public machine is_valid_boot_mode(mode: @[u8]) -> bool
@@ -561,7 +570,7 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     transition is_valid_boot_mode(mode) {
         true -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir),
-        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, interactive-stage, ipc-test, admission-test, matrix-test, matrix-storage-test, compositor-test, pointer-test, session-test, matrix-desktop-test, matrix-desktop-pressure-test, omega-desktop, or desktop*)")
+        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, interactive-fresh, interactive-stage, interactive-fresh-stage or a documented test mode)")
     }
 
     machine run_boot(
@@ -671,7 +680,7 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
                         match ok_pp {
                             true -> blocks? |bnd|::stage_profile(
                                 repo, compiler, target, lib_root, llvm_dir, |u|::pslice(@prof_p),
-                                out_dir, mode, interactive_mode(mode), @mutable staged
+                                out_dir, mode, uses_saved_disk(mode), @mutable staged
                             ),
                             false -> false
                         }
@@ -744,7 +753,7 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
             true -> blocks? run_smoke(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, disk_arg),
             false -> match interactive_mode(mode) {
                 true -> {
-                    let command: @'a [u8] = match |u|::bytes_eq(mode, "interactive-stage") {
+                    let command: @'a [u8] = match stage_window(mode) {
                         true -> "--stage-interactive", false -> "--interactive"
                     };
                     let pre: [@'a [u8]; 2] = [command, out_dir];
@@ -3520,6 +3529,12 @@ reaches none {
         && is_valid_boot_mode("minimal")
         && is_valid_boot_mode("interactive")
         && is_valid_boot_mode("interactive-stage")
+        && uses_saved_disk("interactive") && uses_saved_disk("interactive-stage")
+        && interactive_mode("interactive-fresh") && !stage_window("interactive-fresh")
+        && interactive_mode("interactive-fresh-stage") && stage_window("interactive-fresh-stage")
+        && !uses_saved_disk("interactive-fresh") && !uses_saved_disk("interactive-fresh-stage")
+        && !uses_saved_disk("desktop") && !interactive_mode("desktop")
+        && |u|::bytes_eq(profile_rel_for_mode("interactive-fresh"), profile_rel_for_mode("interactive"))
         && is_valid_boot_mode("database-test")
         && is_valid_boot_mode("volume-test")
         && is_valid_boot_mode("objects-test")

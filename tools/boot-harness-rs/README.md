@@ -21,9 +21,36 @@ A warm `--boot` verifies the UEFI image against the compiler and builder executa
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
 
+## VS Code launches
+
+Choose a [launch](../../.vscode/launch.json) in Run and Debug before pressing
+F5. The two desktop choices use the same distribution and AC'97 audio.
+Close the previous window before starting another run.
+
+| Desktop | Windows | Linux and macOS | Data disk under `build/boot-harness-rs/` |
+| --- | --- | --- | --- |
+| Fresh disk every run | `interactive-fresh` | `interactive-fresh-stage` | Replaces only `<mode>/guest.raw` on each launch. |
+| Keep changes on saved disk | `interactive` | `interactive-stage` | Creates or updates `cathedral-storage.raw`. Guest writes persist. |
+
+The staged modes write `qemu.args` so the terminal can start QEMU with the
+host's graphics and audio settings. Windows starts QEMU from the harness.
+The kernel smoke check has no data disk. The guest test picker uses each
+workload's own directory, including any disk it reopens during that test.
+The hosted picker runs a native suite with simulated services and reports
+results in the terminal. It creates no guest image and opens no window.
+
+Use an up-to-date Omega compiler with a matching `../Omega/source/library`
+or set `OMEGA_LIBRARY_ROOT` to the absolute path of that library. The Windows
+launches use PowerShell and prefer `build/omega-compiler/release/omega.exe`
+if present. To build that local compiler from a sibling Omega checkout,
+run `cargo build --locked --release -p omega --bin omega --target-dir ../Cathedral/build/omega-compiler`
+from the Omega repository. Other installs can use `omega` on PATH.
+For guests, install QEMU x86-64, OVMF and LLVM. Windows also searches
+`%ProgramFiles%\qemu`. Use `OVMF` and `LLVM_BIN` to override discovery.
+
 ## Choosing a test
 
-Use `--hosted` on Linux x86-64 to run the shipping app or kernel code
+Use `--hosted` to run the shipping app or kernel code
 with controlled inputs. Use `--boot` to test installed programs. A parent
 can supply services and run [several cases in one boot](../../source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios).
 Each child still gets its own [kernel-issued gate](../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution).
@@ -59,9 +86,11 @@ for the costs of compilation, staging and guest execution.
 
 ### Choosing a hosted check
 
-On Linux x86-64, give `--hosted` the absolute repository and compiler paths,
-a suite, and `psi`, `native`, `cached` or `both`. Supply an optional final path to
-Omega's `source/library` if it lives outside the sibling Omega checkout.
+Give `--hosted` the absolute repository and compiler paths, a suite, and
+`psi`, `native`, `cached` or `both`. The optional last two arguments are
+the library root (`-` for the sibling checkout) and host target. The target
+defaults to `linux_x86_64`. Use `- windows_x86_64` or `- macos_arm64` on
+those hosts. The VS Code picker selects the target and uses `cached`.
 
 | Suite | Coverage |
 | --- | --- |
@@ -208,7 +237,7 @@ disk verification can fall outside these intervals. Reject failed runs
 from a timing sample and retain their diagnostics. The serial, pixel and
 disk assertions still determine success.
 
-Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
+Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `interactive-fresh`, `interactive-fresh-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-apps-test`, `omega-chooser-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.
 
@@ -226,11 +255,12 @@ Click **NEW USER** to create a user, click its avatar to enter, then click **Not
 
 Close any running QEMU before starting F5. The installer and QEMU enforce file locks on the saved storage extent.
 
-The desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. Existing 4, 8, or 16 MiB extents are backed up and grown offline to 32 MiB while preserving records, volume ID, and guard bytes. The logical root quota is 8 MiB, including installed code and nested snapshots. Label migration upgrades recognized stock launchers so old Notes/Colors keep data while gaining labels; customized programs stay untouched. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each trimmed program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk; errors leave unchanged disks intact, and unchanged installs do not reopen current-size disks. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
+The saved desktop stores state in `build/boot-harness-rs/cathedral-storage.raw`, creating it on first launch and never reformatting automatically. The logical root quota is 8 MiB, including installed code and nested snapshots. Label migration upgrades recognized stock launchers so old Notes/Colors keep data while gaining labels; customized programs stay untouched. Changed installs write a `.before-compact-<digest>.raw` backup first. Profile `realm_programs` entries install under each stock user as a program, `folder`, `matrix_config`, or `copy` of an earlier subtree (enumerated before writing so prebuilt nested desktops can copy inside themselves five levels deep). Builds print each trimmed program's share of the 2 MiB object cap and reject oversized binaries before install. Updates run on a larger private scratch disk, compact, verify extent bounds and cold-compare before replacing the locked saved disk; errors leave unchanged disks intact, and unchanged installs do not reopen current-size disks. Quota checks run after all replacements so mixed generations never pass, and pressure collection keeps live data and pins.
 
 Full-image replacement is offline maintenance, not a power-loss-atomic commit. Errors attempt rollback; an interruption mid-copy requires restoring the content-named backup. Standalone migration commands keep their older per-stage backups. Extent and root caps remain lab limits, and maintenance errors abort without formatting.
 
-If F5 builds with no QEMU window, check the terminal: pre-object-program images fail with "holds something other than a program". Move `cathedral-storage.raw` and any `.programs` sidecar aside and relaunch for a fresh disk.
+If installation rejects an older saved disk, choose **Fresh disk every run**
+to boot independently while keeping the saved image for recovery.
 
 ## Desktop and recovery suites
 

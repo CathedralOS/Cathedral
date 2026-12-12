@@ -11,6 +11,25 @@ supplies a missing mechanism needed by that migration.
 
 Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host tooling.** Every shipping layer of Cathedral — the UEFI x86-64 93-syscall multi-task kernel (`source/kernel/`), all platform services/drivers/libraries (`source/platform/`), the complete desktop distribution (`source/distribution/`: shell, stock and independent matrices, installed apps, probes, and kernel labs), and all host tooling (`tools/boot-harness/harness-cli/`, `tools/boot-harness-rs/harness/`, `tools/omega-user/builder/`, and all 28 pure-Omega tools) — now builds and runs in pure Omega with zero Rust, zero Python, zero shell, and zero PowerShell scripts remaining anywhere in the repository. The entire `source-rs/` workspace, `tools/ports/`, `tools/source-layout/format-rust/`, and all legacy Python/shell host scripts have been deleted. Earlier migration entries below are historical milestones.
 
+### VS Code launch choices
+
+[Run and Debug](.vscode/launch.json) lists a fresh QEMU desktop first. Its
+`interactive-fresh` and `interactive-fresh-stage` modes replace only their
+own `guest.raw`. The saved desktop retains `interactive` and
+`interactive-stage` and updates `cathedral-storage.raw` in place. See the
+[launch guide](tools/boot-harness-rs/README.md#vs-code-launches) for tool
+discovery, the hosted picker and the isolated guest checks.
+
+Windows x86-64 passed the harness self-test, all five hosted suites natively
+and through both cold and warm `cached` runs, the boundary check and the QEMU
+kernel smoke test. The warm Chooser child took 30 seconds to exit once.
+Source layout passed on a clean export (840 edges). In this older checkout
+the checker reached a generated package-manager path under the omega-ui
+layout test that Windows could not enumerate. The six desktop commands passed
+the F5 memory check. Full desktop staging, the local compiler build and the
+remaining host tool sweep are pending. Linux and macOS launches have not been
+run in this Windows session.
+
 ### Hosted session replay
 
 Start with [Choosing a test](tools/boot-harness-rs/README.md#choosing-a-test)

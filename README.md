@@ -80,20 +80,30 @@ One technique here shares ground with [Theseus](https://www.theseus-os.com/): a 
   <img alt="Part II — Development &amp; Documentation" src="wiki/assets/readme/part-development-dark.svg#gh-dark-mode-only" width="900"><img alt="Part II — Development &amp; Documentation" src="wiki/assets/readme/part-development-light.svg#gh-light-mode-only" width="900">
 </p>
 
-### Repository layout &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
+### Run Cathedral
 
-Press **F5** and choose **Cathedral: Boot desktop (QEMU)** to open the desktop
-with AC'97 audio. The **Cathedral: Build & Boot Smoke in QEMU (Pure Omega)**
-configuration runs the standalone Ring-3 smoke check. On Linux the desktop
-launcher runs these commands from the repository root, using the compiler and
-QEMU on your path. Set `OVMF` and `OMEGA_LIBRARY_ROOT` if those installations
-need explicit paths. Set `LLVM_BIN` to the directory containing the LLVM
-linker tools when they are installed outside the harness defaults.
+Choose a configuration in **Run and Debug**, then press **F5**. VS Code
+remembers your last choice. Only **Keep changes on saved disk** opens
+`build/boot-harness-rs/cathedral-storage.raw`.
+
+| Launch | What happens |
+| --- | --- |
+| Desktop · QEMU · Fresh disk every run | Opens the desktop with a new test disk. The next fresh launch replaces that test disk. |
+| Desktop · QEMU · Keep changes on saved disk | Creates the saved disk if missing, updates installed programs and keeps users and changes across boots. |
+| Hosted · Run locally · No guest disk | Runs Colors, Notes, Chooser, policy, session or all five with controlled inputs. Results appear in the terminal. |
+| QEMU · Kernel smoke test · No data disk | Boots the kernel, checks entry into userspace and exits. |
+| QEMU · Choose a test · Saved disk untouched | Automates a guest scenario. Tests that need storage recreate their own disk and can reuse it across reboots within the run. |
+| Tools · Run self-tests · No VM | Checks the host tools. |
+
+Use a current Omega compiler and matching library. On Windows the launch
+terminal looks in `build/omega-compiler/release` before PATH and also looks
+for QEMU in `Program Files\qemu`. See the [launch guide](tools/boot-harness-rs/README.md#vs-code-launches)
+for prerequisites and disk locations. To open a fresh desktop on Linux:
 
 ```sh
 omega --target linux_x86_64 --build-dir build/tools/harness tools/boot-harness-rs/harness/build.omg
-build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
-(cd build/boot-harness-rs/interactive-stage && xargs -0 qemu-system-x86_64 < qemu.args)
+build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_64 interactive-fresh-stage 120000 256 "$(command -v qemu-system-x86_64)" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "$LLVM_BIN"
+(cd build/boot-harness-rs/interactive-fresh-stage && xargs -0 qemu-system-x86_64 < qemu.args)
 ```
 
 The QEMU process inherits the terminal's graphical session and audio settings.
@@ -101,6 +111,8 @@ The automated `matrix-desktop-test` boot mode exercises the nested desktop and
 persistence suite. For a shorter edit cycle, [choose a hosted check or an
 installed test with controlled services](tools/boot-harness-rs/README.md#choosing-a-test).
 See [OS verification and handoff](TASKS_RUST.md) for recent results.
+
+### Repository layout &nbsp;<img src="wiki/assets/readme/sec-streak-dark.svg#gh-dark-mode-only" width="112" align="absmiddle" alt=""><img src="wiki/assets/readme/sec-streak-light.svg#gh-light-mode-only" width="112" align="absmiddle" alt="">
 
 ```text
 wiki/          specifications, design, architecture, explainers, proposals, drafts
