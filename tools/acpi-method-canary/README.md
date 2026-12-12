@@ -286,3 +286,19 @@ following results for the same bytecode. [Method fixture](indexed_stores.omg)
 The package member keeps its position when its value changes type. A byte
 write updates exactly eight bits of the original backing object. Whole-object
 Store into an existing named Buffer has its own conversion rules.
+
+## Named buffer field operands
+
+The native fixture runs the five fixed-width fields as ordinary method
+operands. ACPIExec 20250404 and Cathedral returned 1, 0x34, 0x5634,
+0x9A785634 and 0x11F0DEBC9A785634. The Word came through an alias.
+A device method returned 0x22 from the last Buffer byte. Adding One to the
+byte field returned 0x35. Writing 0xA7 into the backing Buffer changed the
+next read of the Word alias to 0x56A7. ObjectType still returned 14 in both
+the root and device scopes. [Method fixture](static_buffer_fields.omg)
+
+The direct Integer read supports fields that fit the method's Integer width.
+Explicit DerefOf of a RefOf to a named BufferField remains separate work.
+ACPIExec reports ObjectType 14 for that expression and converts it to an
+Integer when used in Add. Its debugger rejects the bare BufferField return
+with AE_TYPE.

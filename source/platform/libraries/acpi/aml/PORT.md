@@ -361,8 +361,8 @@ backing identity. Load-time evaluation here accepts literal offsets and
 Buffers from the current source unit. General CreateField, computed
 operands and declarations inside an executing method remain open.
 
-The native fixture loads the same 137 bytes of AML assembled by iASL
-20250404. The fixed-width field reader and ACPIExec observed 1, 0x34,
+The original native fixture loaded 137 bytes of AML assembled by iASL
+20250404. The expanded method fixture loads 255 bytes. The fixed-width field reader and ACPIExec observed 1, 0x34,
 0x5634, 0x9A785634 and 0x11F0DEBC9A785634. A field declared inside DEV0
 through an enclosing Buffer alias read 0x22 from the final byte. Methods in
 the root and device scopes returned ObjectType 14 in both interpreters.

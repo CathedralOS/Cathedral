@@ -949,6 +949,10 @@ Buffer bytes. The method suite compares package type replacement, byte conversio
 expression results, optional destinations and bounds against ACPICA.
 [Indexed Store methods](tools/acpi-method-canary/README.md#indexed-store-destinations)
 
+The interpreter reads named fixed-width BufferFields in Return and arithmetic
+expressions. The public method suite checks aliases, nested declarations and
+changes to the backing Buffer. [Named field operands](tools/acpi-method-canary/README.md#named-buffer-field-operands)
+
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an
 argument passed by reference. [Method comparisons](tools/acpi-method-canary/README.md#refof)
