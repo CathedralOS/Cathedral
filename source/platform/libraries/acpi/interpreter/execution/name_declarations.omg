@@ -69,3 +69,36 @@ machine declare(
         }
     }
 }
+
+machine alias(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    at: u64
+) -> |execution|::ExecutionOutcome {
+    let source: |model|::PathResult = |names|::namestring(input, frame.end, at);
+    transition {
+        frame.operation_count != 0 || source.value.count == 0 && source.outcome == |model|::Outcome::Success -> |execution|::ExecutionOutcome::BadEncoding,
+        source.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(source.outcome),
+        _ -> {
+            let target: |model|::PathResult = |names|::declared(@input[..], frame.end, source.next, frame.scope);
+            let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, source.value, frame.scope);
+            transition {
+                target.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(target.outcome),
+                found.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(found.outcome),
+                _ -> {
+                    let outcome: |model|::Outcome = |namespace|::bind_method_entry(@mutable store.space, frame.scope, target.value, found.object, true);
+                    match outcome == |model|::Outcome::Success {
+                        true -> {
+                            frame.cache_count = 0;
+                            frame.pc = target.next;
+                        },
+                        false -> {
+                        }
+                    };
+                    |execution_names|::declaration_outcome(outcome)
+                }
+            }
+        }
+    }
+}
