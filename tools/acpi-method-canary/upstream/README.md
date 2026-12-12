@@ -58,9 +58,10 @@ TermList length, DSDT width, result and failure offset in `embedded_asl`.
 The Rust harness and its custom handlers have separate execution status.
 
 - Both engines returned zero for DerefOf of an indexed byte and a named String path.
-- Both rejected DerefOf of a direct named BufferField in two fixtures.
-  For the method-local CreateByteField fixture, Cathedral stopped at the
-  declaration. ACPIExec reached DerefOf and reported AE_AML_OPERAND_TYPE.
+- Both rejected DerefOf of a direct named BufferField in three fixtures,
+  including a method-local CreateByteField after Store. Both engines reached
+  DerefOf. Cathedral reported UnsupportedValue at offset 36 for the local
+  field, and ACPIExec reported AE_AML_OPERAND_TYPE.
 - Twelve field and region methods reached Cathedral's UnresolvedRegion
   boundary. ACPIExec returned zero with its simulated handler in all twelve.
 - The remaining method declares its OperationRegion in the method body.

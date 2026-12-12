@@ -33,9 +33,12 @@ Objects are not reclaimed: repeated calls eventually return Capacity at 64
 allocated slots. Current Package copies retain bounded child IDs and do not
 perform recursive expansion. Cyclic results are finite identity graphs, not
 recursively serialized values. Earlier writes can survive method exhaustion;
-execution rollback is a different contract. Reclamation, deep copying, dynamic
-declarations, Load/Unload and broader field/service execution remain separate
-implementation work. Their current exclusions do not bypass these bounds.
+execution rollback is a different contract. Each call records its entry count within the four-frame limit. It removes
+the namespace rows for its temporary BufferFields on exit and invalidates
+their object IDs. The 64-slot allocation high-water mark still applies.
+A rejected declaration publishes neither its converted backing nor its field.
+Reclamation, deep copying, other dynamic declarations, Load/Unload and broader
+field/service execution remain separate implementation work. Their current exclusions do not bypass these bounds.
 
 Evidence retains its original source identity. The historical generic checkpoint
 `c4a8b03` verifies 181 committed input files, 259 checked pairs and one constant
