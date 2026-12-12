@@ -1,4 +1,5 @@
 use {q35}/table_methods.omg;
+use {q35}/apic_topology.omg;
 use {q35}/method_spans.omg;
 use memory_ranges.omg;
 use firmware_routes.omg;
@@ -77,10 +78,10 @@ machine firmware_input(
     transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
         |args|::ArgumentRead::End -> true,
         |args|::ArgumentRead::Ok { length } ->
-            match length == 1 && flag[0] == 45 {
+            match (length == 1 && flag[0] == 45) || (length == 4 && flag[0] == 109 && flag[1] == 97 && flag[2] == 100 && flag[3] == 116) {
                 true -> {
                     mutable input: [u8; 16385];
-                    blocks? read_fixture(@mutable input, 0)
+                    blocks? read_fixture(@mutable input, 0, length == 4)
                 },
                 false -> false
             },
@@ -90,7 +91,8 @@ machine firmware_input(
 
 machine read_fixture(
     input: @mutable [u8; 16385],
-    at: u64
+    at: u64,
+    madt: bool
 ) -> bool
     requires at <= 16385
     blocks?
@@ -102,16 +104,31 @@ machine read_fixture(
             match blocks? |console|::Console::read_stdin_bytes(@mutable input[at..16385]) {
                 |fs|::IoResult::Ok { count } ->
                     match {
+                        count == 0 && madt && at <= 4096 -> {
+                            mutable data: [u8; 4096];
+                            copy_table(input, @mutable data, at, 0);
+                            |apic_topology|::q35(@data, at)
+                        },
+                        count == 0 && madt -> false,
                         count == 0 ->
                             match at >= 4 && input[0] == 0x44 && input[1] == 0x53 && input[2] == 0x44 && input[3] == 0x54 {
                                 true -> |table_methods|::q35(@input[0..at], true),
                                 false -> |routing_table|::q35_literal(@input[0..at])
                             },
-                        count <= 16385 - at -> blocks? read_fixture(input, at + count),
+                        count <= 16385 - at -> blocks? read_fixture(input, at + count, madt),
                         _ -> false
                     },
                 _ -> false
             },
         false -> false
+    }
+}
+
+machine copy_table(input: @[u8; 16385], data: @mutable [u8; 4096], length: u64, at: u64)
+    requires at <= length && length <= 4096
+    terminates by length - at {
+    transition at < length {
+        true -> { data[at] = input[at]; copy_table(input, data, length, at + 1) },
+        false -> {}
     }
 }

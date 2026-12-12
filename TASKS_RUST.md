@@ -10889,7 +10889,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   changing either BAR or command word. The EFI guest also verifies the device
   ID, inverted liveness and raised/partially acknowledged status through the
   platform’s four-byte register operations. It restores liveness and PCI
-  command with INTx delivery masked for this check. A ring-3 driver still
+  command with INTx delivery masked for this check. The guest follows the
+  live XSDT to the unique MADT and verifies the complete q35 controller
+  topology before PCI discovery. Stock Omega `f9741def776` builds this
+  probe. CPU 0 and the I/O APIC also resolved in a two-CPU boot. A ring-3 driver still
   needs a supervisor-only BAR mapping after the page-table switch, a routed
   interrupt waiter, retirement and a fresh lease on relaunch.
 

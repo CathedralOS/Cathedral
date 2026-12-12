@@ -453,7 +453,10 @@ ACPI-003 evidence: [topology extraction](source/platform/libraries/acpi/topology
 passes 77 Omega scenarios and three body mutations. Ordered typed CPU/controller
 facts, timer descriptions and checked PCI-region queries retain unknown entries
 and separate observed boot identity from table order. ECAM uses bus-0-relative
-addressing. NUMA extraction, native execution and hardware activation remain open.
+addressing. The native q35 topology reader and EFI witness now traverse the
+complete MADT reached from OVMF's XSDT. One- and two-CPU guests confirmed
+the I/O APIC, its GSI base and the effective local APIC address. Broader native
+coverage, NUMA extraction and hardware activation remain open.
 
 ACPI-007 evidence: [adapter contract](source/platform/libraries/acpi/ADAPTER.md) specifies
 discovery snapshots, named source custody, device-scoped requests, conserved
