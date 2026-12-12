@@ -33,6 +33,16 @@ Omega `a2c7dfc721a`. Source layout found 809 Omega package edges and
 zero Rust edges. The [design chapter](wiki/design/part_8_developer/02_testing_and_simulation.md#running-several-scenarios-in-one-boot)
 records how to reuse a boot and which experiments need separate designs.
 
+Use [`--hosted ... cached`](tools/boot-harness-rs/README.md#reusing-a-hosted-build)
+to recheck unchanged native suites. The [measurements](tools/boot-harness-rs/hosted-measurements.md#rechecking-unchanged-native-suites)
+show a 6.178 s median for three four-suite runs and 51.994 s for a fresh
+native run with Omega `a2c7dfc721a`. All twelve hits launched the tests.
+In a disposable checkout, a broken shared package and a missing compiler
+both stopped execution. Swapping Notes for Colors forced recompilation.
+An edit during compilation prevented a new record. The harness self-test,
+policy in both backends and QEMU TCG smoke passed. The existing kernel
+input records remained byte-identical.
+
 The [installed app scenarios](source/distribution/lab/omega-harnesses/README.md)
 run Colors twice and Notes three times in one `omega-apps-test` boot.
 Both fixtures now admit the shipping processes through their Matrix
@@ -47,8 +57,12 @@ passed with 813 Omega edges and zero Rust edges.
 Hosted Colors and Notes also passed in Psi and native execution. The
 guest fixtures inject an explicit storage rejection. The hosted scenarios
 below exercise a missing reply after commit. Neither checks persistence
-through a reboot. The separate desktop and Notes cold suites have yet
-to be repeated for this revision.
+through a reboot. The three-boot `desktop-colors` suite passed on #903
+with blue on both reopen checks and intact disk guards. `notes-test` and
+`notes-recovery-test` then passed with the updated harness, including
+storage replacement, reconciliation and verification of the two private
+notes after reboot. The successful recovery run printed 186 transient
+pixel mismatches while waiting for the expected frames.
 
 The [supervisor](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
 runs four successive parents in `omega-matrix-upstream-test`. A compact

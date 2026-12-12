@@ -1,0 +1,81 @@
+// Opt-in reuse for the fixed Linux hosted build. Keep the source and binary
+// measurements together so an overwritten output cannot inherit an old stamp.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/time.omg;
+use {system}/time_host.omg;
+use build_record.omg as record;
+use timing.omg;
+use tools.omg as reg;
+use util.omg as u;
+
+public data Check {
+    builder: |u|::PathBuf;
+    packager: |u|::PathBuf;
+    library: |u|::PathBuf;
+    catalog: |u|::PathBuf;
+    entry: |u|::PathBuf;
+    stamp: |u|::PathBuf;
+    before: |u|::PathBuf;
+    measured: bool;
+}
+
+machine measure(repo: @[u8], compiler: @[u8], check: @Check, out: @mutable |u|::PathBuf) -> bool
+blocks? terminates? reaches |launch_auth|::ProgramLaunch {
+    // The suites under tools/ depend on packages in both tools/ and source/.
+    blocks? |record|::fingerprint(repo, compiler, |u|::pslice(@check.builder),
+        |u|::pslice(@check.library), |u|::pslice(@check.packager),
+        repo, |u|::pslice(@check.entry), |u|::pslice(@check.catalog), out)
+}
+
+public machine hit(
+    repo: @[u8], compiler: @[u8], lib_root: @[u8], folder: @[u8],
+    dir: @[u8], bin: @[u8], check: @mutable Check
+) -> bool
+blocks? terminates?
+reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    let start: |time|::Instant = |time|::instant_now();
+    // Change this filename when the native target or compile arguments change.
+    let ready: bool = |u|::p_join(dir, "linux_x86_64.v1.inputs", @mutable check.stamp)
+        && |u|::p_join3(repo, "tools", folder, @mutable check.entry)
+        && |u|::library_root(repo, lib_root, @mutable check.library)
+        && |u|::p_join(|u|::pslice(@check.library), "packages.tsv", @mutable check.catalog)
+        && (blocks? |reg|::ensure_tool(repo, compiler, "linux_x86_64", lib_root, 10, @mutable check.builder))
+        && (blocks? |reg|::ensure_tool(repo, compiler, "linux_x86_64", lib_root, 18, @mutable check.packager));
+    mutable inputs: |u|::PathBuf;
+    let measured: bool = ready && (blocks? measure(repo, compiler, check, @mutable inputs));
+    check.measured = measured;
+    check.before = inputs;
+    mutable saved: |u|::PathBuf;
+    mutable expected: |u|::PathBuf;
+    let matches: bool = measured && (blocks? |u|::is_regular_file(bin))
+        && (blocks? |u|::read_file_small(|u|::pslice(@check.stamp), @mutable saved))
+        && (blocks? |record|::artifact(repo, |u|::pslice(@check.builder), bin, @check.before, @mutable expected))
+        && |u|::bytes_eq(|u|::pslice(@saved), |u|::pslice(@expected));
+    |timing|::elapsed("hosted native_check_ms=", start);
+    matches
+}
+
+// Measure again after compiling. At most one successful, stable build will
+// be eligible for reuse. A failed measurement leaves fresh builds available.
+public machine save(repo: @[u8], compiler: @[u8], bin: @[u8], check: @Check)
+blocks? terminates?
+reaches |time_host|::TimeHost + |proc_auth|::StandardError + |proc_auth|::StandardOutput + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    let start: |time|::Instant = |time|::instant_now();
+    mutable after: |u|::PathBuf;
+    mutable expected: |u|::PathBuf;
+    let saved: bool = check.measured && (blocks? measure(repo, compiler, check, @mutable after))
+        && |u|::bytes_eq(|u|::pslice(@after), |u|::pslice(@check.before))
+        && (blocks? |record|::artifact(repo, |u|::pslice(@check.builder), bin, @after, @mutable expected))
+        && (blocks? |u|::write_file(|u|::pslice(@check.stamp), |u|::pslice(@expected)));
+    |timing|::elapsed("hosted native_record_ms=", start);
+    transition saved {
+        true -> {},
+        false -> |u|::info("hosted: unable to record a stable build, running fresh output")
+    }
+}
