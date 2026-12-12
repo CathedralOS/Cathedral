@@ -791,6 +791,9 @@ access/connection metadata, stable region identity and whole-load rollback.
 All 38 checked loader pairs, one constant pair, 20 metadata/consumer pairs and
 three selected upstream protocol owner-migration pairs pass in the recorded
 isolated worktree. The original parser/protocol receipts remain historical.
+Two additional complete DSDTs cover reserved offsets, access attributes, both
+connection forms and normal, index and bank object identities. All four
+ObjectType queries agree with ACPICA. [FieldList checks](tools/acpi-method-canary/field_list_controls.omg)
 [BankField/IndexField namespace installation](source/platform/libraries/acpi/aml/field-indirect.PORT.md)
 adds explicit canonical register identities and extends the same transaction.
 All 100 loader pairs, six unresolved-boundary pairs and three shared-comparator

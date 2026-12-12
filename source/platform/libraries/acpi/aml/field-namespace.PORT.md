@@ -142,3 +142,21 @@ Field source span in one invocation reuses the existing descriptor. Field names
 that collide with another declaration fail without replacing the earlier
 binding. The static loader retains its existing rebinding behavior. Field
 reads and writes still require a region service. [Execution fixture](../../../../../tools/acpi-method-canary/method_regions.omg)
+
+## FieldList controls and field kinds
+
+Two original DSDTs exercise the canonical loader and method executor. In the
+155-byte table the reserved elements place the three normal fields at bit
+offsets 16, 24 and 33. Their widths are 3, 9 and 16. The access flags change
+from 0x51 to 0x52 to 0x55. The extended access descriptor retains attribute
+0x0e and length 4. An index field and a bank field refer back to the same
+register objects, and the bank value is 2. All five geometries, flags and
+binding kinds agree with direct object inspection at the Rust pin. The pin
+discards the regular and extended access attributes.
+
+The 168-byte GPIO table uses a named connection followed by an inline
+35-byte connection buffer. The two one-bit fields retain distinct connection
+descriptors. Pinned Rust leaves ConnectField unfinished. ACPICA 20250404 and
+Cathedral returned FieldUnit type code 5 for all four methods across the two
+tables. These queries inspect metadata without reading device registers.
+[Executable fixtures](../../../../../tools/acpi-method-canary/field_list_controls.omg)
