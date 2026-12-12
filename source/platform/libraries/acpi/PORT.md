@@ -58,7 +58,7 @@ The crate grant is not treated as a blanket grant for external fixtures:
 | --- | --- |
 | `tests/pc-bios_acpi-dsdt.asl` | Disassembled firmware with Intel ACPICA disassembler notice; firmware origin/license unresolved. Hash/scenario metadata only; no fixture import or translation. |
 | `tests/uacpi_examples.rs` | The pinned source credits nine uACPI README examples. Their MIT origin, retained license and four compiled fixtures are documented below. |
-| `tests/global_lock.rs::uacpi_global_lock_test` | Explicit adaptation of uACPI `tests/test-cases/global-lock.asl`; separate original provenance review required. Other tests in that file remain separately listed. |
+| `tests/global_lock.rs::uacpi_global_lock_test` | MIT-licensed uACPI test with four recursive acquisitions and releases. The Rust adaptation omits the locked region-field write. [Source and execution results](#global-lock-test-origin) |
 | External uACPI suite | Not present or pinned by this checkout; no suite/source license or execution result inferred. |
 | `tools/no-alloc-check` | README credits an external zulinx86 example; implementation would require that provenance review before translation. Only metadata inventoried. |
 | Remaining crate-authored tests | Root grant reviewed; no separate external origin identified in the audit. This is not a claim to have proved provenance beyond the available source notices. |
@@ -541,3 +541,21 @@ The existing String extent example now has permanent three-way coverage.
 The other three fixtures retain explicit outcome differences. The global
 lock example and the separate external test suite have independent provenance
 entries. [Native fixtures](../../../../tools/acpi-method-canary/readme_examples.omg)
+
+
+## Global Lock test origin
+
+The uACPI source and the Rust adaptation both acquire the Global Lock four
+times and release it four times. The Rust adaptation removes the locked
+SystemMemory field write and its progress messages. The upstream MIT notice
+and the exact source and compiled DSDT hashes are recorded with the test.
+[Original ASL](https://github.com/uACPI/uACPI/blob/1ca45f34f3364344db0622615fb72a94a17b967a/tests/test-cases/global-lock.asl) · [Rust adaptation](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/global_lock.rs) · [MIT notice](../../../../licenses/uacpi/LICENSE)
+
+The pinned Rust test passed with its reentrant host mutex and iASL
+20250404. The 193-byte DSDT returns UnresolvedSynchronization when Cathedral
+enters serialized MAIN. Clearing only MAIN's serialization flag and repairing
+the table checksum reaches Acquire at AML offset 0x4d, which requests a
+synchronization service. The pure FACS word transitions have separate
+coverage. A live Global Lock needs a granted FACS mapping, atomic exchange,
+a thread-aware mutex and firmware notification on release when Pending is set.
+[Global Lock adapter requirements](ADAPTER.md#facs-global-lock-exchange)
