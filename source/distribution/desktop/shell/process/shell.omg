@@ -548,39 +548,8 @@ machine show_screen(
     {
         let stop_slot_status: u64 = blocks? stop_slot(gate, root_peer, clock, 0u64);
         transition stop_slot_status == 0u64 {
-            true -> blocks? set_pages(gate, root_peer, clock, login, width, height, target, mode),
-            _ -> (stop_slot_status)
-        }
-    }
-
-    machine set_pages(
-        gate: @|kernel|::Gate,
-        root_peer: @mutable |conn|::Peer,
-        clock: u64,
-        login: @mutable LoginState,
-        width: u64,
-        height: u64,
-        target: u64,
-        mode: u64
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let pages: [u64; 8] = [
-            |matrix|::RUN_PAGES,
-            0u64,
-            |protocol|::RECOVERY_PAGES,
-            3u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
-        ];
-        let allocate_pages_status: u64 = blocks? request_status(gate, root_peer, clock, @pages);
-        transition allocate_pages_status == 0u64 {
             true -> blocks? run_recovery(gate, root_peer, clock, login, width, height, target, mode),
-            _ -> (allocate_pages_status)
+            _ -> (stop_slot_status)
         }
     }
 
@@ -598,7 +567,7 @@ machine show_screen(
         blocks?
         terminates?
     {
-        let run: [u64; 8] = [|matrix|::RUN, 0u64, 0u64, mode, 2u64, 0u64, 0u64, 0u64];
+        let run: [u64; 8] = [|protocol|::SEAT_RECOVERY, mode, 0, 0, 0, 0, 0, 0];
         let launch_application_status: u64 = blocks? request_status(gate, root_peer, clock, @run);
         transition launch_application_status == 0u64 {
             true -> blocks? replace_select(gate, root_peer, clock, login, width, height, target),
@@ -651,7 +620,34 @@ public machine login_start(
         terminates?
     {
         probe_state.login_recovery_used = true;
-        blocks? login_recover(gate, root_peer, clock, login, width, height, |kernel|::IO_ERROR)
+        let legacy: [u64; 8] = [109, 0, 0, 1, 2, 0, 0, 0];
+        let image_arg: [u64; 8] = [
+            |protocol|::SEAT_RECOVERY,
+            |protocol|::RECOVERY_FAILED,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0
+        ];
+        let launcher: [u64; 8] = [
+            |protocol|::SEAT_RECOVERY,
+            |protocol|::RECOVERY_LAUNCHER,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+        ];
+        let old_status: u64 = blocks? request_status(gate, root_peer, clock, @legacy);
+        let image_status: u64 = blocks? request_status(gate, root_peer, clock, @image_arg);
+        let mode_status: u64 = blocks? request_status(gate, root_peer, clock, @launcher);
+        transition old_status == |kernel|::DENIED && image_status == |kernel|::DENIED && mode_status == |kernel|::DENIED {
+            true -> blocks? login_recover(gate, root_peer, clock, login, width, height, |kernel|::IO_ERROR),
+            false -> (|kernel|::IO_ERROR)
+        }
     }
 
     machine try_start_chooser(
@@ -1330,37 +1326,8 @@ public machine show_lock_screen(
 {
     let stopped: u64 = blocks? stop_slot(gate, root_peer, clock, 0u64);
     transition stopped == 0u64 {
-        true -> blocks? set_pages(gate, root_peer, clock, login, width, height),
+        true -> blocks? run_locked_ui(gate, root_peer, clock, login, width, height),
         _ -> (stopped)
-    }
-
-    machine set_pages(
-        gate: @|kernel|::Gate,
-        root_peer: @mutable |conn|::Peer,
-        clock: u64,
-        login: @mutable LoginState,
-        width: u64,
-        height: u64
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let pages: [u64; 8] = [
-            |matrix|::RUN_PAGES,
-            0u64,
-            |protocol|::RECOVERY_PAGES,
-            3u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
-        ];
-        let s: u64 = blocks? request_status(gate, root_peer, clock, @pages);
-        transition s == 0u64 {
-            true -> blocks? run_locked_ui(gate, root_peer, clock, login, width, height),
-            _ -> (s)
-        }
     }
 
     machine run_locked_ui(
@@ -1376,14 +1343,14 @@ public machine show_lock_screen(
         terminates?
     {
         let run: [u64; 8] = [
-            |matrix|::RUN,
-            0u64,
-            0u64,
+            |protocol|::SEAT_RECOVERY,
             |protocol|::RECOVERY_LOCKED,
-            2u64,
-            0u64,
-            0u64,
-            0u64
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
         ];
         let s: u64 = blocks? request_status(gate, root_peer, clock, @run);
         transition s == 0u64 {

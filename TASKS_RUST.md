@@ -10845,15 +10845,18 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   cold saves, in depth order, with two flushes per save and zero collection
   passes. Every boot finished all 43 fresh or 39 cold steps. The revised driver
   also passed both boots on the older kernel through its scalar fallback.
-- [ ] **Let the lab desktops run from the store too.** Both Notes fixtures
+- [x] **Let the lab desktops run from the store too.** Both Notes fixtures
   install and launch Matrix and Notes from the store. Each fresh/cold pair
   verifies both private notes and all 442 expected records. The recovery
   fixture also verifies explicit grants after replacing the storage provider.
   The Colors probe desktop, storage recovery and funding probes also use
   installed programs. The desktop selects a separate pressure supervisor to
   start the installed spinner under the nested 20 ms/100 ms CPU ceiling.
-  The shell still uses catalogue RUN for its boot-bundled recovery program.
-  Recovery must remain available when the store cannot supply any program. In
+  The shell can request one fixed boot recovery image from the root Matrix.
+  Generic catalogue RUN has been retired. The lock guest preserved an unsaved
+  draft through unlock and its saved contents across a cold boot. The launcher
+  recovery suite passed. Missing Login, missing users and malformed Login
+  each reached recovery and explicit retry with zero physical disk bytes changed. In
   `matrix-storage-test`, an owner twice attempted to launch the same stored
   executable into the same slot with insufficient physical funding. Both
   attempts returned `NO_MEMORY`. Restaging four private and four reader pages
