@@ -1,0 +1,32 @@
+// The grant stays live in boot until the installed interrupt work ends.
+// Register calls borrow its already opened, bounded supervisor view.
+use edu_aperture.omg as aperture;
+use {omega}/language/core/memory/c_layout.omg;
+use hw_io.omg as hw;
+use {kernel_contracts}/user.omg;
+
+public const DEVICE: u64 = 2;
+public data Mapping<'bar> {
+    case Absent;
+    case Present(view: @'bar mutable |c_layout|::CLayout<|aperture|::Registers> in |aperture|::Mediated);
+}
+
+public machine access<'bar>(mapping: @mutable Mapping<'bar>, device: u64, offset: u64, write: bool, bits: u32) -> |hw|::RegReadResult
+    reaches none {
+    transition device == DEVICE {
+        true -> match mapping {
+            Mapping::Present {view} -> match write {
+                true -> match |aperture|::write(view, offset, 4, bits) {
+                    true -> |hw|::RegReadResult::Ok {value: 0},
+                    false -> |hw|::RegReadResult::Err {code: |user|::INVALID_ARGUMENT}
+                },
+                false -> match |aperture|::read(view, offset, 4) {
+                    |aperture|::Read::Value {bits as value} -> |hw|::RegReadResult::Ok {value: value as u64},
+                    _ -> |hw|::RegReadResult::Err {code: |user|::INVALID_ARGUMENT}
+                }
+            },
+            _ -> |hw|::RegReadResult::Err {code: |user|::BAD_HANDLE}
+        },
+        false -> |hw|::RegReadResult::Err {code: |user|::INVALID_ARGUMENT}
+    }
+}

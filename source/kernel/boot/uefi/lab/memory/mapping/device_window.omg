@@ -8,6 +8,8 @@ use {bootstrap_interrupts}/ioapic_window.omg as io_window;
 use {bootstrap_interrupts}/mmio_word.omg as mmio;
 use {omega}/language/core/memory/extent.omg;
 use {omega}/language/core/memory/layout.omg;
+use lab/memory/mapping/device_alias.omg;
+use lab/memory/mapping/mapping.omg;
 use {uefi_memory}/gcd_inventory.omg as ranges;
 use lab/memory/bundle_stage.omg as stage;
 use {boot_storage}/pci_interrupt.omg;
@@ -28,12 +30,12 @@ data LeafCheck [copy] {
 // The boot route is issued only after the q35 MADT check identifies this controller.
 const Q35_IO_APIC: u64 = 0xfec00000;
 
-machine qualify(
-    root: u64,
+machine install(
+    retained: @mutable |mapping|::RetainedActiveWx,
     bundle: @|bundle_v2|::ParsedBundle,
     uc_mmio: @[u64; 32],
     route: u64
-)
+) -> u64
     requires address::Bound == 18446744073709551616
     invokes |layout|::ResourceProfileSupply<|upool|::UserRamMemory>
     invokes |extent|::ExtentRootProvider
@@ -46,7 +48,7 @@ machine qualify(
         true ->
             match |discovery|::root_bus() {
                 |discovery|::Endpoint::Found { device, function, base, pin } -> {
-                    report(root, base, uc_mmio);
+                    let qualified: bool = report(retained.wx_root, base, uc_mmio);
                     let current: |pci_interrupt|::Route = match |pci_interrupt_mode|::on_pin(device, function, pin) {
                         true -> |pci_interrupt|::for_endpoint(route, device, function, pin),
                         false -> |pci_interrupt|::Route::Unavailable
@@ -56,16 +58,18 @@ machine qualify(
                             |serial|::serial_slice("EDU firmware interrupt GSI ");
                             |serial|::serial_u64(gsi as u64);
                             |serial|::serial_slice("\r\n");
-                            report_controller(root, uc_mmio, gsi as u32);
+                            report_controller(retained.wx_root, uc_mmio, gsi as u32);
                         },
                         _ -> |serial|::serial_slice("EDU firmware interrupt route unavailable\r\n")
                     };
+                    match qualified && device < 32 && function < 8 {
+                        true -> |device_alias|::claim(retained, device, function, base),
+                        false -> 0
+                    }
                 },
-                _ -> {
-                }
+                _ -> 0
             },
-        false -> {
-        }
+        false -> 0
     }
 }
 // Inspect only the selected entry. The exclusive boot path restores IOREGSEL
@@ -152,7 +156,7 @@ machine report(
     root: u64,
     base: u32,
     uc_mmio: @[u64; 32]
-)
+) -> bool
     requires address::Bound == 18446744073709551616
     crashes? Trap
     crashes? Abort
@@ -171,14 +175,14 @@ machine report(
                 true -> {
                     |serial|::serial_slice("EDU firmware UC MMIO handoff verified\r\n");
                     transition verify_hardware_mtrr_uc(base as u64, pat_index) {
-                        true -> |serial|::serial_slice("EDU hardware MTRR UC verified\r\n"),
-                        false -> |serial|::serial_slice("EDU hardware MTRR UC unavailable\r\n")
+                        true -> { |serial|::serial_slice("EDU hardware MTRR UC verified\r\n"); true },
+                        false -> { |serial|::serial_slice("EDU hardware MTRR UC unavailable\r\n"); false }
                     }
                 },
-                false -> |serial|::serial_slice("EDU firmware UC MMIO handoff unavailable\r\n")
+                false -> { |serial|::serial_slice("EDU firmware UC MMIO handoff unavailable\r\n"); false }
             }
         },
-        LeafCheck::Invalid -> |serial|::serial_slice("EDU supervisor translation unavailable\r\n")
+        LeafCheck::Invalid -> { |serial|::serial_slice("EDU supervisor translation unavailable\r\n"); false }
     }
 }
 
@@ -254,6 +258,7 @@ machine read_mtrr_range(
         0x20fu32>(), index == 8 -> read_mtrr_pair::<0x210u32,
         0x211u32>(), _ -> read_mtrr_pair::<0x212u32,
         0x213u32>()
+
     }
 }
 

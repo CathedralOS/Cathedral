@@ -1,0 +1,124 @@
+// Install a supervisor-only 4 KiB BAR alias after the W^X root is active.
+// Ring-3 roots inherit only PML4[0], and the alias lives in PML4[510].
+use lab/memory/mapping/mapping.omg;
+use lab/memory/mapping/wx_activation.omg as wx;
+use lab/memory/mapping/custody.omg;
+use memory/access/wx_table_access.omg as tables;
+use {boot_geometry}/address_geometry.omg;
+use {boot_storage}/wx_pool_storage.omg as storage;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {bootstrap_interrupts}/pci_config.omg as config;
+use {arch}/board/pci/pci.omg;
+use {arch}/board/pci/edu.omg;
+
+const WINDOW: u64 = 0xffffff0000000000;
+const ROOT_SLOT: u64 = 510;
+const BRANCH: u64 = 0x8000000000000003; // supervisor, writable, no execute
+const UC_LEAF: u64 = 0x800000000000001b; // PAT index 3, supervisor, writable, NX
+
+machine claim(retained: @mutable |mapping|::RetainedActiveWx, device: u8, function: u8, base: u32) -> u64
+    requires address::Bound == 18446744073709551616 && device < 32 && function < 8
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+    crashes? Abort {
+    let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
+    let bar: u32 = |config|::read32(0, device, function, |pci|::REG_BAR0);
+    let original: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
+    transition |edu|::is_edu(id) && base == bar && (original & |pci|::CMD_BUS_MASTER) == 0 {
+        true -> {
+            let window: u64 = activate(retained, base);
+            transition window != 0 {
+                true -> {
+                    let command: u16 = |edu|::intx_command(original) | |pci|::CMD_INTERRUPT_DISABLE;
+                    |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, command);
+                    transition |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS) == command {
+                        true -> window,
+                        false -> {
+                            |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, original);
+                            0
+                        }
+                    }
+                },
+                false -> 0
+            }
+        },
+        false -> 0
+    }
+}
+
+machine activate(retained: @mutable |mapping|::RetainedActiveWx, bar: u32) -> u64
+    requires address::Bound == 18446744073709551616
+    reaches |assembly|::MachineControl + |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory>
+    crashes? Abort {
+    let root: u64 = retained.wx_root;
+    let first: u64 = retained.pages_used;
+    let backing: u64 = |address_geometry|::offset_of(retained.pool.base);
+    mutable active: u64 = 0;
+    mutable pat: u64 = 0;
+    let pat_msr: u32 = 0x277;
+    // Persistent W^X activation already qualified PAT and four-level paging.
+    asm { read_cr3 active }
+    asm { rdmsr pat, pat_msr }
+    transition (pat >> 24 & 255) == 0 && active == root && root == backing && root <= 0x000ffffffff00000 && root != 0 && (root & 4095) == 0
+        && first > 0 && first <= |storage|::WX_POOL_PAGES - 3 && bar != 0 && (bar & 0xfffff) == 0 {
+        true -> {
+            let ok: bool = map_pool((@mutable retained.pool) as @mutable |extent|::Extent in |extent|::Extent::Granted, root, first, bar);
+            transition ok {
+                true -> {
+                    retained.pages_used = first + 3;
+                    reload(root);
+                    WINDOW
+                },
+                false -> 0
+            }
+        },
+        false -> 0
+    }
+}
+
+machine map_pool(pool: @mutable |extent|::Extent in |extent|::Extent::Granted, root: u64, first: u64, bar: u32) -> bool
+    requires pool in |extent|::Extent::Vacant, first > 0 && first <= |storage|::WX_POOL_PAGES - 3 && root <= 0x000ffffffff00000
+    ensures pool in |extent|::Extent::Vacant
+    reaches |layout|::ResourceProfileSupply<|custody|::HardwareTableMemory> {
+    transition |access|::view_extent_mut::<|tables|::WxTablePoolView, |custody|::HardwareTableMemory>(pool) {
+        |layout|::AccessOutcome::Ready {view} -> populate(view, root, first, bar),
+        |layout|::AccessOutcome::Rejected {returned, reason} -> false
+    }
+}
+
+machine reload(root: u64) reaches |assembly|::MachineControl {
+    asm { mov cr3, root }
+}
+
+machine populate(view: @mutable |tables|::WxTablePoolView, root: u64, first: u64, bar: u32) -> bool
+    requires first > 0 && first <= |storage|::WX_POOL_PAGES - 3 && root <= 0x000ffffffff00000
+    reaches none {
+    transition |wx|::read_pool_word(view, 0, ROOT_SLOT) == 0 {
+        true -> {
+            let pd: u64 = first + 1;
+            let pt: u64 = first + 2;
+            |wx|::zero_pool_slot(view, first, 0);
+            |wx|::zero_pool_slot(view, pd, 0);
+            |wx|::zero_pool_slot(view, pt, 0);
+            let pointer: u64 = |wx|::slot_phys(root, first) | BRANCH;
+            let directory: u64 = |wx|::slot_phys(root, pd) | BRANCH;
+            let table: u64 = |wx|::slot_phys(root, pt) | BRANCH;
+            let leaf: u64 = (bar as u64) | UC_LEAF;
+            |wx|::write_pool_word(view, pt, 0, leaf);
+            |wx|::write_pool_word(view, pd, 0, table);
+            |wx|::write_pool_word(view, first, 0, directory);
+            let valid: bool = |wx|::read_pool_word(view, first, 0) == directory && |wx|::read_pool_word(view, pd, 0) == table
+                && |wx|::read_pool_word(view, pt, 0) == leaf && |wx|::read_pool_word(view, pt, 1) == 0;
+            transition valid {
+                true -> {
+                    |wx|::write_pool_word(view, 0, ROOT_SLOT, pointer);
+                    |wx|::read_pool_word(view, 0, ROOT_SLOT) == pointer
+                },
+                false -> false
+            }
+        },
+        false -> false
+    }
+}

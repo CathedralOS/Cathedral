@@ -9,6 +9,7 @@ public data DeviceGrant [copy] {
     name: u64;
     registers: u64;
     device_id: u64;
+    interrupt_available: bool;
     armed: bool;
     pending: bool;
     waiting: bool;
@@ -42,6 +43,7 @@ machine empty_grant(
     DeviceGrant {
         name: 0u64,
         registers: 0u64,
+        interrupt_available: false,
         device_id: 0u64,
         armed: false,
         pending: false,
@@ -139,8 +141,21 @@ public machine devices_install(
 ) -> bool
     reaches none
 {
+    devices_install_with_irq(d, slot, name, registers, device_id, true)
+}
+
+public machine devices_install_with_irq(
+    d: @mutable Devices,
+    slot: u64,
+    name: u64,
+    registers: u64,
+    device_id: u64,
+        interrupt_available: bool
+) -> bool
+    reaches none
+{
     transition {
-        slot < MAX_TASKS && name != 0u64 -> check_free(d, slot, name, registers, device_id),
+        slot < MAX_TASKS && name != 0u64 -> check_free(d, slot, name, registers, device_id, interrupt_available),
         _ -> (false)
     }
     machine check_free(
@@ -148,13 +163,14 @@ public machine devices_install(
         slot: u64,
         name: u64,
         registers: u64,
-        device_id: u64
+        device_id: u64,
+        interrupt_available: bool
     ) -> bool
         requires slot < MAX_TASKS && name != 0u64
         reaches none
     {
         transition d.grants[slot].name == 0u64 {
-            true -> commit(d, slot, name, registers, device_id),
+            true -> commit(d, slot, name, registers, device_id, interrupt_available),
             _ -> (false)
         }
     }
@@ -163,7 +179,8 @@ public machine devices_install(
         slot: u64,
         name: u64,
         registers: u64,
-        device_id: u64
+        device_id: u64,
+        interrupt_available: bool
     ) -> bool
         requires slot < MAX_TASKS && name != 0u64
         reaches none
@@ -175,6 +192,7 @@ public machine devices_install(
             name: name,
             registers: registers,
             device_id: device_id,
+            interrupt_available: interrupt_available,
             armed: false,
             pending: false,
             waiting: false
@@ -235,44 +253,42 @@ public machine devices_check(
     }
 }
 
+// The entire transfer must fit the current grant. Subtraction after checking
+// the starting offset also rejects a word crossing the end without wrapping.
 public machine devices_register(
     d: @Devices,
     slot: u64,
     name: u64,
-    offset: u64
+    offset: u64,
+    width: u64
 ) -> DeviceStatus
     reaches none
 {
-    transition {
-        slot < MAX_TASKS -> check_and_off(d, slot, name, offset),
-        _ -> (DeviceStatus::Err { code: |user|::BAD_HANDLE })
+    transition devices_check(d, slot, name) {
+        DeviceStatus::Err { code } -> DeviceStatus::Err { code: code },
+        DeviceStatus::Ok ->
+            match slot < MAX_TASKS {
+                true -> {
+                    let size: u64 = d.grants[slot].registers;
+                    match (width == 1 || (width == 4 && (offset & 3) == 0)) && offset < size && width <= size - offset {
+                        true -> DeviceStatus::Ok,
+                        false -> DeviceStatus::Err { code: |user|::INVALID_ARGUMENT }
+                    }
+                },
+                false -> DeviceStatus::Err { code: |user|::BAD_HANDLE }
+            }
     }
-    machine check_and_off(
-        d: @Devices,
-        slot: u64,
-        name: u64,
-        offset: u64
-    ) -> DeviceStatus
-        requires slot < MAX_TASKS
-        reaches none
-    {
-        transition devices_check(d, slot, name) {
-            DeviceStatus::Err { code } -> (DeviceStatus::Err { code: code }),
-            DeviceStatus::Ok -> check_off(d, slot, offset)
-        }
-    }
-    machine check_off(
-        d: @Devices,
-        slot: u64,
-        offset: u64
-    ) -> DeviceStatus
-        requires slot < MAX_TASKS
-        reaches none
-    {
-        transition offset >= d.grants[slot].registers {
-            true -> (DeviceStatus::Err { code: |user|::INVALID_ARGUMENT }),
-            _ -> (DeviceStatus::Ok)
-        }
+}
+
+machine check_irq(d: @Devices, slot: u64, name: u64) -> DeviceStatus
+    requires slot < MAX_TASKS
+    reaches none {
+    transition devices_check(d, slot, name) {
+        DeviceStatus::Ok -> match d.grants[slot].interrupt_available {
+            true -> DeviceStatus::Ok,
+            false -> DeviceStatus::Err {code: |user|::DENIED}
+        },
+        DeviceStatus::Err {code} -> DeviceStatus::Err {code: code}
     }
 }
 
@@ -295,7 +311,7 @@ public machine devices_ready(
         requires slot < MAX_TASKS
         reaches none
     {
-        transition devices_check(d, slot, name) {
+        transition check_irq(d, slot, name) {
             DeviceStatus::Err { code } -> (DeviceBoolOutcome::Err { code: code }),
             DeviceStatus::Ok -> (DeviceBoolOutcome::Ok { flag: d.grants[slot].pending })
         }
@@ -321,7 +337,7 @@ public machine devices_arm(
         requires slot < MAX_TASKS
         reaches none
     {
-        transition devices_check(d, slot, name) {
+        transition check_irq(d, slot, name) {
             DeviceStatus::Err { code } -> (DeviceStatus::Err { code: code }),
             DeviceStatus::Ok -> do_arm(d, slot)
         }
@@ -373,7 +389,7 @@ public machine devices_wait(
         requires slot < MAX_TASKS
         reaches none
     {
-        transition devices_check(d, slot, name) {
+        transition check_irq(d, slot, name) {
             DeviceStatus::Err { code } -> (DeviceBoolOutcome::Err { code: code }),
             DeviceStatus::Ok -> do_wait(d, slot, block)
         }

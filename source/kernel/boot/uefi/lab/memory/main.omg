@@ -43,6 +43,8 @@ use lab/memory/mapping/firmware/firmware.omg;
 use lab/memory/mapping/custody.omg;
 use lab/memory/mapping/mapping.omg;
 use lab/memory/mapping/activation.omg;
+use {bootstrap_interrupts}/edu_lease.omg;
+use {bootstrap_interrupts}/edu_aperture.omg;
 use lab/memory/frames.omg;
 use lab/memory/image_policy.omg;
 use lab/memory/bundle_stage.omg as bstage;
@@ -138,7 +140,6 @@ machine start(
     invokes |data_segment|::DataSegmentControl
     invokes |registrar|::BootstrapInterruptRegistrar
     invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
-    invokes |static_interrupt|::StaticInterruptWorkWithState<|interrupt_context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
     crashes? Abort
     crashes? Trap
     terminates?
@@ -180,7 +181,6 @@ machine enter(
     invokes |data_segment|::DataSegmentControl
     invokes |registrar|::BootstrapInterruptRegistrar
     invokes |static_interrupt|::StaticInterruptTableValidation<|interrupt_table|::BootstrapIdt, |interrupt_table|::table_policy>
-    invokes |static_interrupt|::StaticInterruptWorkWithState<|interrupt_context|::BootstrapInterruptContext, |rstate|::KernelWorkState>
     crashes? Abort
     crashes? Trap
     terminates?
@@ -1912,7 +1912,43 @@ machine enter(
         let work_slice: @mutable [|rstate|::KernelWorkState] = |run|::Run::as_mut_slice(@mutable work_run);
         // Keep every boot root, the live W^X page-table pool, work_run, and
         // TaskStateStorage alive while the installed interrupt scope runs.
-        populate_and_install(context, storage, work_slice, pool_base, kpml4_e0);
+        mutable retained: |mapping|::RetainedActiveWx = wx;
+        populate_and_install(context, storage, work_slice, pool_base, kpml4_e0, @mutable retained);
+        crash Trap;
+    }
+
+    machine enter_work<'ram>(storage: @mutable |task_state|::TaskStateStorage, root: u64, ram: @'ram mutable |rstate|::KernelWorkState, device_base: u64)
+        requires address::Bound == 18446744073709551616
+        crashes? Trap crashes? Abort terminates? {
+        transition device_base == 0 {
+            true -> install_work(storage, root, ram, |edu_lease|::Mapping::Absent),
+            false -> {
+                mutable grant: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                    base: |address_geometry|::address_at(device_base), length: |edu_aperture|::BYTES
+                }) as + |extent|::Extent::Granted;
+                match |edu_aperture|::open(@mutable grant) {
+                    |layout|::AccessOutcome::Ready {view} -> {
+                        let identified: bool = match |edu_aperture|::read(view, 0, 4) {
+                            |edu_aperture|::Read::Value {bits} -> (bits & 0xffff) == 0xed,
+                            _ -> false
+                        };
+                        transition identified {
+                            true -> install_work(storage, root, ram, |edu_lease|::Mapping::Present {view: view}),
+                            false -> install_work(storage, root, ram, |edu_lease|::Mapping::Absent)
+                        }
+                    },
+                    _ -> install_work(storage, root, ram, |edu_lease|::Mapping::Absent)
+                }
+            }
+        }
+    }
+
+    machine install_work<'ram, 'bar>(storage: @mutable |task_state|::TaskStateStorage, root: u64,
+        ram: @'ram mutable |rstate|::KernelWorkState, mapping: |edu_lease|::Mapping<'bar>)
+        requires address::Bound == 18446744073709551616
+        crashes? Trap crashes? Abort terminates? ensures false {
+        mutable work: |rstate|::InterruptWork<'ram, 'bar> = |rstate|::InterruptWork {ram: ram, edu: move mapping};
+        |install|::install_bootstrap_interrupts(storage, root, @mutable work);
         crash Trap;
     }
 
@@ -1921,7 +1957,8 @@ machine enter(
         storage: @mutable |task_state|::TaskStateStorage,
         work_slice: @mutable [|rstate|::KernelWorkState],
         pool_base: u64,
-        kpml4_e0: u64
+        kpml4_e0: u64,
+        retained: @mutable |mapping|::RetainedActiveWx
     )
         requires address::Bound == 18446744073709551616
         crashes? Abort
@@ -1929,24 +1966,33 @@ machine enter(
         terminates?
     {
         transition work_slice.length >= 1u64 {
-            true -> fill_and_run(context, storage, @mutable work_slice[0], pool_base, kpml4_e0),
-            _ -> abort_work()
+            true -> fill_and_enter(context, storage, @mutable work_slice[0], pool_base, kpml4_e0, retained),
+            _ -> {crash Trap;}
         }
     }
 
-    machine abort_work()
-        crashes Trap
-    {
-        crash Trap;
-    }
-
-    machine fill_and_run(
+    machine fill_and_enter(
         context: @mutable KernelState,
         storage: @mutable |task_state|::TaskStateStorage,
+        ram: @mutable |rstate|::KernelWorkState,
+        pool_base: u64,
+        kpml4_e0: u64,
+        retained: @mutable |mapping|::RetainedActiveWx
+    )
+        requires address::Bound == 18446744073709551616
+        crashes? Abort crashes? Trap terminates?
+    {
+        let device_base: u64 = fill(context, ram, pool_base, kpml4_e0, retained);
+        enter_work(storage, context.wx_root, ram, device_base);
+    }
+
+    machine fill(
+        context: @mutable KernelState,
         ws: @mutable |rstate|::KernelWorkState,
         pool_base: u64,
-        kpml4_e0: u64
-    )
+        kpml4_e0: u64,
+        retained: @mutable |mapping|::RetainedActiveWx
+    ) -> u64
         requires address::Bound == 18446744073709551616
         crashes? Abort
         crashes? Trap
@@ -1967,7 +2013,7 @@ machine enter(
             @mutable vq_frame,
             @mutable b_len
         );
-        |device_window|::qualify(context.wx_root, @parsed_bundle, @context.boot_information.uc_mmio, context.boot_information.pci_interrupt);
+        let device_base: u64 = |device_window|::install(retained, @parsed_bundle, @context.boot_information.uc_mmio, context.boot_information.pci_interrupt);
         ws.ram_pool_base = pool_base;
         ws.kernel_cr3 = context.wx_root;
         ws.kernel_pml4_entry0 = kpml4_e0;
@@ -1982,7 +2028,7 @@ machine enter(
         ws.virtio_drv = |vdrv|::empty_driver();
         ws.ac97_drv = |ac97|::empty_driver();
         ws.bundle = parsed_bundle;
-        |install|::install_bootstrap_interrupts(storage, ws);
+        device_base
     }
 
     machine retain_task_state(

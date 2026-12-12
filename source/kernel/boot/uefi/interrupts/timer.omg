@@ -1,3 +1,4 @@
+use edu_lease.omg;
 use context.omg;
 use hw_io.omg as hw;
 use runtime_state.omg as rstate;
@@ -72,13 +73,19 @@ crashes? Trap {
     }
 }
 
-public TimerEventLoop satisfies |static_interrupt|::StaticInterruptWorkWithState<|context|::BootstrapInterruptContext, |rstate|::KernelWorkState> {
+public TimerEventLoop<'ram, 'bar> satisfies |static_interrupt|::StaticInterruptWorkWithState<|context|::BootstrapInterruptContext, |rstate|::InterruptWork<'ram, 'bar>> {
     machine run(
         context: @|context|::BootstrapInterruptContext,
-        state: @mutable |rstate|::KernelWorkState
+        state: @mutable |rstate|::InterruptWork<'ram, 'bar>
     ) -> |never|::Never
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
-    terminates? { timer_work(context, state) }
+    terminates? { run_work(context, state) }
+}
+
+machine run_work<'ram, 'bar>(context: @|context|::BootstrapInterruptContext, state: @mutable |rstate|::InterruptWork<'ram, 'bar>) -> |never|::Never
+    reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
+    terminates? {
+    timer_work(context, state.ram, @mutable state.edu)
 }
 
 machine enter_ring3_once(
@@ -413,9 +420,10 @@ terminates? {
 
 // Scope invokes Work only after publishing the complete table and retaining
 // its code, context, stacks, and exclusive mutable KernelWorkState.
-machine timer_work(
+machine timer_work<'bar>(
     context: @|context|::BootstrapInterruptContext,
-    state: @mutable |rstate|::KernelWorkState
+    state: @mutable |rstate|::KernelWorkState,
+        edu: @mutable |edu_lease|::Mapping<'bar>
 ) -> |never|::Never
 reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 terminates? {
@@ -423,28 +431,30 @@ terminates? {
     |timer|::prepare_masked(@mutable provider);
     |pic|::unmask_timer(@mutable provider.pic);
     transition step_timer_wake(context, state, 0u64, 0u64, MAX_TIMER_WAKE_POLLS) {
-        true -> after_timer_wakes(context, state),
+        true -> after_timer_wakes(context, state, edu),
         _ -> |serial|::timer_failed()
     }
 
-    machine after_timer_wakes(
+    machine after_timer_wakes<'bar>(
         context: @|context|::BootstrapInterruptContext,
-        state: @mutable |rstate|::KernelWorkState
+        state: @mutable |rstate|::KernelWorkState,
+        edu: @mutable |edu_lease|::Mapping<'bar>
     ) -> |never|::Never
     terminates? {
         |serial|::timer_wakes_observed();
         transition state.bundle.valid {
-            true -> run_bundle(context, state),
+            true -> run_bundle(context, state, edu),
             _ -> run_smoke(context, state.smoke_user_cr3)
         }
     }
 
-    machine run_bundle(
+    machine run_bundle<'bar>(
         context: @|context|::BootstrapInterruptContext,
-        state: @mutable |rstate|::KernelWorkState
+        state: @mutable |rstate|::KernelWorkState,
+        edu: @mutable |edu_lease|::Mapping<'bar>
     ) -> |never|::Never
     terminates? {
-        transition |sloop|::run_bundle_session(context, state) {
+        transition |sloop|::run_bundle_session(context, state, edu) {
             true -> finish_bundle(),
             _ -> fail_bundle()
         }

@@ -283,6 +283,8 @@ public data DeviceAction [copy] {
     case None;
     case ReadReg(device_id: u64, offset: u64);
     case WriteReg(device_id: u64, offset: u64, value: u8);
+    case ReadWord(device_id: u64, offset: u64);
+    case WriteWord(device_id: u64, offset: u64, value: u32);
     case ArmIrq(device_id: u64);
     case ResetDevice(device_id: u64);
     case DiskReadReg(offset: u64);
@@ -438,7 +440,8 @@ public machine session_device_op(
         reaches none
     {
         transition {
-            number >= |user|::DEVICE_HANDLE && number <= |user|::DEVICE_RELEASE -> op_leased(s, slot, number, first, second, third),
+            (number >= |user|::DEVICE_HANDLE && number <= |user|::DEVICE_RELEASE) || |user|::device_register_word(number) ->
+                op_leased(s, slot, number, first, second, third),
             number == |user|::INPUT_VIRTUAL_POINTER -> op_vptr(s, slot, first, second, has_kbd_hw, user_range_ok),
             number == |user|::KEYBOARD_READ || number == |user|::KEYBOARD_WRITE || number == |user|::KEYBOARD_READ_UNTIL ->
                 op_kbd(s, slot, number, first, second, has_kbd_hw, now),
@@ -506,7 +509,8 @@ public machine session_device_op(
             reaches none
         {
             transition {
-                number == |user|::DEVICE_READ8 || number == |user|::DEVICE_WRITE8 -> do_rw(s, slot, number, name, second, third, dev_id),
+                number == |user|::DEVICE_READ8 || number == |user|::DEVICE_WRITE8 || |user|::device_register_word(number) ->
+                    do_rw(s, slot, number, name, second, third, dev_id),
                 number == |user|::DEVICE_IRQ_WAIT -> do_irq_wait(s, slot, name, second, third),
                 number == |user|::DEVICE_IRQ_ARM -> do_irq_arm(s, slot, name, second, third, dev_id),
                 number == |user|::DEVICE_RELEASE -> do_release(s, slot, second, third, dev_id),
@@ -524,7 +528,11 @@ public machine session_device_op(
         ) -> DeviceSyscallOutcome
             reaches none
         {
-            transition |devices|::devices_register(@s.devices, slot, name, off) {
+            let width: u64 = match |user|::device_register_word(number) {
+                true -> 4,
+                false -> 1
+            };
+            transition |devices|::devices_register(@s.devices, slot, name, off, width) {
                 |devices|::DeviceStatus::Err { code } -> dev_done(|sess|::syscall_err(code)),
                 |devices|::DeviceStatus::Ok -> emit_rw(number, off, val, dev_id)
             }
@@ -537,7 +545,11 @@ public machine session_device_op(
                 reaches none
             {
                 transition {
-                    (number == |user|::DEVICE_READ8 && val != 0u64) || val > 255u64 -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
+                    (number == |user|::DEVICE_READ8 || number == |user|::DEVICE_READ32) && val != 0 -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
+                    number == |user|::DEVICE_WRITE32 && val > 0xffffffff -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
+                    number == |user|::DEVICE_READ32 -> dev_act(DeviceAction::ReadWord { device_id: dev_id, offset: off }),
+                    number == |user|::DEVICE_WRITE32 -> dev_act(DeviceAction::WriteWord { device_id: dev_id, offset: off, value: val as u32 }),
+                    val > 255 -> dev_done(|sess|::syscall_err(|user|::INVALID_ARGUMENT)),
                     number == |user|::DEVICE_READ8 -> dev_act(DeviceAction::ReadReg { device_id: dev_id, offset: off }),
                     _ -> dev_act(DeviceAction::WriteReg { device_id: dev_id, offset: off, value: val as u8 })
                 }

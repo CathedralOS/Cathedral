@@ -1,3 +1,5 @@
+use edu_lease.omg;
+use edu_aperture.omg;
 // Session startup composition, deferred task admission (`Work::Admission`),
 // and dead-task reclamation (`Work::Cancel`, `Work::Retire`, `Work::Collect`,
 // `Work::Return`) over `ram_pool` and `source/kernel/core/session/`.
@@ -103,6 +105,7 @@ public machine session_init_from_bundle(
     has_fb: bool,
     fb: |kfb|::Framebuffer,
     has_ac97_hw: bool,
+    has_edu_hw: bool,
     bundle: @|bv2|::ParsedBundle,
     task_exec: @mutable [|rstate|::TaskExecState; 31],
     fx_base_frame: u64
@@ -128,6 +131,7 @@ public machine session_init_from_bundle(
                 has_fb,
                 fb,
                 has_ac97_hw,
+                has_edu_hw,
                 bundle,
                 task_exec,
                 fx_base_frame,
@@ -173,6 +177,7 @@ public machine session_init_from_bundle(
         has_fb: bool,
         fb: |kfb|::Framebuffer,
         has_ac97_hw: bool,
+        has_edu_hw: bool,
         bundle: @|bv2|::ParsedBundle,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         fx_base_frame: u64,
@@ -219,6 +224,7 @@ public machine session_init_from_bundle(
             bundle,
             fb_ok,
             has_ac97_hw,
+            has_edu_hw,
             @mutable sups,
             @mutable chan_lims,
             @mutable cpu_lims,
@@ -305,6 +311,7 @@ public machine session_init_from_bundle(
         bundle: @|bv2|::ParsedBundle,
         fb_ok: bool,
         has_ac97_hw: bool,
+        has_edu_hw: bool,
         sups: @mutable [|comp|::SupervisionSpec; 30],
         chan_lims: @mutable [u64; 31],
         cpu_lims: @mutable [u64; 31],
@@ -320,13 +327,14 @@ public machine session_init_from_bundle(
         terminates by i -> |nat|::Nat::IncreasingTo(n)
     {
         transition i < n {
-            true -> step_l(bundle, fb_ok, has_ac97_hw, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
+            true -> step_l(bundle, fb_ok, has_ac97_hw, has_edu_hw, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i, n),
             _ -> done()
         }
         machine step_l(
             bundle: @|bv2|::ParsedBundle,
             fb_ok: bool,
             has_ac97_hw: bool,
+            has_edu_hw: bool,
             sups: @mutable [|comp|::SupervisionSpec; 30],
             chan_lims: @mutable [u64; 31],
             cpu_lims: @mutable [u64; 31],
@@ -343,11 +351,12 @@ public machine session_init_from_bundle(
         {
             let sp: |bv2|::TaskSpec = bundle.launches[i];
             let slot: u64 = i + 1u64;
-            let reg_bytes: u64 = match sp.device_id == |ac97|::DEVICE_ID_AC97 {
-                true -> (|ac97|::AC97_REGISTER_BYTES),
+            let reg_bytes: u64 = match sp.device_id {
+                |edu_lease|::DEVICE -> |edu_aperture|::BYTES,
+                |ac97|::DEVICE_ID_AC97 -> (|ac97|::AC97_REGISTER_BYTES),
                 _ -> (8u64)
             };
-            let dev_avail: bool = sp.device_id == |hw|::DEVICE_ID_COM2 || (sp.device_id == |ac97|::DEVICE_ID_AC97 && has_ac97_hw);
+            let dev_avail: bool = sp.device_id == |hw|::DEVICE_ID_COM2 || (sp.device_id == |ac97|::DEVICE_ID_AC97 && has_ac97_hw) || (sp.device_id == |edu_lease|::DEVICE && has_edu_hw);
             sups[i] = |comp|::SupervisionSpec {
                 owner: sp.owner,
                 peer: sp.peer,
@@ -357,6 +366,7 @@ public machine session_init_from_bundle(
                 has_device: sp.has_device && (dev_avail || !sp.device_if_present),
                 device_id: sp.device_id,
                 device_register_bytes: reg_bytes,
+                register_only: sp.device_id == |edu_lease|::DEVICE,
                 device_available: dev_avail,
                 disk: sp.disk,
                 keyboard: sp.keyboard,
@@ -373,7 +383,7 @@ public machine session_init_from_bundle(
             if_cpu(any_cpu, sp.cpu_budget_us != 0u64);
             let cur_clk: u64 = clamp_31($clk_n);
             $clk_n = maybe_add_clk(clk_readers, cur_clk, slot, sp.clock);
-            fill_launches(bundle, fb_ok, has_ac97_hw, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i + 1u64, n)
+            fill_launches(bundle, fb_ok, has_ac97_hw, has_edu_hw, sups, chan_lims, cpu_lims, mem_grants, clk_readers, clk_n, any_cpu, i + 1u64, n)
         }
         machine if_cpu(
             flag: @mutable bool,
@@ -691,7 +701,7 @@ public machine session_init_from_bundle(
 // 2. Dead-task reclamation (`reclamation.rs`: withdraw -> retire -> collect)
 // =========================================================================
 
-public machine session_reap_step(
+public machine session_reap_step<'bar>(
     s: @mutable |sess|::Session,
     pool: @mutable [u8],
     bitmap: @mutable [u64; 256],
@@ -700,6 +710,7 @@ public machine session_reap_step(
     task_exec: @mutable [|rstate|::TaskExecState; 31],
     ac97_drv: @mutable |ac97|::Ac97Driver,
     com2_irq_armed: @mutable bool,
+    edu: @mutable |edu_lease|::Mapping<'bar>,
     now: u64,
     now_us: u64
 )
@@ -710,7 +721,7 @@ public machine session_reap_step(
 {
     let canceled: bool = |life|::lifecycle_withdraw_canceled(s);
     maybe_wake(s, now, canceled);
-    step_retire(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, now_us);
+    step_retire(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, edu, now_us);
     step_abandon(s);
     |smem|::sweep_unbacked_regions(s, pool, bitmap, region_table_frame);
     maybe_collect(s, now, now_us);
@@ -728,7 +739,7 @@ public machine session_reap_step(
         }
     }
 
-    machine step_retire(
+    machine step_retire<'bar>(
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -737,6 +748,7 @@ public machine session_reap_step(
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         ac97_drv: @mutable |ac97|::Ac97Driver,
         com2_irq_armed: @mutable bool,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         now_us: u64
     )
         requires pool.length == |aspace|::RAM_POOL_BYTES
@@ -747,11 +759,11 @@ public machine session_reap_step(
         transition |pend|::pending_next(@mutable s.deferred, |pend|::Work::Retire) {
             |pend|::SlotOutcome::None -> done(),
             |pend|::SlotOutcome::Some { slot } ->
-                check_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, now_us, slot)
+                check_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, edu, now_us, slot)
         }
     }
 
-    machine check_retire_slot(
+    machine check_retire_slot<'bar>(
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -760,6 +772,7 @@ public machine session_reap_step(
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         ac97_drv: @mutable |ac97|::Ac97Driver,
         com2_irq_armed: @mutable bool,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         now_us: u64,
         slot: u64
     )
@@ -769,12 +782,12 @@ public machine session_reap_step(
         reaches |assembly|::PortIo
     {
         transition slot < |sess|::MAX_TASKS {
-            true -> run_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, now_us, slot),
+            true -> run_retire_slot(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, edu, now_us, slot),
             _ -> done()
         }
     }
 
-    machine run_retire_slot(
+    machine run_retire_slot<'bar>(
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -783,6 +796,7 @@ public machine session_reap_step(
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         ac97_drv: @mutable |ac97|::Ac97Driver,
         com2_irq_armed: @mutable bool,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         now_us: u64,
         slot: u64
     )
@@ -795,6 +809,7 @@ public machine session_reap_step(
         let retired: |sess|::RetiredDevice = s.tasks[slot].retired_device;
         s.tasks[slot].retired_device = |sess|::RetiredDevice::None;
         reset_retired_uart(retired, com2_irq_armed);
+        reset_retired_edu(edu, retired);
         maybe_stop_ac97(ac97_drv, s, pool, slot);
         _ = |sch|::scheduler_account_cpu(@mutable s.scheduler, now_us);
         mutable cursor: |ret|::ClosingCursor = s.tasks[slot].closing;
@@ -831,6 +846,16 @@ public machine session_reap_step(
                 },
             _ -> {
             }
+        }
+    }
+
+    machine reset_retired_edu<'bar>(edu: @mutable |edu_lease|::Mapping<'bar>, retired: |sess|::RetiredDevice) {
+        transition retired {
+            |sess|::RetiredDevice::Reset {device_id} -> match device_id == |edu_lease|::DEVICE {
+                true -> { let cleared: |hw|::RegReadResult = |edu_lease|::access(edu, device_id, 0x64, true, 0xffffffff); },
+                false -> {}
+            },
+            _ -> {}
         }
     }
 

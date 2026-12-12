@@ -7,6 +7,7 @@
 //   - Switches Ring-3 tasks via `X86StaticInterruptScope` (`int 48` / `iretq`)
 
 use ac97_hw.omg as ac97;
+use edu_lease.omg;
 use address_space.omg as aspace;
 use bundle_v2.omg as bv2;
 use context.omg as ctx;
@@ -429,7 +430,7 @@ machine dispatch_ok(
     }
 }
 
-machine dispatch_syscall(
+machine dispatch_syscall<'bar>(
     s: @mutable |sess|::Session,
     pool: @mutable [u8],
     pool_base: u64,
@@ -446,6 +447,7 @@ machine dispatch_syscall(
     virtio_vq_frame: u64,
     virtio_drv: @mutable |vdrv|::VirtioInputDriver,
     ac97_drv: @mutable |ac97|::Ac97Driver,
+    edu: @mutable |edu_lease|::Mapping<'bar>,
     empty_w: @|sess|::ReadinessWait
 ) -> SyscallDispatchResult
     requires pool.length == |aspace|::RAM_POOL_BYTES
@@ -462,7 +464,7 @@ machine dispatch_syscall(
         |straps|::SyscallFamily::Diagnostics -> do_write(s, pool, pool_base, pml4, slot, a0, a1),
         |straps|::SyscallFamily::Ipc -> do_ipc(s, pool, pool_base, pml4, slot, num, a0, a1, a2, empty_w, now),
         |straps|::SyscallFamily::Devices ->
-            do_devices(s, pool, pool_base, region_table_frame, pml4, slot, num, a0, a1, a2, now, com2_irq_armed, virtio_vq_frame, virtio_drv, ac97_drv),
+            do_devices(s, pool, pool_base, region_table_frame, pml4, slot, num, a0, a1, a2, now, com2_irq_armed, virtio_vq_frame, virtio_drv, ac97_drv, edu),
         |straps|::SyscallFamily::Time -> do_time(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now, now_us),
         |straps|::SyscallFamily::Tasks -> do_tasks(s, pool, pool_base, pml4, slot, num, a0, a1, a2, now),
         |straps|::SyscallFamily::Memory -> from_outcome(|mdev|::session_memory_op(s, slot, num, a0, a1, a2), 0u64),
@@ -1241,7 +1243,7 @@ machine dispatch_syscall(
     }
 
     // 6. Devices (COM2, PS/2, ATA PIO, VirtIO-Input Tablet, Display Info)
-    machine do_devices(
+    machine do_devices<'bar>(
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
         pool_base: u64,
@@ -1256,7 +1258,8 @@ machine dispatch_syscall(
         com2_irq_armed: @mutable bool,
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
-        ac97_drv: @mutable |ac97|::Ac97Driver
+        ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>
     ) -> SyscallDispatchResult
         requires pool.length == |aspace|::RAM_POOL_BYTES
             && pool_base <= |aspace|::MAX_RAM_POOL_BASE
@@ -1276,8 +1279,13 @@ machine dispatch_syscall(
             |mdev|::DeviceAction::ReadReg { device_id, offset } -> exec_dev_read(device_id, offset, ac97_drv),
             |mdev|::DeviceAction::WriteReg { device_id, offset, value } ->
                 exec_dev_write(device_id, offset, value, ac97_drv, s, pool, pool_base, region_table_frame, slot),
+            |mdev|::DeviceAction::ReadWord {device_id, offset} -> from_reg_result(|edu_lease|::access(edu, device_id, offset, false, 0)),
+            |mdev|::DeviceAction::WriteWord {device_id, offset, value} -> from_reg_result(|edu_lease|::access(edu, device_id, offset, true, value)),
             |mdev|::DeviceAction::ArmIrq { device_id } -> exec_dev_arm(device_id, com2_irq_armed),
-            |mdev|::DeviceAction::ResetDevice { device_id } -> exec_dev_reset(device_id, com2_irq_armed, ac97_drv, s, pool),
+            |mdev|::DeviceAction::ResetDevice { device_id } -> match device_id == |edu_lease|::DEVICE {
+                true -> from_reg_result(|edu_lease|::access(edu, device_id, 0x64, true, 0xffffffff)),
+                false -> exec_dev_reset(device_id, com2_irq_armed, ac97_drv, s, pool)
+            },
             |mdev|::DeviceAction::DiskReadReg { offset } -> exec_disk_read(offset),
             |mdev|::DeviceAction::DiskWriteReg { offset, value } -> exec_disk_write(offset, value),
             |mdev|::DeviceAction::DiskTransfer { is_write } -> exec_disk_xfer(pool, pool_base, pml4, a0, is_write),
@@ -1831,9 +1839,10 @@ data TurnStep [copy] {
 
 const MAX_SESSION_TURNS: u64 = 0xFFFFFFFFFFFFFFFFu64;
 
-public machine run_bundle_session(
+public machine run_bundle_session<'bar>(
     context: @|ctx|::BootstrapInterruptContext,
-    state: @mutable |rstate|::KernelWorkState
+    state: @mutable |rstate|::KernelWorkState,
+    edu: @mutable |edu_lease|::Mapping<'bar>
 ) -> bool
     reaches |assembly|::MachineControl + |assembly|::PortIo + |assembly|::InterruptControl
 {
@@ -1854,6 +1863,7 @@ public machine run_bundle_session(
         state.virtio_vq_frame,
         @mutable state.virtio_drv,
         @mutable state.ac97_drv,
+        edu,
         @mutable state.fx_scratch,
         @mutable state.com2_irq_armed,
         state.tsc_origin,
@@ -1861,7 +1871,7 @@ public machine run_bundle_session(
     )
 }
 
-machine run_bundle_with_slices(
+machine run_bundle_with_slices<'bar>(
     context: @|ctx|::BootstrapInterruptContext,
     s: @mutable |sess|::Session,
     pool: @mutable [u8],
@@ -1878,6 +1888,7 @@ machine run_bundle_with_slices(
     virtio_vq_frame: u64,
     virtio_drv: @mutable |vdrv|::VirtioInputDriver,
     ac97_drv: @mutable |ac97|::Ac97Driver,
+    edu: @mutable |edu_lease|::Mapping<'bar>,
     fx_scratch: @mutable |fx|::FxSaveStorage,
     com2_irq_armed: @mutable bool,
     tsc_origin: u64,
@@ -1905,6 +1916,7 @@ machine run_bundle_with_slices(
                 virtio_vq_frame,
                 virtio_drv,
                 ac97_drv,
+                edu,
                 fx_scratch,
                 com2_irq_armed,
                 tsc_origin,
@@ -1913,7 +1925,7 @@ machine run_bundle_with_slices(
         _ -> (false)
     }
 
-    machine start_session(
+    machine start_session<'bar>(
         context: @|ctx|::BootstrapInterruptContext,
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -1930,6 +1942,7 @@ machine run_bundle_with_slices(
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
@@ -1953,6 +1966,7 @@ machine run_bundle_with_slices(
             has_fb,
             fb,
             has_ac97,
+            edu in |edu_lease|::Mapping::Present,
             bundle,
             task_exec,
             fx_base_frame
@@ -1977,6 +1991,7 @@ machine run_bundle_with_slices(
                     virtio_vq_frame,
                     virtio_drv,
                     ac97_drv,
+                    edu,
                     fx_scratch,
                     com2_irq_armed,
                     tsc_origin,
@@ -1985,7 +2000,7 @@ machine run_bundle_with_slices(
         }
     }
 
-    machine enter_loop(
+    machine enter_loop<'bar>(
         context: @|ctx|::BootstrapInterruptContext,
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -2002,6 +2017,7 @@ machine run_bundle_with_slices(
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
@@ -2035,6 +2051,7 @@ machine run_bundle_with_slices(
             virtio_vq_frame,
             virtio_drv,
             ac97_drv,
+            edu,
             fx_scratch,
             @mutable fx_loaded_slot,
             com2_irq_armed,
@@ -2047,7 +2064,7 @@ machine run_bundle_with_slices(
         )
     }
 
-    machine driver_loop(
+    machine driver_loop<'bar>(
         context: @|ctx|::BootstrapInterruptContext,
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -2064,6 +2081,7 @@ machine run_bundle_with_slices(
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -2101,6 +2119,7 @@ machine run_bundle_with_slices(
                     virtio_vq_frame,
                     virtio_drv,
                     ac97_drv,
+                    edu,
                     fx_scratch,
                     fx_loaded_slot,
                     com2_irq_armed,
@@ -2115,7 +2134,7 @@ machine run_bundle_with_slices(
         }
     }
 
-    machine continue_driver(
+    machine continue_driver<'bar>(
         context: @|ctx|::BootstrapInterruptContext,
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -2132,6 +2151,7 @@ machine run_bundle_with_slices(
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -2167,6 +2187,7 @@ machine run_bundle_with_slices(
             virtio_vq_frame,
             virtio_drv,
             ac97_drv,
+            edu,
             fx_scratch,
             fx_loaded_slot,
             com2_irq_armed,
@@ -2196,6 +2217,7 @@ machine run_bundle_with_slices(
                     virtio_vq_frame,
                     virtio_drv,
                     ac97_drv,
+                    edu,
                     fx_scratch,
                     fx_loaded_slot,
                     com2_irq_armed,
@@ -2209,7 +2231,7 @@ machine run_bundle_with_slices(
         }
     }
 
-    machine run_one_turn(
+    machine run_one_turn<'bar>(
         context: @|ctx|::BootstrapInterruptContext,
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -2226,6 +2248,7 @@ machine run_bundle_with_slices(
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -2255,6 +2278,7 @@ machine run_bundle_with_slices(
                     virtio_vq_frame,
                     virtio_drv,
                     ac97_drv,
+                    edu,
                     fx_scratch,
                     fx_loaded_slot,
                     com2_irq_armed,
@@ -2279,6 +2303,7 @@ machine run_bundle_with_slices(
                     region_table_frame,
                     elf_stage_frame,
                     ac97_drv,
+                    edu,
                     fx_loaded_slot,
                     com2_irq_armed,
                     tsc_origin,
@@ -2287,7 +2312,7 @@ machine run_bundle_with_slices(
         }
     }
 
-    machine boot_turn(
+    machine boot_turn<'bar>(
         context: @|ctx|::BootstrapInterruptContext,
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -2302,6 +2327,7 @@ machine run_bundle_with_slices(
         region_table_frame: u64,
         elf_stage_frame: u64,
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
         tsc_origin: u64,
@@ -2331,6 +2357,7 @@ machine run_bundle_with_slices(
             bundle,
             task_exec,
             ac97_drv,
+            edu,
             fx_loaded_slot,
             com2_irq_armed,
             ticks,
@@ -2424,7 +2451,7 @@ machine run_bundle_with_slices(
         }
     }
 
-    machine drain_deferred(
+    machine drain_deferred<'bar>(
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
         bitmap: @mutable [u64; 256],
@@ -2438,6 +2465,7 @@ machine run_bundle_with_slices(
         bundle: @|bv2|::ParsedBundle,
         task_exec: @mutable [|rstate|::TaskExecState; 31],
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
         ticks: u64,
@@ -2469,6 +2497,7 @@ machine run_bundle_with_slices(
                     bundle,
                     task_exec,
                     ac97_drv,
+                    edu,
                     fx_loaded_slot,
                     com2_irq_armed,
                     ticks,
@@ -2477,7 +2506,7 @@ machine run_bundle_with_slices(
                 ),
             _ -> done_d()
         }
-        machine run_one_deferred(
+        machine run_one_deferred<'bar>(
             s: @mutable |sess|::Session,
             pool: @mutable [u8],
             bitmap: @mutable [u64; 256],
@@ -2491,6 +2520,7 @@ machine run_bundle_with_slices(
             bundle: @|bv2|::ParsedBundle,
             task_exec: @mutable [|rstate|::TaskExecState; 31],
             ac97_drv: @mutable |ac97|::Ac97Driver,
+            edu: @mutable |edu_lease|::Mapping<'bar>,
             fx_loaded_slot: @mutable u64,
             com2_irq_armed: @mutable bool,
             ticks: u64,
@@ -2506,7 +2536,7 @@ machine run_bundle_with_slices(
             reaches |assembly|::PortIo
             terminates by step -> |nat|::Nat::IncreasingTo(64u64)
         {
-            |sspawn|::session_reap_step(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, ticks, now_us);
+            |sspawn|::session_reap_step(s, pool, bitmap, pool_base, region_table_frame, task_exec, ac97_drv, com2_irq_armed, edu, ticks, now_us);
             invalidate_reaped_fx(task_exec, fx_loaded_slot);
             |sspawn|::session_spawn_step(
                 s,
@@ -2541,6 +2571,7 @@ machine run_bundle_with_slices(
                 bundle,
                 task_exec,
                 ac97_drv,
+                edu,
                 fx_loaded_slot,
                 com2_irq_armed,
                 ticks,
@@ -2606,7 +2637,7 @@ machine run_bundle_with_slices(
         TurnStep { finished: false, has_next: false, next_slot: 0u64 }
     }
 
-    machine run_slot(
+    machine run_slot<'bar>(
         context: @|ctx|::BootstrapInterruptContext,
         s: @mutable |sess|::Session,
         pool: @mutable [u8],
@@ -2617,6 +2648,7 @@ machine run_bundle_with_slices(
         virtio_vq_frame: u64,
         virtio_drv: @mutable |vdrv|::VirtioInputDriver,
         ac97_drv: @mutable |ac97|::Ac97Driver,
+        edu: @mutable |edu_lease|::Mapping<'bar>,
         fx_scratch: @mutable |fx|::FxSaveStorage,
         fx_loaded_slot: @mutable u64,
         com2_irq_armed: @mutable bool,
@@ -2658,6 +2690,7 @@ machine run_bundle_with_slices(
             virtio_vq_frame,
             virtio_drv,
             ac97_drv,
+            edu,
             empty_w
         );
         let cause: |straps|::SwitchCause = classify_trap_vec(vec, err, cr2, rip);
@@ -2738,7 +2771,7 @@ machine run_bundle_with_slices(
                 _ -> (|straps|::SwitchCause::Fault { vector: vec, error: err, address: cr2, instruction: rip })
             }
         }
-        machine handle_syscall_if_any(
+        machine handle_syscall_if_any<'bar>(
             s: @mutable |sess|::Session,
             pool: @mutable [u8],
             pool_base: u64,
@@ -2752,6 +2785,7 @@ machine run_bundle_with_slices(
             virtio_vq_frame: u64,
             virtio_drv: @mutable |vdrv|::VirtioInputDriver,
             ac97_drv: @mutable |ac97|::Ac97Driver,
+            edu: @mutable |edu_lease|::Mapping<'bar>,
             empty_w: @|sess|::ReadinessWait
         ) -> |sch|::Event
             requires pool.length == |aspace|::RAM_POOL_BYTES
@@ -2777,12 +2811,13 @@ machine run_bundle_with_slices(
                         virtio_vq_frame,
                         virtio_drv,
                         ac97_drv,
+                        edu,
                         empty_w
                     ),
                 _ -> (|sch|::Event::Continue)
             }
         }
-        machine run_sys(
+        machine run_sys<'bar>(
             s: @mutable |sess|::Session,
             pool: @mutable [u8],
             pool_base: u64,
@@ -2796,6 +2831,7 @@ machine run_bundle_with_slices(
             virtio_vq_frame: u64,
             virtio_drv: @mutable |vdrv|::VirtioInputDriver,
             ac97_drv: @mutable |ac97|::Ac97Driver,
+            edu: @mutable |edu_lease|::Mapping<'bar>,
             empty_w: @|sess|::ReadinessWait
         ) -> |sch|::Event
             requires pool.length == |aspace|::RAM_POOL_BYTES
@@ -2826,6 +2862,7 @@ machine run_bundle_with_slices(
                 virtio_vq_frame,
                 virtio_drv,
                 ac97_drv,
+                edu,
                 empty_w
             );
             apply_immediate(pool, pool_base, pml4, task_exec, slot, @res);

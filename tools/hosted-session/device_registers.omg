@@ -1,0 +1,49 @@
+// Register effects carry the identity installed with the lease. No board
+// access is performed by this hosted session.
+use {hosted}/fixture.omg;
+use {session}/session.omg;
+use {session}/memory_devices.omg as space;
+use {session}/traps.omg;
+use {tasks}/devices.omg;
+use {contracts}/user.omg;
+
+public machine check() -> bool {
+    mutable s: |session|::Session;
+    let started: bool = |fixture|::start(@mutable s, 10);
+    let granted: bool = |devices|::devices_install_with_irq(@mutable s.devices, 1, 70, 10, 2, false);
+    transition started && granted {
+        true -> exercise(@mutable s),
+        false -> false
+    }
+}
+machine exercise(s: @mutable |session|::Session) -> bool {
+    let read: |space|::DeviceSyscallOutcome = op(s, |user|::DEVICE_READ32, 70, 4, 0);
+    let write: |space|::DeviceSyscallOutcome = op(s, |user|::DEVICE_WRITE32, 70, 4, 0xffffffff);
+    let correct: bool = match read.action {
+        |space|::DeviceAction::ReadWord {device_id, offset} -> device_id == 2 && offset == 4, _ -> false
+    } && match write.action {
+        |space|::DeviceAction::WriteWord {device_id, offset, value} -> device_id == 2 && offset == 4 && value == 0xffffffff, _ -> false
+    };
+    let invalid: bool = rejected(op(s, |user|::DEVICE_READ32, 70, 8, 0), |user|::INVALID_ARGUMENT)
+        && rejected(op(s, |user|::DEVICE_WRITE32, 70, 1, 1), |user|::INVALID_ARGUMENT)
+        && rejected(op(s, |user|::DEVICE_WRITE32, 70, 4, 0x100000000), |user|::INVALID_ARGUMENT)
+        && rejected(op(s, |user|::DEVICE_READ32, 70, 0xfffffffffffffffc, 0), |user|::INVALID_ARGUMENT)
+        && rejected(op(s, |user|::DEVICE_READ32, 70, 0, 1), |user|::INVALID_ARGUMENT)
+        && rejected(op(s, |user|::DEVICE_WRITE8, 70, 0, 256), |user|::INVALID_ARGUMENT)
+        && rejected(op(s, |user|::DEVICE_READ32, 71, 0, 0), |user|::BAD_HANDLE);
+    let refused_irq: bool = rejected(op(s, |user|::DEVICE_IRQ_ARM, 70, 0, 0), |user|::DENIED)
+        && rejected(op(s, |user|::DEVICE_IRQ_WAIT, 70, 1, 0), |user|::DENIED)
+        && !s.devices.grants[1].armed && !s.devices.grants[1].waiting;
+    let released: |space|::DeviceSyscallOutcome = op(s, |user|::DEVICE_RELEASE, 70, 0, 0);
+    read.outcome.ok && write.outcome.ok && correct && invalid && refused_irq
+        && |traps|::classify_syscall(|user|::DEVICE_READ32) in |traps|::SyscallFamily::Devices
+        && |traps|::classify_syscall(|user|::DEVICE_WRITE32) in |traps|::SyscallFamily::Devices
+        && match released.action { |space|::DeviceAction::ResetDevice {device_id} -> device_id == 2, _ -> false }
+        && rejected(op(s, |user|::DEVICE_READ32, 70, 0, 0), |user|::BAD_HANDLE)
+}
+machine op(s: @mutable |session|::Session, number: u64, handle: u64, offset: u64, value: u64) -> |space|::DeviceSyscallOutcome {
+    |space|::session_device_op(s, 1, number, handle, offset, value, false, false, false, 10)
+}
+machine rejected(op_result: |space|::DeviceSyscallOutcome, code: u64) -> bool {
+    !op_result.outcome.ok && op_result.outcome.value == code && op_result.action in |space|::DeviceAction::None
+}

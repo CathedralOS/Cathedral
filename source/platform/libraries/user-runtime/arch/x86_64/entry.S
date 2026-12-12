@@ -1721,11 +1721,11 @@ cathedral_display_probe:
     mov rax, -22
     ret
 
-// Dispatch the six non-DMA device register/IRQ syscalls by op index (0..=5),
+// Dispatch the non-DMA device register/IRQ syscalls by op index (0..=7),
 // forwarding handle/index, arg1, and arg2 directly so invalid offsets, byte
 // values, and stale handles exercise kernel validation unchanged.
 cathedral_device_op:
-    cmp rdi, 5
+    cmp rdi, 7
     ja .Ldev_op_invalid
     mov r8, rdi
     mov rdi, rsi
@@ -1741,7 +1741,18 @@ cathedral_device_op:
     je .Ldev_irq_wait
     cmp r8, 4
     je .Ldev_irq_arm
+    cmp r8, 5
+    je .Ldev_release
+    cmp r8, 6
+    je .Ldev_read32
+    mov eax, 98                      // DEVICE_WRITE32
+    jmp .Ldev_call
+.Ldev_read32:
+    mov eax, 97                      // DEVICE_READ32
+    jmp .Ldev_call
+.Ldev_release:
     mov eax, 67                      // DEVICE_RELEASE
+.Ldev_call:
     int 0x80
     ret
 .Ldev_handle:
