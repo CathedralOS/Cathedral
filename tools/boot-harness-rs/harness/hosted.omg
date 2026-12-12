@@ -26,6 +26,7 @@ machine valid_backend(name: @[u8]) -> bool {
 public machine self_test() -> bool {
     |u|::bytes_eq(folder("colors"), "hosted-colors") && folder("../colors").length == 0
         && |u|::bytes_eq(folder("chooser"), "hosted-chooser")
+        && |cache|::self_test()
         && valid_backend("both") && valid_backend("cached") && !valid_backend("other")
 }
 
@@ -46,6 +47,7 @@ reaches |proc_auth|::ProcessArguments + |time_host|::TimeHost + |proc_auth|::Sta
         && |u|::read_arg(6, @mutable library) != 2 && |u|::read_arg(7, @mutable extra) == 0;
     let repo: @[u8] = |u|::pslice(@root);
     let compiler: @[u8] = |u|::pslice(@omega);
+    mutable sweep: |cache|::Sweep;
     let name: @[u8] = |u|::pslice(@suite);
     let mode: @[u8] = |u|::pslice(@backend);
     transition {
@@ -54,19 +56,20 @@ reaches |proc_auth|::ProcessArguments + |time_host|::TimeHost + |proc_auth|::Sta
         |u|::bytes_eq(name, "all") -> {
             let lib: @[u8] = |u|::pslice(@library);
             transition {
-                (blocks? run(repo, compiler, "policy", mode, lib)) != 0 -> 1,
-                (blocks? run(repo, compiler, "session", mode, lib)) != 0 -> 1,
-                (blocks? run(repo, compiler, "colors", mode, lib)) != 0 -> 1,
-                (blocks? run(repo, compiler, "notes", mode, lib)) != 0 -> 1,
-                _ -> blocks? run(repo, compiler, "chooser", mode, lib)
+                (blocks? run(repo, compiler, "policy", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, "session", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, "colors", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, "notes", mode, lib, @mutable sweep)) != 0 -> 1,
+                (blocks? run(repo, compiler, "chooser", mode, lib, @mutable sweep)) != 0 -> 1,
+                _ -> blocks? |cache|::finish(repo, compiler, @sweep)
             }
         },
         folder(name).length == 0 -> |u|::fail("hosted: choose policy, session, colors, notes, chooser or all"),
-        _ -> blocks? run(repo, compiler, name, mode, |u|::pslice(@library))
+        _ -> blocks? run(repo, compiler, name, mode, |u|::pslice(@library), @mutable sweep)
     }
 }
 
-machine run(repo: @[u8], compiler: @[u8], name: @[u8], mode: @[u8], lib_root: @[u8]) -> i32
+machine run(repo: @[u8], compiler: @[u8], name: @[u8], mode: @[u8], lib_root: @[u8], sweep: @mutable |cache|::Sweep) -> i32
 blocks? terminates?
 reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
       + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
@@ -92,10 +95,11 @@ reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::Stand
             |u|::fail("hosted: Psi run failed"),
         |u|::bytes_eq(mode, "psi") -> 0,
         !(blocks? |u|::ensure_dir(dir)) -> |u|::fail("hosted: cannot create output directory"),
-        cached && (blocks? |cache|::hit(repo, compiler, lib_root, folder(name), dir, bin, @mutable check)) -> {
+        cached && (blocks? |cache|::hit(repo, compiler, lib_root, folder(name), dir, bin, @mutable check, sweep)) -> {
             |u|::info("hosted: verified native build");
             blocks? execute(repo, bin)
         },
+        check.changed -> |u|::fail("hosted: compiler changed or became unreadable before rebuilding"),
         (blocks? compile(repo, compiler, source, lib, dir)) != 0 || !(blocks? |u|::is_regular_file(bin)) ->
             |u|::fail("hosted: native build failed"),
         _ -> {
