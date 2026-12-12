@@ -1,0 +1,42 @@
+// Device zero is leased to slot one. The other driver owns device two in slot
+// zero. IRQ routing must follow the leased device across teardown and reuse.
+use {hosted}/fixture.omg;
+use {session}/session.omg;
+use {session}/memory_devices.omg;
+use {tasks}/devices.omg;
+use {scheduler}/scheduler.omg as scheduler;
+use {contracts}/user.omg;
+
+public machine run() -> bool {
+    mutable s: |session|::Session;
+    let started: bool = |fixture|::start(@mutable s, 10);
+    let first: bool = |devices|::devices_install(@mutable s.devices, 0, 100, 128, 2);
+    let uart: bool = |devices|::devices_install(@mutable s.devices, 1, 101, 8, 0);
+    transition started && first && uart {
+        true -> exercise(@mutable s),
+        false -> false
+    }
+}
+
+machine exercise(s: @mutable |session|::Session) -> bool {
+    let armed: bool = |devices|::devices_arm(@mutable s.devices, 0, 100) in |devices|::DeviceStatus::Ok
+        && |devices|::devices_arm(@mutable s.devices, 1, 101) in |devices|::DeviceStatus::Ok;
+    let waiting: |devices|::DeviceBoolOutcome = |devices|::devices_wait(@mutable s.devices, 0, 100, true);
+    let parked: bool = |fixture|::select_slot(s, |scheduler|::Event::Block, 11, 1);
+    // A UART interrupt queues only on its endpoint. The other task remains blocked.
+    |memory_devices|::session_device_interrupts(s, 1);
+    let isolated: bool = !s.tasks[0].completion.has_result && s.devices.grants[0].waiting && s.devices.grants[0].armed
+        && s.devices.grants[1].pending && s.tasks[1].report.device_interrupts == 1 && s.tasks[0].report.device_interrupts == 0;
+    let ack: |devices|::DeviceBoolOutcome = |devices|::devices_wait(@mutable s.devices, 1, 101, false);
+    |memory_devices|::session_device_interrupts(s, 4);
+    let woke: bool = s.tasks[0].completion.has_result && s.tasks[0].completion.ok && s.tasks[0].completion.value == 0
+        && !s.devices.grants[0].waiting && !s.devices.grants[0].pending && s.tasks[0].report.device_interrupts == 1;
+    let closed: bool = |devices|::devices_close(@mutable s.devices, 1);
+    |memory_devices|::session_device_interrupts(s, 1);
+    let stale: |devices|::DeviceStatus = |devices|::devices_check(@s.devices, 1, 101);
+    let new_grant: bool = |devices|::devices_install(@mutable s.devices, 1, 102, 8, 0);
+    let fresh: bool = s.tasks[1].report.device_interrupts == 1 && !s.devices.grants[1].armed && !s.devices.grants[1].pending && !s.devices.grants[1].waiting
+        && |devices|::devices_check(@s.devices, 1, 102) in |devices|::DeviceStatus::Ok;
+    armed && parked && isolated && woke && closed && new_grant && fresh && waiting in |devices|::DeviceBoolOutcome::Ok && ack in |devices|::DeviceBoolOutcome::Ok
+        && match stale { |devices|::DeviceStatus::Err {code} -> code == |user|::BAD_HANDLE, _ -> false }
+}
