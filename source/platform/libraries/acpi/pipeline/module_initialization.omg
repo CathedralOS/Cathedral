@@ -3,6 +3,7 @@
 // statements. The caller supplies the system DSDT Integer width.
 use {aml}/bytes.omg;
 use {aml}/loader.omg;
+use {aml}/external_metadata.omg;
 use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {execution}/engine.omg;
@@ -94,7 +95,7 @@ machine scan(
             let available: u64 = budget - cursor.work;
             let token: |model|::Read = |bytes|::opcode(input, cursor.load.end, cursor.load.at);
             let executing: bool = cursor.load.at < cursor.load.end && !cursor.load.scanning_externals && token.outcome == |model|::Outcome::Success
-                && |engine|::module_opcode(token.value);
+                && |engine|::module_opcode(token.value) && !import_block(input, cursor.load.end, token);
             let status: |model|::Outcome = match executing {
                 true -> execute(input, state, cursor, available),
                 false -> declare(input, state, cursor)
@@ -161,6 +162,23 @@ machine capture(
             let selected: |model|::Outcome = |members|::select(@mutable state.store, @state.wide_members, state.initial_size, 0);
             state.wide_members.count = 0;
             selected
+        }
+    }
+}
+
+// iASL encloses its External metadata in If (Zero). Keep those declarations
+// visible to the canonical loader while ordinary false branches are skipped.
+machine import_block(
+    input: @[u8; 1024],
+    end: u64,
+    token: |model|::Read
+) -> bool {
+    transition token.value == 0xa0 {
+        false -> false,
+        true -> {
+            let block: |model|::Envelope = |external_metadata|::block(@input[..], end, token.next);
+            let first: |model|::Read = |bytes|::opcode(input, block.end, block.body);
+            block.outcome == |model|::Outcome::Success && first.outcome == |model|::Outcome::Success && first.value == 0x15
         }
     }
 }

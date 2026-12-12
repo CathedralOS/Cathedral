@@ -9,6 +9,7 @@ use {aml}/names.omg;
 use execution_model.omg;
 use generic_values.omg;
 use operands.omg;
+use operator_specs.omg;
 use field_operands.omg;
 use runtime_model.omg;
 use frames.omg;
@@ -688,7 +689,8 @@ public data ModuleTerm [copy] {
 public machine module_opcode(
     opcode: u64
 ) -> bool {
-    opcode == 0x70 || opcode == 0x75 || opcode == 0x76
+    let creates_field: bool = (opcode >= 0x8a && opcode <= 0x8d) || opcode == 0x8f || opcode == 0x5b13;
+    |decode_execution|::name_token(opcode) || (opcode != 0xa4 && !creates_field && |operator_specs|::value_count(opcode) < 255)
 }
 public machine run_module_term(
     input: @[u8; 1024],
@@ -788,9 +790,27 @@ machine module_scan(
                 offset: pc,
                 steps: runtime.steps
             },
+        runtime.count == 1 && runtime.frames[0].block_count > 0 && runtime.frames[0].operation_count == 0 && pc < runtime.frames[0].end && !block_statement(input, runtime.frames[0].end, pc) ->
+            ModuleTerm {
+                outcome: |execution_model|::ExecutionOutcome::UnsupportedOpcode,
+                next: at,
+                offset: pc,
+                steps: runtime.steps
+            },
         _ -> {
             let result: |execution_model|::ExecutionOutcome = execution_run_turn(input, space, definitions, runtime, 0, 1);
             module_scan(input, space, definitions, runtime, at, end, remaining - 1)
         }
     }
+}
+
+// Namespace declarations in an executed module block require persistent
+// loader ownership. Never send them to the method-local declaration path.
+machine block_statement(
+    input: @[u8; 1024],
+    end: u64,
+    at: u64
+) -> bool {
+    let token: |model|::Read = |bytes|::opcode(input, end, at);
+    token.outcome == |model|::Outcome::Success && (module_opcode(token.value) || token.value == 0xa3 || token.value == 0xa5 || token.value == 0x9f)
 }

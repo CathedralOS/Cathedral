@@ -132,3 +132,16 @@ The native [initialization checks](../module_terms.omg) also cover scope,
 module locals across declarations, a nested method, arithmetic wrap at
 both Integer widths, exact and exhausted fuel, rollback after division by
 zero and rejection of a subsequent call using the wrong DSDT width.
+
+### Module control flow
+
+The pinned 96-byte while.asl TermList executes four module-level loops, including
+Break, Continue and Decrement in a predicate. The final values of X, Y, CNT and
+Z were 5, 5, 5 and 0 in both Cathedral and ACPIExec 20250404.
+
+The independent native fixture combines an iASL External block, If/Else, a
+method call inside a branch, an arithmetic destination and CopyObject through
+a module local. Both engines returned 0x24. An appended infinite loop exhausts
+one 256-turn table budget and discards the earlier writes. Executed control
+blocks currently admit executable terms. A namespace declaration inside such
+a block stops initialization at its opcode. [Initialization checks](../module_terms.omg)
