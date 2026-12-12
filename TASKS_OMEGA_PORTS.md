@@ -582,6 +582,10 @@ FromBCD and ToBCD run through the method executor with a null, named or
 local destination. All sixteen width/method combinations matched ACPICA on
 the value or rejection. [BCD source map and method results](source/platform/libraries/acpi/interpreter/bcd-methods.PORT.md)
 
+Nine original Rust cases for object conversion and namespace paths have native
+Omega equivalents. The namespace query checks the starting scope before
+searching enclosing levels. [Cases and limits](source/platform/libraries/acpi/aml/PORT.md#pinned-object-and-path-tests)
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf

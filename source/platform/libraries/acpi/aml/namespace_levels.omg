@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Namespace::search_for_level at rust-osdev/acpi 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5.
+// Copyright 2018 Isaac Woods. A single relative NameSeg searches ancestors.
+use model.omg;
+use names.omg;
+use namespace.omg;
+
+data Match [copy] {
+    case Level;
+    case Entry;
+}
+public machine search_for_level(
+    space: @|model|::Namespace,
+    name: |model|::Path,
+    scope: |model|::Path
+) -> |model|::PathResult {
+    transition {
+        !scope.absolute -> result(|model|::Outcome::NotAbsolute, scope),
+        !|names|::path_valid(scope) || !|names|::path_valid(name) -> result(|model|::Outcome::InvalidName, name),
+        !name.absolute && name.parents == 0 && name.count == 1 -> enclosing(space, name, scope, Match::Level),
+        _ -> result(|model|::Outcome::Success, name)
+    }
+}
+machine enclosing(
+    space: @|model|::Namespace,
+    name: |model|::Path,
+    scope: |model|::Path,
+    wanted: Match
+) -> |model|::PathResult
+    terminates by scope.count
+{
+    let candidate: |model|::PathResult = |names|::resolve(name, scope);
+    let found: |model|::Lookup = |namespace|::locate($space, candidate.value);
+    let selected: bool = match wanted {
+        Match::Entry -> true,
+        Match::Level -> |namespace|::entry_at($space, found.index).has_level
+    };
+    let parent: |model|::PathResult = |names|::parent(scope);
+    transition {
+        candidate.outcome == |model|::Outcome::Success && found.outcome == |model|::Outcome::Success && selected ->
+            result(|model|::Outcome::Success, found.path),
+        parent.outcome == |model|::Outcome::Success && parent.value.count < scope.count -> enclosing(space, name, parent.value, wanted),
+        _ -> result(|model|::Outcome::MissingLevel, name)
+    }
+}
+machine result(
+    status: |model|::Outcome,
+    path: |model|::Path
+) -> |model|::PathResult {
+    |model|::PathResult { outcome: status, value: path, next: 0, offset: 0 }
+}
