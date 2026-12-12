@@ -1,0 +1,76 @@
+// Platform side of the EDU register interface. The caller owns the endpoint
+// and its mapped BAR while the transfer runs. The device never sees a pointer
+// to guest RAM. Callers receive a value or a status.
+use edu_discovery.omg as discovery;
+use edu_word.omg;
+use {arch}/board/pci/edu.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+
+public machine read(
+    endpoint: |discovery|::Endpoint,
+    offset: u64,
+    width: u64
+) -> |edu_word|::Read
+    requires address::Bound == 18446744073709551616
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|edu_word|::ReadRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition endpoint {
+        |discovery|::Endpoint::Found { device, function, base, pin } ->
+            match base != 0 && (base & 0xfffff) == 0 && offset < 0x100000 && |edu|::permits_read(offset, width) {
+                true -> {
+                    let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                        base: ((base as u64) + offset) as address,
+                        length: 4
+                    }) as + |extent|::Extent::Granted;
+                    let result: |edu_word|::Read = |edu_word|::load(@storage);
+                    release(storage);
+                    result
+                },
+                false -> |edu_word|::Read::Unavailable
+            },
+        _ -> |edu_word|::Read::Unavailable
+    }
+}
+
+public machine write(
+    endpoint: |discovery|::Endpoint,
+    offset: u64,
+    width: u64,
+    bits: u32
+) -> bool
+    requires address::Bound == 18446744073709551616
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|edu_word|::WriteRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition endpoint {
+        |discovery|::Endpoint::Found { device, function, base, pin } ->
+            match base != 0 && (base & 0xfffff) == 0 && offset < 0x100000 && |edu|::permits_write(offset, width) {
+                true -> {
+                    mutable storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                        base: ((base as u64) + offset) as address,
+                        length: 4
+                    }) as + |extent|::Extent::Granted;
+                    let result: bool = |edu_word|::store(@mutable storage, bits);
+                    release(storage);
+                    result
+                },
+                false -> false
+            },
+        _ -> false
+    }
+}
+
+machine release(
+    storage: |extent|::Extent in |extent|::Extent::Granted
+) {
+    let raw: |extent|::Extent = storage as - |extent|::Extent::Granted;
+    let { base, length } = raw;
+    let _base: address = base;
+    let _length: u64 = length;
+}

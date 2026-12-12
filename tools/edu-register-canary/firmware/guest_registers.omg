@@ -1,0 +1,70 @@
+// Exercise the platform register operations on the actual BAR with INTx
+// delivery masked. The register status and PCI command are restored on exit.
+use {hardware}/edu_discovery.omg as discovery;
+use {hardware}/edu_mmio.omg as mmio;
+use {hardware}/edu_word.omg;
+use {hardware}/pci_config.omg as config;
+use {arch}/board/pci/pci.omg;
+use {omega}/language/core/hardware/assembly.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+
+public machine exercise(endpoint: |discovery|::Endpoint, device: u8, function: u8, command: u16) -> bool
+requires address::Bound == 18446744073709551616 && device < 32 && function < 8
+reaches |assembly|::PortIo + |extent|::ExtentRootProvider
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|edu_word|::ReadRole>
+invokes |layout|::ResourceProfileSupply<|edu_word|::WriteRole>
+crashes? Trap crashes? Abort {
+    let masked: u16 = command | |pci|::CMD_MEMORY_SPACE | |pci|::CMD_INTERRUPT_DISABLE;
+    |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, masked);
+    let seen: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
+    let ok: bool = seen == masked && (seen & |pci|::CMD_BUS_MASTER) == 0 && check(endpoint);
+    |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, command);
+    ok && |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS) == command
+}
+
+machine check(endpoint: |discovery|::Endpoint) -> bool
+requires address::Bound == 18446744073709551616
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|edu_word|::ReadRole>
+invokes |layout|::ResourceProfileSupply<|edu_word|::WriteRole>
+crashes? Trap crashes? Abort {
+    let id: |edu_word|::Read = |mmio|::read(endpoint, 0, 4);
+    let alive: |edu_word|::Read = |mmio|::read(endpoint, 4, 4);
+    let ready: bool = match id { |edu_word|::Read::Value { bits } -> (bits & 0xffff) == 0xed, _ -> false };
+    transition ready && equal(|mmio|::read(endpoint, 0x24, 4), 0) {
+        true -> match alive {
+            |edu_word|::Read::Value { bits } -> {
+                let written: bool = |mmio|::write(endpoint, 4, 4, 0x396c08e1);
+                let inverted: bool = equal(|mmio|::read(endpoint, 4, 4), 0xc693f71e);
+                let restored: bool = |mmio|::write(endpoint, 4, 4, bits ^ 0xffffffff);
+                let original: bool = equal(|mmio|::read(endpoint, 4, 4), bits);
+                let refused: bool = !|mmio|::write(endpoint, 0x98, 4, 1) && !|mmio|::write(endpoint, 0x60, 1, 1)
+                    && !|mmio|::write(endpoint, 5, 4, 1) && !|mmio|::write(endpoint, 0, 4, 1)
+                    && (|mmio|::read(endpoint, 0x60, 4) in |edu_word|::Read::Unavailable);
+                written && inverted && restored && original && refused && interrupt(endpoint)
+            },
+            _ -> false
+        },
+        false -> false
+    }
+}
+
+machine interrupt(endpoint: |discovery|::Endpoint) -> bool
+requires address::Bound == 18446744073709551616
+invokes |extent|::ExtentRootProvider
+invokes |layout|::ResourceProfileSupply<|edu_word|::ReadRole>
+invokes |layout|::ResourceProfileSupply<|edu_word|::WriteRole>
+crashes? Trap crashes? Abort {
+    let raised: bool = |mmio|::write(endpoint, 0x60, 4, 0x21);
+    let both: bool = equal(|mmio|::read(endpoint, 0x24, 4), 0x21);
+    let ack: bool = |mmio|::write(endpoint, 0x64, 4, 1);
+    let remaining: bool = equal(|mmio|::read(endpoint, 0x24, 4), 0x20);
+    let cleared: bool = |mmio|::write(endpoint, 0x64, 4, 0x21);
+    raised && both && ack && remaining && cleared && equal(|mmio|::read(endpoint, 0x24, 4), 0)
+}
+
+machine equal(read: |edu_word|::Read, expected: u32) -> bool {
+    match read { |edu_word|::Read::Value { bits } -> bits == expected, _ -> false }
+}
