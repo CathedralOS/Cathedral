@@ -317,10 +317,11 @@ machine decode_read(
             token.value >= 0x68 && token.value <= 0x6e -> argument(input, space, frame, token.next, token.value - 0x68),
             token.value == 0x87 || token.value == 0x8e -> object_query(input, space, frame, token),
             token.value == 0xa0 || token.value == 0xa2 -> branch(input, frame, token),
+            token.value == 0x5b32 -> fatal(input, frame, token),
             token.value == 0xa3 || (token.value == 0xcc && space.debug_output == |model|::DebugOutput::NoDebugger) -> noop(frame, token.next),
             token.value == 0xa5 || token.value == 0x9f -> loop_control(frame, token),
             token.value == 0xa1 -> (|execution_model|::ExecutionOutcome::BadEncoding),
-            token.value == 0xcc || token.value == 0x86 || token.value == 0x5b23 || token.value == 0x5b24 || token.value == 0x5b25 || token.value == 0x5b26 || token.value == 0x5b27 || token.value == 0x5b31 || token.value == 0x5b32 || token.value == 0x5b33 ->
+            token.value == 0xcc || token.value == 0x86 || token.value == 0x5b23 || token.value == 0x5b24 || token.value == 0x5b25 || token.value == 0x5b26 || token.value == 0x5b27 || token.value == 0x5b31 || token.value == 0x5b33 ->
                 (|execution_model|::ExecutionOutcome::UnresolvedService),
             _ -> operation(frame, token)
         }
@@ -410,6 +411,36 @@ machine decode_read(
                 transition found.outcome == |execution_model|::ExecutionOutcome::Success {
                     true -> constant(frame, found.next, found.number),
                     false -> found.outcome
+                }
+            }
+        }
+    }
+    machine fatal(
+        input: @[u8; 1024],
+        frame: @mutable |execution_model|::Frame,
+        token: |model|::Read
+    ) -> |execution_model|::ExecutionOutcome {
+        let encoded: |model|::Read = |bytes|::read_le(input, frame.end, token.next, 5);
+        transition {
+            frame.operation_count != 0 -> |execution_model|::ExecutionOutcome::BadEncoding,
+            encoded.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(encoded.outcome),
+            _ -> {
+                let next: |model|::Read = |model|::Read {
+                    outcome: token.outcome,
+                    value: token.value,
+                    next: encoded.next,
+                    offset: token.offset
+                };
+                let opened: |execution_model|::ExecutionOutcome = operation(frame, next);
+                transition opened {
+                    |execution_model|::ExecutionOutcome::Success -> {
+                        let tag: |execution_model|::ExecutionOutcome = |operands|::contribute_integer(frame, encoded.value & 255);
+                        match tag {
+                            |execution_model|::ExecutionOutcome::Success -> |operands|::contribute_integer(frame, encoded.value >> 8),
+                            _ -> tag
+                        }
+                    },
+                    _ -> opened
                 }
             }
         }

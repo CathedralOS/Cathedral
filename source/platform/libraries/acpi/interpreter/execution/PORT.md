@@ -139,16 +139,19 @@ without Omega native or firmware execution.
 ## Service boundary and integration
 
 OperationRegion values produce UnresolvedRegion when consumed. Serialized calls
-produce UnresolvedSynchronization. Known Timer/Sleep/Stall/Notify/synchronization,
-Debug/Breakpoint/Fatal service operations stop with UnresolvedService before
-operand evaluation; no live callback or pretend success is installed. Unknown
-operations return UnsupportedOpcode. Field declarations/field descriptors remain
-pending integration with the parser's independent field-metadata child package.
+produce UnresolvedSynchronization. Stall and Sleep evaluate an Integer delay before requesting the timing
+service. Fatal reads its raw ByteData type and little-endian DWordData code,
+then evaluates its Integer TermArg before returning UnresolvedService. A method
+call in that argument may change the namespace. Invalid and truncated operands
+report their own errors. The 88-byte iASL DSDT supplies type 0x82, code
+0x34567890 and argument 0xabcd. A recording handler on the pinned Rust
+interpreter observed all three values and one call to the argument method.
+Cathedral verifies the decode, the same method count and the service boundary
+at both integer widths. Module initialization rolls back on the service fault.
 
-No field access, mapping, I/O, physical address conversion, scheduler, timer,
-mutex/event, PCI configuration or firmware invocation exists here. The parent
-[adapter specification](../../ADAPTER.md) requires independent grants and their
-bounds/lifetimes before any future host service can run.
+Live timing, fatal notification and shutdown require a host adapter. Grants
+for field access, mapping, PCI configuration and firmware invocation have
+separate bounds and lifetime requirements. [Adapter specification](../../ADAPTER.md)
 
 ## Test translation and verification
 
