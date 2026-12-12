@@ -11,6 +11,7 @@ build/tools/harness/omega-program --format-check "$PWD" "$OMEGA_BIN" origin/main
 build/tools/harness/omega-program --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64
 build/tools/harness/omega-program --check-boundary "$PWD" "$OMEGA_BIN" linux_x86_64
 build/tools/harness/omega-program --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" all both
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 120000 256 /usr/bin/qemu-system-x86_64 -
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix-desktop-test 120000 256 /usr/bin/qemu-system-x86_64 -
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
@@ -19,6 +20,60 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 deskto
 A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild, caching the intermediate `--emit-psi` + `OMGINST1` assumption stage in `psi.inputs` so an interrupted native UEFI build resumes directly at `--build-efi`. The harness also rebuilds when it cannot measure those inputs.
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
+
+### Choosing a hosted check
+
+On Linux x86-64, give `--hosted` the absolute repository and compiler paths,
+a suite, and `psi`, `native` or `both`. Supply an optional final path to
+Omega's `source/library` if it lives outside the sibling Omega checkout.
+
+| Suite | Coverage |
+| --- | --- |
+| [policy](../omega-user/policy-test/README.md) | App decisions including rejected and uncertain Colors writes |
+| [session](../hosted-session/README.md) | Kernel waits, deadlines, channel closure and endpoint transfer |
+| [colors](../hosted-colors/README.md) | Process driver, storage, owner queries and display submissions |
+| [notes](../hosted-notes/README.md) | Short note recovery and nested Matrix close decisions |
+| `all` | The four suites above in order, stopping on the first failure |
+
+```sh
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors both
+build/hosted/colors/omega-program
+```
+
+The first command runs the assertions in Psi, then builds and runs them
+natively. The second runs the last native build again without checking the
+sources. The harness prints the suite directory and leaves child output
+visible. Save stdout and stderr together to associate the times with each
+suite. `psi_ms` includes compilation and interpretation. `native_build_ms`
+measures compilation. `native_run_us` includes starting the child and waiting
+for it to exit. Only count a successful command. The same assertions run
+on each backend. The harness does not compare console output or boot a guest.
+
+### Reading boot times
+
+See the [host and guest comparison](hosted-measurements.md) for example
+runs, input identities and the effect of speeding up receipt hashing.
+
+Save stderr with the run log. Every `boot` timing line uses a monotonic
+clock. The harness reports `host_tools_ms` for the kernel builder and QEMU
+runner, `kernel_image_ms` for checking or building the EFI image and
+`esp_and_profile_ms` for staging the ESP, programs and disk. Cold runs
+include compilation in the phase that requests the artifact. A warm run
+still checks the inputs.
+
+For `smoke`, `launch_to_marker_ms` measures spawning the guest through the
+successful serial check. For QMP tests each boot emits three measurements.
+`launch_to_qmp_ms` covers process launch and QMP connection,
+`qmp_to_marker_ms` ends when the runner observes the serial ready marker,
+and `scenario_and_shutdown_ms` includes exercising and closing the guest.
+Keep all three sets for `desktop-colors` in order. They describe fixture
+setup, toggle and reopen, then cold verification. The last boot overwrites
+`boot-timing.json`. The log retains each observation.
+
+Time the outer command too. Mode-specific tool checks, reporting and final
+disk verification can fall outside these intervals. Reject failed runs
+from a timing sample and retain their diagnostics. The serial, pixel and
+disk assertions still determine success.
 
 Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `uart-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 

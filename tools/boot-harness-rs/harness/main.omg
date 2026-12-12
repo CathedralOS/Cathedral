@@ -1,3 +1,4 @@
+use {system}/time_host.omg;
 // CLI entrypoint for `tools/boot-harness-rs/harness/` (`cathedral-harness`).
 
 use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
@@ -9,20 +10,22 @@ use boot.omg as bt;
 use bundle.omg as bnd;
 use canary.omg as can;
 use format.omg as fmt;
+use hosted.omg;
 use tools.omg as reg;
 use util.omg as u;
 
 machine print_usage() -> i32
 reaches |proc_auth|::StandardError {
     _ = |u|::fail(
-        "usage:\n  cathedral-harness --self-test\n  cathedral-harness --format <repo> <compiler> [base]\n  cathedral-harness --format-check <repo> <compiler> [base]\n  cathedral-harness --build-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-all <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --source-layout <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --check-boundary <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --canary-check <repo> <compiler> <canary-name> [omega-lib-root]\n  cathedral-harness --canary-run <repo> <compiler> <target> <canary-name> [omega-lib-root]\n  cathedral-harness --boot <repo> <compiler> <target> <mode> <timeout-ms> <memory-mib> <qemu> <ovmf> [omega-lib-root] [llvm-bin-dir]"
+        "usage:\n  cathedral-harness --self-test\n  cathedral-harness --format <repo> <compiler> [base]\n  cathedral-harness --format-check <repo> <compiler> [base]\n  cathedral-harness --build-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-tool <repo> <compiler> <target> <tool-name> [omega-lib-root]\n  cathedral-harness --self-test-all <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --source-layout <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --check-boundary <repo> <compiler> <target> [omega-lib-root]\n  cathedral-harness --canary-check <repo> <compiler> <canary-name> [omega-lib-root]\n  cathedral-harness --canary-run <repo> <compiler> <target> <canary-name> [omega-lib-root]\n  cathedral-harness --hosted <repo> <compiler> <policy|session|colors|notes|all> <psi|native|both> [omega-lib-root]\n  cathedral-harness --boot <repo> <compiler> <target> <mode> <timeout-ms> <memory-mib> <qemu> <ovmf> [omega-lib-root] [llvm-bin-dir]"
     );
     2
 }
 
 machine run_self_test() -> i32
 reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError {
-    let ok: bool = |fmt|::self_test() && |reg|::self_test() && |bnd|::self_test() && |bt|::self_test() && |can|::self_test();
+    let ok: bool = |fmt|::self_test() && |reg|::self_test() && |bnd|::self_test() && |bt|::self_test()
+        && |can|::self_test() && |hosted|::self_test();
     match ok {
         true -> { |u|::info("self-test ok"); 0 },
         false -> |u|::fail("self-test failed")
@@ -112,7 +115,7 @@ reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth
 
 machine dispatch_boot() -> i32
 blocks? terminates?
-reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
+reaches |time_host|::TimeHost + |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth|::StandardError
       + |launch_auth|::ProgramLaunch
       + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
@@ -194,7 +197,7 @@ reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput + |proc_auth
 
 public machine main()
 blocks? terminates?
-reaches |proc_auth|::ProcessArguments
+reaches |time_host|::TimeHost + |proc_auth|::ProcessArguments
       + |proc_auth|::StandardOutput
       + |proc_auth|::StandardError
       + |proc_exit|::ProcessExit
@@ -205,47 +208,33 @@ reaches |proc_auth|::ProcessArguments
       + |fs_auth|::FilesystemMetadataQuery
       + |fs_auth|::FilesystemMetadataMutation
       + |fs_auth|::FilesystemNamespaceMutation {
-    mutable a1: |u|::PathBuf;
-    let s1: u8 = |u|::read_arg(1, @mutable a1);
-    let code: i32 = match s1 == 1 {
-        true -> {
-            let cmd: @[u8] = |u|::pslice(@a1);
-            match |u|::bytes_eq(cmd, "--self-test") {
-                true -> run_self_test(),
-                false -> match |u|::bytes_eq(cmd, "--format") {
-                    true -> blocks? dispatch_format(false),
-                    false -> match |u|::bytes_eq(cmd, "--format-check") {
-                        true -> blocks? dispatch_format(true),
-                        false -> match |u|::bytes_eq(cmd, "--build-tool") {
-                            true -> blocks? dispatch_named_tool(false),
-                            false -> match |u|::bytes_eq(cmd, "--self-test-tool") {
-                                true -> blocks? dispatch_named_tool(true),
-                                false -> match |u|::bytes_eq(cmd, "--self-test-all") {
-                                    true -> blocks? dispatch_repo_cmd(0),
-                                    false -> match |u|::bytes_eq(cmd, "--source-layout") {
-                                        true -> blocks? dispatch_repo_cmd(1),
-                                        false -> match |u|::bytes_eq(cmd, "--check-boundary") {
-                                            true -> blocks? dispatch_repo_cmd(2),
-                                            false -> match |u|::bytes_eq(cmd, "--canary-check") {
-                                                true -> blocks? dispatch_canary_check(),
-                                                false -> match |u|::bytes_eq(cmd, "--canary-run") {
-                                                    true -> blocks? dispatch_canary_run(),
-                                                    false -> match |u|::bytes_eq(cmd, "--boot") {
-                                                        true -> blocks? dispatch_boot(),
-                                                        false -> print_usage()
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        false -> print_usage()
-    };
+    let code: i32 = blocks? dispatch();
     |proc_exit|::ProcessExit::exit_process(code);
+}
+
+machine dispatch() -> i32
+blocks? terminates?
+reaches |time_host|::TimeHost + |proc_auth|::ProcessArguments + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch + |fs_auth|::DirectoryEnumeration
+      + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable arg: |u|::PathBuf;
+    let status: u8 = |u|::read_arg(1, @mutable arg);
+    let cmd: @[u8] = |u|::pslice(@arg);
+    transition {
+        status != 1 -> print_usage(),
+        |u|::bytes_eq(cmd, "--self-test") -> run_self_test(),
+        |u|::bytes_eq(cmd, "--format") -> blocks? dispatch_format(false),
+        |u|::bytes_eq(cmd, "--format-check") -> blocks? dispatch_format(true),
+        |u|::bytes_eq(cmd, "--build-tool") -> blocks? dispatch_named_tool(false),
+        |u|::bytes_eq(cmd, "--self-test-tool") -> blocks? dispatch_named_tool(true),
+        |u|::bytes_eq(cmd, "--self-test-all") -> blocks? dispatch_repo_cmd(0),
+        |u|::bytes_eq(cmd, "--source-layout") -> blocks? dispatch_repo_cmd(1),
+        |u|::bytes_eq(cmd, "--check-boundary") -> blocks? dispatch_repo_cmd(2),
+        |u|::bytes_eq(cmd, "--canary-check") -> blocks? dispatch_canary_check(),
+        |u|::bytes_eq(cmd, "--canary-run") -> blocks? dispatch_canary_run(),
+        |u|::bytes_eq(cmd, "--hosted") -> blocks? |hosted|::dispatch(),
+        |u|::bytes_eq(cmd, "--boot") -> blocks? dispatch_boot(),
+        _ -> print_usage()
+    }
 }

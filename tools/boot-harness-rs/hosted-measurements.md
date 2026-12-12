@@ -1,0 +1,111 @@
+# Hosted and guest checks on Linux x86-64
+
+Run the [hosted suites](README.md#choosing-a-hosted-check) for app decisions
+and reproducible IPC failures. Use [boot modes](README.md#reading-boot-times)
+for installed behavior. These measurements describe one cloud machine.
+Use them to locate costs and repeat the measurements on other hosts.
+
+## Setup
+
+- Cathedral [3eb1c2b4](https://github.com/CathedralOS/Cathedral/commit/3eb1c2b48a9c2476c0899691889140da0ad6ef3c) with harness timings. The driver executable was built with Omega `e1d91b054fd`. The policy measurements used a copy of the test and sources matching [21bc114e](https://github.com/CathedralOS/Cathedral/commit/21bc114ebe92556c7750ce6cc4cce4b51f844a03).
+- Release Omega [a2c7dfc721a](https://github.com/CathedralOS/Omega/commit/a2c7dfc721a77409a721909b6d34be5057ead6bd) for the timed tests, boot tools and guest. Its installed branch fix landed in [Omega #13498](https://github.com/CathedralOS/Omega/pull/13498). Compiler SHA-256 was `48e349402bdc845ef024be907bc54c67be432b2077b274d93df220c91cf302df`.
+- Debian 13, Linux 6.18.64, Xeon Platinum 8573C, four CPUs of quota, 32 GiB memory limit. Clang and LLD 19.1.7.
+- Ubuntu QEMU 8.2.2 (`1:8.2.2+ds-0ubuntu1.20`), Q35, Haswell, one vCPU, TCG, 256 MiB. The local launcher supplied the unpacked libraries, firmware search path and writable snapshot directory. QEMU warned that TCG lacked PCID, x2APIC, TSC deadline, HLE, INVPCID and RTM. No KVM device was exposed.
+- QEMU executable SHA-256 was `774bfda7b6e41beece5b3abff3568b08b268e0df126eb3b301c1d533a25f2510`. OVMF.fd SHA-256 was `7104ea759145e347d036a48045c38a7c24fb8885b314a9366f61e5b682429186`.
+
+## Edit to result
+
+Run `--hosted <repo> <compiler> policy both <library>` once, then change the
+realm and its expected values in the disposable copy of
+[colors.omg](../omega-user/policy-test/colors.omg) from 43 through 48, one
+step per run. The test runs the whole policy suite. Each row begins after
+the edit was saved and includes child process startup. Native execution is
+timed separately from the build.
+
+| Phase | Initial run | Median of five edits | Range |
+| --- | ---: | ---: | ---: |
+| Compile and interpret | 3.256 s | 3.142 s | 2.901–3.190 s |
+| Native build | 3.486 s | 3.659 s | 3.541–3.848 s |
+| Run built program | 644 µs | 553 µs | 435–1,099 µs |
+
+The native executable is useful for rerunning a fixed case. For an edit,
+the cost of rebuilding dominated the assertions. A JIT or CPU model would
+leave that cost in place.
+
+## Installed guest comparison
+
+Use the [boot harness](README.md) with a 240,000 ms timeout and the
+profile above. Start with empty tool and guest output directories for
+the selected mode, excluding the already built top-level harness. Keep
+the resulting outputs for three more runs. The OS file cache stays warm.
+These are local observations. The desktop cold run shared the host with
+some packager checks. A failed launch with a read-only snapshot directory
+and earlier compiler refusals are excluded.
+
+Each `desktop-colors` run makes a disposable guarded disk and boots it
+three times. The first boot sets up a user and saves amber. The second
+starts from amber `d18b35`, saves blue `315ca8`, closes the app and checks
+blue on reopen. The third verifies the same blue across a cold boot.
+The two `COLORS_RESULT` lines and `GUARDS OK` were present on every
+successful run. The hosted scenario observed the same color sequence at
+the rectangle submissions. Only the guest checked the final pixels, serial
+markers and disk. Transient pixel mismatches while waiting for a frame
+do not count as a final assertion.
+
+Times are seconds. Warm columns give the median and range of three runs.
+Desktop phases sum the three boots within each run before taking the
+median. The outer command includes extra tool checks and disk verification.
+Do not add the individual medians to reconstruct a run.
+
+| Phase | Smoke cold | Smoke warm | Desktop cold | Desktop warm |
+| --- | ---: | ---: | ---: | ---: |
+| Whole command | 288.295 | 8.980 (8.831–9.160) | 1,004.656 | 163.413 (162.594–164.441) |
+| Host tools | 46.243 | 0.032 (0.032–0.034) | 47.931 | 0.040 (0.036–0.055) |
+| Kernel image | 239.186 | 6.358 (6.327–6.491) | 236.259 | 6.272 (6.050–6.436) |
+| ESP and profile | 0.031 | 0.011 (0.007–0.014) | 639.170 | 99.133 (98.994–99.668) |
+| Smoke launch through successful marker | 2.767 | 2.415 (2.408–2.760) | — | — |
+| Launch to QMP | — | — | 0.231 | 0.203 (0.202–0.238) |
+| QMP to serial readiness | — | — | 14.793 | 14.885 (14.813–15.069) |
+| Scenarios and shutdown | — | — | 42.354 | 42.686 (42.342–43.062) |
+
+The smoke marker covers firmware, kernel startup, W^X, eight timer wakes,
+a user syscall and a contained user fault. Desktop readiness includes
+starting the services. Neither interval isolates firmware alone.
+In the warm desktop runs, the median time driving the first boot was
+35.033 seconds. Toggle and reopen took 4.097 seconds and cold verification
+took 3.595 seconds, each including shutdown.
+
+## Improving image preparation
+
+The packager reads the 163,881,832-byte compiler for kernel and desktop
+component receipts. Profiling the actual dependency command showed that
+hashing dominated the smoke image check. A change to
+[SHA-256](../omega-component/packager/sha256.omg) uses wrapping word
+arithmetic and processes whole 64-byte blocks directly. All 231 rows of
+the kernel input record were byte-identical for the same paths and bytes.
+The compiler, guest, digest algorithm and invalidation rules stayed fixed.
+
+The second set used the same Cathedral tree with only the packager change
+from [#747](https://github.com/CathedralOS/Cathedral/pull/747) applied.
+The fresh smoke run took 255.787 seconds including 47.536 for host tools,
+205.818 for the kernel image, 0.014 for the ESP and 2.364 through the
+guest marker. These single cold runs include compiler and host variability.
+The desktop comparison reused the prepared component cache.
+
+| Warm phase | Original median | Updated median | Updated range |
+| --- | ---: | ---: | ---: |
+| Smoke total | 8.980 | 4.324 | 4.212–4.365 |
+| Smoke image check | 6.358 | 1.899 | 1.873–1.935 |
+| Smoke launch through marker | 2.415 | 2.332 | 2.264–2.357 |
+| Desktop total | 163.413 | 85.467 | 84.089–85.713 |
+| Desktop image check | 6.272 | 2.012 | 1.815–2.129 |
+| Desktop ESP and profile | 99.133 | 26.452 | 26.229–27.155 |
+| Desktop launch to QMP | 0.203 | 0.171 | 0.156–0.226 |
+| Desktop QMP to readiness | 14.885 | 14.461 | 14.415–15.078 |
+| Desktop scenarios and shutdown | 42.686 | 41.755 | 41.099–41.796 |
+
+Across the two sets, eight smoke boots and 21 desktop boots passed.
+The largest remaining desktop interval is the scenario itself, including
+setting up the user and checking Notes. Keep the full suite for persistence.
+For a change confined to a save decision, run the policy assertions first.
+They check the command sequence and count writes without desktop setup.

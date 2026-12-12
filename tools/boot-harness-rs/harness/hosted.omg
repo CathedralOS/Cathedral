@@ -1,0 +1,118 @@
+// Run the Linux fixtures independently so the first failure keeps its diagnostics.
+use {omega}/language/core/authority/filesystem_authority.omg as fs_auth;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/program_launch.omg as launch_auth;
+use {system}/time.omg;
+use {system}/time_host.omg;
+use timing.omg;
+use util.omg as u;
+
+machine folder(name: @[u8]) -> @[u8] {
+    transition {
+        |u|::bytes_eq(name, "policy") -> "omega-user/policy-test",
+        |u|::bytes_eq(name, "session") -> "hosted-session",
+        |u|::bytes_eq(name, "colors") -> "hosted-colors",
+        |u|::bytes_eq(name, "notes") -> "hosted-notes",
+        _ -> ""
+    }
+}
+
+machine valid_backend(name: @[u8]) -> bool {
+    |u|::bytes_eq(name, "psi") || |u|::bytes_eq(name, "native") || |u|::bytes_eq(name, "both")
+}
+
+public machine self_test() -> bool {
+    |u|::bytes_eq(folder("colors"), "hosted-colors") && folder("../colors").length == 0
+        && valid_backend("both") && !valid_backend("other")
+}
+
+public machine dispatch() -> i32
+blocks? terminates?
+reaches |proc_auth|::ProcessArguments + |time_host|::TimeHost + |proc_auth|::StandardOutput
+      + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable root: |u|::PathBuf;
+    mutable omega: |u|::PathBuf;
+    mutable suite: |u|::PathBuf;
+    mutable backend: |u|::PathBuf;
+    mutable library: |u|::PathBuf;
+    mutable extra: |u|::PathBuf;
+    mutable env: |u|::PathBuf;
+    let valid: bool = |u|::read_arg(2, @mutable root) == 1 && |u|::read_arg(3, @mutable omega) == 1
+        && |u|::read_arg(4, @mutable suite) == 1 && |u|::read_arg(5, @mutable backend) == 1
+        && |u|::read_arg(6, @mutable library) != 2 && |u|::read_arg(7, @mutable extra) == 0;
+    let repo: @[u8] = |u|::pslice(@root);
+    let compiler: @[u8] = |u|::pslice(@omega);
+    let name: @[u8] = |u|::pslice(@suite);
+    let mode: @[u8] = |u|::pslice(@backend);
+    transition {
+        !valid || repo.length == 0 || compiler.length == 0 -> |u|::fail("hosted: expected repo, compiler, suite and backend"),
+        !valid_backend(mode) -> |u|::fail("hosted: choose psi, native or both"),
+        !|u|::build_lib_env(repo, |u|::pslice(@library), @mutable env) -> |u|::fail("hosted: library path too long"),
+        |u|::bytes_eq(name, "all") -> {
+            let lib: @[u8] = |u|::pslice(@env);
+            transition {
+                (blocks? run(repo, compiler, "policy", mode, lib)) != 0 -> 1,
+                (blocks? run(repo, compiler, "session", mode, lib)) != 0 -> 1,
+                (blocks? run(repo, compiler, "colors", mode, lib)) != 0 -> 1,
+                _ -> blocks? run(repo, compiler, "notes", mode, lib)
+            }
+        },
+        folder(name).length == 0 -> |u|::fail("hosted: choose policy, session, colors, notes or all"),
+        _ -> blocks? run(repo, compiler, name, mode, |u|::pslice(@env))
+    }
+}
+
+machine run(repo: @[u8], compiler: @[u8], name: @[u8], mode: @[u8], lib: @[u8]) -> i32
+blocks? terminates?
+reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+      + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
+    mutable plan: |u|::PathBuf;
+    mutable output: |u|::PathBuf;
+    mutable executable: |u|::PathBuf;
+    let paths: bool = |u|::p_join4(repo, "tools", folder(name), "build.omg", @mutable plan)
+        && |u|::p_join3(repo, "build/hosted", name, @mutable output)
+        && |u|::p_join(|u|::pslice(@output), "omega-program", @mutable executable);
+    |u|::info(folder(name));
+    let source: @[u8] = |u|::pslice(@plan);
+    let dir: @[u8] = |u|::pslice(@output);
+    let bin: @[u8] = |u|::pslice(@executable);
+    transition {
+        !paths -> |u|::fail("hosted: path too long"),
+        !|u|::bytes_eq(mode, "native") && (blocks? interpret(repo, compiler, source, lib)) != 0 ->
+            |u|::fail("hosted: Psi run failed"),
+        |u|::bytes_eq(mode, "psi") -> 0,
+        !(blocks? |u|::ensure_dir(dir)) -> |u|::fail("hosted: cannot create output directory"),
+        (blocks? compile(repo, compiler, source, lib, dir)) != 0 || !(blocks? |u|::is_regular_file(bin)) ->
+            |u|::fail("hosted: native build failed"),
+        _ -> {
+            let empty: [@[u8]; 0] = [];
+            let start: |time|::Instant = |time|::instant_now();
+            let code: i32 = blocks? |u|::spawn_inherit(bin, @empty[..], repo, @empty[..]);
+            |timing|::elapsed_us("hosted native_run_us=", start);
+            match code == 0 { true -> 0, false -> |u|::fail("hosted: native run failed") }
+        }
+    }
+}
+
+machine interpret<'a>(repo: @[u8], compiler: @[u8], source: @'a [u8], lib: @'a [u8]) -> i32
+blocks? terminates?
+reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    let env: [@'a [u8]; 1] = [lib];
+    let args: [@'a [u8]; 6] = ["run", "--psi-work-budget", "1000000000", "--target", "linux_x86_64", source];
+    let start: |time|::Instant = |time|::instant_now();
+    let code: i32 = blocks? |u|::spawn_inherit(compiler, @args[..], repo, @env[..]);
+    |timing|::elapsed("hosted psi_ms=", start);
+    code
+}
+
+machine compile<'a>(repo: @[u8], compiler: @[u8], source: @'a [u8], lib: @'a [u8], dir: @'a [u8]) -> i32
+blocks? terminates?
+reaches |time_host|::TimeHost + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch {
+    let env: [@'a [u8]; 1] = [lib];
+    let args: [@'a [u8]; 6] = ["build", "--target", "linux_x86_64", "--build-dir", dir, source];
+    let start: |time|::Instant = |time|::instant_now();
+    let code: i32 = blocks? |u|::spawn_inherit(compiler, @args[..], repo, @env[..]);
+    |timing|::elapsed("hosted native_build_ms=", start);
+    code
+}

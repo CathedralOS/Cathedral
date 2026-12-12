@@ -29,7 +29,10 @@ simulate PaymentService under Adversary {
 
 Omega never proves a business slogan just because you wrote it down; there is no magic `ensure no_double_charge`. You work with `requires`/`ensures`, machine state invariants, domain predicates, and state-machine call gating. Engineering "no double charge" means making the bad state unreachable: a one-shot `Charge` capability consumed on use, a transaction machine that cannot re-enter `charged`, and an idempotency-key set enforcing an at-most-once invariant. The verifier checks the invariants you build; it never guesses safety from a slogan.
 
-Simulability comes free. Because Cathedral forbids ambient nondeterminism, every native component gets its clock, network, storage, input, and randomness through declared effects and providers. Given those effects, the component is deterministic and simulable. The simulator is a Matrix serving synthetic providers, and a hostile simulator serves adversarial ones.
+Declared effects identify where a simulator can supply clocks, network,
+storage, input and randomness. A reproducible run also needs initial state,
+delivery order, scheduling choices and a bound on execution. A Matrix can
+host synthetic providers once the component can bind to them.
 
 Proof and simulation never share a guarantee tier. Publishing an invariant requires proving it holds initially and survives every relevant transition of the shipping machine. Automated checks discharge known structural fragments, and an authored proof machine handles the rest. A bounded theorem stays valid because the bound appears in its statement, not because a search happened to stop there.
 
@@ -43,6 +46,29 @@ Shipping a checkable guarantee hits a three-way trade-off between soundness, siz
 - **Bare brute-force runs** without a proof trail reduce to trusting that the prover ran.
 
 Cathedral defaults to small inductive certificates, the only option combining kernel-only trust with build-sized artifacts. It uses the budget/bound measure from Omega's totality and bounded-computation brief to turn would-be exhaustions into compact bounded certificates (tighter bounds build faster). Large verified proofs count as sound but non-shippable; bare exhaustions never ship as guarantees; cryptographic proofs remain opt-in where their soundness assumptions and prover bill fit; and randomized or guided simulation stays a local bug-finder. Some predicates provably lack succinct certificates (proof-complexity lower bounds, NP versus coNP), though structured exhaustions sometimes compress below search size (Nederlof–Williams). Omega's proof-caching brief surveys the regimes.
+
+### What the hosted tests establish
+
+The [host harness](../../../tools/boot-harness-rs/README.md#choosing-a-hosted-check)
+can exercise the shipping app and kernel code together. The
+[Colors driver](../../../source/distribution/applications/colors/process/driver/application.omg)
+retains one pending command. The installed adapter services it through its
+kernel gate. The test adapter can leave the command pending while another
+task runs in a [kernel session](../../../tools/hosted-session/README.md).
+Neither adapter must transfer its authority to the other.
+
+One useful failure occurs after storage accepts a write. The peer closes
+the reply endpoint. With the owner still connected, Colors wakes on the
+storage channel and discovers the closure when it receives. With the owner
+gone, Notes is already waiting to receive and observes closure directly.
+Each app must read back the committed bytes before clearing its error.
+Counting mutations catches duplicate writes even if the final document
+looks correct.
+
+The host observes the submitted rectangles and the peer's in-memory record.
+Use the [guest checks](../../../tools/boot-harness-rs/README.md#reading-boot-times)
+to test actual pixels, cold persistence, and isolation. Running unchanged
+native startup on a foreign host would also require an admitted gate issuer.
 
 ## Concerns & Design Space
 
@@ -60,7 +86,7 @@ Cathedral defaults to small inductive certificates, the only option combining ke
 
 ## Key Questions
 
-- What does simulability cost a component? Nothing. "Deterministic given injected time, IO, and faults" is just the no-ambient-effects rule the capability model already enforces, so every native component is simulable automatically (foreign and walled code are the only exception).
+- What does simulability cost a component? A state machine with explicit requests and completions can reuse its shipping logic. A host still has to supply peers, reproduce timing and delivery, and verify cleanup. A blocking native client also needs a way to suspend and resume with the correct task authority.
 - How exhaustive is "hostile"? Simulation is never a guarantee tier. It runs reproducible guided or randomized adversaries and reports what it exercised; published properties require a checked proof.
 - Where does simulation end and proof begin? At the artifact boundary. Simulation emits test results and counterexample traces; proof emits a checked property over the shipping machine. There is no model-checked-to-depth contract tier.
 
