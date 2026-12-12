@@ -236,6 +236,22 @@ own temporary bindings. A second AML load of the same header and payload
 reports InvalidTarget. Source units supplied through the host append API
 retain their documented retry semantics.
 
+The loader retains all 36 header bytes for SSDTs installed from the host
+table stream or an AML Buffer, and for OEMx blocks loaded from a catalog. Header, declared AML length, and
+TermList bytes together identify an already loaded image. A host retry with
+the same unit and complete image takes zero steps. A different header on
+that unit reports NameCollision, even when the TermList matches. A host can
+also supply the checked header for an earlier TermList-only installation by
+retrying the same unit and bytes. This preserves the first execution.
+
+An iASL SSDT increments an existing counter without declaring new names.
+After the table stream installs it, a method attempts to load the same
+53-byte image from a Buffer. ACPICA reports AE_ALREADY_EXISTS and keeps the
+counter at one and the Load target at zero. Cathedral reports InvalidTarget
+and retains both values. A changed OEM revision with an adjusted checksum
+identifies a second valid image.
+[Two-width identity and retry checks](../../../../../tools/acpi-method-canary/installed_table_identity.omg)
+
 In the iASL fixture the inner and outer methods declare private names.
 ACPICA and Cathedral return 5 to the outer method, and the method installed
 by the SSDT returns 49 for argument 7. Both systems preserve the result

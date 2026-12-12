@@ -5,12 +5,12 @@ use {aml}/model.omg;
 public data Sources [copy] {
     count: u64;
     ranges: [|model|::Span; 16];
-    // A checked SSDT header on dynamically installed blocks, zero otherwise.
+    // A checked SDT header for each complete image. TermList-only sources use zero.
     headers: [[u8; 36]; 16];
 }
 public data Admission [copy] {
     case Append;
-    case Existing;
+    case Existing(slot: u64);
     case Failure(reason: |model|::Outcome);
 }
 machine first(
@@ -33,7 +33,7 @@ machine admit(
     transition {
         sources.count == 0 || sources.count > 16 || length > 1024 || sources.ranges[0].unit != root ->
             Admission::Failure { reason: |model|::Outcome::InvalidState },
-        _ -> scan(sources, image, length, unit, input, 0, 0, false)
+        _ -> scan(sources, image, length, unit, input, 0, 0, 16)
     }
 }
 machine scan(
@@ -44,7 +44,7 @@ machine scan(
     input: @[u8],
     at: u64,
     start: u64,
-    found: bool
+    found: u64
 ) -> Admission
     requires at <= 16
     terminates by 16 - at
@@ -53,7 +53,7 @@ machine scan(
         at == sources.count ->
             match {
                 start != length -> Admission::Failure { reason: |model|::Outcome::InvalidState },
-                found -> Admission::Existing,
+                found < 16 -> Admission::Existing { slot: found },
                 at == 16 || length > 1024 -> Admission::Failure { reason: |model|::Outcome::Capacity },
                 input.length > 1024 - length -> Admission::Failure { reason: |model|::Outcome::Capacity },
                 _ -> Admission::Append
@@ -66,7 +66,7 @@ machine scan(
                     Admission::Failure { reason: |model|::Outcome::InvalidState },
                 block.unit != unit -> scan(sources, image, length, unit, input, at + 1, block.end, found),
                 block.end - start != input.length || !same(image, input, start, 0) -> Admission::Failure { reason: |model|::Outcome::NameCollision },
-                _ -> scan(sources, image, length, unit, input, at + 1, block.end, true)
+                _ -> scan(sources, image, length, unit, input, at + 1, block.end, at)
             }
         }
     }
@@ -131,7 +131,7 @@ machine loaded_buffer(
         _ -> {
             let span: |model|::Span = sources.ranges[at];
             transition {
-                span.end >= span.start && span.end - span.start == length - 36 && same_header(@sources.headers[at], bytes, 0) && same(image, @bytes[36..length], span.start, 0) ->
+                span.end >= span.start && span.end - span.start == length - 36 && same_header(@sources.headers[at], @bytes[0..36], 0) && same(image, @bytes[36..length], span.start, 0) ->
                     true,
                 _ -> loaded_buffer(sources, image, bytes, length, at + 1)
             }
@@ -140,10 +140,10 @@ machine loaded_buffer(
 }
 machine same_header(
     header: @[u8; 36],
-    bytes: @[u8; 256],
+    bytes: @[u8],
     at: u64
 ) -> bool
-    requires at <= 36
+    requires at <= 36 && bytes.length >= 36
     terminates by 36 - at
 {
     transition {
@@ -154,10 +154,10 @@ machine same_header(
 }
 machine keep_header(
     header: @mutable [u8; 36],
-    bytes: @[u8; 256],
+    bytes: @[u8],
     at: u64
 )
-    requires at <= 36
+    requires at <= 36 && bytes.length >= 36
     terminates by 36 - at
 {
     transition at < 36 {
