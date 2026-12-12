@@ -171,3 +171,24 @@ checks the semantic values in order, including the unsupported-descriptor
 span in the two skip cases. A removed last byte, an appended byte and an
 altered descriptor field were rejected for each vector.
 [Inputs, sizes and command](../../../../../tools/acpi-resource-canary/README.md)
+
+
+## Resource descriptors on connected Field requests
+
+The Field connection decoder accepts a bare connection descriptor or a
+ResourceTemplate containing exactly one descriptor and its EndTag. Template
+validation covers the entire Buffer, including checksum and trailing bytes.
+A GPIO Field selects a GpioIo resource. A serial-bus Field selects I²C or
+retains an explicit unsupported descriptor for another recognized subtype.
+A mismatched family returns BadEncoding with an empty result.
+
+The native canary reads the ordered 16-bit GPIO pin numbers 3, 42 and 600
+and the 10-bit I²C address 0x2aa at 100 kHz. It also checks the last pin
+in a 4,096-byte input and rejects invalid pin spans or indices. The public
+method runner exercises both descriptor forms, a valid nonzero checksum,
+a second descriptor, invalid offsets, a GPIO interrupt and a compiled SPI
+descriptor. ACPICA 20250404 returned the same two original ResourceTemplate
+buffers. The reported pins belong to the connection's descriptor. Selecting
+a particular Field's bits and admitting a transfer require additional
+Field and controller information.
+[Decoder](field_connection.omg) · [Native checks](../../../../../tools/acpi-method-canary/connection_descriptors.omg) · [ACPI 6.6 connection resource descriptors](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html#connection-descriptors)

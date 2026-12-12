@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Render only the descriptor selected from a fully checked connection Buffer.
+use {aml}/operation_regions.omg as regions;
+use {resources}/field_connection.omg;
+use {resources}/resource_model.omg as model;
+use {resources}/resource_connections.omg;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {system}/console.omg;
+use report.omg;
+
+machine show(space: |regions|::Space, bytes: @[u8; 256], length: u64) reaches |proc_auth|::StandardOutput {
+    transition length <= 256 && (space in |regions|::Space::GeneralPurposeIo || space in |regions|::Space::GenericSerialBus) {
+        false -> {},
+        true -> {
+            mutable source: [u8; 4096];
+            copy(@bytes[0..length], @mutable source, 0);
+            let family: |field_connection|::Family = match space in |regions|::Space::GeneralPurposeIo {
+                true -> |field_connection|::Family::GpioIo, false -> |field_connection|::Family::SerialBus
+            };
+            let parsed: |model|::Parsed = |field_connection|::decode(@source, length, family);
+            match parsed.resource {
+                |model|::Resource::GpioResource { gpio } -> {
+                    |console|::Console::write_line("GPIO I/O");
+                    controller(bytes, length, gpio.source);
+                    pins(@source, length, gpio.pins, gpio.pin_count, 0);
+                },
+                |model|::Resource::I2cResource { i2c } -> {
+                    |console|::Console::write_line("I2C");
+                    controller(bytes, length, i2c.source);
+                    |console|::Console::write("slave address "); |report|::hex(i2c.address as u64);
+                    |console|::Console::write("speed in Hz "); |report|::hex(i2c.speed as u64);
+                },
+                |model|::Resource::Unsupported { large, tag, encoding } -> |console|::Console::write_line("Unsupported connection descriptor"),
+                _ -> |console|::Console::write_line("Invalid connection descriptor")
+            };
+        }
+    }
+}
+machine copy(bytes: @[u8], output: @mutable [u8; 4096], at: u64)
+    requires at <= bytes.length && bytes.length <= 256 terminates by bytes.length - at {
+    transition at < bytes.length {
+        true -> { output[at] = bytes[at]; copy(bytes, output, at + 1) },
+        false -> {}
+    }
+}
+machine controller(bytes: @[u8; 256], length: u64, source: |model|::Source) reaches |proc_auth|::StandardOutput {
+    let start: u64 = source.name.start;
+    let end: u64 = source.name.end;
+    transition source.present && start < end && end <= length && length <= 256 {
+        true -> {
+            |console|::Console::write("controller ");
+            match printable(@bytes[start..end], 0) {
+                true -> |console|::Console::write_line(@bytes[start..end]),
+                false -> |console|::Console::write_line("(non-printable name)")
+            };
+        },
+        false -> {}
+    }
+}
+machine printable(text: @[u8], at: u64) -> bool requires at <= text.length terminates by text.length - at {
+    transition { at == text.length -> true, text[at] < 32 || text[at] > 126 -> false, _ -> printable(text, at + 1) }
+}
+machine pins(bytes: @[u8; 4096], length: u64, span: |model|::Span, count: u64, at: u64) reaches |proc_auth|::StandardOutput
+    requires at <= count terminates by count - at {
+    transition at < count {
+        true -> {
+            let pin: |model|::NumberResult = |resource_connections|::pin_at(bytes, length, span, at);
+            match pin.outcome == |model|::Outcome::Success {
+                true -> { |console|::Console::write("pin "); |report|::hex(pin.value); pins(bytes, length, span, count, at + 1) },
+                false -> {}
+            }
+        },
+        false -> {}
+    }
+}

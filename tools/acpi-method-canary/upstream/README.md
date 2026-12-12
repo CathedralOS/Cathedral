@@ -422,3 +422,8 @@ For a normal GPIO or GenericSerialBus Field, `--field-request` prints
 access. A missing name, an unavailable Buffer and a deferred inline size
 each produce their own diagnostic. The method exits with code 4 for the
 unresolved region access. [Connection lookup and fixture](../../../source/platform/libraries/acpi/aml/field-namespace.PORT.md#connection-buffers-at-the-field-service-boundary)
+
+After the bytes, the runner reports the GPIO controller and its ordered
+descriptor pins, or the I²C controller, address and speed. A failed
+descriptor check prints its diagnostic without any decoded pins or bus
+address. [Resource and template checks](../../../source/platform/libraries/acpi/resources/PORT.md#resource-descriptors-on-connected-field-requests)

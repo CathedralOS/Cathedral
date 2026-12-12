@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 Connection (19.6.15). A single connection descriptor may also
+// arrive in an AML ResourceTemplate, followed by its exact EndTag.
+use resource_model.omg as model;
+use resource_connections.omg;
+use resource_template.omg;
+
+public data Family [copy] {
+    case GpioIo;
+    case SerialBus;
+}
+
+public machine decode(
+    input: @[u8; 4096],
+    length: u64,
+    family: Family
+) -> |model|::Parsed {
+    let parsed: |model|::Parsed = |resource_connections|::parse_connection(input, length, 0);
+    transition {
+        parsed.outcome != |model|::Outcome::Success -> parsed,
+        parsed.next > length || length > 4096 -> failed(|model|::Outcome::InvalidState),
+        parsed.next == length -> select(parsed, family),
+        _ -> {
+            let template: |model|::Template = |resource_template|::validate_template(input, length);
+            match {
+                template.outcome != |model|::Outcome::Success -> failed(template.outcome),
+                template.count != 1 -> failed(|model|::Outcome::BadEncoding),
+                _ -> select(parsed, family)
+            }
+        }
+    }
+}
+machine select(
+    parsed: |model|::Parsed,
+    family: Family
+) -> |model|::Parsed {
+    let valid: bool = match parsed.resource {
+        |model|::Resource::GpioResource { gpio } -> family == Family::GpioIo && gpio.connection in |model|::GpioConnection::Io,
+        |model|::Resource::I2cResource { i2c } -> family == Family::SerialBus,
+        |model|::Resource::Unsupported { large, tag, encoding } ->
+            large && match family {
+                Family::GpioIo -> tag == 12,
+                Family::SerialBus -> tag == 14
+            },
+        _ -> false
+    };
+    match valid {
+        true -> parsed,
+        false -> failed(|model|::Outcome::BadEncoding)
+    }
+}
+machine failed(
+    reason: |model|::Outcome
+) -> |model|::Parsed {
+    |model|::Parsed {
+        outcome: reason,
+        encoding: |model|::Span { start: 0, end: 0 },
+        next: 0,
+        resource: |model|::Resource::None
+    }
+}
