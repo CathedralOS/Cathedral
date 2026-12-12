@@ -418,6 +418,8 @@ The static loader distinguishes recognized opcodes from reserved encodings. Its 
 
 The DSDT runner seeds the standard scopes, predefined revision and typed Global Lock before table loading. [Namespace bounds and reference results](source/platform/libraries/acpi/pipeline/PORT.md#initial-firmware-namespace)
 
+The four upstream namespace-path tests and two name-search DSDTs have source-level mappings. [Native assertions and original fixture results](source/platform/libraries/acpi/aml/PORT.md#pinned-namespace-regression-tests)
+
 Raw AML name formatting now preserves the original components, including interior
 prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-text.PORT.md#ordered-component-text)
 
