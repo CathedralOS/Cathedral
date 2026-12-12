@@ -445,6 +445,8 @@ Four original uACPI README examples now have a pinned MIT source, compiled fixtu
 
 Eight conversion, concatenation and slicing operators now accept computed package or byte destinations. Both widths preserve the full expression result across a one-byte target write. [Method fixtures and reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#computed-result-targets)
 
+The Index and CondRefOf operators can retain a reference in a computed package slot. [Aliasing and conditional-target checks](tools/acpi-method-canary/indexed_references.omg)
+
 DefLoad now evaluates the destination and checks the named source before requesting a region reader or the running Program's installer. [Buffer and region cases](source/platform/libraries/acpi/interpreter/execution/PORT.md#load-source-and-destination)
 
 The namespace cursor traverses levels in NameSeg byte order and supports
