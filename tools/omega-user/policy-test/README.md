@@ -4,6 +4,14 @@ This program links the shipping Background, Chooser, Colors and Notes Omega appl
 
 The Colors cases reopen an MC01 document, press Enter, and inspect the exact write and expected revision. They cover an acknowledged commit, rejection before commit and loss of a reply after commit. After either failure, Enter reloads the document. Each case counts every emitted write and requires exactly one.
 
+The [Background cases](background.omg) check a resize and refusal during
+surface creation or painting. A hidden view parks the app for 100 ticks.
+The next wake must poll for a replacement. The test checks the new surface,
+dimensions and color and rejects an extra repaint on a repeated grant.
+If the grant stays unchanged after a refused paint, the app must report the
+original provider error and stop. Use [`omega-apps-test`](../../../source/distribution/lab/omega-harnesses/README.md)
+to check the corresponding service frames, live owner and task exit.
+
 Run both backends from the Cathedral root with the current Omega compiler.
 
 ```sh

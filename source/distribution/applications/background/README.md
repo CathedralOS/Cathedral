@@ -30,7 +30,10 @@ in [`omega-apps-test`](../../lab/omega-harnesses/README.md) holds a real
 poll while issuing HEALTH, LOSS and malformed owner requests. Background
 receives interaction alone. The runtime must refuse its storage probe.
 The fixture changes the display grant and checks a fresh surface and exact
-paint dimensions, including after owner disconnect. It checks idle waits,
-wakes, cancellation and budget recovery after each launch.
+paint dimensions, including after owner disconnect. It also refuses a
+create or paint request. The app polls once to recheck the grant. A changed
+grant allows a fresh surface. A withdrawn view makes the app wait for a wake.
+An unchanged grant must end the task with the original error. The fixture
+checks collection and budget recovery after each launch.
 [The hosted desktop policy tests](../../../../tools/omega-user/policy-test/README.md)
 exercise the app model directly in Omega.
