@@ -10877,10 +10877,13 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   stayed interactive. The database guest verified 390 records. Both provider
   replacement cases preserved the expected revisions and live siblings. Notes
   recovery independently booted twice and verified its 442 records.
-  During concurrent compiler and guest runs, an inner Matrix sometimes exited
-  during its three-second startup handshake. A repeat on a dedicated logical
-  CPU passed the full pressure sequence. The startup timing remains a
-  follow-up for the general admission path.
+  Owner admission now consumes an already queued reply at its absolute
+  deadline. The physical IPC lab read the byte and timed out on the drained
+  channel at the same deadline. During concurrent builds, the parent cancelled
+  an inner Matrix before its control handshake completed. On a dedicated CPU
+  the pressure sequence passed at 427 ms from key to scanout and both private
+  colors survived cold boot. The cause of the cancellation under contention
+  remains open.
   The cursor and drawing fixtures also boot with an empty executable catalogue.
   Each reads Matrix and its rendering client from two installed objects, with
   storage withheld from the rendering client. On q35, cursor verified all 20
