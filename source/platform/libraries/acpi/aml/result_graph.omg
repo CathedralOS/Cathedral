@@ -4,6 +4,8 @@
 use {omega}/language/core/math/nat.omg;
 use model.omg;
 use names.omg;
+use namespace.omg;
+use object_types.omg;
 use object_references.omg;
 use object_conversions.omg;
 use byte_storage.omg;
@@ -17,6 +19,7 @@ data Walk [copy] {
     failed: bool;
     reason: |object_conversions|::ConversionFailure;
     pending: u64;
+    nodes: u64;
     visited: u64;
     objects: u64;
     bytes: u64;
@@ -59,6 +62,7 @@ public machine check_graph(
             failed: false,
             reason: |object_conversions|::ConversionFailure::InvalidState,
             pending: (1 as u64) << root,
+            nodes: 0,
             visited: 0,
             objects: 0,
             bytes: 0
@@ -66,9 +70,28 @@ public machine check_graph(
         let walked: Walk = rg_scan(input, length, unit, store, bytes, initial, 0, objects);
         transition {
             walked.failed -> (GraphResult::Failure { reason: walked.reason }),
-            walked.pending != 0 -> (GraphResult::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit }),
-            _ -> (GraphResult::Admitted { objects: walked.objects, bytes: walked.bytes, visited: walked.visited })
+            walked.objects > objects || walked.objects > 64 || walked.pending != 0 ->
+                (GraphResult::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit }),
+            _ -> admit_nodes(walked.nodes & ~walked.visited, walked.visited | walked.nodes, walked.objects, walked.bytes, objects)
         }
+    }
+}
+// Charge distinct named node identities after all ordinary value edges
+// have been checked. A name edge cannot admit an unsupported raw payload.
+machine admit_nodes(
+    nodes: u64,
+    visited: u64,
+    used: u64,
+    bytes: u64,
+    limit: u64
+) -> GraphResult
+    terminates by 64 - used
+    requires used <= 64
+{
+    transition {
+        nodes == 0 -> GraphResult::Admitted { objects: used, bytes: bytes, visited: visited },
+        used >= limit || used >= 64 -> GraphResult::Failure { reason: |object_conversions|::ConversionFailure::WorkLimit },
+        _ -> admit_nodes(nodes & (nodes - 1), visited, used + 1, bytes, limit)
     }
 }
 machine rg_scan(
@@ -257,6 +280,17 @@ machine rg_inspect(
         id: u64
     ) -> Walk {
         transition {
+            kind == |model|::ReferenceKind::NamespaceNode && id < store.space.object_count && id < 64 -> {
+                let bound: |model|::Lookup = |namespace|::primary_name(@store.space, id, 0);
+                transition bound.outcome == |model|::Outcome::Success && |object_types|::namespace_node(store.space.objects[id].value) {
+                    true -> {
+                        mutable next: Walk = prior;
+                        next.nodes = prior.nodes | (1u64 << id);
+                        next
+                    },
+                    false -> failed(prior, |object_conversions|::ConversionFailure::UnsupportedValue)
+                }
+            },
             id < store.space.object_count && id < 64 -> enqueue_reference(prior, id),
             _ -> failed(prior, |object_conversions|::ConversionFailure::InvalidState)
         }

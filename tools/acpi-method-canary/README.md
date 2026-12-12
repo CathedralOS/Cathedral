@@ -685,6 +685,24 @@ selects the later LATE device from another scope. GET0 returns Device, TYP0
 returns 6 and SIZ0 rejects the unsized operand.
 [Native checks](device_result.omg) · [Upstream runner](upstream/README.md#named-methods-in-pinned-fixtures)
 
+### Non-data namespace references in method Packages
+
+PKGNODES returns a Device, Event, Method, Mutex, OperationRegion,
+PowerResource, Processor and ThermalZone in one Package. Cathedral and
+ACPIExec 20250404 returned the same eight names and ObjectType codes 6
+through 13. The method member left its counter at zero. An alias created
+inside a method resolved to the surviving global Device. Replacing a
+package element through Index returned 99.
+
+The Program checks that each referenced node still has a non-alias binding.
+Two references to one Event require four object slots in the returned graph:
+the Package, two reference cells and one Event identity. Returning a
+method-private Mutex after its binding retires reports UnsupportedValue.
+An ordinary FieldUnit member still requires its value. In the fixture that
+produced a single byte read at SystemMemory 0x40000. The original graph
+admission rules apply when another edge exposes the raw Event.
+[Namespace reference and quota checks](package_nodes.omg)
+
 ### Namespace scopes inside methods
 
 A method can open an existing Scope or create a Device, Processor, PowerResource

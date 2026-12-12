@@ -659,6 +659,10 @@ after an invalid ASCII byte.
 Explicit field references retain their identity through AML method returns. Ordinary operands
 read the field at the DSDT Integer width. [Field reference checks](tools/acpi-method-canary/README.md#explicit-field-references)
 
+Computed Packages retain references to all eight non-data namespace types.
+A FieldUnit used as package data reports its required read.
+[Namespace node and quota checks](tools/acpi-method-canary/README.md#non-data-namespace-references-in-method-packages)
+
 Packages constructed by methods capture named BufferField values, including aliases and
 width-dependent QWord fields. [Package field fixture](tools/acpi-method-canary/README.md#named-fields-in-method-created-packages)
 

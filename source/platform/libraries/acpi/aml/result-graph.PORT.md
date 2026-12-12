@@ -101,3 +101,15 @@ that accepted and rejected results retain its exact `steps` and `fault_offset`.
 All three pairs and their exact-input receipt verification pass. This checks
 shared accounting beyond direct Package children and diagnostic preservation
 without changing the original 27-pair fixture or its recorded observations.
+
+
+## Named non-data package members
+
+A Package returned by a method can carry the identity of a named Device,
+Event, Method, Mutex, OperationRegion, PowerResource, Processor or ThermalZone.
+The graph checks each identity against its surviving declaration. It charges
+each distinct node once, including when an alias refers to it. Ordinary
+value edges retain their own admission checks. The native fixture mixes
+a named Event reference and a direct reference to the same Event to verify
+that raw payload admission still fails.
+[Fixture](../../../../../tools/acpi-method-canary/package_nodes.omg)
