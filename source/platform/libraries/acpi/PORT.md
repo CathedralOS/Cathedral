@@ -2,12 +2,28 @@
 
 ## Scope and status
 
-The pinned corpus contains 52 Rust files. Its current source map records 663
-translated, 19 omitted and 899 pending source anchors. The fixture inventory
+The pinned corpus contains 52 Rust files. Its current source map records 667
+translated, 19 omitted and 895 pending source anchors. The fixture inventory
 records a native translation for 26 of 66 Rust tests and compiled AML from
 18 of 19 standalone ASL/AML assets. The remaining captured PC BIOS table
 requires firmware redistribution rights. ACPI-004 and ACPI-005 remain in progress.
 [Source dispositions](inventory.json) · [Test and asset records](test-scenarios.json)
+
+### Five inline AML object tests
+
+The opcode and method suites exercise all five inline tests from the pinned
+`src/aml/object.rs` module. They copy fifteen bits between independent
+buffers, convert a five-byte buffer to an Integer, extract nine unaligned bits,
+and convert a 36-bit field from each of the two original backing buffers.
+The resulting five-byte copy is `fd de 01 00 00`. The 36-bit fields yield zero
+at the 32-bit Integer width and `0xf00000000` at the 64-bit width.
+[Original Rust module](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/object.rs#L608) · [Omega operator fixtures](../../../../tools/acpi-operator-canary/pinned_objects.omg) · [AML methods](../../../../tools/acpi-method-canary/pinned_object_fields.omg)
+
+All five original Rust unit tests passed. The public Cathedral runner, the
+pinned Rust interpreter and ACPICA 20250404 also agreed on 30 method results
+across both DSDT widths, using the original bytes and two sets of changed
+source and destination bytes.
+
 
 The ACPI-001 header milestone passed 65 original semantic scenarios and
 three negative controls. The subsequent q35 firmware checks cover the table

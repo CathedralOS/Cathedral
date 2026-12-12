@@ -414,6 +414,10 @@ ACPI-004 normalizes ordered AML name components and shares the one-segment
 search predicate across namespace, interpreter and routing lookups.
 [242 pinned Rust path results](source/platform/libraries/acpi/aml/PORT.md#component-path-normalization)
 
+All five inline Rust object tests run in the operator suite and as AML methods.
+The source inventory maps their original buffer constants to the runnable
+fixtures. [Object methods and comparison results](source/platform/libraries/acpi/PORT.md#five-inline-aml-object-tests)
+
 Three pinned numeric BufferField DerefOf tests now run at both widths with
 explicit-reference controls. [Reference and Integer operands](tools/acpi-method-canary/upstream/README.md#root-main-methods)
 
