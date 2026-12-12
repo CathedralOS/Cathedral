@@ -1,0 +1,74 @@
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+use {aml}/byte_storage.omg;
+use {execution}/engine.omg;
+use {execution}/execution_model.omg;
+use {pipeline}/program.omg;
+use {integers}/integers.omg;
+use objects.omg;
+
+const TERMS: [u8; 197] = [
+    0x08, 0x42, 0x41, 0x53, 0x45, 0x0a, 0x2a, 0x08, 0x54, 0x45, 0x58, 0x54,
+    0x0d, 0x42, 0x41, 0x53, 0x45, 0x00, 0x08, 0x44, 0x41, 0x54, 0x41, 0x11,
+    0x06, 0x0a, 0x03, 0x41, 0x42, 0x43, 0x14, 0x11, 0x44, 0x56, 0x41, 0x4c,
+    0x00, 0x70, 0x0d, 0x42, 0x41, 0x53, 0x45, 0x00, 0x60, 0xa4, 0x83, 0x60,
+    0x14, 0x11, 0x44, 0x53, 0x54, 0x52, 0x00, 0x70, 0x0d, 0x54, 0x45, 0x58,
+    0x54, 0x00, 0x60, 0xa4, 0x83, 0x60, 0x14, 0x11, 0x44, 0x42, 0x55, 0x46,
+    0x00, 0x70, 0x0d, 0x44, 0x41, 0x54, 0x41, 0x00, 0x60, 0xa4, 0x83, 0x60,
+    0x14, 0x09, 0x44, 0x41, 0x52, 0x47, 0x01, 0xa4, 0x83, 0x68, 0x14, 0x11,
+    0x4d, 0x49, 0x53, 0x53, 0x00, 0x70, 0x0d, 0x4f, 0x4f, 0x50, 0x53, 0x00,
+    0x60, 0xa4, 0x83, 0x60, 0x14, 0x11, 0x42, 0x41, 0x44, 0x4e, 0x00, 0x70,
+    0x0d, 0x41, 0x2e, 0x2e, 0x42, 0x00, 0x60, 0xa4, 0x83, 0x60, 0x5b, 0x82,
+    0x41, 0x04, 0x44, 0x45, 0x56, 0x30, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d,
+    0x43, 0x41, 0x54, 0x48, 0x30, 0x30, 0x30, 0x31, 0x00, 0x08, 0x42, 0x41,
+    0x53, 0x45, 0x0a, 0x42, 0x14, 0x11, 0x4e, 0x45, 0x41, 0x52, 0x00, 0x70,
+    0x0d, 0x42, 0x41, 0x53, 0x45, 0x00, 0x60, 0xa4, 0x83, 0x60, 0x14, 0x12,
+    0x52, 0x4f, 0x4f, 0x54, 0x00, 0x70, 0x0d, 0x5c, 0x42, 0x41, 0x53, 0x45,
+    0x00, 0x60, 0xa4, 0x83, 0x60
+];
+machine check() -> bool {
+    mutable data: [u8;1024];copy(@mutable data,0);
+    mutable loaded: |program|::Prepared = |program|::prepare_program(data,TERMS.length,1,64,64);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let first: |engine|::ExecutionResult = |objects|::call(state,0x4c415644,1,256);
+    let str: |engine|::ExecutionResult = |objects|::call(state,0x52545344,1,256);
+    let string_ok: bool = |objects|::bytes(state,str,|byte_storage|::ByteKind::String,"BASE");
+    let buf: |engine|::ExecutionResult = |objects|::call(state,0x46554244,1,256);
+    let buffer_ok: bool = |objects|::bytes(state,buf,|byte_storage|::ByteKind::Buffer,"ABC");
+    mutable args: [|model|::Value;7];
+    let near: |engine|::ExecutionResult=|program|::run_program_limited(state,path(0x30564544,0x5241454e),@args,0,|integers|::IntegerSize::EightBytes,32,1,256);
+    let root: |engine|::ExecutionResult=|program|::run_program_limited(state,path(0x30564544,0x544f4f52),@args,0,|integers|::IntegerSize::EightBytes,32,1,256);
+    let missing: |engine|::ExecutionResult = |objects|::call(state,0x5353494d,1,256);
+    let invalid: |engine|::ExecutionResult = |objects|::call(state,0x4e444142,1,256);
+    let plain: |model|::Value = |model|::Value::Integer {number:17};
+    let rejected: |engine|::ExecutionResult = argument(state,plain);
+    loaded.outcome == |model|::Outcome::Success && number(first,42) && string_ok && buffer_ok && number(near,66) && number(root,42)
+        && missing.outcome == |execution_model|::ExecutionOutcome::MissingObject && !missing.has_value
+        && invalid.outcome == |execution_model|::ExecutionOutcome::BadEncoding && !invalid.has_value
+        && rejected.outcome == |execution_model|::ExecutionOutcome::UnsupportedValue && !rejected.has_value && references(state)
+}
+machine references(state: @mutable |program|::Program) -> bool {
+    let base: |model|::Lookup = |namespace|::search(state.store.space,path(0x45534142,0),|names|::root());
+    let data: |model|::Lookup = |namespace|::search(state.store.space,path(0x41544144,0),|names|::root());
+    let reference: |engine|::ExecutionResult = argument(state,|model|::Value::Reference {kind: |model|::ReferenceKind::RefOf,object_id:base.object});
+    let field: |byte_storage|::ByteResult = |byte_storage|::create_buffer_field(@state.source,state.length,state.unit,@mutable state.store,data.object,8,8);
+    let indexed: |engine|::ExecutionResult = argument(state,|model|::Value::Reference {kind: |model|::ReferenceKind::Index,object_id:field.object});
+    base.outcome == |model|::Outcome::Success && data.outcome == |model|::Outcome::Success && number(reference,42)
+       && field.outcome == |byte_storage|::ByteOutcome::Success && number(indexed,0x42)
+}
+machine argument(state: @mutable |program|::Program, value: |model|::Value) -> |engine|::ExecutionResult {
+    mutable args: [|model|::Value;7];args[0]=value;
+    |program|::run_program_limited(state,path(0x47524144,0),@args,1,|integers|::IntegerSize::EightBytes,32,1,256)
+}
+machine path(first: u32,second: u32) -> |model|::Path {
+    mutable location: |model|::Path=|names|::root();
+    location.segments[0]=first;location.segments[1]=second;
+    location.count=match second==0 {true->1,false->2};location
+}
+machine number(result: |engine|::ExecutionResult, expected: u64) -> bool {
+    result.outcome == |execution_model|::ExecutionOutcome::Success && result.has_value && result.value.initialized && result.value.number==expected
+}
+machine copy(out: @mutable [u8;1024], i:u64) requires i<=197 terminates by 197-i {
+    transition i < TERMS.length {true -> {out[i]=TERMS[i];copy(out,i+1)},false -> {}}
+}

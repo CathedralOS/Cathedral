@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 DerefOf resolves one String name or explicit object reference.
+use {aml}/model.omg;
+use {aml}/string_lookup.omg;
+use {aml}/byte_storage.omg;
+use {aml}/object_references.omg;
+use execution_model.omg as execution;
+use generic_values.omg;
+use execution_names.omg;
+use operands.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operand: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    let source: |execution|::ValueResult = |generic_values|::read_value(store, operand);
+    transition source.outcome == |execution|::ExecutionOutcome::Success {
+        false -> source.outcome,
+        true ->
+            match source.value {
+                |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+                |model|::Value::String { string_storage } -> {
+                    let parsed: |string_lookup|::ParsedName = |string_lookup|::read_name(input, frame.source_length, frame.body.unit, store, source.object);
+                    transition parsed {
+                        |string_lookup|::ParsedName::Parsed { path } -> {
+                            let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, path, frame.scope);
+                            transition found.outcome == |model|::Outcome::Success {
+                                true -> read(input, store, frame, found.object),
+                                false -> |generic_values|::object_outcome(found.outcome)
+                            }
+                        },
+                        |string_lookup|::ParsedName::Failure { reason } -> failed_lookup(reason)
+                    }
+                },
+                |model|::Value::Reference { kind, object_id } ->
+                    match kind == |model|::ReferenceKind::RefOf || kind == |model|::ReferenceKind::Index {
+                        true -> read(input, store, frame, object_id),
+                        false -> |execution|::ExecutionOutcome::UnsupportedValue
+                    },
+                _ -> |execution|::ExecutionOutcome::UnsupportedValue
+            }
+    }
+}
+machine read(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    id: u64
+) -> |execution|::ExecutionOutcome {
+    let resolved: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, id, 64);
+    transition {
+        resolved.outcome == |model|::Outcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
+        resolved.outcome != |model|::Outcome::Success -> |generic_values|::object_outcome(resolved.outcome),
+        resolved.object >= 64 -> |execution|::ExecutionOutcome::InvalidState,
+        _ ->
+            match store.space.objects[resolved.object].value {
+                |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> {
+                    let field: |byte_storage|::ByteResult = |byte_storage|::read_field_integer(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        resolved.object,
+                        frame.size
+                    );
+                    transition field.outcome == |byte_storage|::ByteOutcome::Success {
+                        true -> |operands|::contribute_integer(frame, field.value),
+                        false -> |generic_values|::bytes_outcome(field.outcome)
+                    }
+                },
+                _ -> {
+                    let value: |execution|::Operand = |execution|::Operand::Object { object_id: resolved.object };
+                    let status: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, value);
+                    transition status == |execution|::ExecutionOutcome::Success {
+                        true -> {
+                            let result: |execution|::Operand = |generic_values|::normalized_operand(store, frame.size, value);
+                            |operands|::contribute_operand(frame, result)
+                        },
+                        false -> status
+                    }
+                }
+            }
+    }
+}
+machine failed_lookup(
+    failure: |string_lookup|::LookupFailure
+) -> |execution|::ExecutionOutcome {
+    transition failure {
+        |string_lookup|::LookupFailure::Search { reason } -> |generic_values|::object_outcome(reason),
+        |string_lookup|::LookupFailure::Name { reason, offset } -> |execution|::ExecutionOutcome::BadEncoding,
+        |string_lookup|::LookupFailure::Storage { reason } -> |generic_values|::bytes_outcome(reason),
+        |string_lookup|::LookupFailure::UnsupportedValue -> |execution|::ExecutionOutcome::UnsupportedValue,
+        _ -> |execution|::ExecutionOutcome::InvalidState
+    }
+}

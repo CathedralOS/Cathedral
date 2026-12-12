@@ -926,6 +926,11 @@ The bounded interpreter now executes Concatenate (0x73) on immediate and
 object operands. It commits the target after conversion and the 256-byte
 size check. [ACPICA comparisons and rollback fixture](tools/acpi-method-canary/README.md#concatenate).
 
+DerefOf (0x83) now reads bounded string names in the running method's scope
+and follows explicit references, including byte-index fields. The native
+method suite checks root and nearest bindings, single lookup of a named
+string, and rejected operands. [ACPICA comparisons](tools/acpi-method-canary/README.md#derefof)
+
 The [canonical interaction suite](tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,

@@ -25,23 +25,53 @@ public machine lookup(
     source_object_index: u64,
     scope: |model|::Path
 ) -> StringLookup {
+    let name: ParsedName = read_name(input, length, unit, store, source_object_index);
+    transition name {
+        ParsedName::Failure { reason } -> StringLookup::Failure { reason: reason },
+        ParsedName::Parsed { path } -> find(store, path, scope)
+    }
+    machine find(
+        store: @|model|::ObjectStore,
+        name: |model|::Path,
+        scope: |model|::Path
+    ) -> StringLookup {
+        let namespace_lookup: |model|::Lookup = |namespace|::search(store.space, name, scope);
+        transition namespace_lookup.outcome == |model|::Outcome::Success {
+            true -> (StringLookup::Found { object: namespace_lookup.object, path: namespace_lookup.path }),
+            _ -> (StringLookup::Failure { reason: LookupFailure::Search { reason: namespace_lookup.outcome } })
+        }
+    }
+}
+
+public data ParsedName [copy] {
+    case Failure(reason: LookupFailure);
+    case Parsed(path: |model|::Path);
+}
+public machine read_name(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    source_object_index: u64
+) -> ParsedName {
     let object_count: u64 = store.space.object_count;
     let entry_count: u64 = store.space.count;
     transition object_count <= 64 && entry_count <= 32 && source_object_index < object_count && source_object_index < 64 {
-        true -> kind(input, length, unit, store, source_object_index, scope),
-        _ -> (StringLookup::Failure { reason: LookupFailure::InvalidState })
+        true -> kind(input, length, unit, store, source_object_index),
+        _ -> (ParsedName::Failure { reason: LookupFailure::InvalidState })
     }
     machine kind(
         input: @[u8; 1024],
         length: u64,
         unit: u64,
         store: @|model|::ObjectStore,
-        source_object_index: u64,
-        scope: |model|::Path
-    ) -> StringLookup {
-        transition store.space.object_count[source_object_index].value {
-            |model|::Value::String { string_storage } -> bytes(input, length, unit, store, source_object_index, scope),
-            _ -> (StringLookup::Failure { reason: LookupFailure::UnsupportedValue })
+        source_object_index: u64
+    ) -> ParsedName
+        requires source_object_index < 64
+    {
+        transition store.space.objects[source_object_index].value {
+            |model|::Value::String { string_storage } -> bytes(input, length, unit, store, source_object_index),
+            _ -> (ParsedName::Failure { reason: LookupFailure::UnsupportedValue })
         }
     }
     machine bytes(
@@ -49,41 +79,21 @@ public machine lookup(
         length: u64,
         unit: u64,
         store: @|model|::ObjectStore,
-        source_object_index: u64,
-        scope: |model|::Path
-    ) -> StringLookup {
+        source_object_index: u64
+    ) -> ParsedName {
         let string_bytes_result: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, source_object_index);
         transition string_bytes_result.outcome == |byte_storage|::ByteOutcome::Success {
-            true -> name(store, string_bytes_result, scope),
-            _ -> (StringLookup::Failure { reason: LookupFailure::Storage { reason: string_bytes_result.outcome } })
+            true -> name(string_bytes_result),
+            _ -> (ParsedName::Failure { reason: LookupFailure::Storage { reason: string_bytes_result.outcome } })
         }
     }
     machine name(
-        store: @|model|::ObjectStore,
-        string_bytes_result: |byte_storage|::ByteRead,
-        scope: |model|::Path
-    ) -> StringLookup {
+        string_bytes_result: |byte_storage|::ByteRead
+    ) -> ParsedName {
         let name_parse_result: |model|::PathResult = |name_text|::parse(@string_bytes_result.bytes, string_bytes_result.length);
         transition name_parse_result.outcome == |model|::Outcome::Success {
-            true -> find(store, name_parse_result.value, scope),
-            _ -> (StringLookup::Failure { reason: LookupFailure::Name { reason: name_parse_result.outcome, offset: name_parse_result.offset } })
-        }
-    }
-    machine find(
-        store: @|model|::ObjectStore,
-        name: |model|::Path,
-        scope: |model|::Path
-    ) -> StringLookup {
-        let space: |model|::Namespace = |model|::Namespace {
-            count: store.space.count,
-            object_count: store.space.object_count,
-            entries: store.space.entries,
-            object_count: store.space.object_count
-        };
-        let namespace_lookup: |model|::Lookup = |namespace|::search(space, name, scope);
-        transition namespace_lookup.outcome == |model|::Outcome::Success {
-            true -> (StringLookup::Found { object: namespace_lookup.object, path: namespace_lookup.path }),
-            _ -> (StringLookup::Failure { reason: LookupFailure::Search { reason: namespace_lookup.outcome } })
+            true -> (ParsedName::Parsed { path: name_parse_result.value }),
+            _ -> (ParsedName::Failure { reason: LookupFailure::Name { reason: name_parse_result.outcome, offset: name_parse_result.offset } })
         }
     }
 }

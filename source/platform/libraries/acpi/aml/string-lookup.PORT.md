@@ -20,7 +20,14 @@ profile; it adds no second parser, namespace resolver or canonical Value model.
 The upstream component is `src/aml/mod.rs:2383 do_deref_of` in rust-osdev/acpi
 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, MIT OR Apache-2.0, copyright 2018 Isaac
 Woods. Exact notices/licenses remain in THIRD_PARTY_NOTICES.md and
-licenses/rust-osdev/acpi. Whole do_deref_of remains pending.
+licenses/rust-osdev/acpi.
+
+The interpreter uses the same `read_name` byte and text admission, then
+searches from the running method with its existing execution-scope resolver.
+Method scopes can exist without a declared namespace level. The standalone
+`lookup` API continues to search from a declared level. The [native method
+fixture](../../../../../tools/acpi-method-canary/README.md#derefof) exercises
+both nearest and absolute execution-scope lookup and explicit reference reads.
 
 Validation order is explicit. Staged unsigned namespace/object counts and source
 ID must fit 32 entries and 64 objects before selecting the direct String case.
