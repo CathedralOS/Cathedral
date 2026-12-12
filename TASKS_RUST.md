@@ -11056,8 +11056,14 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   reaches the callback contract. Opening requests ResourceProfileSupply there,
   and the bootstrap installer also reports unresolved helper accesses.
   [Compiler and guest results](tools/edu-register-canary/README.md#callback-qualification-on-omega-1281ed2164d)
+  Omega `a050eb83cf2` checked the 269-source stock kernel. The borrowed
+  callback still failed static specialization. The direct call, plain owned
+  callback and owned-RAM callback all ran successfully. Three UEFI placement
+  variants stopped at backing verification, linear state initialization and
+  the callback’s invocation contract.
+  [Linux and UEFI qualification](tools/edu-register-canary/README.md#callback-qualification-on-omega-a050eb83cf2)
   After the AML namespace and interpreter changes, the complete UEFI kernel
-  at `3cecf6470bf9` and `e3ae66419fae` passed the stock smoke verifier with
+  at `3cecf6470bf9`, `e3ae66419fae` and `42bd2b48fcd9` passed the stock smoke verifier with
   eight timer wakes and Ring-3 fault containment.
   [Guest compiler revisions and image hashes](tools/edu-register-canary/README.md#full-kernel-boots-after-the-aml-changes)
 

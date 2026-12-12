@@ -521,11 +521,40 @@ smoke verifier with W^X, syscall and fault handling, and eight timer wakes.
 The EDU callback still needs its own live driver interrupt, acknowledgement,
 retirement and relaunch witness.
 
+### Callback qualification on Omega a050eb83cf2
+
+The release compiler and its library came from Omega
+`a050eb83cf2b5cace7a20cbf1f88264c5323ca40`. It checked all 269 sources
+in the stock Cathedral kernel at `b0845951a9c3` for `uefi_x86_64`.
+
+| Linux x86-64 control | Build exit | Program exit |
+| --- | ---: | ---: |
+| Installed callback retaining a lifetime-qualified borrow | 1 | — |
+| Direct call with the same borrow | 0 | 0 |
+| Installed callback with plain owned state | 0 | 0 |
+| Installed callback with an owned RAM run | 0 | 0 |
+| Owned RAM and sibling field passed to `write_both` | 3 | — |
+
+The borrowed callback failed static specialization at `enter`. The
+sibling-field control reached the compiler's unresolved backing-path
+diagnostic in `write_both`. The direct and owned callbacks ran to completion.
+
+| Experimental UEFI callback state checked with the same compiler | Check exit | First blocking operation |
+| --- | ---: | --- |
+| Owned RAM run and mapping in the callback based on `bf511151acb9` | 3 | The backing path in `drive` is unresolved. |
+| Register extent stored inside the zero-initialized kernel work state based on `e2ca02ec338a` | 1 | `Run::initialize_zeroed` requires a plain non-linear element without cleanup. |
+| Record with separate RAM and mapping members based on `bf511151acb9` | 3 | The installed `run` callback declares no invocation. Opening its window contributes a synchronous `ResourceProfileSupply` invocation. The checker also reports unresolved helper accesses in `install_bootstrap_interrupts`. |
+
+The live EDU test needs a bounded register view that can be opened before
+callback installation and retained alongside scheduler state, with its
+backing lifetime preserved. The guest interrupt, acknowledgement,
+withdrawal and regrant sequence remains open.
+
 ### Full kernel boots after the AML changes
 
 The standard UEFI kernel booted from clean build directories with stock
 Omega `f57df1e5d5c` and its matching library for the guest, and
-`3b822fb2e60` for the Linux host tools. Both runs used QEMU 8.2.2,
+`3b822fb2e60` for the Linux host tools. All three runs used QEMU 8.2.2,
 OVMF 4 MiB and 256 MiB guest RAM. The smoke verifier observed W^X,
 eight timer wakes, a successful Ring-3 syscall and a contained Ring-3 fault.
 
@@ -533,6 +562,7 @@ eight timer wakes, a successful Ring-3 syscall and a contained Ring-3 fault.
 | --- | --- | --- |
 | `3cecf6470bf9` | `960d41396000b8eae3117d977563ebae9e1c2cb90d42f0a9b857243ae0d22554` | 7.157 s |
 | `e3ae66419fae` | `dea2f2c721414cf2eb98ba7fc52410dfd5ed8b914577db7f9fa643835e9a1960` | 10.050 s |
+| `42bd2b48fcd9` | `c78d796c09d64bef8a00193bc4091d318d2d96577bcab5fb703ffc94ca84966e` | 7.038 s |
 
 On the earlier Cathedral revision `aaeefe48f871`, Omega `f9741def776`
 rejected the full kernel's installed handler placement at native artifact
