@@ -11,6 +11,7 @@ build/tools/harness/omega-program --format-check "$PWD" "$OMEGA_BIN" origin/main
 build/tools/harness/omega-program --source-layout "$PWD" "$OMEGA_BIN" linux_x86_64
 build/tools/harness/omega-program --check-boundary "$PWD" "$OMEGA_BIN" linux_x86_64
 build/tools/harness/omega-program --self-test-all "$PWD" "$OMEGA_BIN" linux_x86_64
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" all both
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 smoke 120000 256 /usr/bin/qemu-system-x86_64 -
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 matrix-desktop-test 120000 256 /usr/bin/qemu-system-x86_64 -
 build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop 180000 256 /usr/bin/qemu-system-x86_64 -
@@ -19,6 +20,34 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 deskto
 A warm `--boot` verifies the UEFI image against the compiler and builder executables, the kernel’s local package sources, and the bundled Omega library sources and registry. Changing an input or replacing the EFI triggers a rebuild, caching the intermediate `--emit-psi` + `OMGINST1` assumption stage in `psi.inputs` so an interrupted native UEFI build resumes directly at `--build-efi`. The harness also rebuilds when it cannot measure those inputs.
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
+
+### Choosing a hosted check
+
+On Linux x86-64, give `--hosted` the absolute repository and compiler paths,
+a suite, and `psi`, `native` or `both`. Supply an optional final path to
+Omega's `source/library` if it lives outside the sibling Omega checkout.
+
+| Suite | Coverage |
+| --- | --- |
+| [policy](../omega-user/policy-test/README.md) | App decisions including rejected and uncertain Colors writes |
+| [session](../hosted-session/README.md) | Kernel waits, deadlines, channel closure and endpoint transfer |
+| [colors](../hosted-colors/README.md) | Process driver, storage, owner queries and display submissions |
+| [notes](../hosted-notes/README.md) | Short note recovery and nested Matrix close decisions |
+| `all` | The four suites above in order, stopping on the first failure |
+
+```sh
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors both
+build/hosted/colors/omega-program
+```
+
+The first command runs the assertions in Psi, then builds and runs them
+natively. The second runs the last native build again without checking the
+sources. The harness prints the suite directory and leaves child output
+visible. Save stdout and stderr together to associate the times with each
+suite. `psi_ms` includes compilation and interpretation. `native_build_ms`
+measures compilation. `native_run_us` includes starting the child and waiting
+for it to exit. Only count a successful command. The same assertions run
+on each backend. The harness does not compare console output or boot a guest.
 
 ### Reading boot times
 
