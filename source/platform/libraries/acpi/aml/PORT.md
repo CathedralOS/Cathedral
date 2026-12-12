@@ -323,9 +323,9 @@ grandparent. Removing the root name makes the load fail atomically.
 
 ### External declarations in full tables
 
-The full-table declaration walker reads a bare External or the module-level
-`If (Zero)` block emitted by iASL for multiple Externals. It validates each
-NameString, ObjectType and ArgumentCount, then continues searching the
+The canonical loader and the full-table declaration walker read bare Externals
+and the module-level `If (Zero)` block emitted by iASL. Both validate each
+NameString, ObjectType and ArgumentCount, then continue searching the
 surrounding scope. An External describes an object defined elsewhere and
 creates no local binding. Each declaration consumes scanner fuel. A dynamic
 predicate or a different opcode inside the block returns UnsupportedSyntax.
@@ -333,7 +333,11 @@ predicate or a different opcode inside the block returns UnsupportedSyntax.
 The [native fixture](../../../../../tools/edu-register-canary/static_external_checks.omg)
 contains two Externals, one Device and one two-argument method. ACPICA
 20250404 evaluated READ to 42. The full-table reader located the same
-integer and found no local binding for the external Device.
+integer and found no local binding for the external Device. The
+[canonical loader fixture](../../../../../tools/acpi-loader-canary/externals.omg)
+retains both imported paths, types and arities and loads the following local
+declarations. Invalid arity, an executable statement in the block or exhausted
+work rolls back the entire load.
 
 ### Reopening an existing scope
 

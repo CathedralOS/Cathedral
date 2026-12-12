@@ -8,6 +8,7 @@ use bytes.omg;
 use names.omg;
 use namespace.omg;
 use field_namespace.omg;
+use external_metadata.omg;
 use values.omg;
 machine fail(
     value: @mutable |model|::LoadState,
@@ -57,6 +58,7 @@ machine load_step(
         let index: u64 = value.depth - 1;
         let frame: |model|::ScopeFrame = scope_frame(value, index);
         value.depth = index;
+        value.scanning_externals = false;
         value.scope = frame.scope;
         value.end = frame.end;
         |model|::Outcome::Success
@@ -72,10 +74,12 @@ machine load_step(
         value: @mutable |model|::LoadState,
         definitions: @mutable |model|::MethodDefinitions
     ) -> |model|::Outcome {
+        let at: u64 = value.at;
         let opcode_read: |model|::Read = |bytes|::opcode(input, value.end, value.at);
-        transition opcode_read.outcome == |model|::Outcome::Success {
-            true -> dispatch(input, value, definitions, opcode_read),
-            _ -> record_opcode_read_failure(value, opcode_read.outcome, opcode_read.offset)
+        transition {
+            opcode_read.outcome != |model|::Outcome::Success -> record_opcode_read_failure(value, opcode_read.outcome, opcode_read.offset),
+            value.scanning_externals && opcode_read.value != 0x15 -> reject_unsupported_opcode(value, |model|::Outcome::UnsupportedSyntax, at),
+            _ -> dispatch(input, value, definitions, opcode_read)
         }
     }
     machine dispatch(
@@ -101,6 +105,7 @@ machine load_step(
             0x5b83 -> load_processor_scope(input, value, opcode_read, |model|::LevelKind::Processor),
             0x5b84 -> load_power_resource_scope(input, value, opcode_read, |model|::LevelKind::PowerResource),
             0x5b85 -> load_thermal_zone_scope(input, value, opcode_read, |model|::LevelKind::ThermalZone),
+            0xa0 -> external_block(input, value, opcode_read.next),
             0xa3 -> skip_noop_opcode(value, opcode_read.next),
             _ -> reject_unsupported_opcode(value, |model|::Outcome::UnsupportedSyntax, at)
         }
@@ -720,7 +725,7 @@ machine external(
     ) -> |model|::Outcome {
         let object_type: u64 = fields.value & 255;
         let arguments: u64 = (fields.value >> 8) & 255;
-        transition object_type <= 16 && arguments <= 7 {
+        transition |external_metadata|::valid(object_type, arguments) {
             true -> room(value, name, fields),
             _ -> call_fail_2(value, |model|::Outcome::BadEncoding, name.next)
         }
@@ -1199,6 +1204,24 @@ machine create(
         result
     }
 }
+machine external_block(
+    input: @[u8; 1024],
+    value: @mutable |model|::LoadState,
+    at: u64
+) -> |model|::Outcome {
+    let body: |model|::Envelope = |external_metadata|::block(@input[..], value.end, at);
+    transition body.outcome == |model|::Outcome::Success {
+        false -> fail(value, body.outcome, body.offset),
+        true -> {
+            let scope: |model|::Path = value.scope;
+            let space: |model|::Namespace = value.space;
+            let result: |model|::Outcome = push(value, body, scope, body.body, space);
+            value.scanning_externals = result == |model|::Outcome::Success;
+            result
+        }
+    }
+}
+
 machine push(
     value: @mutable |model|::LoadState,
     package: |model|::Envelope,
@@ -1420,6 +1443,7 @@ machine loader_capture(
                 ],
                 done: true,
                 value_budget: 0,
+                scanning_externals: false,
                 external_count: 0,
                 externals: [
                     |model|::External {
@@ -1872,6 +1896,7 @@ machine loader_capture(
             ],
             done: false,
             value_budget: value_budget,
+            scanning_externals: false,
             external_count: 0,
             externals: [
                 |model|::External {
@@ -2252,6 +2277,7 @@ machine loader_capture(
         out.outcome = |model|::Outcome::WorkLimit;
         out.offset = current.at;
         out.done = true;
+        out.scanning_externals = false;
         out.external_count = 0;
         out
     }
@@ -2261,6 +2287,7 @@ machine loader_capture(
     ) -> |model|::LoadState {
         mutable out: |model|::LoadState = current;
         out.space = original;
+        out.scanning_externals = false;
         out.external_count = 0;
         out
     }
