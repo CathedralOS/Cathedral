@@ -3,6 +3,7 @@
 use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {aml}/names.omg;
+use {aml}/sync_declarations.omg;
 use execution_model.omg as execution;
 use package_members.omg;
 use package_literals.omg;
@@ -97,6 +98,35 @@ machine alias(
                         }
                     };
                     |execution_names|::declaration_outcome(outcome)
+                }
+            }
+        }
+    }
+}
+
+machine synchronization_object(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    token: |model|::Read
+) -> |execution|::ExecutionOutcome {
+    transition frame.operation_count == 0 {
+        false -> |execution|::ExecutionOutcome::BadEncoding,
+        true -> {
+            let parsed: |sync_declarations|::Declaration = |sync_declarations|::read(input, frame.end, token.next, frame.scope, token.value == 0x5b01);
+            transition parsed.name.outcome == |model|::Outcome::Success {
+                false -> |execution_names|::declaration_outcome(parsed.name.outcome),
+                true -> {
+                    let status: |model|::Outcome = |execution_names|::declare_value(@mutable store.space, frame, parsed.name.value, parsed.object);
+                    match status == |model|::Outcome::Success {
+                        true -> {
+                            frame.pc = parsed.name.next;
+                            frame.cache_count = 0;
+                        },
+                        false -> {
+                        }
+                    };
+                    |execution_names|::declaration_outcome(status)
                 }
             }
         }
