@@ -1,0 +1,63 @@
+use {aml}/model.omg;
+use {execution}/execution_model.omg as execution;
+use {execution}/engine.omg;
+use {pipeline}/program.omg;
+use {integers}/integers.omg;
+use objects.omg;
+
+// Unoptimized ACPICA 20250404 SSDT with RefOf on named and frame locations.
+const TERMS:[u8;141]=[
+    0x08, 0x42, 0x41, 0x53, 0x45, 0x0a, 0x2a, 0x06, 0x42, 0x41, 0x53, 0x45,
+    0x41, 0x4c, 0x49, 0x53, 0x14, 0x0d, 0x52, 0x4e, 0x41, 0x4d, 0x00, 0xa4,
+    0x83, 0x71, 0x42, 0x41, 0x53, 0x45, 0x14, 0x17, 0x52, 0x41, 0x4c, 0x53,
+    0x00, 0x70, 0x71, 0x41, 0x4c, 0x49, 0x53, 0x60, 0x70, 0x0a, 0x38, 0x42,
+    0x41, 0x53, 0x45, 0xa4, 0x83, 0x60, 0x14, 0x15, 0x52, 0x4c, 0x4f, 0x43,
+    0x00, 0x70, 0x0a, 0x11, 0x60, 0x70, 0x71, 0x60, 0x61, 0x70, 0x0a, 0x33,
+    0x60, 0xa4, 0x83, 0x61, 0x14, 0x11, 0x52, 0x41, 0x52, 0x47, 0x01, 0x70,
+    0x71, 0x68, 0x60, 0x70, 0x0a, 0x44, 0x68, 0xa4, 0x83, 0x60, 0x14, 0x11,
+    0x52, 0x4e, 0x45, 0x57, 0x00, 0x70, 0x71, 0x60, 0x61, 0x70, 0x0a, 0x55,
+    0x60, 0xa4, 0x83, 0x61, 0x14, 0x10, 0x57, 0x52, 0x41, 0x50, 0x00, 0xa4,
+    0x52, 0x41, 0x52, 0x47, 0x71, 0x42, 0x41, 0x53, 0x45, 0x14, 0x0b, 0x52,
+    0x45, 0x41, 0x44, 0x00, 0xa4, 0x42, 0x41, 0x53, 0x45
+];
+
+machine check()->bool {
+    mutable bytes:[u8;1024];copy(@mutable bytes,0);
+    mutable prepared:|program|::Prepared=|program|::prepare_program(bytes,TERMS.length,1,64,64);
+    let state:@mutable |program|::Program=@mutable prepared.program;
+    let r0:|engine|::ExecutionResult=|objects|::call(state,0x4d414e52,1,256);
+    let r1:|engine|::ExecutionResult=|objects|::call(state,0x534c4152,1,256);
+    let r2:|engine|::ExecutionResult=|objects|::call(state,0x434f4c52,1,256);
+    mutable args:[|model|::Value;7];args[0]=|model|::Value::Integer {number:17};
+    mutable path:|model|::Path;path.absolute=true;path.count=1;path.segments[0]=0x47524152;
+    let r3:|engine|::ExecutionResult=|program|::run_program_limited(state,path,@args,1,|integers|::IntegerSize::EightBytes,64,1,256);
+    let r4:|engine|::ExecutionResult=|objects|::call(state,0x57454e52,1,256);
+    let r5:|engine|::ExecutionResult=|objects|::call(state,0x50415257,1,256);
+    let r6:|engine|::ExecutionResult=|objects|::call(state,0x44414552,1,256);
+    prepared.outcome==|model|::Outcome::Success
+        && number(r0,42) && number(r1,56) && number(r2,51) && number(r3,68) && number(r4,85) && number(r5,68) && number(r6,68) && rollback()
+}
+machine number(result:|engine|::ExecutionResult,n:u64)->bool {
+    result.outcome==|execution|::ExecutionOutcome::Success && result.has_value && result.value.initialized && result.value.number==n
+}
+machine copy(out:@mutable [u8;1024],i:u64) requires i<=141 terminates by 141-i {
+    transition i<TERMS.length {true->{out[i]=TERMS[i];copy(out,i+1)},false->{}}
+}
+
+
+// Taking the address of an inline Local needs its cell and a reference.
+// A failed second allocation must preserve the original object count.
+machine rollback()->bool {
+    mutable bytes:[u8;1024];
+    copy(@mutable bytes,0);
+    mutable loaded:|program|::Prepared=|program|::prepare_program(bytes,141,1,64,64);
+    loaded.program.store.space.object_count=63;
+    let limited:|engine|::ExecutionResult=|objects|::call(@mutable loaded.program,0x434f4c52,1,256);
+    let atomic:bool=limited.outcome==|execution|::ExecutionOutcome::Capacity && !limited.has_value && loaded.program.store.space.object_count==63;
+    // Change RNAM's BASE operand to an unbound NameSeg.
+    bytes[26]=77;bytes[27]=73;bytes[28]=83;bytes[29]=83;
+    mutable missing:|program|::Prepared=|program|::prepare_program(bytes,141,1,64,64);
+    let before:u64=missing.program.store.space.object_count;
+    let result:|engine|::ExecutionResult=|objects|::call(@mutable missing.program,0x4d414e52,1,256);
+    atomic && result.outcome==|execution|::ExecutionOutcome::MissingObject && !result.has_value && missing.program.store.space.object_count==before
+}
