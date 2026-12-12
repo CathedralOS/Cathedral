@@ -73,3 +73,34 @@ remaining decision concerns the controls and disclosure on the terminal screen.
 - Automatically relaunch once, disclose that a new session has started and
   fall back to the terminal screen on another exit.
 - Keep the current static terminal screen and require an external restart.
+
+### Which length should an existing named AML Buffer keep on a Buffer-to-Buffer Store?
+
+ACPI-005 can currently store a Buffer into another Buffer of equal length.
+ACPI 6.6 specifies type-matched copying, but its conversion table has no
+same-type Buffer row. The pinned Rust interpreter adopts the source length.
+The bounded Cathedral implementation rejects unequal lengths before publishing
+any change. [Specification and source comparison](source/platform/libraries/acpi/aml/named-buffer-store.PORT.md#extent-decision-still-open)
+
+I recommend matching ACPICA for ordinary named Buffers. Keep a nonempty
+destination's length, truncate or zero-pad the copied bytes, and let an empty
+destination adopt the source length. ACPICA 20250404 copied two bytes into
+four as `11 22 00 00`, copied four into two as `01 02`, and grew an empty
+destination to `11 22`. Adopting the source length for every copy would
+instead match the Rust pin. The choice changes what a later SizeOf or Index
+can observe through an alias to the destination.
+
+### What should Store of an empty AML String do to a nonempty named Buffer?
+
+ACPI 6.6's String-to-Buffer conversion describes both a zero-length result
+for an empty String and truncation or zero-padding to the length of an
+existing Buffer. Cathedral currently returns Empty for this combination.
+Its explicit ToBuffer operation has separate target semantics.
+[Conversion rules and existing behavior](source/platform/libraries/acpi/aml/zero-buffer-store.PORT.md)
+
+I recommend preserving the destination length and clearing its bytes.
+ACPICA 20250404 stored an empty String into a four-byte named Buffer holding
+`AA BB CC DD` and returned `00 00 00 00` at length four. Giving the
+empty-String rule precedence would leave a zero-length Buffer at the same
+object identity. The two choices differ for existing field offsets and
+subsequent SizeOf results.
