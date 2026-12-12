@@ -1,6 +1,5 @@
 // Execute the original root-level _PIC method and its PICF Name declaration.
 // Keep the executable snapshot owned and inspect the retained namespace after each call.
-use routing_table.omg;
 use {aml}/model.omg;
 use {aml}/names.omg;
 use {aml}/namespace.omg;
@@ -10,13 +9,18 @@ use {execution}/engine.omg;
 use {execution}/execution_model.omg;
 use {integers}/integers.omg;
 
-public machine check(
+// Byte ranges in the checked DSDT, after evaluating the original firmware methods.
+public data Packages [copy] {
+    case Unavailable;
+    case Selected(apic_start: u64, apic_end: u64, pic_start: u64, pic_end: u64);
+}
+
+public machine evaluate(
     input: @[u8],
     method: |model|::Path,
     prt: |model|::Path,
-    all_rows: bool,
     size: |integers|::IntegerSize
-) -> bool {
+) -> Packages {
     mutable flag: |model|::Path = |names|::root();
     flag.count = 1;
     flag.segments[0] = 0x46434950;
@@ -30,11 +34,11 @@ public machine check(
             let pic_end: u64 = append(@mutable snapshot, n, input, entry);
             let end: u64 = scoped_method(@mutable snapshot, pic_end, input, routing);
             transition n <= 1024 && end <= 1024 {
-                true -> exercise(input, snapshot, end, method, flag, prt, all_rows, size),
-                false -> false
+                true -> exercise(input, snapshot, end, method, flag, prt, size),
+                false -> Packages::Unavailable
             }
         },
-        false -> false
+        false -> Packages::Unavailable
     }
 }
 // Preserve the captured method bytes and their original lexical scopes.
@@ -121,28 +125,29 @@ machine exercise(
     method: |model|::Path,
     flag: |model|::Path,
     prt: |model|::Path,
-    all_rows: bool,
     size: |integers|::IntegerSize
-) -> bool {
+) -> Packages {
     mutable state: |program|::Prepared = |program|::prepare_program(bytes, length, 1, 32, 32);
     transition state.outcome == |model|::Outcome::Success && equals(@state.program, flag, 0) {
         true -> {
             let first: bool = set_and_check(@mutable state.program, method, flag, 1, size);
-            let apic: bool = first && routes(input, @mutable state.program, prt, true, all_rows, size);
+            let apic: |model|::Envelope = returned_package(input, @mutable state.program, prt, size);
             let second: bool = set_and_check(@mutable state.program, method, flag, 0, size);
-            apic && second && routes(input, @mutable state.program, prt, false, all_rows, size)
+            let pic: |model|::Envelope = returned_package(input, @mutable state.program, prt, size);
+            transition first && second && valid(input, apic) && valid(input, pic) {
+                true -> Packages::Selected { apic_start: apic.body, apic_end: apic.end, pic_start: pic.body, pic_end: pic.end },
+                false -> Packages::Unavailable
+            }
         },
-        false -> false
+        false -> Packages::Unavailable
     }
 }
-machine routes(
+machine returned_package(
     input: @[u8],
     state: @mutable |program|::Program,
     method: |model|::Path,
-    apic: bool,
-    all_rows: bool,
     size: |integers|::IntegerSize
-) -> bool {
+) -> |model|::Envelope {
     let selected: |engine|::NamedReturn = |engine|::run_to_named_return(
         @state.source,
         state.length,
@@ -158,16 +163,15 @@ machine routes(
             && !selected.name.absolute && selected.name.parents == 0 && selected.name.count == 1 {
         true -> {
             let resolved: |model|::PathResult = |names|::resolve(selected.name, parent.value);
-            let pkg: |model|::Envelope = |declarations|::find_name(input, 36, input.length, resolved.value, 512);
-            transition resolved.outcome == |model|::Outcome::Success && pkg.outcome == |model|::Outcome::Success && pkg.body < pkg.end && pkg.end <= input.length {
-                true -> {
-                    let package: @[u8] = @input[pkg.body..pkg.end];
-                    |routing_table|::q35_package(package, apic, all_rows) && (!apic || |routing_table|::current_resources(input, package, all_rows))
-                },
-                false -> false
+            transition resolved.outcome == |model|::Outcome::Success {
+                true -> |declarations|::find_name(input, 36, input.length, resolved.value, 512),
+                false -> unavailable()
             }
         },
-        false -> false
+        false -> unavailable()
+    }
+    machine unavailable() -> |model|::Envelope {
+        |model|::Envelope {outcome: |model|::Outcome::MissingObject, body: 0, end: 0, offset: 0}
     }
 }
 machine set_and_check(

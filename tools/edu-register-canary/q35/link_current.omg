@@ -10,41 +10,54 @@ use {routing}/link_resources.omg;
 use {resources}/resource_irq.omg;
 use {resources}/resource_model.omg as resources;
 
-public machine check(
+// Accepted links have one shared, level-triggered, active-high consumer GSI.
+public data Current [copy] {
+    case Unavailable;
+    case Interrupt(gsi: u32);
+}
+
+public machine check(input: @[u8], selection: |routing|::Selection, expected: u64) -> bool {
+    transition resolve(input, selection) {
+        Current::Interrupt {gsi} -> (gsi as u64) == expected,
+        Current::Unavailable -> false
+    }
+}
+
+public machine resolve(
     input: @[u8],
-    selection: |routing|::Selection,
-    expected: u64
-) -> bool {
+    selection: |routing|::Selection
+) -> Current {
     transition selection.outcome == |model|::Outcome::Success {
         true ->
             match selection.target {
-                |routing|::Target::Link { path, source_index } -> checked_device(input, path, source_index, expected),
-                _ -> false
+                |routing|::Target::Link { path, source_index } -> checked_device(input, path, source_index),
+                _ -> Current::Unavailable
             },
-        false -> false
+        false -> Current::Unavailable
     }
 }
 
 machine checked_device(
     input: @[u8],
     path: |model|::Path,
-    index: u32,
-    expected: u64
-) -> bool {
+    index: u32
+) -> Current {
     let device: |model|::Envelope = |declarations|::declaration(input, 36, input.length, path, |declarations|::DeclarationKind::Device, 512);
-    transition input.length > 8 && device.outcome == |model|::Outcome::Success && path.absolute && path.count == 2 {
+    transition input.length > 8 && device.outcome == |model|::Outcome::Success && path.absolute && path.count > 0 && path.count < 16 {
         true -> {
             mutable child: |model|::Path = path;
-            child.count = 3;
-            child.segments[2] = 0x4449485f; // _HID
+            child.count = path.count + 1;
+            child.segments[path.count] = 0x4449485f; // _HID
             let hid: |model|::Envelope = |declarations|::find_name(input, 36, input.length, child, 512);
             let id: |model|::Read = |static_data|::integer_sized(input, hid.end, hid.body, |integers|::from_revision(input[8]));
-            child.segments[2] = 0x5352435f; // _CRS
+            child.segments[path.count] = 0x5352435f; // _CRS
             let crs: |model|::Envelope = |declarations|::find_name(input, 36, input.length, child, 512);
-            hid.outcome == |model|::Outcome::Success && id.outcome == |model|::Outcome::Success && id.next == hid.end && id.value == 0x0f0cd041
-                && crs.outcome == |model|::Outcome::Success && buffer(input, crs, index, expected, |integers|::from_revision(input[8]))
+            transition hid.outcome == |model|::Outcome::Success && id.outcome == |model|::Outcome::Success && id.next == hid.end && id.value == 0x0f0cd041 && crs.outcome == |model|::Outcome::Success {
+                true -> buffer(input, crs, index, |integers|::from_revision(input[8])),
+                false -> Current::Unavailable
+            }
         },
-        false -> false
+        false -> Current::Unavailable
     }
 }
 
@@ -52,9 +65,8 @@ machine buffer(
     input: @[u8],
     crs: |model|::Envelope,
     index: u32,
-    expected: u64,
     width: |integers|::IntegerSize
-) -> bool {
+) -> Current {
     let tag: |model|::Read = |bytes|::read_le_slice(input, crs.end, crs.body, 1);
     let pkg: |model|::Envelope = |bytes|::envelope_slice(input, crs.end, tag.next);
     let size: |model|::Read = |static_data|::integer_sized(input, pkg.end, pkg.body, width);
@@ -67,11 +79,14 @@ machine buffer(
             let selected: |routing|::ResourceSelection = |link_resources|::select_bytes(@data, size.value, index);
             let number: |resources|::NumberResult = |resource_irq|::irq_at(@selected.bytes, selected.length, selected.irq.interrupts, 0);
             let extra: |resources|::NumberResult = |resource_irq|::irq_at(@selected.bytes, selected.length, selected.irq.interrupts, 1);
-            selected.outcome == |model|::Outcome::Success && selected.irq.extended && selected.irq.is_consumer && selected.irq.shared && !selected.irq.wake
+            transition selected.outcome == |model|::Outcome::Success && selected.irq.extended && selected.irq.is_consumer && selected.irq.shared && !selected.irq.wake && !selected.irq.source.present
                 && selected.irq.trigger == |resources|::Trigger::Level && selected.irq.polarity == |resources|::Polarity::ActiveHigh && number.outcome == |resources|::Outcome::Success
-                && number.value == expected && extra.outcome != |resources|::Outcome::Success
+                && number.value <= 0xffffffff && extra.outcome != |resources|::Outcome::Success {
+                true -> Current::Interrupt {gsi: number.value as u32},
+                false -> Current::Unavailable
+            }
         },
-        false -> false
+        false -> Current::Unavailable
     }
 }
 

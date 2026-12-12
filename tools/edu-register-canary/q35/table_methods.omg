@@ -4,11 +4,27 @@ use {aml}/model.omg as aml;
 use interrupt_model.omg;
 use {integers}/integers.omg;
 use method_spans.omg;
+use routing_table.omg;
 
 public machine q35(
     input: @[u8],
     all_rows: bool
 ) -> bool {
+    checked(input, selected(input), all_rows)
+}
+
+public machine checked(input: @[u8], result: |interrupt_model|::Packages, all_rows: bool) -> bool {
+    transition result {
+        |interrupt_model|::Packages::Selected { apic_start, apic_end, pic_start, pic_end } -> match apic_start < apic_end && apic_end <= input.length && pic_start < pic_end && pic_end <= input.length {
+            true -> (|routing_table|::q35_package(@input[apic_start..apic_end], true, all_rows) && |routing_table|::current_resources(input, @input[apic_start..apic_end], all_rows)
+                    && |routing_table|::q35_package(@input[pic_start..pic_end], false, all_rows)),
+            false -> false
+        },
+        _ -> false
+    }
+}
+
+public machine selected(input: @[u8]) -> |interrupt_model|::Packages {
     let read: |headers|::SdtResult = |sdt|::parse(input, |headers|::SIGNATURE_DSDT);
     transition read.error == |headers|::ERROR_OK && read.value.length == input.length && read.value.revision == 1 && read.value.creator_id == 0x43505842 {
         true -> {
@@ -23,8 +39,11 @@ public machine q35(
             pic.segments[0] = 0x4349505f;
             let prt: |aml|::Path = target;
             let methods: bool = |method_spans|::checked(input, 36, input.length, pic, 1) && |method_spans|::checked(input, 36, input.length, prt, 0);
-            methods && |interrupt_model|::check(input, pic, prt, all_rows, |integers|::from_revision(read.value.revision))
+            transition methods {
+                true -> |interrupt_model|::evaluate(input, pic, prt, |integers|::from_revision(read.value.revision)),
+                false -> |interrupt_model|::Packages::Unavailable
+            }
         },
-        false -> false
+        false -> |interrupt_model|::Packages::Unavailable
     }
 }

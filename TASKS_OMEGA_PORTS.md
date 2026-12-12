@@ -441,6 +441,10 @@ Both method calls now use the integer width declared by the DSDT revision.
 The fixed loader and the full-table declaration scanner share literal decoding.
 The sized reader produced ACPICA’s 32-bit and 64-bit results for Ones and
 a high-bit QWord and rejected a truncated QWord in the bounded fixture.
+The q35 endpoint query now checks all 128 APIC rows using Device bindings from
+the DSDT. A nearer PCI0 interrupt link overrides the system-bus link. Integer
+and Field bindings at that path stop the lookup. The declaration walker
+recognizes Field members through the bounded Field decoder.
 ACPICA independently returned GSIs 16 through 23. Interrupt delivery to an
 admitted userspace driver remains open.
 

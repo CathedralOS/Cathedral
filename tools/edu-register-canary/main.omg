@@ -1,4 +1,6 @@
 use {q35}/table_methods.omg;
+use {q35}/interrupt_model.omg;
+use {q35}/link_current.omg;
 use {q35}/apic_topology.omg;
 use {q35}/method_spans.omg;
 use memory_ranges.omg;
@@ -68,6 +70,38 @@ machine page_matches(
     }
 }
 
+data Fixture [copy] {
+    case Routing;
+    case Topology;
+    case Endpoint(device: u8, pin: u8, expected: u32);
+}
+
+machine decimal_argument(index: u64) -> u64 reaches |proc_auth|::ProcessArguments {
+    mutable text: [u8; 10];
+    transition |args|::ProcessArgumentReader::read_argument(index, @mutable text[..]) {
+        |args|::ArgumentRead::Ok {length} -> match length > 0 && length <= 10 {
+            true -> digits(@text[0..length], 0, 0),
+            false -> 0x100000000
+        },
+        _ -> 0x100000000
+    }
+    machine digits(text: @[u8], at: u64, value: u64) -> u64
+        requires at <= text.length && value <= 0xffffffff
+        terminates by text.length - at {
+        transition {
+            at == text.length -> value,
+            text[at] < 48 || text[at] > 57 -> 0x100000000,
+            _ -> {
+                let n: u64 = value * 10 + ((text[at] as u64) - 48);
+                transition n <= 0xffffffff {
+                    true -> digits(text, at + 1, n),
+                    false -> 0x100000000
+                }
+            }
+        }
+    }
+}
+
 machine firmware_input(
 ) -> bool
     blocks?
@@ -78,12 +112,28 @@ machine firmware_input(
     transition |args|::ProcessArgumentReader::read_argument(1, @mutable flag[..]) {
         |args|::ArgumentRead::End -> true,
         |args|::ArgumentRead::Ok { length } ->
-            match (length == 1 && flag[0] == 45) || (length == 4 && flag[0] == 109 && flag[1] == 97 && flag[2] == 100 && flag[3] == 116) {
-                true -> {
+            match {
+                length == 1 && flag[0] == 45 -> {
                     mutable input: [u8; 16385];
-                    blocks? read_fixture(@mutable input, 0, length == 4)
+                    blocks? read_fixture(@mutable input, 0, Fixture::Routing)
                 },
-                false -> false
+                length == 4 && flag[0] == 109 && flag[1] == 97 && flag[2] == 100 && flag[3] == 116 -> {
+                    mutable input: [u8; 16385];
+                    blocks? read_fixture(@mutable input, 0, Fixture::Topology)
+                },
+                length == 5 && flag[0] == 114 && flag[1] == 111 && flag[2] == 117 && flag[3] == 116 && flag[4] == 101 -> {
+                    let device: u64 = decimal_argument(2);
+                    let pin: u64 = decimal_argument(3);
+                    let expected: u64 = decimal_argument(4);
+                    transition device < 32 && pin < 4 && expected <= 0xffffffff {
+                        true -> {
+                            mutable input: [u8; 16385];
+                            blocks? read_fixture(@mutable input, 0, Fixture::Endpoint {device: device as u8, pin: pin as u8, expected: expected as u32})
+                        },
+                        false -> false
+                    }
+                },
+                _ -> false
             },
         _ -> false
     }
@@ -92,7 +142,7 @@ machine firmware_input(
 machine read_fixture(
     input: @mutable [u8; 16385],
     at: u64,
-    madt: bool
+    fixture: Fixture
 ) -> bool
     requires at <= 16385
     blocks?
@@ -104,18 +154,22 @@ machine read_fixture(
             match blocks? |console|::Console::read_stdin_bytes(@mutable input[at..16385]) {
                 |fs|::IoResult::Ok { count } ->
                     match {
-                        count == 0 && madt && at <= 4096 -> {
+                        count == 0 && fixture in Fixture::Topology && at <= 4096 -> {
                             mutable data: [u8; 4096];
                             copy_table(input, @mutable data, at, 0);
                             |apic_topology|::q35(@data, at)
                         },
-                        count == 0 && madt -> false,
+                        count == 0 && fixture in Fixture::Topology -> false,
+                        count == 0 && fixture in Fixture::Endpoint -> match fixture {
+                            Fixture::Endpoint {device, pin, expected} -> endpoint(@input[0..at], device, pin, expected),
+                            _ -> false
+                        },
                         count == 0 ->
                             match at >= 4 && input[0] == 0x44 && input[1] == 0x53 && input[2] == 0x44 && input[3] == 0x54 {
                                 true -> |table_methods|::q35(@input[0..at], true),
                                 false -> |routing_table|::q35_literal(@input[0..at])
                             },
-                        count <= 16385 - at -> blocks? read_fixture(input, at + count, madt),
+                        count <= 16385 - at -> blocks? read_fixture(input, at + count, fixture),
                         _ -> false
                     },
                 _ -> false
@@ -130,5 +184,19 @@ machine copy_table(input: @[u8; 16385], data: @mutable [u8; 4096], length: u64, 
     transition at < length {
         true -> { data[at] = input[at]; copy_table(input, data, length, at + 1) },
         false -> {}
+    }
+}
+
+
+machine endpoint(input: @[u8], device: u8, pin: u8, expected: u32) -> bool {
+    transition |table_methods|::selected(input) {
+        |interrupt_model|::Packages::Selected {apic_start, apic_end, pic_start, pic_end} -> match apic_start < apic_end && apic_end <= input.length {
+            true -> match |routing_table|::endpoint_irq(input, @input[apic_start..apic_end], device, pin) {
+                |link_current|::Current::Interrupt {gsi} -> gsi == expected,
+                _ -> false
+            },
+            false -> false
+        },
+        _ -> false
     }
 }
