@@ -437,6 +437,8 @@ Named evaluation now distinguishes an absent object from a method that fails dur
 
 Four original uACPI README examples now have a pinned MIT source, compiled fixtures and three-way results. [Provenance and observations](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
 
+DefLoad now evaluates the destination and checks the named source before requesting a region reader or the running Program's installer. [Buffer and region cases](source/platform/libraries/acpi/interpreter/execution/PORT.md#load-source-and-destination)
+
 The namespace cursor traverses levels in NameSeg byte order and supports
 skipping a subtree. Five complete visit sequences match the pinned Rust
 traversal. [Cursor semantics and checks](source/platform/libraries/acpi/aml/PORT.md#namespace-level-traversal)
