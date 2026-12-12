@@ -292,7 +292,11 @@ live through every operation in the probe. [Register view](../../source/kernel/b
 INTx and verifies that bus mastering stays clear. It reads the device ID,
 writes `0x396c08e1` to liveness, observes `0xc693f71e` and restores the
 previous value. It raises IRQ status bits `0x21`, acknowledges bit zero,
-observes `0x20` and clears the remaining status. Byte and unaligned writes,
+observes `0x20` and clears the remaining status. At the same four points the
+guest reads bit 3 of the enumerated function’s PCI Status register. It is
+clear at idle, set after the raise, still set after partial acknowledgement,
+and clear after the final acknowledgement. INTx delivery stays disabled
+throughout this register check. Byte and unaligned writes,
 writes to the ID, reads from the raise register and writes to DMA control
 are refused. The guest restores and reads back the PCI command word before
 reporting success. These checks run at each single-device placement above.
