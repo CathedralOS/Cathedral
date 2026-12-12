@@ -1,4 +1,4 @@
-# AML declaration capture and single-source execution
+# AML declaration capture and bounded execution
 
 This package connects the bounded static loader to the bounded generic method
 executor. It adds no hardware access, firmware invocation, physical mapping or
@@ -59,9 +59,9 @@ against the retained snapshot and mutates the retained ObjectStore. Changing the
 caller's original input after preparation cannot replace this snapshot.
 
 A failed preparation produces an unloaded program which execution rejects.
-There is no incremental reload or source replacement API in this wrapper. Calls
-into a different retained unit are rejected by the executor; multi-unit
-retention and dispatch remain pending. `Program` and observations are ordinary
+The static preparation wrapper retains its original source. The module loader
+can append checked definition blocks to an initialized Program within the
+same packed source image. The executor rejects foreign image units. `Program` and observations are ordinary
 public semantic records, not unforgeable certificates: clients preserving a
 prepared program must preserve its source snapshot and metadata. The executor
 checks observed object ID, flags and span against the live Method payload.
@@ -161,3 +161,30 @@ reference interpreters for a processor, thermal zone and device. Its power
 resource initializer did not run. The 160-byte region fixture stops at
 `\\DEV0._STA` and retains the root initializer's change.
 [Cathedral fixtures](../../../../../tools/acpi-method-canary/device_initialization.omg)
+
+## Loading secondary definition blocks
+
+`module_initialization::prepare` retains the first definition block.
+`secondary_tables::append` accepts a checked SSDT TermList and a caller-supplied
+source identity before device initialization begins. All blocks use the DSDT
+Integer width. Up to 16 blocks share the Program's 1,024-byte source array.
+`Program.sources.ranges` records each identity and its start and exclusive end.
+Methods, byte-backed objects and execution diagnostics use offsets into the
+packed AML bytes. Appending preserves the existing prefix and all prior object
+and method identities. Each block starts with its own loader cursor and locals.
+
+A successful append publishes its entire namespace, declarations and module
+effects together. Failure keeps the previous Program usable. Repeating the
+same identity and bytes costs zero execution steps. Reusing an identity for
+different bytes is an error. The API takes bytes from its caller. In-AML
+LoadTable catalog lookup, Unload and post-initialization hotplug still require
+separate handling.
+
+The original 88-byte DSDT and two SSDTs (123 and 61 bytes including headers)
+exercise cross-table calls and retained String and Buffer sources. The second
+block changes the original counter to 3. A method in the third calls back
+through the second and returns 7. All six observations matched ACPICA 20250404
+and the pinned Rust interpreter. The Cathedral checks cover both integer
+widths. A fourth table writes 99, declares a name and then requests a region
+read. The failed append preserves the counter, source ranges and object count.
+[Executable tables](../../../../../tools/acpi-method-canary/secondary_tables.omg)

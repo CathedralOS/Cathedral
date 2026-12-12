@@ -404,7 +404,7 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   operation-region access as an explicit unresolved service boundary.
 - [x] **ACPI-006 — Add AML resource limits.** Bound input, namespace growth,
   recursion, method work, and returned data.  Fail closed on unsupported or
-  exhausted behavior. Tested for the current single-source bounded Program
+  exhausted behavior. Tested for the current bounded Program
   profile; see [scope and evidence](source/platform/libraries/acpi/pipeline/resource-limits.PORT.md).
 - [x] **ACPI-007 — Define the later Cathedral adapter.** Specify—but do not yet
   integrate—the attenuation from discovered regions to separately granted
@@ -418,6 +418,8 @@ Raw AML name formatting now preserves the original components, including interio
 prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-text.PORT.md#ordered-component-text)
 
 Name and entry construction now shares the same segment and alias representation in the loader and field parser. [Source coverage and remaining host policy](source/platform/libraries/acpi/aml/PORT.md#constructing-namespace-names-and-entries)
+
+The module loader installs checked secondary definition blocks transactionally and retains source ranges across tables. [Cross-table calls, budgets and rollback](source/platform/libraries/acpi/pipeline/PORT.md#loading-secondary-definition-blocks)
 
 Device initialization runs the root and system-bus methods before the device walk and preserves children of functioning bridges. [Ordering, status rules and reference traces](source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
 

@@ -6,6 +6,7 @@ use {aml}/name_text.omg;
 use {aml}/byte_storage.omg;
 use {pipeline}/program.omg;
 use {pipeline}/module_initialization.omg;
+use {pipeline}/secondary_tables.omg;
 use {execution}/engine.omg;
 use {execution}/execution_model.omg as execution;
 use {integers}/integers.omg;
@@ -23,6 +24,7 @@ data Query [copy] {
     width: u64;
     path: |model|::Path;
     named: bool;
+    tables: bool;
     indices: |package_query|::Indices;
 }
 
@@ -34,11 +36,11 @@ public machine entry()
     let query: Query = arguments();
     let code: i32 = match query.width == 32 || query.width == 64 {
         true -> {
-            mutable table: [u8; 1061];
+            mutable table: [u8; 1601];
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method <32|64> [absolute-object-path [package-index ...]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--tables] <32|64> [absolute-object-path [package-index ...]] < table.aml");
             2
         }
     };
@@ -51,12 +53,19 @@ machine arguments(
 {
     mutable query: Query;
     mutable arg: [u8; 256];
-    let width: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]);
+    let first: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]);
+    query.tables = match first {
+        |args|::ArgumentRead::Ok { length } -> argument_matches(@arg, length, "--tables", 0),
+        _ -> false
+    };
+    let width: |args|::ArgumentRead = match query.tables {
+        true -> |args|::ProcessArgumentReader::read_argument(2, @mutable arg[..]), false -> first
+    };
     query.width = match width {
         |args|::ArgumentRead::Ok { length } ->
             match {
-                length == 2 && arg[0] == 51 && arg[1] == 50 -> 32,
-                length == 2 && arg[0] == 54 && arg[1] == 52 -> 64,
+                argument_matches(@arg, length, "32", 0) -> 32,
+                argument_matches(@arg, length, "64", 0) -> 64,
                 _ -> 0
             },
         _ -> 0
@@ -64,13 +73,14 @@ machine arguments(
     query.path.absolute = true;
     query.path.count = 1;
     query.path.segments[0] = 0x4e49414d;
-    let method: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(2, @mutable arg[..]);
+    let method_index: u64 = match query.tables { true -> 3, false -> 2 };
+    let method: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(method_index, @mutable arg[..]);
     match method {
         |args|::ArgumentRead::End -> {
         },
         |args|::ArgumentRead::Ok { length } -> {
             let path: |model|::PathResult = |name_text|::parse(@arg, length);
-            let indexed: bool = |package_query|::arguments(@mutable query.indices, 0);
+            let indexed: bool = |package_query|::arguments(@mutable query.indices, 0, method_index + 1);
             match indexed && path.outcome == |model|::Outcome::Success && path.value.absolute && path.value.count > 0 {
                 true -> {
                     query.named = true;
@@ -88,25 +98,36 @@ machine arguments(
     query
 }
 
+machine argument_matches(arg: @[u8; 256], length: u64, expected: @[u8], at: u64) -> bool
+    requires at <= expected.length terminates by expected.length - at {
+    transition {
+        length != expected.length || length > 256 -> false,
+        at == expected.length -> true,
+        at >= 256 || arg[at] != expected[at] -> false,
+        _ -> argument_matches(arg, length, expected, at + 1)
+    }
+}
+
 // One sentinel byte distinguishes the largest accepted input from trailing bytes.
 machine read(
-    table: @mutable [u8; 1061],
+    table: @mutable [u8; 1601],
     at: u64,
     query: Query
 ) -> i32
-    requires at <= 1061
+    requires at <= 1601
     blocks?
     reaches |proc_auth|::StandardInput + |proc_auth|::StandardOutput
     terminates?
 {
-    transition at < 1061 {
+    let limit: u64 = match query.tables { true -> 1601, false -> 1061 };
+    transition at < limit && limit <= 1601 {
         false -> fail("table exceeds the 1024-byte TermList limit"),
         true ->
-            match blocks? |console|::Console::read_stdin_bytes(@mutable table[at..1061]) {
+            match blocks? |console|::Console::read_stdin_bytes(@mutable table[at..limit]) {
                 |fs|::IoResult::Ok { count } ->
                     match {
                         count == 0 -> run(@table[0..at], query),
-                        count <= 1061 - at -> blocks? read(table, at + count, query),
+                        count <= limit - at -> blocks? read(table, at + count, query),
                         _ -> fail("invalid read length")
                     },
                 _ -> fail("could not read table")
@@ -126,16 +147,19 @@ machine run(
         false -> |headers|::SIGNATURE_SSDT
     };
     let parsed: |headers|::SdtResult = |sdt|::parse(table, signature);
+    let first_end: u64 = parsed.value.length as u64;
     transition {
-        parsed.error != 0 || (parsed.value.length as u64) != table.length || table.length < 36 || table.length > 1060 ->
+        parsed.error != 0 || first_end < 36 || first_end > 1060 || first_end > table.length || (!query.tables && first_end != table.length) ->
             fail("invalid DSDT or SSDT header, length, or checksum"),
+        query.tables && !dsdt -> fail("a table set must begin with a DSDT"),
         dsdt && ((parsed.value.revision < 2) != (query.width == 32)) -> fail("width disagrees with the DSDT revision"),
-        _ -> execute(@table[36..table.length], query)
+        _ -> execute(@table[36..first_end], @table[first_end..table.length], query)
     }
 }
 
 machine execute(
     terms: @[u8],
+    remaining_tables: @[u8],
     query: Query
 ) -> i32
     reaches |proc_auth|::StandardOutput
@@ -157,10 +181,35 @@ machine execute(
             |report|::load_error(reason, prepared.offset);
             3
         },
-        |module_initialization|::InitializationOutcome::Loaded -> evaluate(@mutable prepared.program, query, size)
+        |module_initialization|::InitializationOutcome::Loaded -> append_tables(@mutable prepared.program, remaining_tables, query, size, 1)
     }
 }
 
+machine append_tables(
+    state: @mutable |program|::Program, remaining: @[u8], query: Query, size: |integers|::IntegerSize, count: u64
+) -> i32 requires count <= 16 reaches |proc_auth|::StandardOutput terminates by 16 - count {
+    transition {
+        remaining.length == 0 -> evaluate(state, query, size),
+        count >= 16 -> fail("more than 16 AML tables"),
+        _ -> {
+            let header: |headers|::SdtResult = |sdt|::parse(remaining, |headers|::SIGNATURE_SSDT);
+            let end: u64 = header.value.length as u64;
+            transition header.error == 0 && end >= 36 && end <= remaining.length {
+                false -> fail("invalid secondary SSDT header, length, or checksum"),
+                true -> {
+                    let installed: |module_initialization|::LoadResult = |secondary_tables|::append(state, count + 1, @remaining[36..end], 1024, 1024);
+                    transition installed.outcome {
+                        |module_initialization|::InitializationOutcome::Loaded -> append_tables(state, @remaining[end..remaining.length], query, size, count + 1),
+                        |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
+                            |console|::Console::write("module "); |report|::method_error(reason, installed.offset); 3
+                        },
+                        |module_initialization|::InitializationOutcome::NamespaceFailure { reason } -> { |report|::load_error(reason, installed.offset); 3 }
+                    }
+                }
+            }
+        }
+    }
+}
 machine evaluate(
     state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize
 ) -> i32 reaches |proc_auth|::StandardOutput {

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/secondary_tables.omg as tables;
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/byte_storage.omg as bytes;
+use {execution}/execution_model.omg as exec;
+use {integers}/integers.omg;
+use objects.omg;
+use {execution}/engine.omg;
+use module_terms.omg as terms;
+use method_regions.omg as methods;
+
+const BASE: [u8; 52] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x0a, 0x01, 0x08, 0x54, 0x45, 0x58, 0x54,
+    0x0d, 0x62, 0x61, 0x73, 0x65, 0x00, 0x14, 0x15, 0x42, 0x55, 0x4d, 0x50,
+    0x01, 0x72, 0x43, 0x4e, 0x54, 0x30, 0x68, 0x43, 0x4e, 0x54, 0x30, 0xa4,
+    0x43, 0x4e, 0x54, 0x30, 0x14, 0x0b, 0x42, 0x41, 0x53, 0x45, 0x00, 0xa4,
+    0x54, 0x45, 0x58, 0x54
+];
+
+const EXTRA: [u8; 87] = [
+    0xa0, 0x1a, 0x00, 0x15, 0x5c, 0x42, 0x55, 0x4d, 0x50, 0x08, 0x01, 0x15,
+    0x5c, 0x43, 0x4e, 0x54, 0x30, 0x01, 0x00, 0x15, 0x5c, 0x54, 0x45, 0x58,
+    0x54, 0x02, 0x00, 0x08, 0x44, 0x41, 0x54, 0x41, 0x11, 0x06, 0x0a, 0x03,
+    0xa1, 0xb2, 0xc3, 0x72, 0x43, 0x4e, 0x54, 0x30, 0x0a, 0x02, 0x43, 0x4e,
+    0x54, 0x30, 0x14, 0x0c, 0x4e, 0x45, 0x58, 0x54, 0x01, 0xa4, 0x42, 0x55,
+    0x4d, 0x50, 0x68, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4, 0x44,
+    0x41, 0x54, 0x41, 0x14, 0x0b, 0x4f, 0x4c, 0x44, 0x30, 0x00, 0xa4, 0x54,
+    0x45, 0x58, 0x54
+];
+
+const THIRD: [u8; 25] = [
+    0xa0, 0x0a, 0x00, 0x15, 0x5c, 0x4e, 0x45, 0x58, 0x54, 0x08, 0x01, 0x14,
+    0x0d, 0x4c, 0x41, 0x53, 0x54, 0x00, 0xa4, 0x4e, 0x45, 0x58, 0x54, 0x0a,
+    0x04
+];
+
+const FAIL: [u8; 57] = [
+    0xa0, 0x0a, 0x00, 0x15, 0x5c, 0x43, 0x4e, 0x54, 0x30, 0x01, 0x00, 0x70,
+    0x0a, 0x63, 0x43, 0x4e, 0x54, 0x30, 0x08, 0x4c, 0x41, 0x54, 0x45, 0x0a,
+    0x09, 0x5b, 0x80, 0x52, 0x45, 0x47, 0x30, 0x00, 0x00, 0x0a, 0x04, 0x5b,
+    0x81, 0x0b, 0x52, 0x45, 0x47, 0x30, 0x01, 0x46, 0x4c, 0x44, 0x30, 0x08,
+    0x70, 0x46, 0x4c, 0x44, 0x30, 0x43, 0x4e, 0x54, 0x30
+];
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes) && limits()
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@BASE[..], @mutable input, 0);
+    mutable start: |init|::Initialized = |init|::prepare(input, BASE.length, 40, size, 256, 256);
+    let state: @mutable |program|::Program = @mutable start.program;
+    let appended: |init|::LoadResult = |tables|::append(state, 41, @EXTRA[..], 256, 256);
+    let again: |init|::LoadResult = |tables|::append(state, 41, @EXTRA[..], 0, 0);
+    let conflicting: |init|::LoadResult = |tables|::append(state, 41, @THIRD[..], 256, 256);
+    let extra: bool = appended.outcome in |init|::InitializationOutcome::Loaded && appended.steps > 0
+        && again.outcome in |init|::InitializationOutcome::Loaded && again.steps == 0 && rejected(conflicting, |model|::Outcome::NameCollision)
+        && counter(state) == 3 && state.sources.count == 2;
+    let before: u64 = state.store.space.object_count;
+    let interrupted: |init|::LoadResult = |tables|::append(state, 42, @FAIL[..], 256, 256);
+    let error: bool = match interrupted.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> (reason == |exec|::ExecutionOutcome::UnresolvedRegion), _ -> false
+    };
+    let clean: bool = error && interrupted.offset >= state.length && counter(state) == 3 && state.sources.count == 2
+        && state.store.space.object_count == before && |namespace|::get(state.store.space, |methods|::path(0x4554414c)).outcome == |model|::Outcome::MissingObject;
+    let low: |init|::LoadResult = |tables|::append(state, 42, @THIRD[..], 0, 256);
+    let intact: bool = rejected(low, |model|::Outcome::WorkLimit) && state.length == BASE.length + EXTRA.length;
+    let third: |init|::LoadResult = |tables|::append(state, 42, @THIRD[..], 256, 256);
+    let data: [u8; 3] = [0xa1, 0xb2, 0xc3];
+    let base_text: |engine|::ExecutionResult = |methods|::call(state, size, 0x45534142);
+    let first_text: bool = |objects|::bytes(state, base_text, |bytes|::ByteKind::String, "base");
+    let other_text: |engine|::ExecutionResult = |methods|::call(state, size, 0x30444c4f);
+    let prefix: bool = first_text && |objects|::bytes(state, other_text, |bytes|::ByteKind::String, "base");
+    let buffer: |engine|::ExecutionResult = |methods|::call(state, size, 0x44414552);
+    let read: bool = |objects|::bytes(state, buffer, |bytes|::ByteKind::Buffer, @data[..]);
+    let value: bool = |methods|::number(|methods|::call(state, size, 0x5453414c), 7) && counter(state) == 7;
+    let first: |model|::Span = state.sources.ranges[0];
+    let second: |model|::Span = state.sources.ranges[1];
+    let last: |model|::Span = state.sources.ranges[2];
+    start.outcome in |init|::InitializationOutcome::Loaded && extra && clean && intact && third.outcome in |init|::InitializationOutcome::Loaded
+        && prefix && read && value && state.sources.count == 3 && first.unit == 40 && first.start == 0 && first.end == BASE.length
+        && second.unit == 41 && second.start == first.end && second.end == BASE.length + EXTRA.length
+        && last.unit == 42 && last.start == second.end && last.end == state.length && state.length == BASE.length + EXTRA.length + THIRD.length
+}
+machine rejected(result: |init|::LoadResult, expected: |model|::Outcome) -> bool {
+    match result.outcome { |init|::InitializationOutcome::NamespaceFailure { reason } -> (reason == expected), _ -> false }
+}
+machine counter(state: @|program|::Program) -> u64 {
+    let found: |model|::Lookup = |namespace|::get(state.store.space, |methods|::path(0x30544e43));
+    match |namespace|::object_at(state.store.space, found.object).value {
+        |model|::Value::Integer { number } -> number, _ -> 0xffffffffffffffff
+    }
+}
+
+machine limits() -> bool {
+    mutable input: [u8; 1024];
+    mutable ready: |init|::Initialized = |init|::prepare(input, 0, 70, |integers|::IntegerSize::EightBytes, 8, 8);
+    let state: @mutable |program|::Program = @mutable ready.program;
+    let empty: @[u8] = @input[0..0];
+    mutable original: [u8; 1] = [0xa3];
+    let one: |init|::LoadResult = |tables|::append(state, 71, @original[..], 8, 8);
+    original[0] = 0;
+    let conflict: |init|::LoadResult = |tables|::append(state, 71, @original[..], 8, 8);
+    let oversize: |init|::LoadResult = |tables|::append(state, 72, @input[..], 8, 8);
+    state.device_initialization_started = true;
+    let late: |init|::LoadResult = |tables|::append(state, 72, empty, 8, 8);
+    state.device_initialization_started = false;
+    let filled: bool = rejected(late, |model|::Outcome::InvalidState) && add_empty(state, empty, 0);
+    let full: |init|::LoadResult = |tables|::append(state, 99, empty, 8, 8);
+    let replay: |init|::LoadResult = |tables|::append(state, 70, empty, 0, 0);
+    state.device_initialization_started = true;
+    let unchanged: |init|::LoadResult = |tables|::append(state, 70, empty, 0, 0);
+    // Duplicate an unrelated existing identity. A new append must reject the malformed history.
+    state.sources.ranges[14].unit = 72;
+    let corrupt: |init|::LoadResult = |tables|::append(state, 99, empty, 8, 8);
+    one.outcome in |init|::InitializationOutcome::Loaded && unchanged.outcome in |init|::InitializationOutcome::Loaded
+        && rejected(corrupt, |model|::Outcome::InvalidState) && rejected(conflict, |model|::Outcome::NameCollision) && rejected(oversize, |model|::Outcome::Capacity)
+        && state.source[0] == 0xa3 && state.sources.count == 16 && filled && rejected(full, |model|::Outcome::Capacity)
+        && replay.outcome in |init|::InitializationOutcome::Loaded && replay.steps == 0
+}
+machine add_empty(state: @mutable |program|::Program, empty: @[u8], at: u64) -> bool
+    requires at <= 14 terminates by 14 - at {
+    transition at < 14 {
+        true -> {
+            let result: |init|::LoadResult = |tables|::append(state, 72 + at, empty, 8, 8);
+            transition result.outcome in |init|::InitializationOutcome::Loaded {
+                true -> add_empty(state, empty, at + 1), false -> false
+            }
+        },
+        false -> true
+    }
+}

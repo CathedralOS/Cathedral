@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Immutable boundaries of definition blocks kept in the Program's source array.
+use {aml}/model.omg;
+
+public data Sources [copy] {
+    count: u64;
+    ranges: [|model|::Span; 16];
+}
+public data Admission [copy] {
+    case Append;
+    case Existing;
+    case Failure(reason: |model|::Outcome);
+}
+machine first(
+    unit: u64,
+    length: u64
+) -> Sources {
+    mutable sources: Sources;
+    sources.count = 1;
+    sources.ranges[0] = |model|::Span { unit: unit, start: 0, end: length };
+    sources
+}
+machine admit(
+    sources: @Sources,
+    image: @[u8; 1024],
+    length: u64,
+    root: u64,
+    unit: u64,
+    input: @[u8]
+) -> Admission {
+    transition {
+        sources.count == 0 || sources.count > 16 || length > 1024 || sources.ranges[0].unit != root ->
+            Admission::Failure { reason: |model|::Outcome::InvalidState },
+        _ -> scan(sources, image, length, unit, input, 0, 0, false)
+    }
+}
+machine scan(
+    sources: @Sources,
+    image: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    input: @[u8],
+    at: u64,
+    start: u64,
+    found: bool
+) -> Admission
+    requires at <= 16
+    terminates by 16 - at
+{
+    transition {
+        at == sources.count ->
+            match {
+                start != length -> Admission::Failure { reason: |model|::Outcome::InvalidState },
+                found -> Admission::Existing,
+                at == 16 || length > 1024 -> Admission::Failure { reason: |model|::Outcome::Capacity },
+                input.length > 1024 - length -> Admission::Failure { reason: |model|::Outcome::Capacity },
+                _ -> Admission::Append
+            },
+        at >= 16 -> Admission::Failure { reason: |model|::Outcome::InvalidState },
+        _ -> {
+            let block: |model|::Span = sources.ranges[at];
+            transition {
+                block.start != start || block.end < start || block.end > length || duplicate(sources, block.unit, 0, at) ->
+                    Admission::Failure { reason: |model|::Outcome::InvalidState },
+                block.unit != unit -> scan(sources, image, length, unit, input, at + 1, block.end, found),
+                block.end - start != input.length || !same(image, input, start, 0) -> Admission::Failure { reason: |model|::Outcome::NameCollision },
+                _ -> scan(sources, image, length, unit, input, at + 1, block.end, true)
+            }
+        }
+    }
+}
+machine duplicate(
+    sources: @Sources,
+    unit: u64,
+    at: u64,
+    end: u64
+) -> bool
+    requires at <= end && end <= 16
+    terminates by end - at
+{
+    transition {
+        at == end -> false,
+        sources.ranges[at].unit == unit -> true,
+        _ -> duplicate(sources, unit, at + 1, end)
+    }
+}
+machine same(
+    image: @[u8; 1024],
+    input: @[u8],
+    start: u64,
+    at: u64
+) -> bool
+    requires at <= input.length
+    terminates by input.length - at
+{
+    transition {
+        at == input.length -> true,
+        start >= 1024 || at >= 1024 - start -> false,
+        image[start + at] != input[at] -> false,
+        _ -> same(image, input, start, at + 1)
+    }
+}
