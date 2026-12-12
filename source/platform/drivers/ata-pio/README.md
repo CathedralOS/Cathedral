@@ -15,3 +15,21 @@ from the ATA alternate-status port. The dedicated disk read selector returns
 the fourth byte. Kernels that reject the selector with INVALID_ARGUMENT use
 the existing four scalar reads. The volume lab checks grant denial, byte-width
 results and rejection of adjacent selectors and writes.
+
+## Deadline sampling
+
+Each poll reads the clock before reading the alternate-status register. If
+the process loses the CPU after reading BSY, its next poll reads the clock
+and the device again before reporting a timeout. Data phases still have a
+50-tick deadline and FLUSH CACHE has 250 ticks. Ready and device-error
+status keep their existing precedence.
+
+A matched q35/OVMF test limited the writeback disk to 80 write IOPS.
+Both traced providers parked for 56 ticks immediately after a real BSY
+sample during final WRITE completion. No disk status or clock value was
+fabricated. The old polling order retired storage during the first user's
+creation after 16 sectors written and zero flushes. With clock-first
+sampling, the request wrote 136 sectors, flushed twice and returned to the
+Matrix. All 43 fresh-boot desktop steps passed. The uninstrumented driver
+also passed the 43-step fresh and 39-step cold workloads on the ordinary
+disk. The host checked the guard sectors of both passing volumes.

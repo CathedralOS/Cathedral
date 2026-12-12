@@ -11010,7 +11010,14 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   The reduced Linux program and both passing controls isolate this dependency
   independently of PCI, page tables and interrupt delivery.
 
-An intermittent ATA timeout is recorded in the implementation map and remains
+The ATA PIO driver now samples the clock before alternate status. A q35
+guest forced a 56-tick pause after observing BSY during WRITE completion.
+The old order retired storage during user creation. The revised order
+completed the same operation and all 43 fresh-boot desktop steps. Both
+guests used an 80-write-IOPS disk. The ordinary revised driver passed 43
+fresh and 39 cold steps. [Driver and test details](source/platform/drivers/ata-pio/README.md#deadline-sampling)
+
+The historical ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a
 guessed cause if it recurs. Once in nine runs, `matrix_database_test.py
 --notes-recovery` saw the provider's quiet post-commit gate let the first save
