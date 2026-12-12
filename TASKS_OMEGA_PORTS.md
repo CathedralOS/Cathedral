@@ -628,6 +628,8 @@ searching enclosing levels. [Cases and limits](source/platform/libraries/acpi/am
 
 The native method suite also executes 32 arithmetic and logical methods at both DSDT widths. All 64 results match ACPICA. [Pinned interpreter comparison](source/platform/libraries/acpi/interpreter/PORT.md#arithmetic-and-logical-methods)
 
+The FACS Global Lock word transitions match 40 observations from the pinned implementation. Atomic FACS access and firmware notification require the provider. [Exchange contract](source/platform/libraries/acpi/ADAPTER.md#facs-global-lock-exchange)
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf

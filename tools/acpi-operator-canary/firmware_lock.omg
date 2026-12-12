@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {acpi}/facs_lock.omg as lock;
+
+// Every low-bit combination at five reserved-bit patterns, from the two
+// original routines in the pinned Rust interpreter on its synthetic FACS.
+const RESERVED: [u32; 5] = [0, 4, 0xa5a55a58, 0xfffffffc, 0x80000000];
+const NEXT_LOW: [u32; 4] = [2, 2, 3, 3];
+public machine check() -> bool {
+    rows(0)
+}
+machine rows(at: u64) -> bool
+    requires at <= 20
+    terminates by 20 - at
+{
+    transition at < 20 {
+        false -> true,
+        true -> {
+            let upper: u32 = RESERVED[at / 4];
+            let low: u64 = at % 4;
+            let initial: u32 = upper | low as u32;
+            let acquire: |lock|::Exchange = |lock|::acquire(initial);
+            let release: |lock|::Exchange = |lock|::release(initial);
+            let acquired: |lock|::Completion = match low < 2 { true -> |lock|::Completion::Acquired, false -> |lock|::Completion::AwaitFirmware };
+            let released: |lock|::Completion = match low == 1 || low == 3 { true -> |lock|::Completion::NotifyFirmware, false -> |lock|::Completion::Released };
+            transition acquire.expected == initial && acquire.desired == (upper | NEXT_LOW[low]) && acquire.completion == acquired
+                && release.expected == initial && release.desired == upper && release.completion == released {
+                true -> rows(at + 1),
+                false -> false
+            }
+        }
+    }
+}

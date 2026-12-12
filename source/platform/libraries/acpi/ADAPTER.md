@@ -78,6 +78,26 @@ The broker needs a live config-space parent covering that interval, a matching d
 
 A pure zero-offset query can preserve a base at `u64::MAX`, but any multi-byte read past the address-space bound fails; checking only the first byte is not enough.
 
+## FACS Global Lock exchange
+
+The ACPI library computes an expected word, desired word and action from an
+observed 32-bit FACS Global Lock. Acquire sets Owned and sets Pending if
+firmware already owns the lock. Release clears both bits and returns the
+notification action when Pending was set. Both preserve bits 2 through 31.
+
+A provider holding the FACS authority must compare and exchange the full word
+atomically. The reported action applies only after a successful exchange. On a
+mismatch the provider must read the current word and recompute. Waiting for a
+release, notifying firmware through PM1, AML-side mutex ownership and
+reentrancy all belong to the provider. A proposed exchange itself grants no
+access and changes no firmware state.
+
+All four low-bit combinations matched the pinned Rust interpreter's two
+original FACS operations for five reserved-bit patterns. A test-only accessor
+in a scratch checkout supplied the initial value and observed the word and
+Boolean returned by each operation on the upstream synthetic FACS.
+[Exchange values](facs_lock.omg) · [Forty native checks](../../../../tools/acpi-operator-canary/firmware_lock.omg)
+
 ## Lifetimes, revocation and recovery
 
 Each grant records holder instance, parent chain, backing/device identity, source and destination spaces, allowed interval/operations, config/mapping era, expiry condition, and carry limits. Borrows cannot outlive their parent. Delegation stays subordinate to the parent; transfer uses atomic handoff. Restarts, saved handles, or identical replacement hardware never revive an old grant; reboot requires revalidating against the new platform instance.
