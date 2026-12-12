@@ -1,6 +1,7 @@
 // Both-ready precedence, no-consume polling, all-blocked timeout and peer closure.
 // Matches source-rs/distribution/lab/ipc/readiness.rs.
 use {runtime}/kernel.omg;
+use {runtime}/connection/setup.omg;
 use {runtime}/time.omg;
 
 const MSG_READY: u64 = 0x0000007964616572u64; // "ready" (5)
@@ -146,9 +147,14 @@ public machine receiver(
         let w0: u64 = blocks? wait_two(gate, first, second, deadline);
         let w_den: u64 = blocks? wait_two(gate, input, control, 0u64);
         let w1: u64 = blocks? wait_two(gate, first, second, 0u64);
+        // The sender cannot send the next byte until we command it. Observe the
+        // same elapsed deadline immediately before and after draining this byte.
+        let queued: u64 = blocks? |setup|::ready(gate, input, 0u64);
         mutable message_words: [u64; 8];
         let len: u64 = blocks? |kernel|::Kernel::receive(gate, input, @mutable message_words);
-        transition w0 == expected && w_den == |kernel|::DENIED && w1 == expected && len == 1u64 && (message_words[0u64] & 0xffu64) == cmd_byte {
+        let empty: u64 = blocks? |setup|::ready(gate, input, 0u64);
+        transition queued == 0u64 && empty == |kernel|::TIMED_OUT && w0 == expected && w_den == |kernel|::DENIED && w1 == expected && len == 1u64
+                && (message_words[0u64] & 0xffu64) == cmd_byte {
             true -> blocks? next_phase(gate, clock, first, second, ack, control, is_second_pass),
             _ -> (6u64)
         }
