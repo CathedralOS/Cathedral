@@ -27,18 +27,18 @@ const HIGH: u32 = 0x48474948;
 const MAIN: u32 = 0x4e49414d;
 public machine check() -> bool {
     mutable input: [u8; 1024];
-    copy(@mutable input, 0);
+    copy(@TERMS[..], @mutable input, 0);
     let narrow: bool = width(input, |integers|::IntegerSize::FourBytes, |integers|::IntegerSize::EightBytes);
     let wide: bool = width(input, |integers|::IntegerSize::EightBytes, |integers|::IntegerSize::FourBytes);
     let declarations: |program|::Prepared = |program|::prepare_program(input, TERMS.length, 1, 128, 128);
-    narrow && wide && failed(input) && declarations.outcome == |model|::Outcome::UnsupportedSyntax && !declarations.program.loaded
+    narrow && wide && control() && failed(input) && declarations.outcome == |model|::Outcome::UnsupportedSyntax && !declarations.program.loaded
 }
-machine copy(dst: @mutable [u8; 1024], at: u64)
+machine copy(src: @[u8], dst: @mutable [u8; 1024], at: u64)
     requires at <= 1024
     terminates by 1024 - at
 {
-    transition at < TERMS.length && at < 1024 {
-        true -> { dst[at] = TERMS[at]; copy(dst, at + 1) },
+    transition at < src.length && at < 1024 {
+        true -> { dst[at] = src[at]; copy(src, dst, at + 1) },
         false -> {}
     }
 }
@@ -81,4 +81,39 @@ machine failed(input: [u8; 1024]) -> bool {
             && result.program.store.space.count == 0 && result.program.store.space.object_count == 0),
         _ -> false
     }
+}
+
+const BRANCHES: [u8; 131] = [
+    0x08, 0x43, 0x56, 0x41, 0x4c, 0x00, 0x08, 0x54, 0x52, 0x55, 0x45, 0x01,
+    0xa0, 0x0c, 0x54, 0x52, 0x55, 0x45, 0x70, 0x0a, 0x10, 0x43, 0x56, 0x41,
+    0x4c, 0xa1, 0x08, 0x70, 0x0a, 0xe0, 0x43, 0x56, 0x41, 0x4c, 0xa0, 0x09,
+    0x00, 0x70, 0x0a, 0xf0, 0x43, 0x56, 0x41, 0x4c, 0xa1, 0x06, 0x75, 0x43,
+    0x56, 0x41, 0x4c, 0xa2, 0x19, 0x95, 0x43, 0x56, 0x41, 0x4c, 0x0a, 0x14,
+    0x75, 0x43, 0x56, 0x41, 0x4c, 0xa0, 0x0a, 0x92, 0x93, 0x43, 0x56, 0x41,
+    0x4c, 0x0a, 0x13, 0x9f, 0xa5, 0x14, 0x10, 0x42, 0x55, 0x4d, 0x50, 0x01,
+    0x72, 0x43, 0x56, 0x41, 0x4c, 0x68, 0x43, 0x56, 0x41, 0x4c, 0xa0, 0x0b,
+    0x54, 0x52, 0x55, 0x45, 0x42, 0x55, 0x4d, 0x50, 0x0a, 0x10, 0x9d, 0x43,
+    0x56, 0x41, 0x4c, 0x61, 0x72, 0x61, 0x01, 0x43, 0x56, 0x41, 0x4c, 0x14,
+    0x0b, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x43, 0x56, 0x41, 0x4c
+];
+
+machine control() -> bool {
+    mutable input: [u8; 1024];
+    copy(@BRANCHES[..], @mutable input, 0);
+    let size: |integers|::IntegerSize = |integers|::IntegerSize::EightBytes;
+    mutable prepared: |init|::Initialized = |init|::prepare(input, BRANCHES.length, 1, size, 256, 128);
+    let result: bool = |methods|::number(|methods|::call(@mutable prepared.program, size, MAIN), 0x24);
+    // While (One) { Noop } starts after the valid table. Its work is charged
+    // against the same budget as all preceding declarations and method calls.
+    let at: u64 = BRANCHES.length;
+    input[at] = 0xa2;
+    input[at + 1] = 3;
+    input[at + 2] = 1;
+    input[at + 3] = 0xa3;
+    let limited: |init|::Initialized = |init|::prepare(input, at + 4, 1, size, 256, 128);
+    let exhausted: bool = match limited.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |execution|::ExecutionOutcome::WorkLimit,
+        _ -> false
+    };
+    prepared.outcome in |init|::InitializationOutcome::Loaded && result && exhausted && limited.steps == 256 && !limited.program.loaded && limited.program.store.space.count == 0
 }
