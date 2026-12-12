@@ -202,6 +202,18 @@ on QEMU TCG with OVMF and Omega `a2c7dfc721a`. The upstream run took
 format checks and source layout passed with 811 Omega package edges and
 zero Rust edges. The runner's deadline covers the wait after launch.
 
+The supervisor now probes every old launch ticket during the loan and
+again after collection. Each spawn must return `BAD_HANDLE`. On Omega
+`a2c7dfc721a` with QEMU TCG and OVMF, all four upstream cases passed
+32 probes, including the cancelled subtree. The three app fixtures
+passed six more across ten scenarios. For the fourth loan of the stalled
+case, substituting the busy parent launch failed with `Returned(6007)`.
+Using the freshly returned fourth launch after collection failed with
+`Returned(6015)`. With both substitutions removed, the upstream and app
+profiles reached their final markers in 13.76 s and 17.08 s from launch.
+Formatting, boundary and layout checks (833 Omega edges, zero Rust),
+harness and runner self-tests and QEMU smoke passed.
+
 Before adding the compact case, the [nested guest test](source/distribution/lab/matrix-composition/README.md#testing-in-one-boot)
 retried five retired handles after each of six replacements per boot. The
 parent must receive `BAD_HANDLE` for each and still reach the new child.

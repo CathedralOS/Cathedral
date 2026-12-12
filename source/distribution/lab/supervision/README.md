@@ -19,12 +19,19 @@ borrows just its own app launch. The supervisor can start the next fixture
 only after it collects the previous one and recovers its budget.
 
 The [runner](process/scenarios/runner.omg) starts one fixture under ordinary
-owner control. It lends up to fourteen launch handles, checks that the first
-loan cannot be used by the lender, then waits with a deadline. A timeout
-requires cancellation and collection. The runner closes both control ends
-and checks resource and notification counters before reporting the result.
-The deadline covers waiting for the scenario. A fixture may opt into a
-separate readiness check by setting `ready_word` and `ready_ticks`. A
+owner control. It lends up to fourteen launch handles. The supervisor
+tries to spawn with each old handle while it is lent and again after
+collection. Both attempts must return `BAD_HANDLE`. A busy child could
+also refuse a spawn, so a different error fails the case. Code 6007
+identifies the first check and 6015 the check after collection. The next
+Matrix case obtains fresh handles before lending the same launches again.
+
+A timeout requires cancellation and collection. The runner closes both
+control ends and checks resource and notification counters before reporting
+the result. The deadline covers the wait for the scenario.
+
+A fixture can request a separate readiness check by setting
+`ready_word` and `ready_ticks`. A
 nonzero word requires exactly eight matching bytes on the owner reply
 channel before the execution deadline starts. A failed check never counts
 as an execution timeout. The outer harness timeout still bounds boot,
