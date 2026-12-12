@@ -23,10 +23,11 @@ runtime. In the nested case, the parent supplies a synthetic display and input
 over the launch connector. The kernel still handles process startup, memory,
 IPC and teardown.
 
-The [supervisor](../supervision/process/scenarios/matrix.omg) starts three
+The [supervisor](../supervision/process/scenarios/matrix.omg) starts four
 successive parents with the same launch loans. Each [parent](driver/process/parent.omg) runs
-three rounds of [service checks](driver/process/behavior.omg), collecting
-each subtree and checking its budget. It starts one last replacement,
+either a deliberate stall or three rounds of [service checks](driver/process/behavior.omg).
+In a normal run it collects each subtree and checks its budget.
+It starts one last replacement,
 queries its view and exits with descendants still live. The supervisor
 checks that the kernel reclaims the whole tree.
 
@@ -34,10 +35,14 @@ checks that the kernel reclaims the whole tree.
 | --- | --- | --- |
 | Standard | 240 × 450, Enter, four surfaces | Three 240 × 150 views, translated input, clipping, resize and revocation |
 | Compact | 120 × 330, no keys, one surface | Three 120 × 110 views, a click in the last view, no Enter event and refusal of a second surface |
+| [Stalled](driver/process/stall.omg) | Same as standard | The last peer answers a view request before the parent stops serving |
 | Restored | Same as standard | The original behavior again after the restricted case |
 
-The supervisor prints one line after each successful collection. A missing
-completion or a wrong configuration stops the suite before the final marker.
+The supervisor prints one line after each successful collection. The stalled
+parent sends an eight-byte readiness message and blocks on owner control.
+The supervisor must time out, cancel it and collect a cancelled outcome.
+A missing readiness message or a normal return fails that case. The restored
+case must still start with the same loans and serve normal input.
 The [runner](../supervision/README.md#one-boot-for-several-scenarios)
 checks the supervisor's budgets independently of the parent's checks.
 

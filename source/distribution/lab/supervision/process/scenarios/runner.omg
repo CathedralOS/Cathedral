@@ -11,6 +11,9 @@ public data Scenario {
     argument: u64;
     loans: [u64; 14];
     count: u64;
+    // When nonzero, require this one-word reply before timing execution.
+    ready_word: u64;
+    ready_ticks: u64;
     ticks: u64;
 }
 
@@ -60,6 +63,7 @@ public machine run(
     let measured: bool = read_budget(gate, @mutable before);
     transition {
         !measured -> (Result::Failed { code: 6001u64 }),
+        scenario.ready_word != 0u64 && (scenario.ready_ticks == 0u64 || scenario.ready_ticks > |helpers|::MAX_INTERVAL) -> (Result::Failed { code: 6002u64 }),
         scenario.count > 14u64 || scenario.ticks == 0u64 || scenario.ticks > |helpers|::MAX_INTERVAL -> (Result::Failed { code: 6002u64 }),
         _ -> blocks? launch(gate, scenario, @before)
     }
@@ -121,8 +125,7 @@ machine observe(
         reaches none
         blocks?
     {
-        let exclusive: bool = blocks? loan_held(gate, scenario);
-        let outcome: Result = blocks? wait_case(gate, ticket, scenario.ticks, exclusive);
+        let outcome: Result = blocks? wait_case(gate, ticket, scenario, channel.receiver);
         let closed: u64 = |ipc|::close(gate, channel);
         transition closed == 0u64 {
             true -> (outcome),
@@ -174,16 +177,59 @@ machine loan_held(
 machine wait_case(
     gate: @|kernel|::Gate,
     ticket: u64,
-    ticks: u64,
-    exclusive: bool
+    scenario: @Scenario,
+    receiver: u64
 ) -> Result
     reaches none
     blocks?
 {
-    let deadline: |time|::Tick = |helpers|::after_checked(gate, ticks);
-    transition exclusive {
-        true -> blocks? timed(gate, ticket, deadline),
-        _ -> blocks? abort_case(gate, ticket, 6007u64)
+    let exclusive: bool = blocks? loan_held(gate, scenario);
+    let prepared: bool = blocks? ready(gate, scenario, receiver);
+    transition {
+        !exclusive -> blocks? abort_case(gate, ticket, 6007u64),
+        !prepared -> blocks? abort_case(gate, ticket, 6014u64),
+        _ -> blocks? timed(gate, ticket, |helpers|::after_checked(gate, scenario.ticks))
+    }
+    // A missing checkpoint is a setup failure, never an expected timeout.
+    machine ready(
+        gate: @|kernel|::Gate,
+        scenario: @Scenario,
+        receiver: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition scenario.ready_word == 0u64 {
+            true -> (true),
+            _ -> blocks? checkpoint(gate, receiver, scenario.ready_word, |helpers|::after_checked(gate, scenario.ready_ticks))
+        }
+    }
+    machine checkpoint(
+        gate: @|kernel|::Gate,
+        receiver: u64,
+        word: u64,
+        deadline: |time|::Tick
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        transition deadline {
+            |time|::Tick::Read { value } -> blocks? read_word(gate, receiver, word, value),
+            _ -> (false)
+        }
+    }
+    machine read_word(
+        gate: @|kernel|::Gate,
+        receiver: u64,
+        word: u64,
+        deadline: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        mutable reply: [u64; 8];
+        let bytes: u64 = blocks? |kernel|::Kernel::ipc_receive_until(gate, receiver, @mutable reply, deadline);
+        bytes == 8u64 && reply[0] == word
     }
     machine timed(
         gate: @|kernel|::Gate,

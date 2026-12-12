@@ -18,8 +18,12 @@ owner control. It lends up to fourteen launch handles, checks that the first
 loan cannot be used by the lender, then waits with a deadline. A timeout
 requires cancellation and collection. The runner closes both control ends
 and checks resource and notification counters before reporting the result.
-The deadline covers waiting for the scenario. The outer harness timeout
-still bounds boot, admission and kernel reclamation.
+The deadline covers waiting for the scenario. A fixture may opt into a
+separate readiness check by setting `ready_word` and `ready_ticks`. A
+nonzero word requires exactly eight matching bytes on the owner reply
+channel before the execution deadline starts. A failed check never counts
+as an execution timeout. The outer harness timeout still bounds boot,
+admission and kernel reclamation.
 
 To add a case, choose its launch, loans, argument and wait interval in the
 suite and check a distinct outcome before advancing. Keep service behavior
