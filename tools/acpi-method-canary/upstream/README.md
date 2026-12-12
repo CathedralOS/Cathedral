@@ -284,6 +284,19 @@ objects and counter even when its size method already changed that counter.
 The same source unit can then succeed after a value-budget failure.
 [Table size and retry cases](../table_package_sizes.omg)
 
+### Field and conversion tables
+
+The native suite retains the original TermLists from four more ASL assets.
+The fields table requests two 16-bit reads at 0x40000 and 0x40002 for A.
+The complete thermal table reaches the firmware namespace limit at offset
+0x13a. In an isolated namespace, all five thermal reads and the one-bit
+policy Store expose the original embedded-controller offsets. The two
+conversion tables retain their reported Empty and Encoding outcomes at
+both integer widths. ACPICA 20250404 returned zero from both MAIN methods.
+The controls use the String "0" for logical zero and a numeric String for
+ToInteger. Both engines return zero from those controls.
+[Original field and conversion checks](../original_field_and_conversion_tables.omg)
+
 ### Remaining pinned tables
 
 The inventory records an observed verification scope for each of the 19 ASL
