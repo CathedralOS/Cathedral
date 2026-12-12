@@ -10939,7 +10939,7 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   platform’s four-byte register operations. It restores liveness and PCI
   command with INTx delivery masked for this check. The PCI Status interrupt
   bit follows the pending reasons through a partial and final acknowledgement
-  on each of the five single-function placements, including 02.1. The guest follows the
+  on all five placements with one EDU, including function 02.1. The guest follows the
   live XSDT to the unique MADT and verifies the complete q35 controller
   topology before PCI discovery. Stock Omega `f9741def776` builds this
   probe. CPU 0 and the I/O APIC also resolved in a two-CPU boot. The firmware
