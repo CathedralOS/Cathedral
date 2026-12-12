@@ -11281,11 +11281,15 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   accepts the DSDT, device and pin and returns an inert GSI for the supported firmware.
   All 128 host-side slot/pin queries matched ACPICA. The kernel now verifies the selected BAR's
   identity-mapped, writable, supervisor-only, execute-disabled register page
-  under its active CR3. The dedicated IPC profile requires all three witnesses.
+  under its active CR3. The dedicated IPC profile checks translation, firmware UC, hardware UC and the firmware interrupt route.
   [Guest translation checks](tools/edu-register-canary/README.md#kernel-translation-of-the-selected-register-page).
-  The version 4 boot record also carries the firmware's UC MMIO intervals.
+  The boot record also carries the firmware's UC MMIO intervals.
   After switching CR3 the kernel requires an interval covering the entire
   selected register page in the EDU test. [Boot record](source/kernel/boot/uefi/handoff/README.md).
+  The version 5 handoff matches the firmware device, function and pin against
+  post-exit PCI discovery. Five full-kernel IPC boots covered GSI 16 at 19.0,
+  GSI 20 at 18.0 and 18.1, absence and duplicate devices.
+  [Full kernel route checks](tools/edu-register-canary/README.md#interrupt-route-after-exitbootservices).
   The ring-3 driver still needs a live register lease, a routed interrupt
   waiter, retirement and a fresh lease on relaunch.
   Omega `2bc3a70c706` builds and runs lifetime-qualified static callbacks
