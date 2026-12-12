@@ -37,7 +37,7 @@ private in-memory sessions.
 The fixture supplies copied buffers at the session adapter and retires tasks
 without physical mappings. User pointers, frame reclamation, native trap
 entry, interrupts and preemption still need the guest tests. See the
-[hosted testing plan](../../wiki/drafts/hosted_cathedral.md).
+[testing and simulation chapter](../../wiki/design/part_8_developer/02_testing_and_simulation.md#what-the-hosted-tests-establish).
 
 The [Colors](../hosted-colors/README.md) and [Notes](../hosted-notes/README.md)
 tests reuse the [four-channel service transport](kernel/transport.omg).

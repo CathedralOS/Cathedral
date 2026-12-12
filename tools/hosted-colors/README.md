@@ -90,5 +90,6 @@ machine entry() crashes? Trap {
 driver selected the caller's package “without direct dependency authority”.
 The driver names only the parameter. See Omega's
 [package selection rules](https://github.com/CathedralOS/Omega/blob/main/wiki/spec/packages/boundaries.md#selection-versus-carrying-a-type).
-The reduced case isolates the compiler behavior from the separate decision
-about native gate issuance.
+Resolving the compiler issue would leave the
+[native gate contract](../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
+intact. Hosted Colors still needs its own adapter.

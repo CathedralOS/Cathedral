@@ -22,8 +22,16 @@ passed smoke and the three-boot desktop suite confirmed the same amber,
 blue and reopened blue as hosted Colors. All seven desktop runs verified
 cold persistence and disk guards. The packager change in #747 reduced the
 median warm smoke time from 8.98 to 4.32 seconds and the desktop time from
-163.41 to 85.47 seconds on that host. Keep native gate issuance open in
-[owner questions](OWNER_QUESTIONS.md#may-a-host-issue-the-native-kernel-gate-to-a-cathedral-process).
+163.41 to 85.47 seconds on that host.
+
+[Native gate issuance](wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution)
+stays with the kernel through installed startup. A parent can substitute
+providers and restrict a nested launch. Foreign hosts use separate adapters.
+The runtime keeps all three issuance domains closed. Formatting, ELF
+admission, both ABI checks and the 120-entry gate tables passed with
+Omega `a2c7dfc721a`. Source layout found 809 Omega package edges and
+zero Rust edges. The [design chapter](wiki/design/part_8_developer/02_testing_and_simulation.md#running-several-scenarios-in-one-boot)
+records how to reuse a boot and which experiments need separate designs.
 
 Colors and Notes now test a committed write with a missing reply by closing
 the storage peer's actual reply endpoint. Colors waits for either owner or
@@ -49,8 +57,7 @@ owner disconnect and collection. The installed Colors shared library built
 for Linux x86-64. The session suite passed again on both backends after
 extending teardown to every bootstrap grant. Native source layout found 785
 Omega edges and zero Rust edges. The host does not exercise native startup,
-object mapping, the compositor or a physical disk. Track the decision on
-unchanged clients in [owner questions](OWNER_QUESTIONS.md).
+object mapping, the compositor or a physical disk.
 
 [The two-task runner](tools/hosted-session/README.md) passed on Linux x86-64
 in Psi and native execution with Omega `e1d91b054fd`. It checks scheduler
