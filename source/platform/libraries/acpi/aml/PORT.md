@@ -525,3 +525,16 @@ names `\RAMX` explicitly in the device. Both install `\AMW0.WFUN` as a
 32-bit field at bit zero of the same SystemMemory range, base 0x1000 and
 length 0x100. The native loader checks the region object ID directly.
 [Field bindings](../../../../../tools/acpi-loader-canary/pinned_name_search.omg) · [Fixture hashes](../test-scenarios.json)
+
+## NameString wire forms
+
+The decoder recognizes NullName (0x00), DualNamePrefix (0x2E) and
+MultiNamePrefix (0x2F). All nonempty forms read segments through the same
+four-byte NameSeg decoder. The native suite exercises 76 names, comparing
+each segment and the first unread byte with the pinned Rust NameString parser.
+The cases cover unprefixed names, a root prefix, one parent prefix and the
+maximum 16 parent prefixes. MultiName counts range from one through 16.
+Truncating the last segment fails at all 72 nonempty names. For a zero-count
+MultiName the Rust parser accepts an empty path. Cathedral reports BadEncoding
+at the count under the ACPI SegCount range of 1 through 255.
+[Wire fixtures](../../../../../tools/acpi-operator-canary/wire_names.omg)
