@@ -438,6 +438,10 @@ Executable OperationRegion evaluates base and length, and method-local Field
 installs descriptors over temporary or previously declared regions. The first
 attempted region read or write reports UnresolvedRegion. [Method and lifetime checks](tools/acpi-method-canary/README.md#operationregion-and-field-inside-methods)
 
+Nested Package initializers now evaluate register-sized Buffer and VarPackage
+members. The pinned complex_package method builds its eight-level package and
+reaches the Debug service. [Corpus run and control](tools/acpi-method-canary/upstream/README.md)
+
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
 External fixture provenance remains explicit; no firmware dumps or externally

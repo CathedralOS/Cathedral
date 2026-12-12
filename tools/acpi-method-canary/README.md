@@ -444,6 +444,21 @@ from SizeOf. With just one slot free, Cathedral could still construct an empty
 package while checking a surplus nested package. Shortening the work budget
 or damaging that nested package produced the corresponding parse error.
 
+### Sizes inside nested Package initializers
+
+A Buffer or VarPackage nested in a method’s Package can take its size from a
+Local or Arg. Each register read uses the existing operand admission and
+Integer conversion. Nested dynamic packages pad missing entries and validate
+extra initializers in scratch storage. Saved parser positions share the
+eight-level depth limit and the 128-turn value budget. [Method fixture](nested_sizes.omg)
+
+ACPIExec 20250404 and Cathedral agree on retained prefix values, missing
+members, zero padding, and sizes taken from the String "05". The two-width
+fixture checks a zero-count nested package while its containing package uses
+the last available object slot. Corrupting a discarded Buffer’s extent leaves
+the cursor, parent operand and arena unchanged. Nested computed expressions
+beyond register reads remain outside this parser.
+
 ### Named fields in method-created Packages
 
 Package construction reads a named BufferField at the active Integer width.

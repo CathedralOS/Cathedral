@@ -32,7 +32,7 @@ its 1024-turn work budget and its ordinary object and returned-graph limits.
 | `logical_not` | 11 | 32 | 0 |
 | `string_logic` | 558 | 32 | Empty at 0x1dd while converting an empty String for LAnd |
 | `to_integer` | 502 | 64 | Encoding at 0xa4 for a decimal String with leading whitespace |
-| `complex_package` | 205 | 64 | UnsupportedOpcode at 0x11 during construction of a Package containing further Local-sized objects |
+| `complex_package` | 205 | 64 | UnresolvedService at 0xca after GPKG returns, when MAIN writes the Package to Debug |
 | `fields` | 265 | 32 | UnresolvedRegion at 0xd1 on the first SystemMemory FieldUnit read |
 
 ACPIExec returned zero for each of these inputs using its emulated regions.
@@ -42,6 +42,12 @@ documented strict decimal/hex parsing profile. The submitted DSDT or SSDT
 cannot grant access to a memory or I/O region.
 [Implicit conversion](../../../source/platform/libraries/acpi/interpreter/implicit-integer.PORT.md) ·
 [Explicit conversion](../../../source/platform/libraries/acpi/interpreter/string_numbers.PORT.md)
+
+The nested Package in `complex_package` now completes with its original
+Local-sized VarPackage and Buffer initializers. In a separate control, four
+Noops replace only `Store(Local0, Debug)` starting at offset 0xc6. MAIN then
+returns zero. The unmodified table retains its Debug service boundary.
+[Nested-size and rollback checks](../nested_sizes.omg)
 
 The pinned `package_sizeof` regression has its own
 [reference-expression fixture](../size_references.omg). The remaining ASL

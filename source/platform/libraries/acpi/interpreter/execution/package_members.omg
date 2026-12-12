@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/model.omg;
+use {aml}/bytes.omg;
+use {aml}/values.omg;
+use execution_model.omg as execution;
+use execution_names.omg;
+use generic_targets.omg;
+use generic_values.omg;
+use implicit_integer_operand.omg;
+
+data Parsed [copy] {
+    outcome: |execution|::ExecutionOutcome;
+    value: |model|::ValueState;
+}
+data Cursor [copy] {
+    value: |model|::ValueState;
+    evaluated: [bool; 8];
+    outer_depth: u64;
+}
+data Walk [copy] {
+    active: Cursor;
+    saved: [Cursor; 8];
+    saved_count: u64;
+}
+
+machine read(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    base: |model|::Namespace,
+    sized: bool,
+    count: u64
+) -> Parsed {
+    mutable cursor: Cursor;
+    cursor.value.space = base;
+    cursor.value.unit = frame.body.unit;
+    cursor.value.scope = frame.scope;
+    cursor.value.at = frame.pc;
+    cursor.value.end = frame.end;
+    match sized {
+        true -> {
+            let body: |model|::Envelope = |model|::Envelope {
+                outcome: |model|::Outcome::Success,
+                body: frame.pc,
+                end: frame.end,
+                offset: 0
+            };
+            let n: |model|::Read = |model|::Read {
+                outcome: |model|::Outcome::Success,
+                value: count,
+                next: frame.pc,
+                offset: 0
+            };
+            cursor.value = |values|::open_package(cursor.value, body, n);
+            cursor.evaluated[0] = true;
+        },
+        false -> {
+        }
+    };
+    mutable state: Walk;
+    state.active = cursor;
+    walk(input, store, frame, @mutable state, 128)
+}
+
+// A scratch parse validates one surplus initializer. Its parent keeps the
+// retained prefix, and both use the same remaining work and nesting budgets.
+machine walk(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    state: @mutable Walk,
+    fuel: u64
+) -> Parsed
+    terminates by fuel
+{
+    let depth: u64 = state.active.value.depth;
+    let outer: u64 = state.active.outer_depth;
+    let saved: u64 = state.saved_count;
+    transition {
+        state.active.value.done && (state.active.value.outcome != |model|::Outcome::Success || saved == 0) ->
+            Parsed {
+                outcome: result(state.active.value.outcome),
+                value: state.active.value
+            },
+        fuel == 0 -> Parsed {
+                outcome: |execution|::ExecutionOutcome::WorkLimit,
+                value: state.active.value
+            },
+        saved > 8 || outer > 8 || depth > 8 - outer -> Parsed {
+                outcome: |execution|::ExecutionOutcome::Depth,
+                value: state.active.value
+            },
+        state.active.value.done && saved > 0 && saved <= 8 -> {
+            let next: u64 = state.active.value.at;
+            state.active = state.saved[saved - 1];
+            state.saved_count = saved - 1;
+            transition next > state.active.value.at && next <= state.active.value.end {
+                true -> {
+                    state.active.value.at = next;
+                    walk(input, store, frame, state, fuel - 1)
+                },
+                false -> Parsed {
+                        outcome: |execution|::ExecutionOutcome::InvalidState,
+                        value: state.active.value
+                    }
+            }
+        },
+        _ -> {
+            let end: u64 = match depth > 0 && depth <= 8 {
+                true -> state.active.value.frames[depth - 1].end,
+                false -> state.active.value.end
+            };
+            let complete: bool = match depth > 0 && depth <= 8 {
+                true -> state.active.value.frames[depth - 1].remaining == 0,
+                false -> false
+            };
+            let surplus: bool = match depth > 0 && depth <= 8 {
+                true -> state.active.evaluated[depth - 1] && complete && state.active.value.at < end,
+                false -> false
+            };
+            transition {
+                surplus && saved < 8 -> {
+                    let at: u64 = state.active.value.at;
+                    state.saved[saved] = state.active;
+                    state.saved_count = saved + 1;
+                    mutable scratch: Cursor;
+                    scratch.value.at = at;
+                    scratch.value.end = end;
+                    scratch.value.unit = frame.body.unit;
+                    scratch.value.scope = frame.scope;
+                    scratch.value.allow_reference = true;
+                    scratch.outer_depth = outer + depth;
+                    state.active = scratch;
+                    walk(input, store, frame, state, fuel - 1)
+                },
+                surplus -> Parsed {
+                        outcome: |execution|::ExecutionOutcome::Depth,
+                        value: state.active.value
+                    },
+                _ -> {
+                    let status: |execution|::ExecutionOutcome = advance(input, store, frame, @mutable state.active, end, complete, outer);
+                    transition status == |execution|::ExecutionOutcome::Success {
+                        true -> walk(input, store, frame, state, fuel - 1),
+                        false -> Parsed { outcome: status, value: state.active.value }
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine advance(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    cursor: @mutable Cursor,
+    end: u64,
+    complete: bool,
+    outer_depth: u64
+) -> |execution|::ExecutionOutcome {
+    let value: |model|::ValueState = cursor.value;
+    let token: |model|::Read = |bytes|::read_le(input, end, value.at, 1);
+    transition {
+        complete || value.at >= end || token.outcome != |model|::Outcome::Success -> ordinary(input, cursor),
+        (token.value == 0x12 || token.value == 0x13) && (outer_depth >= 8 || value.depth >= 8 - outer_depth) -> |execution|::ExecutionOutcome::Depth,
+        token.value == 0x11 || token.value == 0x13 -> {
+            let body: |model|::Envelope = |bytes|::envelope(input, end, token.next);
+            let count: |model|::Read = |bytes|::read_le(input, body.end, body.body, 1);
+            transition body.outcome == |model|::Outcome::Success && count.outcome == |model|::Outcome::Success && count.value >= 0x60 && count.value <= 0x6e {
+                true -> register_size(input, store, frame, cursor, token.value, body, count),
+                false -> ordinary(input, cursor)
+            }
+        },
+        _ -> ordinary(input, cursor)
+    }
+}
+machine ordinary(
+    input: @[u8; 1024],
+    cursor: @mutable Cursor
+) -> |execution|::ExecutionOutcome {
+    let depth: u64 = cursor.value.depth;
+    let next: |model|::ValueState = |values|::value_step(input, cursor.value);
+    match depth < 8 && next.depth > depth {
+        true -> {
+            cursor.evaluated[depth] = false;
+        },
+        false -> {
+        }
+    };
+    cursor.value = next;
+    |execution|::ExecutionOutcome::Success
+}
+machine register_size(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    cursor: @mutable Cursor,
+    opcode: u64,
+    body: |model|::Envelope,
+    token: |model|::Read
+) -> |execution|::ExecutionOutcome
+    requires token.value >= 0x60 && token.value <= 0x6e
+{
+    let target: |execution|::Target = match token.value < 0x68 {
+        true -> |execution|::Target::Local { local_index: token.value - 0x60 },
+        false -> |execution|::Target::Argument { argument_index: token.value - 0x68 }
+    };
+    let found: |execution|::OperandResult = |generic_targets|::read_generic_target(store, frame, target);
+    transition found.outcome == |execution|::ExecutionOutcome::Success {
+        false -> found.outcome,
+        true -> {
+            let valid: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, found.operand);
+            transition valid == |execution|::ExecutionOutcome::Success {
+                false -> valid,
+                true -> {
+                    let size: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        frame.size,
+                        found.operand
+                    );
+                    transition size.outcome == |execution|::ExecutionOutcome::Success {
+                        false -> size.outcome,
+                        true -> {
+                            let count: |model|::Read = |model|::Read {
+                                outcome: |model|::Outcome::Success,
+                                value: size.slot.number,
+                                next: token.next,
+                                offset: 0
+                            };
+                            let depth: u64 = cursor.value.depth;
+                            transition {
+                                opcode == 0x13 && depth < 8 -> {
+                                    cursor.value = |values|::open_package(cursor.value, body, count);
+                                    cursor.evaluated[depth] = true;
+                                    |execution|::ExecutionOutcome::Success
+                                },
+                                opcode == 0x11 -> {
+                                    let buffer: |model|::Value = |model|::Value::Buffer {
+                                        buffer_storage: |model|::BufferStorage::Source {
+                                            declared_size: count.value,
+                                            buffer_initializer: |model|::Span { unit: frame.body.unit, start: count.next, end: body.end }
+                                        }
+                                    };
+                                    cursor.value = |values|::store(cursor.value, buffer, body.end);
+                                    |execution|::ExecutionOutcome::Success
+                                },
+                                _ -> |execution|::ExecutionOutcome::Depth
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+machine result(
+    status: |model|::Outcome
+) -> |execution|::ExecutionOutcome {
+    transition status {
+        |model|::Outcome::Depth -> |execution|::ExecutionOutcome::Depth,
+        |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
+        |model|::Outcome::UnsupportedSyntax -> |execution|::ExecutionOutcome::UnsupportedOpcode,
+        _ -> |execution_names|::decode_outcome(status)
+    }
+}
