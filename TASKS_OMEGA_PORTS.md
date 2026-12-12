@@ -989,6 +989,9 @@ the second operand, using the canonical Integer, Buffer and String conversions.
 Match now searches bounded packages from a supplied index with independent
 per-predicate conversions and all six AML comparison codes.
 [Package Match](tools/acpi-method-canary/README.md#package-match)
+Declared packages capture the initial values of named BufferFields during
+Program preparation, including fields referenced inside nested packages.
+[Native width and capacity checks](tools/acpi-method-canary/static_field_members.omg)
 
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an

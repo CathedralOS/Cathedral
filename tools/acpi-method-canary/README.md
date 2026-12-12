@@ -475,8 +475,16 @@ Cathedral skipped it and selected the String at index 1. ACPI 6.6 specifies
 that an element must evaluate to an Integer, String or Buffer. Both systems
 skipped an omitted element. [ACPI 6.6 Match](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#match-find-object-match)
 
-A declared package that names a BufferField still needs the field value
-captured during namespace initialization. In ACPICA, a 12-bit field member
-kept its original bytes even when the first method changed the backing
-field before searching the package. The interpreter reports UnsupportedValue
-when it reaches that unresolved field member.
+Program preparation now reads BufferField members of declared packages,
+including nested packages, before the first method can modify their backing
+bytes. The native fixture and ACPIExec agree on a captured Word, a 12-bit
+Buffer and a QWord after the first method clears all three backing fields.
+The QWord member is an eight-byte Buffer at 32 bits and an Integer at 64 bits.
+Replacing it with 42 leaves the original field untouched at both widths.
+[Declared package field methods](static_field_members.omg)
+
+The Program API also permits successive calls at different Integer widths.
+The native fixture edits the captured Buffer, reads its updated value at
+64 bits, and replaces the member. A previously returned Buffer still holds
+the edited bytes. Preparation that exhausts the object arena while capturing
+members returns Capacity and exposes an empty, unloaded Program.
