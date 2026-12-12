@@ -48,9 +48,9 @@ public machine retire_operation(
 ) -> |execution_model|::ExecutionOutcome {
     transition operation.opcode {
         |package_size_terms|::SIZE_OPERAND -> |package_size_terms|::resume(input, space, frame, operation),
-        0x5b21 -> integer_service(input, space, frame, operation.operands[0]),
-        0x5b22 -> integer_service(input, space, frame, operation.operands[0]),
-        0x5b32 -> integer_service(input, space, frame, operation.operands[2]),
+        0x5b21 -> host_service(input, space, frame, operation),
+        0x5b22 -> host_service(input, space, frame, operation),
+        0x5b32 -> host_service(input, space, frame, operation),
         0x86 -> notify(input, space, frame, operation),
         0x5b24 -> |event_operations|::retire(space, frame, operation, 0),
         0x5b26 -> |event_operations|::retire(space, frame, operation, 0),
@@ -151,7 +151,55 @@ public machine retire_operation(
             _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
         }
     }
-    // Timing, notification and fatal services require an evaluated Integer.
+    machine host_service(
+        input: @[u8; 1024],
+        store: @|model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        op: |execution_model|::Operation
+    ) -> |execution_model|::ExecutionOutcome {
+        let operand: |execution_model|::Operand = match op.opcode == 0x5b32 {
+            true -> op.operands[2],
+            false -> op.operands[0]
+        };
+        let value: |execution_model|::SlotResult = scalar_operand(input, store, frame, operand);
+        transition value.outcome == |execution_model|::ExecutionOutcome::Success {
+            false -> value.outcome,
+            true -> {
+                frame.host_request = match op.opcode {
+                    0x5b21 -> |execution_model|::HostRequest::Stall { microseconds: value.slot.number },
+                    0x5b22 -> |execution_model|::HostRequest::Sleep { milliseconds: value.slot.number },
+                    _ -> fatal_request(op.operands[0], op.operands[1], value.slot.number)
+                };
+                match frame.host_request in |execution_model|::HostRequest::None {
+                    true -> |execution_model|::ExecutionOutcome::InvalidState,
+                    false -> |execution_model|::ExecutionOutcome::UnresolvedService
+                }
+            }
+        }
+    }
+    machine fatal_request(
+        kind: |execution_model|::Operand,
+        code: |execution_model|::Operand,
+        argument: u64
+    ) -> |execution_model|::HostRequest {
+        match kind {
+            |execution_model|::Operand::Integer { number as tag } ->
+                match code {
+                    |execution_model|::Operand::Integer { number } ->
+                        match tag <= 255 && number <= 0xffffffff {
+                            true -> |execution_model|::HostRequest::Fatal {
+                                    error_type: tag as u8,
+                                    code: number as u32,
+                                    argument: argument
+                                },
+                            false -> |execution_model|::HostRequest::None
+                        },
+                    _ -> |execution_model|::HostRequest::None
+                },
+            _ -> |execution_model|::HostRequest::None
+        }
+    }
+    // Notify also requires a successfully evaluated Integer.
     machine integer_service(
         input: @[u8; 1024],
         store: @|model|::ObjectStore,

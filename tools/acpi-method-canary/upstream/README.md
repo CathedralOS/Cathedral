@@ -479,3 +479,13 @@ slave address 0x42, AttribWord and command 0x30. A Store also prints the
 captured input Buffer. An invalid Field declaration leaves the address and
 command undecoded. A method awaiting the controller exits with code 4.
 [Protocol and Buffer checks](../../../source/platform/libraries/acpi/pipeline/PORT.md#smbus-field-protocols-and-buffers)
+
+### Timing and fatal service requests
+
+Use `--service-request` with a zero-argument method to inspect an
+outstanding Stall, Sleep or Fatal. The runner reports durations in
+microseconds for Stall and milliseconds for Sleep. Fatal prints its type,
+code and argument. Method failures exit with code 4. Initializer failures
+exit with code 3 and can report the same requests. The runner leaves the
+interpreter stopped at the pending operation.
+[Execution and argument checks](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#arguments-at-the-timing-and-fatal-service-boundary)

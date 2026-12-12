@@ -474,3 +474,28 @@ branches, skipped Else arms and an absent Else agreed across the three
 interpreters. The source inventory maps the two original DEF_ELSE_OP
 lookaheads to the bounded Else envelope check.
 [Native predicate suite](../../../../../../tools/acpi-method-canary/conditional_predicates.omg)
+
+## Arguments at the timing and fatal service boundary
+
+When AML reaches Stall or Sleep, the pending request retains the computed
+Integer and its unit. For Fatal it retains the immediate ByteData type,
+little-endian DWordData code and evaluated Integer argument. The request
+comes from the frame that stopped, including when the caller entered another
+method or loaded a definition block. A failed table initializer discards its
+staged namespace after capturing the values. An operand that fails earlier
+produces its own error.
+
+The native method suite checks Sleep(2 ms), Stall(3 µs), a String converted
+to a one-millisecond Sleep, and Fatal type 0x82, code 0x34567890, argument
+0xABCD. The computed operands each execute their counter method once. A
+recording handler in the pinned Rust interpreter supplied comparison values.
+Delivering the request requires a host handler.
+[Timing regression](../../../../../../tools/acpi-method-canary/timing_operands.omg) ·
+[Fatal regression](../../../../../../tools/acpi-method-canary/fatal_operands.omg)
+
+The hosted runner also exercised an argument of 0x1122334455667788.
+The pinned handler recorded all 64 bits for both interpreter revisions.
+Cathedral normalizes the number to the DSDT Integer width, yielding
+0x55667788 for revision 1. This difference applies equally to Stall, Sleep
+and the Fatal argument. The fixed Fatal type and code keep their encoded
+width. [AML operand grammar](https://uefi.org/specs/ACPI/6.6/20_AML_Specification.html#deffatal)
