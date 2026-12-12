@@ -623,6 +623,8 @@ Nine original Rust cases for object conversion and namespace paths have native
 Omega equivalents. The namespace query checks the starting scope before
 searching enclosing levels. [Cases and limits](source/platform/libraries/acpi/aml/PORT.md#pinned-object-and-path-tests)
 
+The native method suite also executes 32 arithmetic and logical methods at both DSDT widths. All 64 results match ACPICA. [Pinned interpreter comparison](source/platform/libraries/acpi/interpreter/PORT.md#arithmetic-and-logical-methods)
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf
