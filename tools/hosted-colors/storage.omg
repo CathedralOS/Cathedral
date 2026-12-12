@@ -6,6 +6,20 @@ use scenario.omg;
 use {hosted}/transport.omg;
 use owner.omg;
 
+public machine read(host: @mutable |scenario|::Host, state: @|local_state|::State, object: u64) -> |operations|::Completion {
+    let first: bool = host.reads == 0 && host.writes == 0 && host.frames == 0;
+    let reload: bool = host.mode in |scenario|::Case::LostReply && host.reads == 1 && host.writes == 1
+        && host.frames == 2 && host.waits == 2 && state.revision == 27 && state.alternate == 1;
+    transition object == 19 && (first || reload) {
+        true -> {
+            host.reads = host.reads +| 1;
+            |scenario|::reply(|operations|::Reply::Read {
+                status: 0, revision: host.stored.revision, length: 6, bytes: host.stored.bytes })
+        },
+        _ -> |scenario|::failed(host)
+    }
+}
+
 public machine publish(host: @mutable |scenario|::Host, state: @|local_state|::State,
     object: u64, revision: u64, realm: u64, bytes: [u8; 6]) -> |operations|::Completion {
     transition {
@@ -24,16 +38,21 @@ machine peer(host: @mutable |scenario|::Host, state: @|local_state|::State) -> |
         !msg.ok || msg.copyout_len != 6 || msg.copyout[0] != 77 || msg.copyout[1] != 67
             || msg.copyout[2] != 48 || msg.copyout[3] != 49 || msg.copyout[4] != 0 || msg.copyout[5] != 0 ->
             |scenario|::failed(host),
-        host.mode in |scenario|::Case::Toggle -> commit(host, @msg.copyout),
+        host.mode in |scenario|::Case::Toggle || host.mode in |scenario|::Case::LostReply -> commit(host, @msg.copyout),
         _ -> hold(host, state)
     }
 }
 
 machine commit(host: @mutable |scenario|::Host, bytes: @[u8; 80]) -> |operations|::Completion {
     host.stored = |scenario|::Document { revision: 28, bytes: [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]] };
-    transition |transport|::finish_reply(@mutable host.kernel, true, 0) {
-        true -> |scenario|::reply(|operations|::Reply::Saved { status: 0, object: 19, revision: 28 }),
-        false -> |scenario|::failed(host)
+    transition {
+        host.mode in |scenario|::Case::LostReply -> match |transport|::lose_reply(@mutable host.kernel, true) {
+            true -> |operations|::Completion { transport_status: |protocol|::IO_ERROR, reply: |operations|::Reply::Complete },
+            false -> |scenario|::failed(host)
+        },
+        |transport|::finish_reply(@mutable host.kernel, true, 0) ->
+            |scenario|::reply(|operations|::Reply::Saved { status: 0, object: 19, revision: 28 }),
+        _ -> |scenario|::failed(host)
     }
 }
 

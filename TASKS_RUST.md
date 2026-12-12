@@ -13,6 +13,16 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 
 ### Hosted session replay
 
+Colors and Notes now test a committed write with a missing reply by closing
+the storage peer's actual reply endpoint. Colors waits for either owner or
+storage traffic. Notes loses its owner first and parks on the storage
+receive. Each path must observe `PEER_CLOSED` before reporting a transport
+error to the app. Both then read back the peer's payload without a second
+write. All four hosted suites passed in Psi and native execution on Linux
+x86-64 with Omega `e1d91b054fd` and the harness in `c64c9282`.
+The boundary check passed for both ABIs and the 120-entry gate tables.
+Source layout found 795 Omega package edges and zero Rust edges.
+
 [Notes and nested Matrix checks](tools/hosted-notes/README.md) passed in Psi
 and native execution on Linux x86-64 with Omega `e1d91b054fd`. Notes reuses
 the Colors transport for a short NTS1 create and reconciliation. A three-task
@@ -10909,7 +10919,12 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   command with INTx delivery masked for this check. The guest follows the
   live XSDT to the unique MADT and verifies the complete q35 controller
   topology before PCI discovery. Stock Omega `f9741def776` builds this
-  probe. CPU 0 and the I/O APIC also resolved in a two-CPU boot. A ring-3 driver still
+  probe. CPU 0 and the I/O APIC also resolved in a two-CPU boot. The firmware
+  now resolves the enumerated device and interrupt pin through the selected
+  APIC routing package and the link's current resource. Slots 01.0, 02.0,
+  03.0, 19.0 and 02.1 emitted GSIs 21, 22, 23, 16 and 22 respectively.
+  Absent and duplicate configurations emitted no GSI. All 128 host-side
+  slot/pin queries matched ACPICA. A ring-3 driver still
   needs a supervisor-only BAR mapping after the page-table switch, a routed
   interrupt waiter, retirement and a fresh lease on relaunch.
 

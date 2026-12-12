@@ -11,8 +11,10 @@ build/hosted-notes/omega-program
 [The save test](main.omg) supplies an empty realm to the
 [Notes state machine](../../source/distribution/applications/notes/app/main.omg).
 It types `hi`, presses F1 and verifies the NTS1 bytes received by the peer.
-In one run the save succeeds. In the other, the owner disconnects and the
-app gets a transport failure after the peer received the record. The next
+In one run the save succeeds. In the other, the owner disconnects after the
+peer receives the record. Notes parks on storage alone. The peer closes
+its reply endpoint without sending a status. The kernel must complete the
+receive with `PEER_CLOSED` before the adapter reports a transport error. The next
 F1 must bind, list, head and read the committed note. Both runs must end
 with the original text, one confirmed object and no unsaved changes.
 

@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A Field defines NameSegs in the enclosing scope. Preserve their namespace
+// precedence during static table lookup without evaluating the backing region.
+use model.omg;
+use names.omg;
+use field_declarations.omg;
+use field_model.omg;
+
+public machine member(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    scope: |model|::Path,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let parent: |model|::PathResult = |names|::parent(target);
+    transition {
+        parent.outcome != |model|::Outcome::Success || !|names|::path_equal(parent.value, scope) -> |model|::Outcome::MissingObject,
+        start > end || end > input.length -> |model|::Outcome::Truncated,
+        end - start > 1024 -> |model|::Outcome::Capacity,
+        _ -> {
+            mutable window: [u8; 1024];
+            copy(@input[start..end], @mutable window, 0);
+            let parsed: |field_model|::DeclarationResult = |field_declarations|::parse_declaration(@window, end - start, 0, 0, scope, 0xffffffffffffffff, 1024);
+            transition {
+                parsed.outcome != |model|::Outcome::Success -> parsed.outcome,
+                !parsed.list.done || parsed.next != end - start || parsed.list.count > 32 -> |model|::Outcome::BadEncoding,
+                _ -> find(@parsed.list, target, 0, false)
+            }
+        }
+    }
+}
+machine copy(
+    input: @[u8],
+    window: @mutable [u8; 1024],
+    at: u64
+)
+    requires at <= input.length && input.length <= 1024
+    terminates by input.length - at
+{
+    transition at < input.length {
+        true -> {
+            window[at] = input[at];
+            copy(input, window, at + 1)
+        },
+        false -> {
+        }
+    }
+}
+machine find(
+    list: @|field_model|::ListState,
+    target: |model|::Path,
+    at: u64,
+    found: bool
+) -> |model|::Outcome
+    requires at <= 32
+    terminates by 32 - at
+{
+    transition {
+        at >= list.count || at >= 32 ->
+            match found {
+                true -> |model|::Outcome::Success,
+                false -> |model|::Outcome::MissingObject
+            },
+        _ -> {
+            let same: bool = |names|::path_equal(list.fields[at].name, target);
+            transition found && same {
+                true -> |model|::Outcome::NameCollision,
+                false -> find(list, target, at + 1, found || same)
+            }
+        }
+    }
+}

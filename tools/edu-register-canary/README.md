@@ -147,6 +147,31 @@ of devices 0 and 25. ACPICA 20250404 returned one level-triggered, active-high,
 shared consumer interrupt from each link, with GSIs 16 through 23. The EFI
 check covers INTA on slots 1, 2 and 3.
 
+### Resolve the enumerated endpoint
+
+The EFI guest keeps a checked copy of the active DSDT. It takes the device
+and zero-based interrupt pin returned by PCI discovery, selects the APIC
+package returned by the firmware methods and resolves the matching link’s
+current GSI. Function-wildcard rows cover multifunction endpoints. The
+guest writes the GSI as one byte to the QEMU debug console before reporting
+the slot and function through debug-exit. Add
+`-debugcon file:gsi.bin -global isa-debugcon.iobase=0xe9` to capture it.
+
+The native query takes a decimal device, zero-based pin and expected GSI.
+For example, read INTA for PCI devices 1 and 25 from the same table.
+
+```sh
+build/edu-register-canary/omega-program route 1 0 21 < dsdt.aml
+build/edu-register-canary/omega-program route 25 0 16 < dsdt.aml
+```
+
+The q35 query builds its namespace from the firmware's PCI0 Device and
+GSIA through GSIH declarations. A nearer PCI0 binding takes precedence over
+the system-bus binding. A local link returning GSI 19 replaces the outer
+GSI 21 in a checksummed DSDT variation. An integer or named Field in the
+same position prevents routing. ACPICA independently returned the local
+resource bytes and found no child `_CRS` on the integer or Field.
+
 ### Reproduce the first row
 
 Start the emulator with local QMP and qtest sockets. `OVMF` is a combined x86-64 OVMF image.

@@ -7,6 +7,10 @@ use scenario.omg;
 public machine poll(host: @mutable |scenario|::Host) -> |operations|::Completion {
     transition {
         host.waits == 0 -> view(|operations|::Input::Other),
+        host.waits == 2 && host.mode in |scenario|::Case::LostReply -> match host.reads == 1 {
+            true -> view(|operations|::Input::Key { code: |protocol|::ENTER, action: |protocol|::PRESS }),
+            false -> view(|operations|::Input::Other)
+        },
         host.waits == 1 && !(host.mode in |scenario|::Case::Reopen) ->
             view(|operations|::Input::Key { code: |protocol|::ENTER, action: |protocol|::PRESS }),
         _ -> close(host)
@@ -53,7 +57,9 @@ public machine create(host: @mutable |scenario|::Host, epoch: u64, rank: u64) ->
 public machine image(host: @mutable |scenario|::Host, epoch: u64, surface: u64, asset: |operations|::Asset) -> |operations|::Completion {
     let accepted: bool = match asset {
         |operations|::Asset::Checker -> surface == 3 && host.frames == 0,
-        |operations|::Asset::Close { width } -> surface == 4 && width == match host.frames == 3 { true -> 156u64, false -> 20u64 }
+        |operations|::Asset::Close { width } -> surface == 4 && width == match host.frames == 3 && |scenario|::rejected(host.mode) {
+            true -> 156u64, false -> 20u64
+        }
     };
     transition epoch == 1 && accepted {
         true -> |scenario|::reply(|operations|::Reply::Presented { status: 0 }),
@@ -65,15 +71,18 @@ public machine image(host: @mutable |scenario|::Host, epoch: u64, surface: u64, 
 public machine present(host: @mutable |scenario|::Host, state: @|local_state|::State,
     epoch: u64, revision: u64, background: |operations|::Rectangle, indicator: |operations|::Rectangle
 ) -> |operations|::Completion {
-    let error: bool = host.frames > 0 && |scenario|::rejected(host.mode);
-    let blue: bool = host.mode in |scenario|::Case::Reopen || (host.frames > 0 && host.mode in |scenario|::Case::Toggle);
+    let uncertain: bool = host.frames == 1 && host.mode in |scenario|::Case::LostReply;
+    let error: bool = uncertain || (host.frames > 0 && |scenario|::rejected(host.mode));
+    let blue: bool = host.mode in |scenario|::Case::Reopen || (host.frames > 0 && host.mode in |scenario|::Case::Toggle)
+        || (host.frames == 2 && host.mode in |scenario|::Case::LostReply);
+    let confirmed: u64 = match uncertain { true -> 27, false -> host.stored.revision };
     let expected: u64 = match blue { true -> 0x315ca8, false -> 0xd18b35 };
     let accent: u64 = match error { true -> 0xe96f6f, false -> 0xe5e7eb };
     let status: u64 = match error { true -> |protocol|::IO_ERROR, false -> 0 };
     host.frames = host.frames +| 1;
     transition {
-        epoch != 1 || revision != host.frames || state.revision != host.stored.revision
-            || state.alternate != (host.stored.bytes[5] as u64) || state.error != status -> |scenario|::failed(host),
+        epoch != 1 || revision != host.frames || state.revision != confirmed
+            || state.alternate != match blue { true -> 0u64, false -> 1u64 } || state.error != status -> |scenario|::failed(host),
         !covers(background, 13, 18) || background.color != expected || background.surface != 1 -> |scenario|::failed(host),
         !covers(indicator, 40, 50) || indicator.color != accent || indicator.surface != 2 -> |scenario|::failed(host),
         _ -> |scenario|::reply(|operations|::Reply::Presented { status: 0 })

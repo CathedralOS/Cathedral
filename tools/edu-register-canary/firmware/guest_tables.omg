@@ -1,4 +1,3 @@
-use {q35}/table_methods.omg;
 use {q35}/apic_topology.omg;
 // Validate the XSDT -> FADT -> DSDT chain from this active OVMF session.
 use {omega}/language/core/memory/extent.omg;
@@ -26,7 +25,8 @@ data MapBuffer {
 public machine check(
     active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
     st: @|tables|::EfiSystemTable in |session|::FirmwareArrival,
-    xsdt: u64
+    xsdt: u64,
+    dsdt_copy: @mutable [u8; 16384]
 ) -> bool
     requires address::Bound == 18446744073709551616
     reaches |boot|::UefiBootServices + |extent|::ExtentRootProvider
@@ -46,7 +46,7 @@ public machine check(
                 false -> false,
                 true ->
                     match |table_views|::view_boot_services_table(@storage) {
-                        |layout|::AccessOutcome::Ready { view } -> acquire(active, view, xsdt),
+                        |layout|::AccessOutcome::Ready { view } -> acquire(active, view, xsdt, dsdt_copy),
                         |layout|::AccessOutcome::Rejected { returned, reason } -> false
                     }
             };
@@ -60,7 +60,8 @@ public machine check(
 machine acquire(
     active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
     bs: @|tables|::EfiBootServicesTable in |table_views|::EfiBootServicesFirmwareTable & |table_views|::EfiBootServicesTableProvenance,
-    xsdt: u64
+    xsdt: u64,
+    dsdt_copy: @mutable [u8; 16384]
 ) -> bool
     requires address::Bound == 18446744073709551616
     crashes? Trap
@@ -75,7 +76,7 @@ machine acquire(
     );
     transition acquired {
         |handoff|::MemoryMapAcquireOutcome::Ready { snapshot } -> {
-            let ok: bool = root(active, @snapshot, @buffer.bytes, xsdt);
+            let ok: bool = root(active, @snapshot, @buffer.bytes, xsdt, dsdt_copy);
             |handoff|::retire_memory_map_snapshot(snapshot);
             ok
         },
@@ -87,7 +88,8 @@ machine root(
     active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
     snapshot: @|handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired,
     map: @[u8; 65536],
-    address_bits: u64
+    address_bits: u64,
+    dsdt_copy: @mutable [u8; 16384]
 ) -> bool
     requires address::Bound == 18446744073709551616
     crashes? Trap
@@ -101,7 +103,7 @@ machine root(
             let copied: bool = |physical|::snapshot_table(active, snapshot, map, address_bits, @mutable xsdt[0..length]);
             let parsed: |headers|::RootResult = |parser|::parse_root(@xsdt, length, true);
             transition copied && parsed.error == 0 && parsed.entry_count > 0 {
-                true -> find_tables(active, snapshot, map, @xsdt, length, parsed.entry_count, 0, 0, 0),
+                true -> find_tables(active, snapshot, map, @xsdt, length, parsed.entry_count, 0, 0, 0, dsdt_copy),
                 false -> false
             }
         },
@@ -118,7 +120,8 @@ machine find_tables(
     count: u64,
     index: u64,
     fadt_at: u64,
-    madt_at: u64
+    madt_at: u64,
+    dsdt_copy: @mutable [u8; 16384]
 ) -> bool
     requires address::Bound == 18446744073709551616 && index <= count
     terminates by count - index
@@ -133,13 +136,13 @@ machine find_tables(
             let sig: u32 = |bytes|::load_u32_le(@header[..], 0);
             transition {
                 entry.error != 0 || !copied -> false,
-                sig == |headers|::SIGNATURE_FADT.raw && fadt_at == 0 -> find_tables(active, snapshot, map, xsdt, length, count, index + 1, entry.address, madt_at),
-                sig == |headers|::SIGNATURE_MADT.raw && madt_at == 0 -> find_tables(active, snapshot, map, xsdt, length, count, index + 1, fadt_at, entry.address),
+                sig == |headers|::SIGNATURE_FADT.raw && fadt_at == 0 -> find_tables(active, snapshot, map, xsdt, length, count, index + 1, entry.address, madt_at, dsdt_copy),
+                sig == |headers|::SIGNATURE_MADT.raw && madt_at == 0 -> find_tables(active, snapshot, map, xsdt, length, count, index + 1, fadt_at, entry.address, dsdt_copy),
                 sig == |headers|::SIGNATURE_FADT.raw || sig == |headers|::SIGNATURE_MADT.raw -> false,
-                _ -> find_tables(active, snapshot, map, xsdt, length, count, index + 1, fadt_at, madt_at)
+                _ -> find_tables(active, snapshot, map, xsdt, length, count, index + 1, fadt_at, madt_at, dsdt_copy)
             }
         },
-        false -> (fadt_at != 0 && madt_at != 0 && interrupt_controllers(active, snapshot, map, madt_at) && fixed_table(active, snapshot, map, fadt_at))
+        false -> (fadt_at != 0 && madt_at != 0 && interrupt_controllers(active, snapshot, map, madt_at) && fixed_table(active, snapshot, map, fadt_at, dsdt_copy))
     }
 }
 
@@ -163,7 +166,8 @@ machine fixed_table(
     active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
     snapshot: @|handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired,
     map: @[u8; 65536],
-    at: u64
+    at: u64,
+    dsdt_copy: @mutable [u8; 16384]
 ) -> bool
     requires address::Bound == 18446744073709551616
     crashes? Trap
@@ -178,7 +182,7 @@ machine fixed_table(
             let parsed: |fixed_types|::FadtResult = |fadt|::parse_fadt(@fixed, length);
             let dsdt: |fixed_bytes|::U64Result = |fadt|::dsdt_address(parsed.value);
             transition copied && parsed.error == 0 && dsdt.error == 0 {
-                true -> definition(active, snapshot, map, dsdt.value),
+                true -> definition(active, snapshot, map, dsdt.value, dsdt_copy),
                 false -> false
             }
         },
@@ -190,23 +194,24 @@ machine definition(
     active: @|session|::EfiBootSession in |session|::EfiBootSession::Active,
     snapshot: @|handoff|::EfiMemoryMapSnapshot in |handoff|::EfiMemoryMapSnapshot::Acquired,
     map: @[u8; 65536],
-    at: u64
+    at: u64,
+    dsdt_copy: @mutable [u8; 16384]
 ) -> bool
     requires address::Bound == 18446744073709551616
     crashes? Trap
     crashes? Abort
 {
-    mutable dsdt: [u8; 16384];
-    let prefix: bool = |physical|::snapshot_table(active, snapshot, map, at, @mutable dsdt[0..36]);
-    let length: u64 = |bytes|::load_u32_le(@dsdt[..], 4) as u64;
+    let prefix: bool = |physical|::snapshot_table(active, snapshot, map, at, @mutable dsdt_copy[0..36]);
+    let length: u64 = |bytes|::load_u32_le(@dsdt_copy[..], 4) as u64;
     transition prefix && length > 36 && length <= 16384 {
         true -> {
-            let copied: bool = |physical|::snapshot_table(active, snapshot, map, at, @mutable dsdt[0..length]);
-            let parsed: |headers|::SdtResult = |sdt|::parse(@dsdt[0..length], |headers|::SIGNATURE_DSDT);
-            let paths: bool = copied && parsed.error == 0 && |table_methods|::q35(@dsdt[0..length], false);
-            dsdt[length - 1] = dsdt[length - 1] +% 1;
-            let damaged: |headers|::SdtResult = |sdt|::parse(@dsdt[0..length], |headers|::SIGNATURE_DSDT);
-            paths && damaged.error == |headers|::ERROR_CHECKSUM
+            let copied: bool = |physical|::snapshot_table(active, snapshot, map, at, @mutable dsdt_copy[0..length]);
+            let parsed: |headers|::SdtResult = |sdt|::parse(@dsdt_copy[0..length], |headers|::SIGNATURE_DSDT);
+            let original: u8 = dsdt_copy[length - 1];
+            dsdt_copy[length - 1] = dsdt_copy[length - 1] +% 1;
+            let damaged: |headers|::SdtResult = |sdt|::parse(@dsdt_copy[0..length], |headers|::SIGNATURE_DSDT);
+            dsdt_copy[length - 1] = original;
+            copied && parsed.error == 0 && damaged.error == |headers|::ERROR_CHECKSUM
         },
         false -> false
     }
