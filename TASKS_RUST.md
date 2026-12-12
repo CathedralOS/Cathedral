@@ -10822,8 +10822,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   install and launch Matrix and Notes from the store. Each fresh/cold pair
   verifies both private notes and all 442 expected records. The recovery
   fixture also verifies explicit grants after replacing the storage provider.
-  The probe desktop, its admission and funding probes, and the remaining
-  catalogue RUN callers still need equivalents before removing that operation. In
+  The Colors probe desktop, storage recovery and funding probes also use
+  installed programs. The desktop selects a separate pressure supervisor to
+  start the installed spinner under the nested 20 ms/100 ms CPU ceiling.
+  The shell still uses catalogue RUN for its boot-bundled recovery program.
+  Recovery must remain available when the store cannot supply any program. In
   `matrix-storage-test`, an owner twice attempted to launch the same stored
   executable into the same slot with insufficient physical funding. Both
   attempts returned `NO_MEMORY`. Restaging four private and four reader pages
@@ -10835,6 +10838,19 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   was refused, the child received DENIED before its grant, and a grant from
   source one made its private text readable. Object one on source zero still
   held the ELF. The same slot then passed the bound launch and funding probes.
+  On the stock f57df1e5d5c kernel, fresh and cold Colors desktops passed
+  keyboard focus, retained rendering and both private saved colors. The
+  separately selected pressure guest verified four children and the spinner
+  on reboot. Nested key to scanout measured 268 ms normally and 678 ms under
+  pressure. Two unfunded admissions returned NO_MEMORY before the approved
+  increase of 51 frames. An occupied slot returned BUSY while its sibling
+  stayed interactive. The database guest verified 390 records. Both provider
+  replacement cases preserved the expected revisions and live siblings. Notes
+  recovery independently booted twice and verified its 442 records.
+  During concurrent compiler and guest runs, an inner Matrix sometimes exited
+  during its three-second startup handshake. A repeat on a dedicated logical
+  CPU passed the full pressure sequence. The startup timing remains a
+  follow-up for the general admission path.
   The cursor and drawing fixtures also boot with an empty executable catalogue.
   Each reads Matrix and its rendering client from two installed objects, with
   storage withheld from the rendering client. On q35, cursor verified all 20
