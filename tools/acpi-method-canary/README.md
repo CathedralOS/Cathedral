@@ -476,7 +476,9 @@ A method can create all five fixed-width fields and a variable-width
 CreateField from evaluated operands. Repeated calls can use the same name.
 A nested call preserves the caller’s field, and leaving either call removes
 its own names, including absolute names. Reads through the original Buffer
-still see writes made before an error or work-limit exit. A saved reference
+still see writes made before an error or work-limit exit. A loop reading the
+same NameString before and after creation observes the outer 0x11 then
+the nearer 0x22, totaling 0x33 in both engines. A saved reference
 to a retired descriptor cannot access the backing. [Method fixture](method_fields.omg)
 and [ACPI 6.6 Method lifetime](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#method-declare-control-method)
 
