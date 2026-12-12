@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A package path contains at most eight explicit member selections.
+use {aml}/model.omg;
+use {aml}/object_references.omg;
+use {aml}/name_text.omg;
+use {execution}/execution_names.omg;
+use {omega}/language/core/authority/process_authority.omg as proc;
+use {system}/arguments.omg as args;
+use {system}/console.omg;
+
+data Indices [copy] { cells: [u64; 8]; count: u64; }
+machine arguments(out: @mutable Indices, at: u64) -> bool
+    requires at <= 8
+    reaches |proc|::ProcessArguments
+    terminates by 8 - at
+{
+    mutable arg: [u8; 3];
+    let value: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(3 + at, @mutable arg[..]);
+    transition value {
+        |args|::ArgumentRead::End -> true,
+        |args|::ArgumentRead::Ok { length } -> match at < 8 && length > 0 && length <= 2 {
+            false -> false,
+            true -> {
+                let first: u64 = digit(arg[0]);
+                let second: u64 = digit(arg[1]);
+                transition {
+                    first > 9 -> false,
+                    length == 2 && second > 9 -> false,
+                    _ -> {
+                        let index: u64 = match length { 1 -> first, _ -> first * 10 + second };
+                        transition index < 64 {
+                            false -> false,
+                            true -> { out.cells[at] = index; out.count = at + 1; arguments(out, at + 1) }
+                        }
+                    }
+                }
+            }
+        },
+        _ -> false
+    }
+}
+machine digit(byte: u8) -> u64 {
+    transition byte >= 48 && byte <= 57 {
+        true -> (byte - 48) as u64,
+        false -> 10
+    }
+}
+machine select(space: @|model|::Namespace, object: u64, indices: @Indices, at: u64) -> |model|::ReferenceState
+    requires at <= 8
+    terminates by 8 - at
+{
+    transition at < indices.count && at < 8 {
+        false -> |model|::ReferenceState { outcome: |model|::Outcome::Success, object: object, visited: 0, done: true },
+        true -> {
+            let child: |model|::ReferenceState = |object_references|::package_element(space, object, indices.cells[at], 64);
+            transition child.outcome == |model|::Outcome::Success {
+                true -> select(space, child.object, indices, at + 1),
+                false -> child
+            }
+        }
+    }
+}
+machine reference(space: @|model|::Namespace, name: |model|::Path, scope: |model|::Path) -> i32 reaches |proc|::StandardOutput {
+    let found: |model|::Lookup = |execution_names|::execution_lookup(space, name, scope);
+    transition found.outcome == |model|::Outcome::Success {
+        false -> { |console|::Console::write_line("Unresolved package name"); 4 },
+        true -> match |name_text|::format(found.path) {
+            |name_text|::TextResult::Text { length, bytes } -> match length <= 256 {
+                true -> { |console|::Console::write("Name "); |console|::Console::write_line(@bytes[0..length]); 0 },
+                false -> 4
+            },
+            _ -> 4
+        }
+    }
+}

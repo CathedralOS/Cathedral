@@ -17,11 +17,13 @@ use {system}/arguments.omg as args;
 use {system}/console.omg;
 use {system}/filesystem.omg as fs;
 use report.omg;
+use package_query.omg;
 
 data Query [copy] {
     width: u64;
     path: |model|::Path;
     named: bool;
+    indices: |package_query|::Indices;
 }
 
 public machine entry()
@@ -36,7 +38,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method <32|64> [absolute-object-path] < table.aml");
+            |console|::Console::write_line("usage: upstream-method <32|64> [absolute-object-path [package-index ...]] < table.aml");
             2
         }
     };
@@ -68,8 +70,8 @@ machine arguments(
         },
         |args|::ArgumentRead::Ok { length } -> {
             let path: |model|::PathResult = |name_text|::parse(@arg, length);
-            let extra: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(3, @mutable arg[..]);
-            match extra in |args|::ArgumentRead::End && path.outcome == |model|::Outcome::Success && path.value.absolute && path.value.count > 0 {
+            let indexed: bool = |package_query|::arguments(@mutable query.indices, 0);
+            match indexed && path.outcome == |model|::Outcome::Success && path.value.absolute && path.value.count > 0 {
                 true -> {
                     query.named = true;
                     query.path = path.value;
@@ -166,22 +168,51 @@ machine evaluate(
     let id: u64 = found.object;
     transition query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count
             && found.index < 32 && found.index < state.store.space.count && state.store.space.entries[found.index].has_object {
-        true -> match state.store.space.objects[id].value {
-            |model|::Value::Integer { number } -> {
-                |report|::label(query.path, true);
-                |console|::Console::write("Integer ");
-                |report|::hex(number & |integers|::integer_mask(size));
-                0
-            },
-            |model|::Value::String { string_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
-            |model|::Value::Buffer { buffer_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
-            |model|::Value::OperationRegion { space, base, length, scope } -> {
-                |report|::label(query.path, true);
-                |report|::region(|operation_regions|::describe(state.store.space.objects[id].value))
-            },
-            _ -> method(state, query, size)
+        true -> {
+            let selected: |model|::ReferenceState = |package_query|::select(@state.store.space, id, @query.indices, 0);
+            transition selected.outcome == |model|::Outcome::Success && selected.object < state.store.space.object_count && selected.object < 64 {
+                true -> object(state, query, size, selected.object),
+                false -> { |console|::Console::write_line("package element unavailable"); 4 }
+            }
         },
-        false -> method(state, query, size)
+        false -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
+    }
+}
+machine object(state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, id: u64) -> i32
+    requires id < 64
+    reaches |proc_auth|::StandardOutput
+{
+    let value: |model|::Value = state.store.space.objects[id].value;
+    transition value {
+        |model|::Value::Integer { number } -> {
+            |report|::label(query.path, true);
+            |console|::Console::write("Integer ");
+            |report|::hex(number & |integers|::integer_mask(size));
+            0
+        },
+        |model|::Value::String { string_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
+        |model|::Value::Buffer { buffer_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
+        |model|::Value::OperationRegion { space, base, length, scope } -> {
+            |report|::label(query.path, true);
+            |report|::region(|operation_regions|::describe(value))
+        },
+        |model|::Value::Package { first, count } -> {
+            |report|::label(query.path, true);
+            |console|::Console::write("Package length ");
+            |report|::hex(count);
+            0
+        },
+        _ -> match query.indices.count == 0 {
+            true -> method(state, query, size),
+            false -> {
+                |report|::label(query.path, true);
+                match value {
+                    |model|::Value::NameReference { name, scope } -> |package_query|::reference(@state.store.space, name, scope),
+                    |model|::Value::Uninitialized -> { |console|::Console::write_line("Uninitialized"); 0 },
+                    _ -> { |console|::Console::write_line("unsupported package member"); 4 }
+                }
+            }
+        }
     }
 }
 machine method(
