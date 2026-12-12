@@ -31,3 +31,25 @@ The method canary also checks the descriptor while a method-local name exists,
 the absence of a descriptor on an uninitialized object, and raw ID preservation
 across the full unnamed range. Its field read and write cases exercise the
 unresolved service outcome. [Method canary](../../../../../tools/acpi-method-canary/method_regions.omg)
+
+
+## Computed offsets and lengths
+
+The width-aware table initializer evaluates both OperationRegion operands
+as AML expressions. A named method, an indexed BufferField, a named value
+and arithmetic can supply the descriptor. Each operand runs within the
+table's existing work budget. A region created by a called method keeps its
+invocation-local lifetime.
+
+An assembled DSDT calls an offset method once and declares a second region
+inside a conditional Device scope. Cathedral and ACPIExec 20250404 report
+SystemMemory base 0x40 at 32 bits and 0x100000040 at 64 bits, length 0x21.
+The Device's SystemIO region has base 0x40 and length 0x20 at both widths.
+Cathedral reports UnresolvedRegion for the subsequent Field read.
+
+The 96-byte SSDT in the pinned, ignored `test_buffer_field_implicit_conv`
+initializes A053 from an indexed buffer. Both widths produce base zero and
+length 4096, matching ACPIExec's descriptor dump. An independent fixture
+changes the indexed byte to 0x38, verifies that exact base and confirms that
+an out-of-range index rolls back the table.
+[Native fixtures](../../../../../tools/acpi-method-canary/module_regions.omg)
