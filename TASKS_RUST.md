@@ -10904,6 +10904,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   probe and reached storage stall mode 2 before the host capture timed out.
   A dedicated-CPU fresh/cold pair verified nested focus, subtree recovery and
   both saved colors (1,462 ms from key to verified scanout).
+  A third run shared a CPU with another desktop through the inner Matrix
+  relaunch, then moved the competing guest to another CPU. Both desktops
+  completed their fresh/cold pairs. The pressure guest verified focus at
+  1,718 ms, subtree recovery and both private colors after reboot.
   The cursor and drawing fixtures also boot with an empty executable catalogue.
   Each reads Matrix and its rendering client from two installed objects, with
   storage withheld from the rendering client. On q35, cursor verified all 20
