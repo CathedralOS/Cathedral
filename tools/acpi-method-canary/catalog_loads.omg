@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Program and two conditional OEM definition blocks assembled with iASL.
 use {aml}/model.omg;
+use {aml}/table_locations.omg;
 use {execution}/execution_model.omg as exec;
 use {pipeline}/program.omg;
 use {pipeline}/module_initialization.omg as init;
@@ -65,8 +66,28 @@ const TWO: [u8; 43] = [
     0x08, 0x54, 0x57, 0x4f, 0x30, 0x0a, 0x02
 ];
 
+// iASL module stores the result of a method which calls LoadTable, branches
+// on the result and then executes another LoadTable as a standalone term.
+const INITIALIZER: [u8; 160] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x00, 0x08, 0x53, 0x54, 0x41, 0x54, 0xff,
+    0x08, 0x56, 0x41, 0x4c, 0x30, 0x00, 0x14, 0x12, 0x53, 0x49, 0x47, 0x30,
+    0x00, 0x75, 0x43, 0x4e, 0x54, 0x30, 0xa4, 0x0d, 0x4f, 0x45, 0x4d, 0x31,
+    0x00, 0x14, 0x24, 0x4c, 0x4f, 0x4f, 0x4b, 0x00, 0xa4, 0x5b, 0x1f, 0x53,
+    0x49, 0x47, 0x30, 0x0d, 0x43, 0x41, 0x54, 0x48, 0x45, 0x44, 0x00, 0x0d,
+    0x54, 0x41, 0x42, 0x4c, 0x45, 0x4f, 0x4e, 0x45, 0x00, 0x0d, 0x00, 0x0d,
+    0x00, 0x00, 0x70, 0x4c, 0x4f, 0x4f, 0x4b, 0x53, 0x54, 0x41, 0x54, 0xa0,
+    0x17, 0x93, 0x53, 0x54, 0x41, 0x54, 0x00, 0x08, 0x53, 0x45, 0x45, 0x4e,
+    0x0a, 0x2a, 0x70, 0x53, 0x45, 0x45, 0x4e, 0x56, 0x41, 0x4c, 0x30, 0x5b,
+    0x1f, 0x0d, 0x4f, 0x45, 0x4d, 0x32, 0x00, 0x0d, 0x00, 0x0d, 0x00, 0x0d,
+    0x00, 0x0d, 0x00, 0x00, 0x14, 0x0b, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4,
+    0x56, 0x41, 0x4c, 0x30, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4,
+    0x43, 0x4e, 0x54, 0x30, 0x14, 0x0b, 0x46, 0x4c, 0x41, 0x47, 0x00, 0xa4,
+    0x53, 0x54, 0x41, 0x54
+];
+
 public machine check() -> bool {
     admissions() && width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+        && initializer(|integers|::IntegerSize::FourBytes) && initializer(|integers|::IntegerSize::EightBytes)
 }
 
 machine ready(size: |integers|::IntegerSize) -> |init|::Initialized {
@@ -123,4 +144,25 @@ machine admissions() -> bool {
 machine placed(state: |program|::Program, size: |integers|::IntegerSize, method: u32, value: u64) -> bool {
     mutable copy: |program|::Program = state;
     |methods|::number(|methods|::call(@mutable copy, size, method), value) && copy.sources.count == state.sources.count +% 1
+}
+
+machine initializer(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@INITIALIZER[..], @mutable input, 0);
+    let locations: |table_locations|::Locations;
+    mutable catalog: |catalog|::Catalog = |catalog|::empty();
+    let admitted: |exec|::ExecutionOutcome = |catalog|::add(@mutable catalog, @TWO[..]);
+    mutable loaded: |init|::Initialized = |init|::prepare_firmware_with_tables(input, INITIALIZER.length, 1, size, 256, 256, |model|::DebugOutput::NoDebugger, locations, catalog);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let values: bool = |methods|::number(|methods|::call(state, size, 0x4e49414d), 42)
+        && |methods|::number(|methods|::call(state, size, 0x44414552), 1)
+        && |methods|::number(|methods|::call(state, size, 0x47414c46), 0);
+    let short: |init|::Initialized = |init|::prepare_firmware_with_tables(input, INITIALIZER.length, 1, size, 10, 256, |model|::DebugOutput::NoDebugger, locations, catalog);
+    let exhausted: bool = match short.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |exec|::ExecutionOutcome::WorkLimit,
+        |init|::InitializationOutcome::NamespaceFailure { reason } -> reason == |model|::Outcome::WorkLimit,
+        _ -> false
+    };
+    admitted == |exec|::ExecutionOutcome::Success && loaded.outcome in |init|::InitializationOutcome::Loaded && values
+        && state.sources.count == 1 && state.catalog.count == 1 && exhausted && !short.program.loaded && short.program.sources.count == 0
 }

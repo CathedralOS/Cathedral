@@ -16,6 +16,8 @@ use {integer_helpers}/integers.omg;
 use package_field_initializers.omg as members;
 use program.omg;
 use table_sources.omg;
+use table_catalog.omg;
+use table_execution.omg;
 
 public data InitializationOutcome [copy] {
     case Loaded;
@@ -54,7 +56,8 @@ public machine prepare_with_debug_output(
     debug_output: |model|::DebugOutput
 ) -> Initialized {
     let locations: |table_locations|::Locations;
-    prepare_seeded(input, length, unit, size, term_budget, value_budget, debug_output, |namespace|::empty(), locations)
+    let catalog: |table_catalog|::Catalog;
+    prepare_seeded(input, length, unit, size, term_budget, value_budget, debug_output, |namespace|::empty(), locations, catalog)
 }
 
 public machine prepare_firmware(
@@ -79,9 +82,23 @@ public machine prepare_firmware_with_locations(
     debug_output: |model|::DebugOutput,
     locations: |table_locations|::Locations
 ) -> Initialized {
+    let catalog: |table_catalog|::Catalog;
+    prepare_firmware_with_tables(input, length, unit, size, term_budget, value_budget, debug_output, locations, catalog)
+}
+public machine prepare_firmware_with_tables(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64,
+    debug_output: |model|::DebugOutput,
+    locations: |table_locations|::Locations,
+    catalog: |table_catalog|::Catalog
+) -> Initialized {
     let seeded: |model|::NamespaceResult = |namespace|::firmware_namespace();
     transition seeded.outcome == |model|::Outcome::Success {
-        true -> prepare_seeded(input, length, unit, size, term_budget, value_budget, debug_output, seeded.space, locations),
+        true -> prepare_seeded(input, length, unit, size, term_budget, value_budget, debug_output, seeded.space, locations, catalog),
         false -> {
             mutable failure: Initialized;
             failure.outcome = InitializationOutcome::NamespaceFailure { reason: seeded.outcome };
@@ -99,7 +116,8 @@ machine prepare_seeded(
     value_budget: u64,
     debug_output: |model|::DebugOutput,
     initial: |model|::Namespace,
-    locations: |table_locations|::Locations
+    locations: |table_locations|::Locations,
+    catalog: |table_catalog|::Catalog
 ) -> Initialized {
     mutable result: Initialized;
     transition {
@@ -114,6 +132,7 @@ machine prepare_seeded(
             result.program.store.space = initial;
             result.program.store.debug_output = debug_output;
             result.program.store.table_locations = locations;
+            result.program.catalog = catalog;
             result.program.initialized_for_width = true;
             result.program.initial_size = size;
             let loaded: LoadResult = load_range(@input, @mutable result.program, 0, term_budget, value_budget);
@@ -259,6 +278,7 @@ machine execute(
                     |model|::Outcome::Success
                 },
                 true -> {
+                    runtime.catalog_service = state.catalog.supplied;
                     runtime.frames[0].declarations = |execution|::DeclarationContext::Table { value_budget: cursor.load.value_budget };
                     let status: |model|::Outcome = resume(input, state, cursor, @mutable runtime, start, end, remaining, remaining);
                     cursor.work = cursor.work +% runtime.steps;
@@ -292,7 +312,30 @@ machine resume(
     cursor.load.at = term.next;
     cursor.execution = term.outcome;
     transition {
-        term.outcome != |execution|::ExecutionOutcome::Success || !|engine|::persistent_declaration(input, runtime) -> |model|::Outcome::Success,
+        term.outcome != |execution|::ExecutionOutcome::Success -> |model|::Outcome::Success,
+        !(runtime.table_request in |runtime_model|::TableRequest::None) -> {
+            let request: |runtime_model|::TableRequest = runtime.table_request;
+            runtime.table_request = |runtime_model|::TableRequest::None;
+            cursor.load.offset = runtime.fault_offset;
+            cursor.execution = match request {
+                |runtime_model|::TableRequest::Catalog { query } ->
+                    match |table_catalog|::find(@state.catalog, @query, 0) {
+                        |table_catalog|::Found::Missing -> |table_execution|::complete_missing(runtime),
+                        |table_catalog|::Found::Invalid -> |execution|::ExecutionOutcome::InvalidState,
+                        |table_catalog|::Found::Match { index } -> |execution|::ExecutionOutcome::UnresolvedService
+                    },
+                _ -> |execution|::ExecutionOutcome::InvalidState
+            };
+            transition {
+                cursor.execution != |execution|::ExecutionOutcome::Success -> |model|::Outcome::Success,
+                turns == 0 -> {
+                    cursor.execution = |execution|::ExecutionOutcome::WorkLimit;
+                    |model|::Outcome::Success
+                },
+                _ -> resume(input, state, cursor, runtime, start, end, budget, turns - 1)
+            }
+        },
+        !|engine|::persistent_declaration(input, runtime) -> |model|::Outcome::Success,
         turns == 0 || runtime.steps >= budget || runtime.steps >= 1024 -> {
             cursor.execution = |execution|::ExecutionOutcome::WorkLimit;
             |model|::Outcome::Success
