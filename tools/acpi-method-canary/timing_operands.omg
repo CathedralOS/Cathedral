@@ -19,6 +19,17 @@ const BODY: [u8; 107] = [
     0x56, 0x00, 0x5b, 0x22, 0x54, 0x45, 0x58, 0x54, 0xa4, 0x0a, 0x33, 0x14,
     0x0b, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4, 0x43, 0x4e, 0x54, 0x30
 ];
+// iASL methods TIME and STOP write CNT0 before reaching a host operation.
+const CLOCK: [u8; 89] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x00, 0x14, 0x0e, 0x54, 0x49, 0x4d, 0x45,
+    0x00, 0x75, 0x43, 0x4e, 0x54, 0x30, 0xa4, 0x5b, 0x33, 0x14, 0x0e, 0x43,
+    0x41, 0x4c, 0x43, 0x00, 0xa4, 0x72, 0x01, 0x54, 0x49, 0x4d, 0x45, 0x00,
+    0x14, 0x0f, 0x53, 0x54, 0x4f, 0x50, 0x00, 0x75, 0x43, 0x4e, 0x54, 0x30,
+    0xcc, 0xa4, 0x0a, 0x22, 0x14, 0x0b, 0x43, 0x41, 0x4c, 0x4c, 0x00, 0xa4,
+    0x53, 0x54, 0x4f, 0x50, 0x14, 0x0c, 0x53, 0x4b, 0x49, 0x50, 0x00, 0xa0,
+    0x03, 0x00, 0xcc, 0xa4, 0x01, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00,
+    0xa4, 0x43, 0x4e, 0x54, 0x30
+];
 public machine check() -> bool {
     width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
 }
@@ -45,7 +56,7 @@ machine width(size: |integers|::IntegerSize) -> bool {
         _ -> false
     };
     loaded.outcome == |model|::Outcome::Success && slept && once && stalled && twice && converted
-        && module(0x21, size) && module(0x22, size)
+        && clock_requests(size) && module(0x21, size) && module(0x22, size)
 }
 machine module(op: u8, size: |integers|::IntegerSize) -> bool {
     mutable input: [u8; 1024];
@@ -59,4 +70,20 @@ machine module(op: u8, size: |integers|::IntegerSize) -> bool {
     input[4] = 1;
     input[5] = 1;
     short && complete && |table|::rejected(input, 6, size, |execution|::ExecutionOutcome::UnsupportedValue)
+}
+
+machine clock_requests(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@CLOCK[..], @mutable input, 0);
+    mutable loaded: |program|::Prepared = |program|::prepare_program(input, CLOCK.length, 1, 128, 128);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let timer: |engine|::ExecutionResult = |methods|::call(state, size, 0x434c4143);
+    let after_timer: bool = |methods|::number(|methods|::call(state, size, 0x44414552), 1);
+    let breakpoint: |engine|::ExecutionResult = |methods|::call(state, size, 0x4c4c4143);
+    let after_breakpoint: bool = |methods|::number(|methods|::call(state, size, 0x44414552), 2);
+    loaded.outcome == |model|::Outcome::Success
+        && |methods|::error(timer, |execution|::ExecutionOutcome::UnresolvedService) && timer.host_request in |execution|::HostRequest::ReadTimer
+        && |methods|::error(breakpoint, |execution|::ExecutionOutcome::UnresolvedService) && breakpoint.host_request in |execution|::HostRequest::Breakpoint
+        && after_timer && after_breakpoint
+        && |methods|::number(|methods|::call(state, size, 0x50494b53), 1)
 }

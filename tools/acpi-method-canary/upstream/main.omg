@@ -48,6 +48,7 @@ data Query [copy] {
     mode: InputMode;
     field_query: FieldQuery;
     physical_base: u64;
+    debugger: |model|::DebugOutput;
     indices: |package_query|::Indices;
 }
 
@@ -63,7 +64,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request]] < table.aml");
             2
         }
     };
@@ -76,7 +77,17 @@ machine arguments(
 {
     mutable query: Query;
     mutable arg: [u8; 256];
-    let first: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]);
+    let initial: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]);
+    let debugger: bool = match initial {
+        |args|::ArgumentRead::Ok { length } -> argument_matches(@arg, length, "--debugger", 0),
+        _ -> false
+    };
+    query.debugger = match debugger { true -> |model|::DebugOutput::RequireService, false -> |model|::DebugOutput::NoDebugger };
+    let start: u64 = match debugger { true -> 2, false -> 1 };
+    let first: |args|::ArgumentRead = match debugger {
+        true -> |args|::ProcessArgumentReader::read_argument(start, @mutable arg[..]),
+        false -> initial
+    };
     query.mode = match first {
         |args|::ArgumentRead::Ok { length } -> match {
             argument_matches(@arg, length, "--tables", 0) -> InputMode::Installed,
@@ -90,7 +101,7 @@ machine arguments(
     let located: bool = query.mode == InputMode::Reserved || query.mode == InputMode::Nvs;
     let address_ok: bool = match located {
         false -> true,
-        true -> match |args|::ProcessArgumentReader::read_argument(2, @mutable arg[..]) {
+        true -> match |args|::ProcessArgumentReader::read_argument(start + 1, @mutable arg[..]) {
             |args|::ArgumentRead::Ok { length } -> {
                 let address: |integers|::IntegerResult = |string_numbers|::string_to_integer(|integers|::IntegerSize::EightBytes, @arg, length, |string_numbers|::ParseProfile::StrictDecimalHex);
                 query.physical_base = address.value;
@@ -99,8 +110,8 @@ machine arguments(
             _ -> false
         }
     };
-    let width_index: u64 = match { located -> 3, query.mode == InputMode::Single -> 1, _ -> 2 };
-    let width: |args|::ArgumentRead = match width_index == 1 {
+    let width_index: u64 = match { located -> start + 2, query.mode == InputMode::Single -> start, _ -> start + 1 };
+    let width: |args|::ArgumentRead = match width_index == start {
         true -> first, false -> |args|::ProcessArgumentReader::read_argument(width_index, @mutable arg[..])
     };
     query.width = match width {
@@ -256,7 +267,7 @@ machine execute(
         catalog_status != 0 -> catalog_status,
         admitted != |execution|::ExecutionOutcome::Success -> fail("invalid located table, checksum, or physical extent"),
         _ -> {
-            mutable prepared: |module_initialization|::Initialized = |module_initialization|::prepare_firmware_with_tables(input, terms.length, 1, size, 1024, 1024, |model|::DebugOutput::NoDebugger, locations, catalog);
+            mutable prepared: |module_initialization|::Initialized = |module_initialization|::prepare_firmware_with_tables(input, terms.length, 1, size, 1024, 1024, query.debugger, locations, catalog);
             finish(@mutable prepared, remaining_tables, query, size)
         }
     }
@@ -575,6 +586,8 @@ machine show_host(request: |execution|::HostRequest) reaches |proc_auth|::Standa
             service_receiver(named, path);
             |report|::hex(value);
         },
+        |execution|::HostRequest::ReadTimer -> |console|::Console::write_line("Timer 100-nanosecond ticks"),
+        |execution|::HostRequest::Breakpoint -> |console|::Console::write_line("BreakPoint"),
         |execution|::HostRequest::Sleep {milliseconds} -> {|console|::Console::write("Sleep milliseconds "); |report|::hex(milliseconds);},
         |execution|::HostRequest::Stall {microseconds} -> {|console|::Console::write("Stall microseconds "); |report|::hex(microseconds);},
         |execution|::HostRequest::Fatal {error_type, code, argument} -> {
