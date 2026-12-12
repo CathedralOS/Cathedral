@@ -311,3 +311,12 @@ decoder. Structural lookup retains the complete literal and end offset.
 Consumers evaluating the value select the DSDT integer width. ACPICA
 20250404 returned `FFFFFFFF` and `76543210` for Ones and the low half of
 `FEDCBA9876543210` in revision 1. Revision 2 retained all 64 bits.
+
+### Alias source lookup
+
+The loader searches from the declaring scope for a bare source NameSeg. An
+explicit parent prefix or absolute path selects its exact scope. The alias
+retains the source object ID. The [native loader fixture](../../../../../tools/acpi-loader-canary/alias_sources.omg)
+uses an ACPICA 20250404 SSDT with nested Devices. ACPICA returned 0x11 for
+the inherited source, 0x22 for the shadowing source and 0x11 for the explicit
+grandparent. Removing the root name makes the load fail atomically.
