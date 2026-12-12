@@ -10958,10 +10958,12 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   EFI guest independently queries PI DXE for current cache attributes and
   checks UC MMIO for the selected BAR and WB system RAM for its stack.
   [Firmware cache query](tools/edu-register-canary/README.md#firmware-cache-attributes-before-exitbootservices).
-  All 128 host-side
-  slot/pin queries matched ACPICA. A ring-3 driver still
-  needs a supervisor-only BAR mapping after the page-table switch, a routed
-  interrupt waiter, retirement and a fresh lease on relaunch.
+  All 128 host-side slot/pin queries matched ACPICA. The kernel now verifies the selected BAR's
+  identity-mapped, writable, supervisor-only, execute-disabled register page
+  under its active CR3. The dedicated IPC profile requires both witnesses.
+  [Guest translation checks](tools/edu-register-canary/README.md#kernel-translation-of-the-selected-register-page).
+  The ring-3 driver still needs a live register lease, a routed interrupt
+  waiter, retirement and a fresh lease on relaunch.
   The borrowed-RAM implementation of the installed work callback is blocked
   by [lifetime-qualified static callback selection](tools/edu-register-canary/README.md#borrowed-state-in-the-installed-interrupt-work-callback).
   The reduced Linux program and both passing controls isolate this dependency

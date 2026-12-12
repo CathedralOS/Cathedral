@@ -326,6 +326,22 @@ idle. It saves the old words, stages CPU 0 and masked level-triggered vector
 IOREGSEL. Each selector or data transfer uses one aligned 32-bit external
 access. The firmware retains its IDT throughout the test.
 
+## Kernel translation of the selected register page
+
+The `edu-window-test` boot profile asks for device ID 2 and runs the shared
+IPC lab. After activating the kernel page tables, the kernel enumerates the
+root bus and walks the active CR3 for the first page of the unique EDU BAR.
+It checks the identity translation, write permission at every level, a
+supervisor-only leaf, effective execute-disable and reserved bits in huge
+leaves. The witness reads page tables and leaves the register lease to the
+driver. [Page walk](../../source/kernel/boot/uefi/lab/memory/mapping/device_window.omg)
+
+The runner requires both `EDU supervisor translation verified` and the IPC
+lab's final `Returned(0)`. A relocated EDU at 18.0 passed. Without an EDU,
+IPC completed and the missing translation witness failed the device test.
+With two EDU functions, IPC also completed and the kernel emitted no witness.
+[Boot profile](../boot-harness-rs/profiles/edu-window.json)
+
 ## Borrowed state in the installed interrupt work callback
 
 The kernel's exclusive interrupt work owns the scheduler RAM. A register driver

@@ -1,0 +1,100 @@
+// Verify the translation for a discovered EDU BAR under the active kernel
+// root before a driver may use it. Reading page-table words grants no BAR
+// access. The register lease must separately establish its cache attributes.
+use lab/memory/bundle_stage.omg as stage;
+use {bootstrap_interrupts}/bundle_v2.omg;
+use {bootstrap_interrupts}/edu_discovery.omg as discovery;
+use {bootstrap_interrupts}/serial.omg;
+
+const FRAME: u64 = 0x000ffffffffff000;
+const NX: u64 = 0x8000000000000000;
+
+machine qualify(
+    root: u64,
+    bundle: @|bundle_v2|::ParsedBundle
+)
+    requires address::Bound == 18446744073709551616
+    crashes? Trap
+    crashes? Abort
+{
+    transition requested(bundle, 0) {
+        true ->
+            match |discovery|::root_bus() {
+                |discovery|::Endpoint::Found { device, function, base, pin } -> report(root, base),
+                _ -> {
+                }
+            },
+        false -> {
+        }
+    }
+}
+machine requested(
+    bundle: @|bundle_v2|::ParsedBundle,
+    index: u64
+) -> bool
+    requires index <= 30
+    terminates by 30 - index
+{
+    transition {
+        !bundle.valid || bundle.launch_count > 30 || index >= bundle.launch_count || index >= 30 -> false,
+        bundle.launches[index].has_device && bundle.launches[index].device_id == |discovery|::DEVICE_ID_EDU -> true,
+        _ -> requested(bundle, index + 1)
+    }
+}
+
+machine report(
+    root: u64,
+    base: u32
+)
+    requires address::Bound == 18446744073709551616
+    crashes? Trap
+    crashes? Abort
+{
+    mutable active: u64 = 0;
+    asm { read_cr3 active }
+    let valid: bool = root != 0 && active == root && base != 0 && (base & 0xfffff) == 0 && walk(root, base as u64, 39, false);
+    transition valid {
+        true -> |serial|::serial_slice("EDU supervisor translation verified\r\n"),
+        false -> |serial|::serial_slice("EDU supervisor translation unavailable\r\n")
+    }
+}
+
+machine walk(
+    table: u64,
+    address: u64,
+    shift: u64,
+    inherited_nx: bool
+) -> bool
+    requires address::Bound == 18446744073709551616 && shift <= 39
+    crashes? Abort
+    crashes? Trap
+    terminates by shift
+{
+    let word: u64 = |stage|::read_table_word(table, (address >> shift) & 511);
+    let nx: bool = inherited_nx || (word & NX) != 0;
+    transition {
+        (word & 3) != 3 -> false,
+        shift == 12 || ((shift == 30 || shift == 21) && (word & 128) != 0) -> leaf(word, address, shift, nx),
+        shift >= 21 && (word & FRAME) != 0 && (word & 128) == 0 -> walk(word & FRAME, address, shift - 9, nx),
+        _ -> false
+    }
+}
+
+// Require a supervisor leaf even where an ancestor already forbids user access.
+// Huge-leaf PAT occupies bit 12. Bits 13 up to the page size are reserved.
+machine leaf(
+    word: u64,
+    address: u64,
+    shift: u64,
+    nx: bool
+) -> bool
+    requires shift <= 39
+{
+    let mask: u64 = (1u64 << shift) - 1;
+    let frame: u64 = (word & FRAME) & ~mask;
+    let reserved: u64 = match shift > 12 {
+        true -> mask & 0x000fffffffffe000,
+        false -> 0
+    };
+    (word & 4) == 0 && nx && (word & reserved) == 0 && (address & ~mask) == frame
+}
