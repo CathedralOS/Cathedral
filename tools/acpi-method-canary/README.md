@@ -225,3 +225,15 @@ conversion accepts both the string `"01"` and a one-byte buffer.
 
 The failing cases also check that the method kept its original object count.
 Computed references in the target grammar of other operators remain open.
+
+## RefOf
+
+The native method fixture executes the ACPICA 20250404 AML for RefOf on a
+named integer, an alias, a Local, an Arg and an initially empty Local. The
+methods keep a reference, write a new value into the original location and
+read it through DerefOf. The direct name returned 0x2A. The alias, Local,
+Arg and initially empty Local returned 0x38, 0x33, 0x44 and 0x55. Passing
+the named reference to the Arg method also changed the caller's integer to
+0x44. The native run checks all seven observations and failed allocation
+when only one slot is available for a new cell and its reference.
+[Method fixture](reference_of.omg)
