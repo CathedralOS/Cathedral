@@ -22,6 +22,13 @@ scalars or stable IDs in caller-owned storage. Their callers retain source and
 definition custody and must use `result_graph::check_graph` before treating a
 returned graph as admitted export data, or use Program instead.
 
+During preparation, declared package members that name BufferFields capture
+their initial values in the existing arena. A fixed field wider than 32 bits
+and at most 64 bits uses two extra object slots for the Buffer and Integer
+representations. Its member retains both IDs in a table bounded by the
+64-object limit. Selecting a width on later calls allocates no slots.
+[Preparation and capacity checks](../../../../../tools/acpi-method-canary/static_field_members.omg)
+
 Objects are not reclaimed: repeated calls eventually return Capacity at 64
 allocated slots. Current Package copies retain bounded child IDs and do not
 perform recursive expansion. Cyclic results are finite identity graphs, not

@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Read declared Package field members after the namespace is complete and
+// before AML can change their backing. Per-call DSDT widths share one Program.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/buffer_field_values.omg as fields;
+use {execution}/execution_names.omg;
+use {integer_helpers}/integers.omg;
+use {integer_helpers}/buffer_fields.omg;
+
+public data WideMember [copy] {
+    member: u64;
+    integer: u64;
+    buffer: u64;
+}
+public data WideMembers [copy] {
+    count: u64;
+    entries: [WideMember; 64];
+}
+
+machine capture(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    wide: @mutable WideMembers,
+    at: u64,
+    end: u64
+) -> |model|::Outcome
+    requires at <= 64
+    terminates by 64 - at
+{
+    transition {
+        at >= end -> |model|::Outcome::Success,
+        at >= 64 || end > store.space.object_count || store.space.object_count > 64 -> |model|::Outcome::InvalidState,
+        _ -> {
+            let value: |model|::Value = store.space.objects[at].value;
+            let status: |model|::Outcome = match value {
+                |model|::Value::NameReference { name, scope } -> {
+                    let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, name, scope);
+                    match found.outcome == |model|::Outcome::Success && found.object < end && found.object < 64 {
+                        true -> capture_named(input, length, unit, store, wide, at, found.object),
+                        false -> |model|::Outcome::Success
+                    }
+                },
+                _ -> |model|::Outcome::Success
+            };
+            transition status {
+                |model|::Outcome::Success -> capture(input, length, unit, store, wide, at + 1, end),
+                _ -> status
+            }
+        }
+    }
+}
+
+machine capture_named(
+    input: @[u8; 1024],
+    source_length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    wide: @mutable WideMembers,
+    member: u64,
+    id: u64
+) -> |model|::Outcome
+    requires member < 64 && id < 64
+{
+    let value: |model|::Value = store.space.objects[id].value;
+    let sized: bool = match value {
+        |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> bit_length > 32 && bit_length <= 64,
+        _ -> false
+    };
+    transition value in |model|::Value::BufferField || value in |model|::Value::VariableBufferField {
+        false -> |model|::Outcome::Success,
+        true -> {
+            let read: |fields|::FieldValueRead = |fields|::read(input, source_length, unit, store, id, |integers|::IntegerSize::FourBytes);
+            transition read {
+                |fields|::FieldValueRead::Failure { reason } -> failure(reason),
+                |fields|::FieldValueRead::Integer { number } -> {
+                    store.space.objects[member].value = |model|::Value::Integer { number: number };
+                    |model|::Outcome::Success
+                },
+                |fields|::FieldValueRead::Buffer { length, bytes } ->
+                    match sized {
+                        true -> add_wide(store, wide, member, length, bytes),
+                        false -> {
+                            set_buffer(store, member, length, bytes);
+                            |model|::Outcome::Success
+                        }
+                    }
+            }
+        }
+    }
+}
+machine set_buffer(
+    store: @mutable |model|::ObjectStore,
+    id: u64,
+    length: u64,
+    bytes: [u8; 256]
+)
+    requires id < 64
+{
+    store.bytes.blocks[id] = |model|::ByteBlock { initialized: true, length: length, bytes: bytes };
+    store.space.objects[id].value = |model|::Value::Buffer {
+        buffer_storage: |model|::BufferStorage::Owned { buffer_owner: id }
+    };
+}
+machine failure(
+    reason: |fields|::FieldReadFailure
+) -> |model|::Outcome {
+    match reason {
+        |fields|::FieldReadFailure::Capacity -> |model|::Outcome::Capacity,
+        |fields|::FieldReadFailure::WorkLimit -> |model|::Outcome::WorkLimit,
+        |fields|::FieldReadFailure::ReferenceCycle -> |model|::Outcome::ReferenceCycle,
+        |fields|::FieldReadFailure::UnsupportedValue -> |model|::Outcome::UnsupportedSyntax,
+        |fields|::FieldReadFailure::InvalidState -> |model|::Outcome::InvalidState,
+        _ -> |model|::Outcome::BadEncoding
+    }
+}
+
+// Keep a stable object for each representation. Switching DSDT width never
+// invalidates a Buffer ID previously returned through the public Program.
+machine add_wide(
+    store: @mutable |model|::ObjectStore,
+    wide: @mutable WideMembers,
+    member: u64,
+    length: u64,
+    bytes: [u8; 256]
+) -> |model|::Outcome
+    requires member < 64
+{
+    let i: u64 = wide.count;
+    transition {
+        i >= 64 || store.space.object_count > 62 -> |model|::Outcome::Capacity,
+        _ -> {
+            let integer: |model|::Read = |namespace|::allocate_mut(@mutable store.space, |model|::Value::Uninitialized);
+            let buffer: |model|::Read = |namespace|::allocate_mut(@mutable store.space, |model|::Value::Uninitialized);
+            transition integer.outcome == |model|::Outcome::Success && buffer.outcome == |model|::Outcome::Success && buffer.value < 64 && integer.value < 64 {
+                false -> |model|::Outcome::Capacity,
+                true -> {
+                    set_buffer(store, buffer.value, length, bytes);
+                    let bits: |integers|::IntegerResult = |buffer_fields|::field_to_integer(|integers|::IntegerSize::EightBytes, @bytes, length, 0, 64);
+                    store.space.objects[integer.value].value = |model|::Value::Integer { number: bits.value };
+                    store.space.objects[member].value = |model|::Value::Reference {
+                        kind: |model|::ReferenceKind::Named,
+                        object_id: integer.value
+                    };
+                    wide.entries[i] = WideMember { member: member, integer: integer.value, buffer: buffer.value };
+                    wide.count = i + 1;
+                    |model|::Outcome::Success
+                }
+            }
+        }
+    }
+}
+machine select(
+    store: @mutable |model|::ObjectStore,
+    wide: @WideMembers,
+    size: |integers|::IntegerSize,
+    at: u64
+) -> |model|::Outcome
+    requires at <= 64
+    terminates by 64 - at
+{
+    transition {
+        at >= wide.count -> |model|::Outcome::Success,
+        at >= 64 || wide.count > 64 -> |model|::Outcome::InvalidState,
+        _ -> {
+            let item: WideMember = wide.entries[at];
+            let status: |model|::Outcome = select_member(store, item, size);
+            transition status {
+                |model|::Outcome::Success -> select(store, wide, size, at + 1),
+                _ -> status
+            }
+        }
+    }
+}
+machine select_member(
+    store: @mutable |model|::ObjectStore,
+    item: WideMember,
+    size: |integers|::IntegerSize
+) -> |model|::Outcome {
+    let n: u64 = store.space.object_count;
+    transition {
+        n > 64 || item.member >= n || item.integer >= n || item.buffer >= n || item.member >= 64 || item.integer >= 64 || item.buffer >= 64 ->
+            |model|::Outcome::InvalidState,
+        _ -> {
+            let value: |model|::Value = store.space.objects[item.member].value;
+            match value {
+                |model|::Value::Reference { kind, object_id } ->
+                    match kind == |model|::ReferenceKind::Named && (object_id == item.integer || object_id == item.buffer) {
+                        true -> {
+                            let target: u64 = match size {
+                                |integers|::IntegerSize::FourBytes -> item.buffer,
+                                _ -> item.integer
+                            };
+                            let status: |model|::Outcome = match target == item.integer {
+                                true -> refresh_integer(store, item.integer, item.buffer),
+                                false -> |model|::Outcome::Success
+                            };
+                            transition status {
+                                |model|::Outcome::Success -> {
+                                    store.space.objects[item.member].value = |model|::Value::Reference { kind: kind, object_id: target };
+                                    status
+                                },
+                                _ -> status
+                            }
+                        },
+                        false -> |model|::Outcome::Success
+                    },
+                _ -> |model|::Outcome::Success
+            }
+        }
+    }
+}
+
+machine refresh_integer(
+    store: @mutable |model|::ObjectStore,
+    integer: u64,
+    buffer: u64
+) -> |model|::Outcome
+    requires integer < 64 && buffer < 64
+{
+    let block: |model|::ByteBlock = store.bytes.blocks[buffer];
+    transition block.initialized && block.length > 4 && block.length <= 8 {
+        true -> {
+            let number: |integers|::IntegerResult = |buffer_fields|::field_to_integer(|integers|::IntegerSize::EightBytes, @block.bytes, block.length, 0, 64);
+            store.space.objects[integer].value = |model|::Value::Integer { number: number.value };
+            |model|::Outcome::Success
+        },
+        false -> |model|::Outcome::InvalidState
+    }
+}

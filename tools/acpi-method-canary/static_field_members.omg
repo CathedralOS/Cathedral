@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {integers}/integers.omg;
+use {execution}/execution_model.omg as execution;
+use {execution}/engine.omg;
+
+use objects.omg;
+use {aml}/byte_storage.omg;
+
+// Same TermList as ACPICA 20250404 with DSDT revisions 1 and 2.
+const TERMS:[u8;316] = [
+    0x08, 0x44, 0x41, 0x54, 0x41, 0x11, 0x0b, 0x0a, 0x08, 0x12, 0x34, 0x56,
+    0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x8b, 0x44, 0x41, 0x54, 0x41, 0x01, 0x46,
+    0x57, 0x52, 0x44, 0x5b, 0x13, 0x44, 0x41, 0x54, 0x41, 0x0a, 0x04, 0x0a,
+    0x0c, 0x46, 0x56, 0x41, 0x52, 0x8f, 0x44, 0x41, 0x54, 0x41, 0x00, 0x57,
+    0x49, 0x44, 0x45, 0x06, 0x46, 0x57, 0x52, 0x44, 0x41, 0x4c, 0x49, 0x41,
+    0x08, 0x46, 0x50, 0x43, 0x4b, 0x12, 0x15, 0x04, 0x41, 0x4c, 0x49, 0x41,
+    0x46, 0x56, 0x41, 0x52, 0x57, 0x49, 0x44, 0x45, 0x12, 0x06, 0x01, 0x46,
+    0x56, 0x41, 0x52, 0x14, 0x0c, 0x43, 0x4c, 0x52, 0x30, 0x00, 0x70, 0x00,
+    0x57, 0x49, 0x44, 0x45, 0x14, 0x15, 0x46, 0x57, 0x4d, 0x54, 0x00, 0xa4,
+    0x89, 0x46, 0x50, 0x43, 0x4b, 0x01, 0x0b, 0x34, 0x56, 0x00, 0x0a, 0x00,
+    0x0a, 0x00, 0x14, 0x15, 0x46, 0x56, 0x4d, 0x54, 0x00, 0xa4, 0x89, 0x46,
+    0x50, 0x43, 0x4b, 0x01, 0x0b, 0x41, 0x03, 0x00, 0x0a, 0x00, 0x0a, 0x00,
+    0x14, 0x18, 0x46, 0x4e, 0x45, 0x57, 0x00, 0x43, 0x4c, 0x52, 0x30, 0xa4,
+    0x89, 0x46, 0x50, 0x43, 0x4b, 0x01, 0x0a, 0x00, 0x00, 0x0a, 0x00, 0x0a,
+    0x00, 0x14, 0x14, 0x4e, 0x45, 0x53, 0x54, 0x00, 0xa4, 0x83, 0x88, 0x83,
+    0x88, 0x46, 0x50, 0x43, 0x4b, 0x0a, 0x03, 0x00, 0x00, 0x00, 0x14, 0x10,
+    0x51, 0x54, 0x59, 0x50, 0x00, 0xa4, 0x8e, 0x88, 0x46, 0x50, 0x43, 0x4b,
+    0x0a, 0x02, 0x00, 0x14, 0x13, 0x51, 0x56, 0x41, 0x4c, 0x00, 0xa4, 0x72,
+    0x83, 0x88, 0x46, 0x50, 0x43, 0x4b, 0x0a, 0x02, 0x00, 0x01, 0x00, 0x14,
+    0x10, 0x51, 0x42, 0x55, 0x46, 0x00, 0xa4, 0x83, 0x88, 0x46, 0x50, 0x43,
+    0x4b, 0x0a, 0x02, 0x00, 0x14, 0x1b, 0x45, 0x44, 0x49, 0x54, 0x00, 0x70,
+    0x0a, 0x2a, 0x88, 0x46, 0x50, 0x43, 0x4b, 0x0a, 0x02, 0x00, 0xa4, 0x83,
+    0x88, 0x46, 0x50, 0x43, 0x4b, 0x0a, 0x02, 0x00, 0x14, 0x0b, 0x42, 0x41,
+    0x4b, 0x57, 0x00, 0xa4, 0x57, 0x49, 0x44, 0x45, 0x14, 0x1f, 0x51, 0x42,
+    0x57, 0x52, 0x00, 0x70, 0x0a, 0x77, 0x88, 0x83, 0x88, 0x46, 0x50, 0x43,
+    0x4b, 0x0a, 0x02, 0x00, 0x00, 0x00, 0xa4, 0x83, 0x88, 0x46, 0x50, 0x43,
+    0x4b, 0x0a, 0x02, 0x00
+];
+public machine check()->bool {
+    mutable input:[u8;1024];copy(@mutable input,0);
+    width(input,|integers|::IntegerSize::FourBytes) && width(input,|integers|::IntegerSize::EightBytes) && mixed(input) && capacity(input)
+}
+machine width(input:[u8;1024],size:|integers|::IntegerSize)->bool {
+    mutable prepared:|program|::Prepared=|program|::prepare_program(input,TERMS.length,1,64,128);
+    let st:@mutable |program|::Program=@mutable prepared.program;
+    let narrow:bool=size==|integers|::IntegerSize::FourBytes;
+    let word:[u8;2]=[0x41,0x03];
+    let wide:[u8;8]=[0x12,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0];
+    let changed:[u8;8]=[0x77,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0];
+    let zero:[u8;8]=[0,0,0,0,0,0,0,0];
+    let first:bool=number(call(st,size,FNEW),|integers|::integer_mask(size));
+    let fixed:bool=number(call(st,size,FWMT),0);
+    let variable:bool=number(call(st,size,FVMT),1);
+    let nested:|engine|::ExecutionResult=call(st,size,NEST);
+    let nested_ok:bool=|objects|::bytes(st,nested,|byte_storage|::ByteKind::Buffer,@word[..]);
+    let kind:bool=number(call(st,size,QTYP),match narrow {true->3,false->1});
+    let value:bool=number(call(st,size,QVAL),|integers|::normalize(size,0xf0debc9a78563413));
+    let result:|engine|::ExecutionResult=call(st,size,QBUF);
+    let read:bool=match narrow {true->|objects|::bytes(st,result,|byte_storage|::ByteKind::Buffer,@wide[..]),false->number(result,0xf0debc9a78563412)};
+    let write:|engine|::ExecutionResult=call(st,size,QBWR);
+    let write_ok:bool=match narrow {
+        true->|objects|::bytes(st,write,|byte_storage|::ByteKind::Buffer,@changed[..]),
+        false->(write.outcome==|execution|::ExecutionOutcome::UnsupportedValue && !write.has_value)
+    };
+    let reread:bool=number(call(st,size,QVAL),match narrow {true->0x78563478,false->0xf0debc9a78563413});
+    let edit:bool=number(call(st,size,EDIT),42);
+    let edited:bool=number(call(st,size,QTYP),1);
+    let backing:|engine|::ExecutionResult=call(st,size,BAKW);
+    let backing_ok:bool=match narrow {true->|objects|::bytes(st,backing,|byte_storage|::ByteKind::Buffer,@zero[..]),false->number(backing,0)};
+    prepared.outcome==|model|::Outcome::Success && first && fixed && variable && nested_ok && kind && value && read && write_ok && reread && edit && edited && backing_ok
+}
+machine mixed(input:[u8;1024])->bool {
+    mutable prepared:|program|::Prepared=|program|::prepare_program(input,TERMS.length,1,64,128);
+    let st:@mutable |program|::Program=@mutable prepared.program;
+    let narrow:|integers|::IntegerSize=|integers|::IntegerSize::FourBytes;
+    let wide:|integers|::IntegerSize=|integers|::IntegerSize::EightBytes;
+    let held:|engine|::ExecutionResult=call(st,narrow,QBUF);
+    let written:|engine|::ExecutionResult=call(st,narrow,QBWR);
+    let sum:bool=number(call(st,wide,QVAL),0xf0debc9a78563478);
+    let edit:bool=number(call(st,wide,EDIT),42);
+    let edited:bool=number(call(st,narrow,QBUF),42);
+    let bytes:[u8;8]=[0x77,0x34,0x56,0x78,0x9a,0xbc,0xde,0xf0];
+    sum && edit && edited && |objects|::bytes(st,held,|byte_storage|::ByteKind::Buffer,@bytes[..])
+         && |objects|::bytes(st,written,|byte_storage|::ByteKind::Buffer,@bytes[..])
+}
+machine capacity(input:[u8;1024])->bool {
+    mutable full:[u8;1024]=input;
+    let at:u64=TERMS.length;
+    // Name(XTRA,Package(20){WIDE,...}) uses 20 existing member slots.
+    full[at]=8;full[at+1]=88;full[at+2]=84;full[at+3]=82;full[at+4]=65;full[at+5]=0x12;
+    full[at+6]=0x43;full[at+7]=5;full[at+8]=20;
+    names(@mutable full,0);
+    let failed:|program|::Prepared=|program|::prepare_program(full,at+89,1,64,128);
+    failed.outcome==|model|::Outcome::Capacity && !failed.program.loaded && failed.program.store.space.object_count==0
+}
+machine names(out:@mutable [u8;1024],i:u64) requires i<=20 terminates by 20-i {
+    transition i<20 {
+        true -> {let at:u64=TERMS.length+9+4*i;out[at]=87;out[at+1]=73;out[at+2]=68;out[at+3]=69;names(out,i+1)},
+        false -> {}
+    }
+}
+machine number(r:|engine|::ExecutionResult,n:u64)->bool {
+    r.outcome==|execution|::ExecutionOutcome::Success && r.has_value && r.value.initialized && r.value.number==n
+}
+machine call(st:@mutable |program|::Program,size:|integers|::IntegerSize,name:u32)->|engine|::ExecutionResult {
+    mutable path:|model|::Path;path.absolute=true;path.count=1;path.segments[0]=name;
+    mutable args:[|model|::Value;7];
+    |program|::run_program_limited(st,path,@args,0,size,128,10,128)
+}
+machine copy(
+    out: @mutable [u8; 1024],
+    i: u64
+)
+    requires i <= 316
+    terminates by 316 - i
+{
+    transition i < TERMS.length {
+        true -> {
+            out[i] = TERMS[i];
+            copy(out, i + 1)
+        },
+        false -> {
+        }
+    }
+}
+
+const FNEW:u32=0x57454e46;
+const FWMT:u32=0x544d5746;
+const FVMT:u32=0x544d5646;
+const NEST:u32=0x5453454e;
+const QTYP:u32=0x50595451;
+const QVAL:u32=0x4c415651;
+const QBUF:u32=0x46554251;
+const QBWR:u32=0x52574251;
+const EDIT:u32=0x54494445;
+const BAKW:u32=0x574b4142;
