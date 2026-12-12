@@ -255,9 +255,9 @@ identifies a second valid image.
 In the iASL fixture the inner and outer methods declare private names.
 ACPICA and Cathedral return 5 to the outer method, and the method installed
 by the SSDT returns 49 for argument 7. Both systems preserve the result
-from the first successful load on a duplicate request. Region input,
-installation inside a table initializer and changes
-after device initialization begins still have separate service boundaries.
+from the first successful load on a duplicate request. OperationRegion input and changes after device initialization begins retain
+their service boundaries. A module initializer can install a table from a
+checked Buffer.
 [Method and transaction checks](../../../../../tools/acpi-method-canary/table_resume.omg)
 
 ## PCI configuration region address metadata
@@ -326,14 +326,28 @@ A caller without a catalog observes UnresolvedService.
 The firmware preparer accepts a catalog before it starts the DSDT. A LoadTable
 miss in a module statement, or in a method called by that statement, contributes
 Zero to the suspended expression. The initializer resumes at the same AML
-position with its remaining budget. A matching definition block still requires
-the nested table installer during initialization.
+position with its remaining budget. A matching definition block is installed at its selected root. Each nested
+initializer gets fresh locals and the remaining AML budget. The loader
+reserves its source range and header before executing it, so an active table
+cannot load itself. The parent resumes with its private bindings and the new
+permanent definitions. A child failure discards the enclosing installation.
 
 An iASL DSDT increments a counter while constructing the signature, stores the
 lookup result, declares a name in the branch taken on Zero, and then performs a
 second lookup as a standalone statement. With an empty catalog, ACPICA 20250404
 reports 42 from the branch, one evaluation of the selector and a zero status.
 [Module and method fixtures](../../../../../tools/acpi-method-canary/catalog_loads.omg)
+
+A second iASL DSDT calls a method which declares TEMP and loads a child
+SSDT. That table doubles the counter and loads a grandchild which adds
+sixteen and defines PLUS. The child then increments the counter once more.
+ACPICA 20250404 and Cathedral report 24 to the caller, 19 for the counter,
+Ones in the Load target, and 22 from PLUS. A repeated active image reports
+InvalidTarget. The native test also exhausts a transaction's budget, checks
+the original counter, then retries the same source unit. The catalog runner
+admits a DSDT and fifteen nested OEM blocks in the sixteen source slots.
+Requesting another block reports Capacity.
+[Nested initializer and rollback fixture](../../../../../tools/acpi-method-canary/nested_tables.omg)
 
 The 524-byte DSDT calls a method in a 59-byte OEM1 definition block and
 selects a second, 43-byte OEM1 by its table ID. ACPICA 20250404 returns 49 on
