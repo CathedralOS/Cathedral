@@ -763,25 +763,113 @@ public machine bind_mut(
         space.entries[index] = merged;
         |model|::Outcome::Success
     }
-    machine room(
-        space: @mutable |model|::Namespace,
-        candidate: |model|::Entry
-    ) -> |model|::Outcome {
-        let index: u64 = space.count;
-        transition index < 32 {
-            true -> append(space, candidate, index),
-            _ -> (|model|::Outcome::Capacity)
+}
+
+machine room(
+    space: @mutable |model|::Namespace,
+    candidate: |model|::Entry
+) -> |model|::Outcome {
+    let index: u64 = space.count;
+    transition index < 32 {
+        true -> append(space, candidate, index),
+        _ -> (|model|::Outcome::Capacity)
+    }
+}
+machine append(
+    space: @mutable |model|::Namespace,
+    candidate: |model|::Entry,
+    index: u64
+) -> |model|::Outcome
+    requires index < 32
+{
+    space.entries[index] = candidate;
+    space.count = index + 1;
+    |model|::Outcome::Success
+}
+
+// Method-created names may live below the executing Method itself. Both
+// levels and objects already present at the requested path are collisions.
+// A successful creation appends exactly one entry, so frame exit can retire it.
+public machine bind_created(
+    space: @mutable |model|::Namespace,
+    method: |model|::Path,
+    path: |model|::Path,
+    object: u64
+) -> |model|::Outcome {
+    let up: |model|::PathResult = |names|::parent(path);
+    transition {
+        space.count > 32 || space.object_count > 64 || object >= space.object_count || !path.absolute || !|names|::path_valid(path) || up.outcome != |model|::Outcome::Success ->
+            |model|::Outcome::InvalidState,
+        locate($space, path).outcome == |model|::Outcome::Success -> |model|::Outcome::NameCollision,
+        _ -> {
+            let parent: |model|::Lookup = locate($space, up.value);
+            transition parent.outcome == |model|::Outcome::Success && parent.index < space.count && parent.index < 32 {
+                false -> |model|::Outcome::MissingLevel,
+                true -> {
+                    let entry: |model|::Entry = space.entries[parent.index];
+                    let method_parent: bool = entry.has_object && entry.object < space.object_count && entry.object < 64 && |names|::path_equal(
+                        method,
+                        up.value
+                    ) && space.objects[entry.object].value in |model|::Value::Method;
+                    transition entry.has_level || method_parent {
+                        true ->
+                            room(
+                                space,
+                                |model|::Entry {
+                                    path: path,
+                                    has_level: false,
+                                    level: |model|::LevelKind::Scope,
+                                    has_object: true,
+                                    object: object,
+                                    alias: false
+                                }
+                            ),
+                        false -> |model|::Outcome::MissingLevel
+                    }
+                }
+            }
         }
     }
-    machine append(
+}
+
+// Only entries appended by the active invocation are retired. Stable object
+// IDs are left allocated, so a saved reference cannot select a later field.
+public machine retire_created(
+    space: @mutable |model|::Namespace,
+    base: u64
+) {
+    let end: u64 = space.count;
+    transition end <= 32 && base < end {
+        true -> clear(space, base, end),
+        false -> {
+        }
+    }
+    machine clear(
         space: @mutable |model|::Namespace,
-        candidate: |model|::Entry,
-        index: u64
-    ) -> |model|::Outcome
-        requires index < 32
+        base: u64,
+        end: u64
+    )
+        requires end <= 32
+        terminates by end
     {
-        space.entries[index] = candidate;
-        space.count = index + 1;
-        |model|::Outcome::Success
+        transition base < end {
+            true -> {
+                let index: u64 = end - 1;
+                let entry: |model|::Entry = space.entries[index];
+                match entry.has_object && entry.object < space.object_count && entry.object < 64 {
+                    true -> {
+                        space.objects[entry.object].value = |model|::Value::Uninitialized;
+                    },
+                    false -> {
+                    }
+                };
+                mutable empty: |model|::Entry;
+                space.entries[index] = empty;
+                space.count = index;
+                clear(space, base, index)
+            },
+            false -> {
+            }
+        }
     }
 }

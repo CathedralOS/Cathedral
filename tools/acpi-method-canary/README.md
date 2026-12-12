@@ -470,6 +470,23 @@ arithmetic controls produce 0x11 for One plus the String "10" and 0x1222
 for subtracting one Buffer from another. Zero width, an out-of-range end,
 a dynamic width and a truncated width operand all leave the namespace empty.
 
+### Fields declared inside a method
+
+A method can create all five fixed-width fields and a variable-width
+CreateField from evaluated operands. Repeated calls can use the same name.
+A nested call preserves the caller’s field, and leaving either call removes
+its own names, including absolute names. Reads through the original Buffer
+still see writes made before an error or work-limit exit. A saved reference
+to a retired descriptor cannot access the backing. [Method fixture](method_fields.omg)
+and [ACPI 6.6 Method lifetime](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#method-declare-control-method)
+
+At both DSDT widths, ACPIExec 20250404 and Cathedral read the same Word,
+DWord, QWord, bit and 12-bit values. A String source beginning with `A`
+produces byte 65, and Integer and Buffer sources containing 66 produce 66.
+A Package source fails. Cathedral checks the selected range at declaration,
+including an unused bit field starting at Ones that ACPICA allowed in the
+fixture. All declarations use the bounded in-memory Buffer store.
+
 ## Relational operands
 
 The method fixture exercises LEqual, LLess, LGreater and their negated

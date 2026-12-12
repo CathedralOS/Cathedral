@@ -430,6 +430,10 @@ CreateField declarations with literal bit ranges now produce Buffer reads of
 the declared width, including one-bit fields. Fixed fields larger than the
 active Integer width also return Buffers. [32-bit and 64-bit method checks](tools/acpi-method-canary/README.md#variable-width-buffer-fields)
 
+Methods can declare temporary BufferFields from evaluated source, index and
+width operands. Names retire on return, error and work exhaustion. The caller
+retains its own fields across a nested invocation. [Method-local field checks](tools/acpi-method-canary/README.md#fields-declared-inside-a-method)
+
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
 External fixture provenance remains explicit; no firmware dumps or externally
