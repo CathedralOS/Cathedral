@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use {aml}/model.omg;
+use {aml}/name_text.omg;
+use {aml}/byte_storage.omg;
 use {pipeline}/program.omg;
 use {execution}/engine.omg;
 use {execution}/execution_model.omg as execution;
@@ -13,51 +15,79 @@ use {system}/console.omg;
 use {system}/filesystem.omg as fs;
 use report.omg;
 
+data Query [copy] {
+    width: u64;
+    path: |model|::Path;
+    named: bool;
+}
+
 public machine entry()
     blocks?
     reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardInput + |proc_auth|::StandardOutput + |proc_exit|::ProcessExit
     terminates?
 {
-    let width: u64 = argument_width();
-    let code: i32 = match width == 32 || width == 64 {
+    let query: Query = arguments();
+    let code: i32 = match query.width == 32 || query.width == 64 {
         true -> {
             mutable table: [u8; 1061];
-            blocks? read(@mutable table, 0, width)
+            blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method <32|64> < table.aml");
+            |console|::Console::write_line("usage: upstream-method <32|64> [absolute-method-path] < table.aml");
             2
         }
     };
     |proc_exit|::ProcessExit::exit_process(code);
 }
 
-machine argument_width(
-) -> u64
+machine arguments(
+) -> Query
     reaches |proc_auth|::ProcessArguments
 {
-    mutable bytes: [u8; 3];
-    let extra: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(2, @mutable bytes[..]);
-    transition extra in |args|::ArgumentRead::End {
-        false -> 0,
-        true ->
-            match |args|::ProcessArgumentReader::read_argument(1, @mutable bytes[..]) {
-                |args|::ArgumentRead::Ok { length } ->
-                    match {
-                        length == 2 && bytes[0] == 51 && bytes[1] == 50 -> 32,
-                        length == 2 && bytes[0] == 54 && bytes[1] == 52 -> 64,
-                        _ -> 0
-                    },
+    mutable query: Query;
+    mutable arg: [u8; 256];
+    let width: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(1, @mutable arg[..]);
+    query.width = match width {
+        |args|::ArgumentRead::Ok { length } ->
+            match {
+                length == 2 && arg[0] == 51 && arg[1] == 50 -> 32,
+                length == 2 && arg[0] == 54 && arg[1] == 52 -> 64,
                 _ -> 0
-            }
-    }
+            },
+        _ -> 0
+    };
+    query.path.absolute = true;
+    query.path.count = 1;
+    query.path.segments[0] = 0x4e49414d;
+    let method: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(2, @mutable arg[..]);
+    match method {
+        |args|::ArgumentRead::End -> {
+        },
+        |args|::ArgumentRead::Ok { length } -> {
+            let path: |model|::PathResult = |name_text|::parse(@arg, length);
+            let extra: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(3, @mutable arg[..]);
+            match extra in |args|::ArgumentRead::End && path.outcome == |model|::Outcome::Success && path.value.absolute && path.value.count > 0 {
+                true -> {
+                    query.named = true;
+                    query.path = path.value;
+                },
+                false -> {
+                    query.width = 0;
+                }
+            };
+        },
+        _ -> {
+            query.width = 0;
+        }
+    };
+    query
 }
 
 // One sentinel byte distinguishes the largest accepted input from trailing bytes.
 machine read(
     table: @mutable [u8; 1061],
     at: u64,
-    width: u64
+    query: Query
 ) -> i32
     requires at <= 1061
     blocks?
@@ -70,8 +100,8 @@ machine read(
             match blocks? |console|::Console::read_stdin_bytes(@mutable table[at..1061]) {
                 |fs|::IoResult::Ok { count } ->
                     match {
-                        count == 0 -> run(@table[0..at], width),
-                        count <= 1061 - at -> blocks? read(table, at + count, width),
+                        count == 0 -> run(@table[0..at], query),
+                        count <= 1061 - at -> blocks? read(table, at + count, query),
                         _ -> fail("invalid read length")
                     },
                 _ -> fail("could not read table")
@@ -81,7 +111,7 @@ machine read(
 
 machine run(
     table: @[u8],
-    width: u64
+    query: Query
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
@@ -94,14 +124,14 @@ machine run(
     transition {
         parsed.error != 0 || (parsed.value.length as u64) != table.length || table.length < 36 || table.length > 1060 ->
             fail("invalid DSDT or SSDT header, length, or checksum"),
-        dsdt && ((parsed.value.revision < 2) != (width == 32)) -> fail("width disagrees with the DSDT revision"),
-        _ -> execute(@table[36..table.length], width)
+        dsdt && ((parsed.value.revision < 2) != (query.width == 32)) -> fail("width disagrees with the DSDT revision"),
+        _ -> execute(@table[36..table.length], query)
     }
 }
 
 machine execute(
     terms: @[u8],
-    width: u64
+    query: Query
 ) -> i32
     reaches |proc_auth|::StandardOutput
 {
@@ -114,21 +144,19 @@ machine execute(
             3
         },
         true -> {
-            mutable path: |model|::Path;
-            path.absolute = true;
-            path.count = 1;
-            path.segments[0] = 0x4e49414d;
             mutable args: [|model|::Value; 7];
-            let size: |integers|::IntegerSize = match width == 32 {
+            let size: |integers|::IntegerSize = match query.width == 32 {
                 true -> |integers|::IntegerSize::FourBytes,
                 false -> |integers|::IntegerSize::EightBytes
             };
-            let result: |engine|::ExecutionResult = |program|::run_program(@mutable prepared.program, path, @args, 0, size, 1024);
+            let result: |engine|::ExecutionResult = |program|::run_program(@mutable prepared.program, query.path, @args, 0, size, 1024);
             transition {
                 result.outcome != |execution|::ExecutionOutcome::Success -> {
+                    |report|::label(query.path, query.named);
                     |report|::method_error(result.outcome, result.fault_offset);
                     4
                 },
+                query.named -> named_result(@prepared.program, query.path, result),
                 !result.has_value || !result.value.initialized -> fail("MAIN did not return an Integer"),
                 _ -> {
                     |console|::Console::write("MAIN returned ");
@@ -140,6 +168,42 @@ machine execute(
                 }
             }
         }
+    }
+}
+
+machine named_result(
+    state: @|program|::Program,
+    path: |model|::Path,
+    result: |engine|::ExecutionResult
+) -> i32
+    reaches |proc_auth|::StandardOutput
+{
+    |report|::label(path, true);
+    transition {
+        !result.has_value -> fail("returned no value"),
+        result.value.initialized -> {
+            |console|::Console::write("Integer ");
+            |report|::hex(result.value.number);
+            0
+        },
+        _ ->
+            match result.operand {
+                |execution|::Operand::Object { object_id } -> {
+                    let value: |byte_storage|::ByteRead = |byte_storage|::read_bytes(@state.source, state.length, state.unit, @state.store, object_id);
+                    transition value.outcome == |byte_storage|::ByteOutcome::Success && value.length <= 256 {
+                        true -> {
+                            match value.kind {
+                                |byte_storage|::ByteKind::String -> |console|::Console::write("String "),
+                                |byte_storage|::ByteKind::Buffer -> |console|::Console::write("Buffer ")
+                            };
+                            |report|::byte_result(@value.bytes, value.length);
+                            0
+                        },
+                        false -> fail("returned an object outside the Integer/String/Buffer output profile")
+                    }
+                },
+                _ -> fail("returned an unsupported value")
+            }
     }
 }
 
