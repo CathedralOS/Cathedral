@@ -23,12 +23,23 @@ runtime. In the nested case, the parent supplies a synthetic display and input
 over the launch connector. The kernel still handles process startup, memory,
 IPC and teardown.
 
-The [supervisor](driver/process/nested.omg) starts two successive parents
-with the same launch loans. Each [parent](driver/process/parent.omg) runs
+The [supervisor](../supervision/process/scenarios/matrix.omg) starts three
+successive parents with the same launch loans. Each [parent](driver/process/parent.omg) runs
 three rounds of [service checks](driver/process/behavior.omg), collecting
 each subtree and checking its budget. It starts one last replacement,
 queries its view and exits with descendants still live. The supervisor
 checks that the kernel reclaims the whole tree.
+
+| Case | Grant to the Matrix | What its peers must observe |
+| --- | --- | --- |
+| Standard | 240 × 450, Enter, four surfaces | Three 240 × 150 views, translated input, clipping, resize and revocation |
+| Compact | 120 × 330, no keys, one surface | Three 120 × 110 views, a click in the last view, no Enter event and refusal of a second surface |
+| Restored | Same as standard | The original behavior again after the restricted case |
+
+The supervisor prints one line after each successful collection. A missing
+completion or a wrong configuration stops the suite before the final marker.
+The [runner](../supervision/README.md#one-boot-for-several-scenarios)
+checks the supervisor's budgets independently of the parent's checks.
 
 The [restart checks](driver/process/restart.omg) keep the old handle numbers
 in the parent and try them after the next owner connection opens. A failure

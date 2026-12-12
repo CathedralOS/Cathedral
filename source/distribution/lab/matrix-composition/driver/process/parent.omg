@@ -24,11 +24,13 @@ public data Parent {
     child: |admission_main|::Admitted;
     owner: |connection_main|::Peer;
     clock: u64;
+    compact: bool;
     failed: bool;
 }
 
 public machine run(
-    gate: @|kernel|::Gate
+    gate: @|kernel|::Gate,
+    compact: bool
 ) -> u64
     reaches none
     blocks?
@@ -38,13 +40,14 @@ public machine run(
     mutable before: [u64; 8];
     let initial_budget_status: u64 = |kernel|::Kernel::resource_budget(gate, @mutable before);
     transition clock < |kernel|::ERROR_BASE && initial_budget_status == 0u64 {
-        true -> blocks? initialized(gate, clock, @before),
+        true -> blocks? initialized(gate, clock, @before, compact),
         _ -> (|util|::fail(gate, 7001u64))
     }
     machine initialized(
         gate: @|kernel|::Gate,
         clock: u64,
-        before: @[u64; 8]
+        before: @[u64; 8],
+        compact: bool
     ) -> u64
         reaches none
         blocks?
@@ -52,6 +55,7 @@ public machine run(
     {
         mutable p: Parent;
         p.clock = clock;
+        p.compact = compact;
         p.world.slots = 2u64;
         |level|::inherit(@mutable p.world, |geometry|::Grant { epoch: 1u64, width: 800u64, height: 800u64, keys: |main|::KEY_MASK });
         |surfaces|::capacity(@mutable p.world, 8u64);
@@ -164,9 +168,12 @@ machine rounds(
         terminates?
     {
         let v0: [u64; 8] = blocks? view(gate, p, 0u64);
-        transition !p.failed && v0[0] == 0u64 {
-            true -> (0u64),
-            _ -> (|util|::fail(gate, 7003u64))
+        // A distinct completion receipt prevents an ignored case selector
+        // from silently running the default environment three times.
+        transition {
+            p.failed || !|behavior|::view_ok(@v0, p.compact) -> (|util|::fail(gate, 7003u64)),
+            p.compact -> (0x4d410001u64),
+            _ -> (0x4d410000u64)
         }
     }
 }
@@ -261,11 +268,20 @@ machine start_child(
         let endpoint_words: [u64; 5];
         let no_loans: [u64; 14];
         let spawn_refused: bool = blocks? |task_main|::spawn(gate, l1, 0u64, @endpoint_words, 0u64, @no_loans, 0u64) >= |kernel|::ERROR_BASE;
-        let placed: bool = place(parent_state, 240u64, 450u64, 16u64);
-        let surface_limit_status: u64 = |surfaces|::limit(@mutable parent_state.world, 0u64, 4u64);
-        transition owner_connect_status == 0u64 && spawn_refused && placed && surface_limit_status == 0u64 {
+        let configured: bool = configure(parent_state);
+        transition owner_connect_status == 0u64 && spawn_refused && configured {
             true -> (0u64),
             _ -> (|util|::fail(gate, 7007u64))
+        }
+    }
+    machine configure(
+        p: @mutable Parent
+    ) -> bool
+        reaches none
+    {
+        transition p.compact {
+            true -> (place(p, 120u64, 330u64, 0u64) && |surfaces|::limit(@mutable p.world, 0u64, 1u64) == 0u64),
+            _ -> (place(p, 240u64, 450u64, 16u64) && |surfaces|::limit(@mutable p.world, 0u64, 4u64) == 0u64)
         }
     }
 }

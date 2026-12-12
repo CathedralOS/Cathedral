@@ -28,17 +28,70 @@ public machine check(
     let first_slot_view: [u64; 8] = blocks? |parent|::view(gate, p, 0u64);
     let second_slot_view: [u64; 8] = blocks? |parent|::view(gate, p, 1u64);
     let third_slot_view: [u64; 8] = blocks? |parent|::view(gate, p, 2u64);
-    transition !p.failed && view_ok(@first_slot_view) && view_ok(@second_slot_view) && view_ok(@third_slot_view) {
-        true -> blocks? check_routing(gate, p, first_slot_view[1], second_slot_view[1], third_slot_view[1]),
-        _ -> (|util|::fail(gate, 8001u64))
+    transition {
+        p.failed || !view_ok(@first_slot_view, p.compact) || !view_ok(@second_slot_view, p.compact) || !view_ok(@third_slot_view, p.compact) ->
+            (|util|::fail(gate, 8001u64)),
+        p.compact -> blocks? check_compact(gate, p, third_slot_view[1]),
+        _ -> blocks? check_routing(gate, p, first_slot_view[1], second_slot_view[1], third_slot_view[1])
     }
-    machine view_ok(
-        reply_words: @[u64; 8]
-    ) -> bool
+}
+
+public machine view_ok(
+    words: @[u64; 8],
+    compact: bool
+) -> bool
+    reaches none
+{
+    let valid: bool = words[0] == 0u64 && words[1] != 0u64 && words[5] == 0u64 && words[6] == 0u64 && words[7] == 0u64;
+    transition compact {
+        true -> (valid && words[2] == 120u64 && words[3] == 110u64 && words[4] == 0u64),
+        _ -> (valid && words[2] == 240u64 && words[3] == 150u64 && words[4] == 16u64)
+    }
+}
+
+// The click must reach the last peer so a missing key cannot pass merely
+// because the peer was unfocused. Its parent may delegate only one surface.
+machine check_compact(
+    gate: @|kernel|::Gate,
+    p: @mutable |parent|::Parent,
+    epoch: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let ok: [u64; 8] = |util|::ok_pkt();
+    let click: [u64; 8] = |util|::pkt(|main|::POINTER_SOURCE, 120u64, 330u64, 1u64, 0u64, 0u64, 0u64, 0u64);
+    let routed: [u64; 8] = |world_main|::source_command(@mutable p.world, @click);
+    let pointer_event: [u64; 8] = blocks? |parent|::next(gate, p, 2u64, epoch);
+    let press: [u64; 8] = |util|::pkt(|main|::KEY_SOURCE, |main|::ENTER, |main|::PRESS, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let release: [u64; 8] = |util|::pkt(|main|::KEY_SOURCE, |main|::ENTER, |main|::RELEASE, 0u64, 0u64, 0u64, 0u64, 0u64);
+    let down: [u64; 8] = |world_main|::source_command(@mutable p.world, @press);
+    let up: [u64; 8] = |world_main|::source_command(@mutable p.world, @release);
+    let after: [u64; 8] = blocks? |parent|::next(gate, p, 2u64, epoch);
+    let focused: bool = |util|::eq8(@routed, @ok) && pointer_event[0] == 0u64 && pointer_event[2] == |main|::POINTER && pointer_event[3] == 20u64
+        && pointer_event[4] == 30u64 && pointer_event[5] == 1u64;
+    let filtered: bool = |util|::eq8(@down, @ok) && |util|::eq8(@up, @ok) && after[0] == 0u64 && after[2] == |main|::NONE;
+    transition !p.failed && focused && filtered {
+        true -> blocks? check_limit(gate, p),
+        _ -> (|util|::fail(gate, 8008u64))
+    }
+    machine check_limit(
+        gate: @|kernel|::Gate,
+        p: @mutable |parent|::Parent
+    ) -> u64
         reaches none
+        blocks?
+        terminates?
     {
-        reply_words[0] == 0u64 && reply_words[2] == 240u64 && reply_words[3] == 150u64 && reply_words[4] == 16u64 && reply_words[5] == 0u64 && reply_words[6] == 0u64
-            && reply_words[7] == 0u64
+        let denied: [u64; 8] = |util|::err_pkt(|kernel|::NO_MEMORY);
+        let ok: [u64; 8] = |util|::ok_pkt();
+        let too_many: [u64; 8] = blocks? |parent|::call_owner(gate, p, |util|::pkt(|matrix|::SURFACE_LIMIT, 2u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+        let allowed: [u64; 8] = blocks? |parent|::call_owner(gate, p, |util|::pkt(|matrix|::SURFACE_LIMIT, 2u64, 1u64, 0u64, 0u64, 0u64, 0u64, 0u64));
+        transition !p.failed && |util|::eq8(@too_many, @denied) && |util|::eq8(@allowed, @ok) {
+            true -> (0u64),
+            _ -> (|util|::fail(gate, 8009u64))
+        }
     }
 }
 

@@ -33,8 +33,20 @@ Omega `a2c7dfc721a`. Source layout found 809 Omega package edges and
 zero Rust edges. The [design chapter](wiki/design/part_8_developer/02_testing_and_simulation.md#running-several-scenarios-in-one-boot)
 records how to reuse a boot and which experiments need separate designs.
 
-The [nested guest test](source/distribution/lab/matrix-composition/README.md#testing-in-one-boot)
-retries five retired handles after each of six replacements per boot. The
+The [supervisor](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
+now runs three successive parents in `omega-matrix-upstream-test`. A compact
+Matrix with no keyboard grant and a one-surface limit runs between two
+standard cases. Nine replacements exercise 45 stale handle refusals in
+one boot. The first run exposed a mismatch with the old harness, which
+rejected even a clean exit. The updated harness checks all three collection
+messages in order followed by `Returned(0)`. With Omega `a2c7dfc721a`, QEMU
+TCG and OVMF the upstream and top-level guests passed. Harness self-test,
+format checks and source layout passed with 811 Omega edges and zero Rust
+edges. The runner's deadline covers the wait after launch. The successful
+cases do not exercise timeout cancellation.
+
+Before adding the compact case, the [nested guest test](source/distribution/lab/matrix-composition/README.md#testing-in-one-boot)
+retried five retired handles after each of six replacements per boot. The
 parent must receive `BAD_HANDLE` for each and still reach the new child.
 With Omega `a2c7dfc721a`, QEMU 8.2.2 TCG and OVMF, `omega-matrix-test`
 and `omega-matrix-upstream-test` passed. Substituting the replacement's
