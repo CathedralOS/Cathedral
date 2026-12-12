@@ -429,6 +429,10 @@ reads OVMF's ACPI 2.0 RSDP, follows its XSDT to the unique FADT and reads
 the complete DSDT through the FADT address. Each physical read is bounded by
 the live EFI descriptor map. The three table checksums passed in four boots,
 and changing the final byte of the DSDT copy failed its checksum each time.
+The EFI configuration entry supplies an address for the RSDP. The reader
+now checks all 36 bytes against the same acquired descriptor map as the
+XSDT, FADT, MADT and DSDT before accessing that address. The portable q35
+controller check consumes a copied MADT in the ACPI library.
 The host AML Program executes the captured root `_PIC` with both interrupt models
 and observes the corresponding namespace writes on the original and relocated DSDTs.
 The same Program executes the PCI root `_PRT` control flow and suspends at
