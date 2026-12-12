@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// The visit sequences were observed with the pinned Namespace::traverse.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/namespace_walk.omg as walk;
+use {aml}/names.omg;
+const ALL: [u64; 12] = [0, 7, 10, 11, 8, 6, 9, 1, 4, 2, 3, 5];
+const SKIP_A: [u64; 9] = [0, 7, 6, 9, 1, 4, 2, 3, 5];
+const SKIP_CHILD: [u64; 11] = [0, 7, 10, 8, 6, 9, 1, 4, 2, 3, 5];
+const SKIP_Z: [u64; 11] = [0, 7, 10, 11, 8, 6, 1, 4, 2, 3, 5];
+const SKIP_ROOT: [u64; 1] = [0];
+
+public machine check() -> bool {
+    let base: |model|::NamespaceResult = |namespace|::predefined_scopes();
+    let root: |model|::Path = |names|::root();
+    mutable space: |model|::Namespace = base.space;
+    let p6: |model|::Path = |namespace|::child(root, 0x4141415a).value;
+    space = |namespace|::add_level(space, p6, |model|::LevelKind::Scope).space;
+    let p7: |model|::Path = |namespace|::child(root, 0x5a414141).value;
+    space = |namespace|::add_level(space, p7, |model|::LevelKind::Scope).space;
+    let p8: |model|::Path = |namespace|::child(p7, 0x305a5a5a).value;
+    space = |namespace|::add_level(space, p8, |model|::LevelKind::Scope).space;
+    let p9: |model|::Path = |namespace|::child(p6, 0x5a5a5a5a).value;
+    space = |namespace|::add_level(space, p9, |model|::LevelKind::Scope).space;
+    let p10: |model|::Path = |namespace|::child(p7, 0x30414141).value;
+    space = |namespace|::add_level(space, p10, |model|::LevelKind::Scope).space;
+    let p11: |model|::Path = |namespace|::child(p10, 0x4641454c).value;
+    space = |namespace|::add_level(space, p11, |model|::LevelKind::Scope).space;
+
+    let only: |model|::Path = |namespace|::child(root, 0x594c4e4f).value;
+    space = |namespace|::insert(space, only, |model|::Value::Integer { number: 5 }).space;
+    let first: |walk|::Visit = |walk|::begin(@space);
+    let orders: bool = verify(@space, first, @ALL[..], 0, 32) && verify(@space, first, @SKIP_A[..], 0, 7)
+        && verify(@space, first, @SKIP_CHILD[..], 0, 10) && verify(@space, first, @SKIP_Z[..], 0, 6) && verify(@space, first, @SKIP_ROOT[..], 0, 0);
+    let stale: |walk|::Visit = |walk|::advance(@space, |walk|::Visit::Level { index: 5, path: root }, true);
+    space.entries[7].path.count = 17;
+    let invalid: |walk|::Visit = |walk|::advance(@space, first, true);
+    space.count = 33;
+    base.outcome == |model|::Outcome::Success && orders
+        && rejected(stale, |model|::Outcome::InvalidState) && rejected(invalid, |model|::Outcome::InvalidName)
+        && rejected(|walk|::advance(@space, invalid, true), |model|::Outcome::InvalidName)
+        && rejected(|walk|::begin(@space), |model|::Outcome::InvalidState)
+}
+machine rejected(visit: |walk|::Visit, expected: |model|::Outcome) -> bool {
+    match visit { |walk|::Visit::Failure { reason } -> reason == expected, _ -> false }
+}
+machine verify(space: @|model|::Namespace, current: |walk|::Visit, expected: @[u64], at: u64, prune: u64) -> bool
+    requires at <= expected.length
+    terminates by expected.length - at
+{
+    transition at < expected.length {
+        false -> (current in |walk|::Visit::End),
+        true -> match current {
+            |walk|::Visit::Level { index, path } -> {
+                let entry: |model|::Entry = |namespace|::entry_at($space, index);
+                transition index == expected[at] && entry.has_level && |names|::path_equal(entry.path, path) {
+                    true -> verify(space, |walk|::advance(space, current, index != prune), expected, at + 1, prune),
+                    false -> false
+                }
+            },
+            _ -> false
+        }
+    }
+}
