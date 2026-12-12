@@ -239,10 +239,19 @@ machine execute(
             |located_tables|::add(@mutable locations, remaining_tables, query.physical_base, range)
         }
     };
-    transition admitted == |execution|::ExecutionOutcome::Success {
-        false -> fail("invalid located table, checksum, or physical extent"),
+    mutable catalog: |table_catalog|::Catalog;
+    let catalog_status: i32 = match query.mode == InputMode::Catalog {
         true -> {
-            mutable prepared: |module_initialization|::Initialized = |module_initialization|::prepare_firmware_with_locations(input, terms.length, 1, size, 1024, 1024, |model|::DebugOutput::NoDebugger, locations);
+            catalog = |table_catalog|::empty();
+            catalog_tables(@mutable catalog, remaining_tables, 0)
+        },
+        false -> 0
+    };
+    transition {
+        catalog_status != 0 -> catalog_status,
+        admitted != |execution|::ExecutionOutcome::Success -> fail("invalid located table, checksum, or physical extent"),
+        _ -> {
+            mutable prepared: |module_initialization|::Initialized = |module_initialization|::prepare_firmware_with_tables(input, terms.length, 1, size, 1024, 1024, |model|::DebugOutput::NoDebugger, locations, catalog);
             finish(@mutable prepared, remaining_tables, query, size)
         }
     }
@@ -260,20 +269,16 @@ machine finish(prepared: @mutable |module_initialization|::Initialized, remainin
             3
         },
         |module_initialization|::InitializationOutcome::Loaded -> match query.mode {
-            InputMode::Catalog -> {
-                prepared.program.catalog = |table_catalog|::empty();
-                catalog_tables(@mutable prepared.program, remaining_tables, query, size, 0)
-            },
             InputMode::Installed -> append_tables(@mutable prepared.program, remaining_tables, query, size, 1),
             _ -> evaluate(@mutable prepared.program, query, size)
         }
     }
 }
 
-machine catalog_tables(state: @mutable |program|::Program, remaining: @[u8], query: Query, size: |integers|::IntegerSize, count: u64) -> i32
+machine catalog_tables(catalog: @mutable |table_catalog|::Catalog, remaining: @[u8], count: u64) -> i32
     requires count <= 16 reaches |proc_auth|::StandardOutput terminates by 16 - count {
     transition {
-        remaining.length == 0 -> evaluate(state, query, size),
+        remaining.length == 0 -> 0,
         count == 16 -> fail("more than 16 OEM catalog tables"),
         remaining.length < 36 -> fail("truncated OEM table header"),
         _ -> {
@@ -281,9 +286,9 @@ machine catalog_tables(state: @mutable |program|::Program, remaining: @[u8], que
             transition length >= 36 && length <= 256 && length <= remaining.length {
                 false -> fail("invalid OEM table length"),
                 true -> {
-                    let result: |execution|::ExecutionOutcome = |table_catalog|::add(@mutable state.catalog, @remaining[0..length]);
+                    let result: |execution|::ExecutionOutcome = |table_catalog|::add(catalog, @remaining[0..length]);
                     match result == |execution|::ExecutionOutcome::Success {
-                        true -> catalog_tables(state, @remaining[length..remaining.length], query, size, count + 1),
+                        true -> catalog_tables(catalog, @remaining[length..remaining.length], count + 1),
                         false -> fail("invalid OEM definition block")
                     }
                 }

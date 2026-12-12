@@ -323,6 +323,18 @@ transaction publishes the table and returns Ones. Duplicate loads, missing
 destinations and exhausted execution budgets leave the previous tables usable.
 A caller without a catalog observes UnresolvedService.
 
+The firmware preparer accepts a catalog before it starts the DSDT. A LoadTable
+miss in a module statement, or in a method called by that statement, contributes
+Zero to the suspended expression. The initializer resumes at the same AML
+position with its remaining budget. A matching definition block still requires
+the nested table installer during initialization.
+
+An iASL DSDT increments a counter while constructing the signature, stores the
+lookup result, declares a name in the branch taken on Zero, and then performs a
+second lookup as a standalone statement. With an empty catalog, ACPICA 20250404
+reports 42 from the branch, one evaluation of the selector and a zero status.
+[Module and method fixtures](../../../../../tools/acpi-method-canary/catalog_loads.omg)
+
 The 524-byte DSDT calls a method in a 59-byte OEM1 definition block and
 selects a second, 43-byte OEM1 by its table ID. ACPICA 20250404 returns 49 on
 the first call, reports AlreadyExists on a duplicate, and returns Ones for
