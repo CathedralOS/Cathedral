@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Namespace::traverse from rust-osdev/acpi 257aa561, copyright 2018 Isaac Woods.
+// A caller advances or prunes each visited level in a fixed namespace snapshot.
+use model.omg;
+use namespace.omg;
+use names.omg;
+
+public data Visit [copy] {
+    case Level(index: u64, path: |model|::Path);
+    case End;
+    case Failure(reason: |model|::Outcome);
+}
+public machine begin(
+    space: @|model|::Namespace
+) -> Visit {
+    let root: |model|::Path = |names|::root();
+    let found: |model|::Lookup = |namespace|::level($space, root);
+    transition {
+        space.count == 0 || space.count > 32 || space.object_count > 64 -> Visit::Failure { reason: |model|::Outcome::InvalidState },
+        found.outcome != |model|::Outcome::Success -> Visit::Failure { reason: found.outcome },
+        _ -> Visit::Level { index: found.index, path: root }
+    }
+}
+public machine advance(
+    space: @|model|::Namespace,
+    previous: Visit,
+    descend: bool
+) -> Visit {
+    transition previous {
+        Visit::Level { index, path } -> {
+            let found: |model|::Lookup = |namespace|::level($space, path);
+            transition {
+                space.count > 32 || space.object_count > 64 || found.outcome != |model|::Outcome::Success || found.index != index ->
+                    Visit::Failure { reason: |model|::Outcome::InvalidState },
+                !descend && path.count == 0 -> Visit::End,
+                _ -> scan(space, path, descend, 0, Visit::End)
+            }
+        },
+        _ -> previous
+    }
+}
+machine scan(
+    space: @|model|::Namespace,
+    previous: |model|::Path,
+    descend: bool,
+    at: u64,
+    best: Visit
+) -> Visit
+    requires at <= 32
+    terminates by 32 - at
+{
+    transition at < space.count && at < 32 {
+        false -> best,
+        true -> {
+            let entry: |model|::Entry = space.entries[at];
+            transition {
+                !entry.has_level -> scan(space, previous, descend, at + 1, best),
+                !entry.path.absolute || !|names|::path_valid(entry.path) -> Visit::Failure { reason: |model|::Outcome::InvalidName },
+                _ -> {
+                    let order: Order = compare(previous, entry.path, 0);
+                    let eligible: bool = order == Order::Before || (descend && order == Order::Parent);
+                    let next: Visit = match eligible {
+                        true -> earlier(best, at, entry.path),
+                        false -> best
+                    };
+                    scan(space, previous, descend, at + 1, next)
+                }
+            }
+        }
+    }
+}
+machine earlier(
+    best: Visit,
+    candidate_index: u64,
+    candidate: |model|::Path
+) -> Visit {
+    let take: bool = match best {
+        Visit::Level { index, path } -> {
+            let order: Order = compare(candidate, path, 0);
+            order == Order::Before || order == Order::Parent
+        },
+        _ -> true
+    };
+    match take {
+        true -> Visit::Level { index: candidate_index, path: candidate },
+        false -> best
+    }
+}
+
+data Order [copy] {
+    case Before;
+    case Parent;
+    case Equal;
+    case After;
+}
+machine compare(
+    a: |model|::Path,
+    b: |model|::Path,
+    at: u64
+) -> Order
+    requires at <= 16
+    terminates by 16 - at
+{
+    transition {
+        at >= a.count && at < b.count -> Order::Parent,
+        at >= a.count && at >= b.count -> Order::Equal,
+        at >= b.count || at >= 16 -> Order::After,
+        _ -> {
+            let left: u32 = lexical(a.segments[at]);
+            let right: u32 = lexical(b.segments[at]);
+            transition {
+                left < right -> Order::Before,
+                left > right -> Order::After,
+                _ -> compare(a, b, at + 1)
+            }
+        }
+    }
+}
+// NameSeg is ordered by the four wire bytes, most significant comparison first.
+machine lexical(
+    segment: u32
+) -> u32 {
+    ((segment & 0xff) << 24) | ((segment & 0xff00) << 8) | ((segment >> 8) & 0xff00) | (segment >> 24)
+}

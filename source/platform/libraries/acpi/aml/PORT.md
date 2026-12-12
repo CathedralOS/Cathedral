@@ -449,3 +449,18 @@ matches the pinned Rust implementation. Separate controls check the 16th and
 17th segments, misplaced Root, invalid NameSeg and input work limit. Namespace
 and routing callers share the single-unqualified-segment search predicate.
 [Component operations](path_components.omg) · [Oracle values and controls](../../../../../tools/acpi-loader-canary/component_names.omg)
+
+### Namespace level traversal
+
+`namespace_walk::begin` yields the root. Pass each returned level to
+`advance` with the same namespace snapshot. Set `descend` to false to skip
+the level’s children. A caller can stop at any visit. Each step inspects
+at most 32 entries, comparing at most 16 NameSegs in wire-byte order.
+Only entries with namespace levels appear in the result.
+
+The native loader canary visits 12 levels inserted out of order. It checks
+the full order and independently prunes the root, two interior levels and
+a sibling subtree. All five sequences match the pinned Rust
+`Namespace::traverse`. A stale index, an invalid path and a count exceeding
+the namespace limit produce explicit failures.
+[Traversal fixtures](../../../../../tools/acpi-loader-canary/level_walk.omg)
