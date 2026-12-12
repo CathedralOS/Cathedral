@@ -897,3 +897,77 @@ machine advance_frame(
         result
     }
 }
+
+// Resolve only a complete NameString in the declaration scope. Other TermArgs
+// retain the ordinary parser's outcome and never invoke code during parsing.
+public machine declared_value(
+    input: @[u8; 1024],
+    state: @|model|::LoadState,
+    at: u64,
+    width_mask: u64
+) -> |model|::ValueState {
+    let tag: |model|::Read = |bytes|::opcode(input, state.end, at);
+    transition tag.outcome == |model|::Outcome::Success && (tag.value == 0x11 || tag.value == 0x13) {
+        true -> {
+            let body: |model|::Envelope = |bytes|::envelope(input, state.end, tag.next);
+            let first: |model|::Read = |bytes|::read_le(input, body.end, body.body, 1);
+            let named: bool = |names|::lead_char(first.value) || first.value == 0x5c || first.value == 0x5e || first.value == 0x2e || first.value == 0x2f;
+            transition body.outcome == |model|::Outcome::Success && first.outcome == |model|::Outcome::Success && named {
+                true -> sized_declaration(input, state, at, body, tag.value, width_mask),
+                false -> parse_value(input, state.end, at, state.unit, state.scope, state.space, false, state.value_budget)
+            }
+        },
+        false -> parse_value(input, state.end, at, state.unit, state.scope, state.space, false, state.value_budget)
+    }
+}
+machine sized_declaration(
+    input: @[u8; 1024],
+    state: @|model|::LoadState,
+    at: u64,
+    body: |model|::Envelope,
+    opcode: u64,
+    width_mask: u64
+) -> |model|::ValueState {
+    mutable value: |model|::ValueState;
+    value.space = state.space;
+    value.scope = state.scope;
+    value.unit = state.unit;
+    value.at = at;
+    value.end = state.end;
+    let name: |model|::PathResult = |names|::namestring(input, body.end, body.body);
+    transition {
+        state.value_budget == 0 -> fail(value, |model|::Outcome::WorkLimit, at),
+        state.value_budget > 1024 || state.end > 1024 || (width_mask != 0xffffffff && width_mask != 0xffffffffffffffff) ->
+            fail(value, |model|::Outcome::InvalidState, at),
+        name.outcome != |model|::Outcome::Success -> fail(value, name.outcome, name.offset),
+        _ -> {
+            let found: |model|::Lookup = |namespace|::search(state.space, name.value, state.scope);
+            let id: u64 = found.object;
+            transition {
+                found.outcome != |model|::Outcome::Success -> fail(value, found.outcome, body.body),
+                found.index >= state.space.count || found.index >= 32 || state.space.object_count > 64 -> fail(value, |model|::Outcome::InvalidState, body.body),
+                !state.space.entries[found.index].has_object -> fail(value, |model|::Outcome::MissingObject, body.body),
+                id >= state.space.object_count || id >= 64 -> fail(value, |model|::Outcome::InvalidState, body.body),
+                _ ->
+                    match state.space.objects[id].value {
+                        |model|::Value::Integer { number } -> {
+                            let size: u64 = number & width_mask;
+                            transition opcode == 0x13 {
+                                true -> parse_package_members(input, body.end, name.next, state.unit, state.scope, state.space, size, state.value_budget - 1),
+                                false -> {
+                                    let buffer: |model|::Value = |model|::Value::Buffer {
+                                        buffer_storage: |model|::BufferStorage::Source {
+                                            declared_size: size,
+                                            buffer_initializer: |model|::Span { unit: state.unit, start: name.next, end: body.end }
+                                        }
+                                    };
+                                    store(value, buffer, body.end)
+                                }
+                            }
+                        },
+                        _ -> fail(value, |model|::Outcome::UnsupportedSyntax, body.body)
+                    }
+            }
+        }
+    }
+}
