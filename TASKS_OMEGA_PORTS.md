@@ -410,6 +410,11 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+ACPI-005 executes method-local IndexField and BankField declarations. The
+bank selector is evaluated once per execution of the declaration, including
+each loop iteration. Indexed reads and banked writes still require a region
+handler. [ACPICA comparisons and limits](tools/acpi-method-canary/README.md#method-local-indexfield-and-bankfield)
+
 For ACPI-004 the bounded loader now applies namespace search rules to the
 source of an Alias, with [nested-scope checks](source/platform/libraries/acpi/aml/PORT.md#alias-source-lookup).
 The canonical loader retains iASL's constant-false External declarations as
