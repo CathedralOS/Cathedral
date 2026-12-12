@@ -107,7 +107,7 @@ public data Read [copy] {
     case Value(bits: u32);
 }
 
-public machine load(
+machine load(
     storage: @|extent|::Extent in |extent|::Extent::Granted
 ) -> Read
     invokes |layout|::ResourceProfileSupply<ReadRole>
@@ -120,7 +120,7 @@ public machine load(
     }
 }
 
-public machine store(
+machine store(
     storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
     bits: u32
 ) -> bool
@@ -133,4 +133,62 @@ public machine store(
         },
         |layout|::AccessOutcome::Rejected { returned, reason } -> false
     }
+}
+
+// The privileged caller owns the mapping and has selected an allowed register.
+// Each transfer grants four bytes and releases them before returning.
+public machine read_at(
+    mapped: u64
+) -> Read
+    requires address::Bound == 18446744073709551616
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<ReadRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
+        true -> {
+            let storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: mapped as address,
+                length: 4
+            }) as + |extent|::Extent::Granted;
+            let result: Read = load(@storage);
+            release(storage);
+            result
+        },
+        false -> Read::Unavailable
+    }
+}
+
+public machine write_at(
+    mapped: u64,
+    bits: u32
+) -> bool
+    requires address::Bound == 18446744073709551616
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<WriteRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition mapped != 0 && (mapped & 3) == 0 && mapped <= 0xfffffffffffffffb {
+        true -> {
+            mutable storage: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {
+                base: mapped as address,
+                length: 4
+            }) as + |extent|::Extent::Granted;
+            let result: bool = store(@mutable storage, bits);
+            release(storage);
+            result
+        },
+        false -> false
+    }
+}
+
+machine release(
+    storage: |extent|::Extent in |extent|::Extent::Granted
+) {
+    let raw: |extent|::Extent = storage as - |extent|::Extent::Granted;
+    let { base, length } = raw;
+    let _base: address = base;
+    let _length: u64 = length;
 }

@@ -295,3 +295,9 @@ observes `0x20` and clears the remaining status. Byte and unaligned writes,
 writes to the ID, reads from the raise register and writes to DMA control
 are refused. The guest restores and reads back the PCI command word before
 reporting success. These checks run at each single-device placement above.
+
+The EFI guest also borrows the selected I/O APIC entry while it is masked and
+idle. It saves the old words, stages CPU 0 and masked level-triggered vector
+81, reads both words back, then restores and verifies the original entry and
+IOREGSEL. Each selector or data transfer uses one aligned 32-bit external
+access. The firmware retains its IDT throughout the test.

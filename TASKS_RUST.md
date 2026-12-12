@@ -10897,7 +10897,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   acknowledge registers individually. DMA control shares the first BAR page,
   so mapping that whole page into the driver would exceed the grant.
   The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255. The native ACPI resource decoder resolves the captured link buffers to the same GSIs. The native row decoder and selector now resolve all 128 captured four-field q35 packages by device and pin through their declared link scope. The native declaration walker finds the 1,852-byte APIC-mode package by its absolute path in the complete DSDT. The same 128 queries pass after inserting another declaration ahead of the routing packages. The EFI witness now evaluates the firmware methods that choose the routing package.
-  A stopped-VM qtest also verified level-triggered delivery to CPU 0's local APIC in all three slots, including remote IRR and acknowledgement. The native board encoder covers the corresponding redirection entries.
+  A stopped-VM qtest also verified level-triggered delivery to CPU 0's local APIC in all three slots, including remote IRR and acknowledgement. The native board encoder covers the corresponding redirection entries. The EFI guest now programs the
+  resolved I/O APIC input while masked, reads back vector 81 with a level
+  trigger and CPU 0 destination, then restores both redirection words and
+  the register selector.
   The live witness must verify the inverted liveness value, interrupt wake and
   acknowledge, cancellation of a blocked waiter on driver retirement, and
   fresh authority on relaunch. Keep DMA buffer isolation as a separate design.
