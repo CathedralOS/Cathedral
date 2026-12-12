@@ -405,6 +405,48 @@ A release build of Omega `bc8c9a65642` produced the same diagnostic on the
 lifetime-qualified registration. Both controls compiled and exited zero on
 that revision as well. Firmware register and routing tests can run independently.
 
+## Owning the RAM run in interrupt work
+
+A second implementation keeps the scheduler RAM run and the optional 104-byte
+EDU grant in an owned work structure. The hosted control allocates one RAM
+page, invokes the static callback, checks both writes returned 42, retires
+the run and returns the page. It ran on Linux with Omega `f57df1e5d5c` and
+`bc8c9a65642`. [Control](owned-work/main.omg)
+
+```sh
+omega --target linux_x86_64 --build-dir build/edu-owned-work tools/edu-register-canary/owned-work/build.omg
+build/edu-owned-work/omega-program
+```
+
+To reproduce the compiler dependency, copy that package into a temporary
+directory. Replace the two lines that set `state.value` and call
+`write_first` in `Worker::run` with this call.
+
+```omega
+write_both(cells, @mutable state.value)
+```
+
+Add the helper below to the same file. Both compilers reject
+`omega --check --target linux_x86_64 build.omg` in the copy with
+“memory access backing path is unresolved in machine `write_both`”.
+
+```omega
+machine write_both(cells: @mutable [Cell], other: @mutable u64) -> u64 {
+    $other = 42;
+    write_first(cells, $other)
+}
+```
+
+In the separate UEFI integration experiment the callback borrowed the
+scheduler slice and kept the owned register grant beside it. Opening the
+EDU view in the register syscall requires a synchronous
+`ResourceProfileSupply` invocation. Omega `bc8c9a65642` rejects that effect
+in `StaticInterruptWorkWithState::run`. The installed callback permits
+machine control, port I/O and interrupt control. The startup witness can
+open the view before installation. Passing that already-open view to the
+installed callback still needs a supported lifetime and backing
+representation. The hosted control exercises ordinary RAM only.
+
 ## Cache type of the kernel’s EDU register page
 
 A QEMU 8.2.2 q35/Haswell guest with 256 MiB RAM and EDU at 19.0 finished
