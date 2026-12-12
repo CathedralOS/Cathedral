@@ -4,6 +4,8 @@ use {aml}/buffer_field_values.omg as fields;
 use execution_model.omg as execution;
 use byte_result.omg;
 use operands.omg;
+use {integer_helpers}/conversions.omg;
+use {integer_helpers}/integers.omg;
 use named_field_store.omg;
 
 machine read(
@@ -69,5 +71,39 @@ machine failure(
         |fields|::FieldReadFailure::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
         |fields|::FieldReadFailure::UnsupportedValue -> |execution|::ExecutionOutcome::UnsupportedValue,
         _ -> |execution|::ExecutionOutcome::InvalidState
+    }
+}
+
+// Increment and Decrement read a field as an Integer before writing the
+// result through the same field. Wide Buffer reads use implicit conversion.
+machine integer(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    id: u64
+) -> |execution|::SlotResult {
+    let field: |fields|::FieldValueRead = |fields|::read(input, frame.source_length, frame.body.unit, store, id, frame.size);
+    transition field {
+        |fields|::FieldValueRead::Integer { number } -> integer_result(|execution|::ExecutionOutcome::Success, number),
+        |fields|::FieldValueRead::Buffer { length, bytes } -> {
+            let read: |integers|::IntegerResult = |conversions|::buffer_to_integer(frame.size, @bytes, length, |conversions|::EmptyPolicy::Reject);
+            transition read.error == 0 {
+                true -> integer_result(|execution|::ExecutionOutcome::Success, read.value),
+                false -> integer_result(|execution|::ExecutionOutcome::UnsupportedValue, 0)
+            }
+        },
+        |fields|::FieldValueRead::Failure { reason } -> integer_result(failure(reason), 0)
+    }
+}
+machine integer_result(
+    status: |execution|::ExecutionOutcome,
+    number: u64
+) -> |execution|::SlotResult {
+    |execution|::SlotResult {
+        outcome: status,
+        slot: |execution|::Slot {
+            initialized: status == |execution|::ExecutionOutcome::Success,
+            number: number
+        }
     }
 }

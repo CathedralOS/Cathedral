@@ -4,17 +4,81 @@ use {aml}/model.omg;
 use execution_model.omg;
 use generic_targets.omg;
 use integer_target_bridge.omg;
+use field_operands.omg;
+use named_field_store.omg;
+use {aml}/byte_storage.omg;
 use generic_values.omg;
-public machine read_target(store:@|model|::ObjectStore,frame:@|execution_model|::Frame,target:|execution_model|::Target)->|execution_model|::SlotResult {
- let found:|execution_model|::OperandResult=|generic_targets|::read_generic_target(store,frame,target);
- transition found.outcome==|execution_model|::ExecutionOutcome::Success {true -> scalar(store,frame,found.operand), _ -> (|execution_model|::SlotResult { outcome: found.outcome, slot: |execution_model|::Slot { initialized: false, number: 0 } })}
- machine scalar(store:@|model|::ObjectStore,frame:@|execution_model|::Frame,operand:|execution_model|::Operand)->|execution_model|::SlotResult {let result:|execution_model|::SlotResult=|generic_values|::integer_operand(store,frame.size,operand);result}
+public machine read_target(
+    store: @|model|::ObjectStore,
+    frame: @|execution_model|::Frame,
+    target: |execution_model|::Target
+) -> |execution_model|::SlotResult {
+    let found: |execution_model|::OperandResult = |generic_targets|::read_generic_target(store, frame, target);
+    transition found.outcome == |execution_model|::ExecutionOutcome::Success {
+        true -> scalar(store, frame, found.operand),
+        _ -> (|execution_model|::SlotResult { outcome: found.outcome, slot: |execution_model|::Slot { initialized: false, number: 0 } })
+    }
+    machine scalar(
+        store: @|model|::ObjectStore,
+        frame: @|execution_model|::Frame,
+        operand: |execution_model|::Operand
+    ) -> |execution_model|::SlotResult {
+        let result: |execution_model|::SlotResult = |generic_values|::integer_operand(store, frame.size, operand);
+        result
+    }
 }
-public machine store_target(input:@[u8;1024],store:@mutable |model|::ObjectStore,frame:@mutable |execution_model|::Frame,target:|execution_model|::Target,number:u64)->|execution_model|::ExecutionOutcome {
- let result:|execution_model|::ExecutionOutcome=|integer_target_bridge|::write_integer_target(input,store,frame,target,number,false);result
+// Source-backed fields require the retained AML unit, in addition to the frame.
+machine read_arithmetic_target(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution_model|::Frame,
+    target: |execution_model|::Target
+) -> |execution_model|::SlotResult {
+    transition target {
+        |execution_model|::Target::Named { object_id } ->
+            match |named_field_store|::is_field(store, object_id) {
+                true -> |field_operands|::integer(input, store, frame, object_id),
+                false -> read_target(store, frame, target)
+            },
+        _ -> read_target(store, frame, target)
+    }
+}
+public machine store_target(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    target: |execution_model|::Target,
+    number: u64
+) -> |execution_model|::ExecutionOutcome {
+    transition target {
+        |execution_model|::Target::Named { object_id } ->
+            match |named_field_store|::is_field(store, object_id) {
+                true -> {
+                    let wrote: |byte_storage|::ByteResult = |byte_storage|::write_field_integer(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        object_id,
+                        frame.size,
+                        number
+                    );
+                    |generic_values|::bytes_outcome(wrote.outcome)
+                },
+                false -> |integer_target_bridge|::write_integer_target(input, store, frame, target, number, false)
+            },
+        _ -> |integer_target_bridge|::write_integer_target(input, store, frame, target, number, false)
+    }
 }
 
 // Convenience wrapper for copying an integer into a target via `write_integer_target`.
-public machine copy_integer_target(input:@[u8;1024],store:@mutable |model|::ObjectStore,frame:@mutable |execution_model|::Frame,target:|execution_model|::Target,number:u64)->|execution_model|::ExecutionOutcome {
- let result:|execution_model|::ExecutionOutcome=|integer_target_bridge|::write_integer_target(input,store,frame,target,number,true);result
+public machine copy_integer_target(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    target: |execution_model|::Target,
+    number: u64
+) -> |execution_model|::ExecutionOutcome {
+    let result: |execution_model|::ExecutionOutcome = |integer_target_bridge|::write_integer_target(input, store, frame, target, number, true);
+    result
 }

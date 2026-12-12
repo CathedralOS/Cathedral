@@ -327,6 +327,22 @@ Return(Store(...)) preserves the full Integer 0x4321, the one-byte Buffer
 fails in both interpreters. The following method still reads 0x5958, the
 value written by "XY" before the failed call.
 
+### Arithmetic writes to named fields
+
+Integer operations write through their named field destinations. Increment
+and Decrement read at the active DSDT Integer width, including the implicit
+conversion of variable-width fields and wide QWord Buffers. The operation
+returns its full Integer result. A byte increment from 0xff returned 0x100
+and stored zero in the backing byte. Decrementing zero returned Ones and
+stored 0xff. Adding into a Word returned 0x12345678 and stored 0x5678.
+[Method fixture](arithmetic_field_targets.omg)
+
+The 376-byte TermList also exercises an aliased Word, a 12-bit field crossing
+two bytes, QWord results under both widths, and Divide writing remainder and
+quotient to distinct or identical fields. On the shared target, the quotient
+was the final byte. All thirteen method outcomes and the three follow-up
+backing reads agreed with ACPIExec 20250404 at each Integer width.
+
 ## Inline Package operands
 
 Methods can construct Package literals and VarPackage literals with a constant
