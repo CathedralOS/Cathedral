@@ -404,3 +404,22 @@ quotient 4, and returned zero for the over-width shift. The four unary
 results were 5, 2, 0 and the width-limited complement of 5.
 
 [Original AML and expected values](../../../../../tools/acpi-method-canary/pinned_operators.omg)
+
+## Timing operands
+
+AML Stall takes microseconds and Sleep takes milliseconds. Both opcodes
+evaluate one TermArg and perform implicit Integer conversion before requesting
+a timing service. A missing operand reports Truncated. An invalid object
+reports its conversion failure. A valid request reports UnresolvedService in
+the bounded interpreter. Method computations performed while evaluating the
+duration are observable to subsequent calls. Module initialization discards a
+candidate table on a timing-service request.
+
+An original 143-byte DSDT calls a method for each duration. A recording
+handler in the pinned Rust interpreter received 2 milliseconds and 3
+microseconds. ACPICA returned from both requests and reported a counter of
+two. Cathedral observed the counter advance at each request at both DSDT
+widths. A separate String duration reached the service after Integer
+conversion in Cathedral and ran to completion in ACPICA. The pinned interpreter
+rejected the String before invoking its handler.
+[Timing cases](../../../../../tools/acpi-method-canary/timing_operands.omg)
