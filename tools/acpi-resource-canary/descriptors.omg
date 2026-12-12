@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Expected descriptors from the five tests in pinned rust-osdev/acpi src/aml/resource.rs.
+use {resources}/resource_model.omg as model;
+use {resources}/resource_parse.omg as parser;
+
+machine item(input: @[u8; 4096], length: u64, at: u64) -> |model|::Resource {
+    |parser|::parse_one(input, length, at).resource
+}
+machine io(value: |model|::Resource, port: u16, alignment: u8, length: u8) -> bool {
+    transition value {
+        |model|::Resource::IoResource { io } -> (io.decodes_full && io.minimum == port && io.maximum == port && io.alignment == alignment && io.length == length),
+        _ -> false
+    }
+}
+machine irq(value: |model|::Resource, mask: u16) -> bool {
+    transition value {
+        |model|::Resource::IrqResource { irq } -> match irq.interrupts {
+            |model|::Interrupts::Mask { bits } -> (bits == mask && !irq.extended && !irq.is_consumer && irq.trigger == |model|::Trigger::Edge && irq.polarity == |model|::Polarity::ActiveHigh && !irq.shared && !irq.wake),
+            _ -> false
+        },
+        _ -> false
+    }
+}
+machine keyboard(input: @[u8; 4096]) -> bool {
+    io(item(input, 21, 0), 0x60, 1, 1) && io(item(input, 21, 8), 0x64, 1, 1) && irq(item(input, 21, 16), 2)
+}
+machine floppy(input: @[u8; 4096]) -> bool {
+    let dma_ok: bool = match item(input, 24, 19) {
+        |model|::Resource::DmaResource { dma } -> (dma.channels == 4 && dma.speed == |model|::DmaSpeed::Compatibility && !dma.bus_master && dma.width == |model|::DmaWidth::Bits8),
+        _ -> false
+    };
+    io(item(input, 24, 0), 0x3f2, 0, 4) && io(item(input, 24, 8), 0x3f7, 0, 1) && irq(item(input, 24, 16), 0x40) && dma_ok
+}
+machine address(value: |model|::Resource, kind: |model|::AddressKind, minimum: u64, maximum: u64, length: u64) -> bool {
+    transition value {
+        |model|::Resource::AddressResource { address } -> (address.kind == kind && address.minimum_fixed && address.maximum_fixed && !address.subtractive && address.granularity == 0 && address.translation == 0 && address.minimum == minimum && address.maximum == maximum && address.length == length),
+        _ -> false
+    }
+}
+machine pci(input: @[u8; 4096]) -> bool {
+    address(item(input, 110, 0), |model|::AddressKind::BusNumber, 0, 0xff, 0x100)
+        && io(item(input, 110, 16), 0xcf8, 1, 8)
+        && address(item(input, 110, 24), |model|::AddressKind::IoRange, 0, 0xcf7, 0xcf8)
+        && address(item(input, 110, 40), |model|::AddressKind::IoRange, 0xd00, 0xffff, 0xf300)
+        && address(item(input, 110, 56), |model|::AddressKind::Memory, 0xa0000, 0xbffff, 0x20000)
+        && address(item(input, 110, 82), |model|::AddressKind::Memory, 0xe0000000, 0xfebfffff, 0x1ec00000)
+}
+machine skipped(input: @[u8; 4096], length: u64, is_large: bool, offset: u64) -> bool {
+    let expected_tag: u8 = match is_large { true -> 2, false -> 14 };
+    let unknown: bool = match item(input, length, 0) {
+        |model|::Resource::Unsupported { large, tag, encoding } -> (large == is_large && encoding.start == 0 && encoding.end == offset && tag == expected_tag),
+        _ -> false
+    };
+    transition item(input, length, offset) {
+        |model|::Resource::FixedMemoryResource { memory } -> (unknown && memory.writable && memory.base == 0x1000 && memory.length == 0x1000),
+        _ -> false
+    }
+}

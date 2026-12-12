@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Read one external resource test vector. The five pinned vectors have distinct lengths.
+use descriptors.omg;
+use {resources}/resource_model.omg as model;
+use {resources}/resource_template.omg as template;
+use {omega}/language/core/authority/process_authority.omg as proc;
+use {omega}/language/core/process/process_exit.omg as exit;
+use {system}/console.omg;
+use {system}/filesystem.omg as fs;
+
+public machine entry() blocks? reaches |proc|::StandardInput + |proc|::StandardOutput + |exit|::ProcessExit terminates? {
+    mutable input: [u8; 4096];
+    let correct: bool = blocks? read(@mutable input, 0);
+    match correct {
+        true -> |console|::Console::write_line("PASS pinned resource list"),
+        false -> |console|::Console::write_line("FAIL pinned resource list")
+    };
+    |exit|::ProcessExit::exit_process(match correct { true -> 0, false -> 1 });
+}
+machine read(input: @mutable [u8; 4096], at: u64) -> bool
+    requires at <= 111
+    blocks? reaches |proc|::StandardInput terminates?
+{
+    transition at < 111 {
+        false -> false,
+        true -> match blocks? |console|::Console::read_stdin_bytes(@mutable input[at..111]) {
+            |fs|::IoResult::Ok { count } -> match {
+                count == 0 -> check(input, at),
+                count <= 111 - at -> blocks? read(input, at + count),
+                _ -> false
+            },
+            _ -> false
+        }
+    }
+}
+machine check(input: @[u8; 4096], length: u64) -> bool {
+    let full: |model|::Template = |template|::validate_template(input, length);
+    transition full.outcome == |model|::Outcome::Success && full.next == length {
+        false -> false,
+        true -> match length {
+            21 -> (full.count == 3 && full.unsupported == 0 && |descriptors|::keyboard(input)),
+            24 -> (full.count == 4 && full.unsupported == 0 && |descriptors|::floppy(input)),
+            110 -> (full.count == 6 && full.unsupported == 0 && |descriptors|::pci(input)),
+            18 -> (full.count == 2 && full.unsupported == 1 && |descriptors|::skipped(input, length, true, 4)),
+            16 -> (full.count == 2 && full.unsupported == 1 && |descriptors|::skipped(input, length, false, 2)),
+            _ -> false
+        }
+    }
+}
