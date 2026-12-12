@@ -21,6 +21,42 @@ A warm `--boot` verifies the UEFI image against the compiler and builder executa
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
 
+## Choosing a test
+
+Use `--hosted` on Linux x86-64 to run the shipping app or kernel code
+with controlled inputs. Use `--boot` to test installed programs. A parent
+can supply services and run [several cases in one boot](../../source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios).
+Each child still gets its own [kernel-issued gate](../../wiki/spec/execution/components_and_matrices.md#native-gate-issuance-and-hosted-execution).
+
+| What changed | Start with | What the next check adds |
+| --- | --- | --- |
+| App decisions or rendering commands | Hosted `policy` | `omega-apps-test` runs ten cases across Colors, Notes and Background with native startup, IPC and cleanup. |
+| Queue, wake, deadline or endpoint transfer | Hosted `session` | `ipc-test` exercises installed tasks, channels, endpoint transfer and admission. |
+| Colors or Notes save, lost reply or owner query | Hosted `colors` or `notes` | `omega-apps-test` checks installed retries. [`desktop-colors`](#comparing-colors-with-the-desktop) and `notes-recovery-test` check pixels and persistence across reboots. |
+| Picker rows, continuation or launch requests | Hosted `chooser` | `omega-chooser-test` runs six installed cases with the same catalogue inputs. |
+| Parent grants, replacement or cancellation | Boot `omega-matrix-upstream-test` | Compare `omega-matrix-test` with the independent Matrix as the top-level program. |
+| Firmware, initial grants or kernel startup | Boot `smoke` | Boot the affected profile from scratch for its actual handoff and grants. Use hardware for claims about a particular board or device. |
+
+For a Notes edit, start with the first command below. Run the second for
+changes to process behavior or the shared runtime. Run the third for
+display, provider replacement or recovery from disk. Keep the log and
+exit status of each run. Changes to the ABI or boot profile also need
+the affected guest tests.
+
+Set `OMEGA_BIN` and `QEMU` to absolute executable paths. Supply `OVMF`,
+`OMEGA_LIBRARY_ROOT` and `LLVM_BIN` if the defaults do not find your tools.
+
+```sh
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" notes cached "${OMEGA_LIBRARY_ROOT:--}"
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-apps-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 notes-recovery-test 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}"
+```
+
+Use [`both`](#choosing-a-hosted-check) to run the same assertions in Psi
+and native Omega. For repeated checks, [`all cached`](#reusing-a-hosted-build)
+verifies the builds and reruns all five suites. See the [measurements](hosted-measurements.md)
+for the costs of compilation, staging and guest execution.
+
 ### Choosing a hosted check
 
 On Linux x86-64, give `--hosted` the absolute repository and compiler paths,
@@ -102,8 +138,8 @@ use these commands from the repository root with the usual compiler,
 QEMU and firmware paths.
 
 ```sh
-build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached >build/colors-host.log 2>&1
-build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop-colors 240000 256 "$QEMU" "$OVMF" >build/colors-guest.log 2>&1
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached "${OMEGA_LIBRARY_ROOT:--}" >build/colors-host.log 2>&1
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 desktop-colors 240000 256 "$QEMU" "${OVMF:--}" "${OMEGA_LIBRARY_ROOT:--}" "${LLVM_BIN:-}" >build/colors-guest.log 2>&1
 build/tools/harness/omega-program --compare-colors build/colors-host.log build/colors-guest.log
 ```
 

@@ -98,7 +98,9 @@ build/tools/harness/omega-program --boot "$PWD" "$(command -v omega)" linux_x86_
 
 The QEMU process inherits the terminal's graphical session and audio settings.
 The automated `matrix-desktop-test` boot mode exercises the nested desktop and
-persistence suite. [OS verification and handoff](TASKS_RUST.md)
+persistence suite. For a shorter edit cycle, [choose a hosted check or an
+installed test with controlled services](tools/boot-harness-rs/README.md#choosing-a-test).
+See [OS verification and handoff](TASKS_RUST.md) for recent results.
 
 ```text
 wiki/          specifications, design, architecture, explainers, proposals, drafts
