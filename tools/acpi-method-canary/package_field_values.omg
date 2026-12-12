@@ -6,6 +6,7 @@ use {execution}/execution_model.omg as execution;
 use {execution}/engine.omg;
 
 use objects.omg;
+use {execution}/decode_execution.omg;
 use {aml}/byte_storage.omg;
 
 // iASL 20250404 -oa. Each invocation constructs the Package from the
@@ -61,7 +62,7 @@ public machine check(
         @input,
         |integers|::IntegerSize::EightBytes,
         0
-    )
+    ) && staging(input)
 }
 machine cases(
     input: @[u8;1024],
@@ -125,4 +126,21 @@ machine copy(
         false -> {
         }
     }
+}
+
+machine staging(input: [u8;1024])->bool {
+    mutable prepared: |program|::Prepared = |program|::prepare_program(input,TERMS.length,1,64,64);
+    let store: @mutable |model|::ObjectStore = @mutable prepared.program.store;
+    let count: u64 = store.space.object_count;
+    mutable frame: |execution|::Frame;
+    frame.scope.absolute=true;frame.body.unit=1;frame.source_length=TERMS.length;
+    frame.pc=323;frame.end=334;frame.operation_count=1;frame.operations[0].value_arity=1;
+    mutable changed:[u8;1024]=input;
+    changed[330]=88; // The second named member no longer exists.
+    let bad: |execution|::ExecutionOutcome=|decode_execution|::decode_stored_term(@changed,store,1,@mutable frame);
+    let clean:bool=bad == |execution|::ExecutionOutcome::MissingObject && store.space.object_count == count
+        && frame.pc == 323 && frame.operations[0].count == 0;
+    frame.operation_count=0;store.space.object_count=64;
+    let discarded: |execution|::ExecutionOutcome=|decode_execution|::decode_stored_term(@input,store,1,@mutable frame);
+    clean && discarded == |execution|::ExecutionOutcome::Success && frame.pc==334 && store.space.object_count==64
 }
