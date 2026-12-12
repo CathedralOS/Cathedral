@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// The data byte after each name belongs to the following AML instruction.
+use {aml}/model.omg;
+use {aml}/names.omg;
+
+public machine check() -> bool {
+    prefix(0, false) && prefix(1, true) && prefix(1, false) && prefix(16, false)
+}
+machine prefix(parents: u64, rooted: bool) -> bool
+    requires parents <= 16
+{
+    mutable input: [u8; 1024];
+    fill_prefix(@mutable input, parents, rooted, 0);
+    let offset: u64 = parents;
+    let absolute: u64 = match rooted { true -> 0, false -> parents };
+    input[offset] = 0;
+    let null: bool = check_path(@input, offset + 1, absolute, rooted, 0);
+    input[offset] = 0x2f;
+    input[offset + 1] = 0;
+    let empty: |model|::PathResult = |names|::namestring(@input, offset + 2, 0);
+    let single: bool = segments(input, offset, offset, absolute, rooted, 1);
+    input[offset] = 0x2e;
+    let dual: bool = segments(input, offset, offset + 1, absolute, rooted, 2);
+    input[offset] = 0x2f;
+    null && empty.outcome == |model|::Outcome::BadEncoding && empty.offset == offset + 2 && single && dual && multi(input, offset, absolute, rooted, 1)
+}
+machine fill_prefix(input: @mutable [u8; 1024], count: u64, rooted: bool, at: u64)
+    requires at <= 16 && count <= 16
+    terminates by 16 - at
+{
+    transition at < count && at < 16 {
+        true -> { input[at] = match rooted { true -> 0x5c, false -> 0x5e }; fill_prefix(input, count, rooted, at + 1) },
+        false -> {}
+    }
+}
+machine multi(input: [u8; 1024], offset: u64, parents: u64, rooted: bool, count: u64) -> bool
+    requires offset <= 16 && count > 0 && count <= 17
+    terminates by 17 - count
+{
+    transition count == 17 {
+        true -> true,
+        false -> {
+            mutable wire: [u8; 1024] = input;
+            wire[offset + 1] = count as u8;
+            transition segments(wire, offset, offset + 2, parents, rooted, count) {
+                true -> multi(input, offset, parents, rooted, count + 1),
+                false -> false
+            }
+        }
+    }
+}
+machine segments(input: [u8; 1024], prefix_end: u64, start: u64, parents: u64, rooted: bool, count: u64) -> bool
+    requires start <= 18 && count > 0 && count <= 16
+{
+    mutable wire: [u8; 1024] = input;
+    fill_segments(@mutable wire, start, count, 0);
+    let end: u64 = start + count * 4;
+    wire[end] = 0xa3;
+    let short: |model|::PathResult = |names|::namestring(@wire, end - 1, 0);
+    check_path(@wire, end, parents, rooted, count) && short.outcome == |model|::Outcome::Truncated && short.offset >= prefix_end
+}
+machine fill_segments(input: @mutable [u8; 1024], start: u64, count: u64, at: u64)
+    requires start <= 18 && count <= 16 && at <= 16
+    terminates by 16 - at
+{
+    transition at < count && at < 16 {
+        true -> {
+            let pos: u64 = start + 4 * at;
+            input[pos] = 0x53; input[pos + 1] = 0x45; input[pos + 2] = 0x47; input[pos + 3] = digit(at);
+            fill_segments(input, start, count, at + 1)
+        },
+        false -> {}
+    }
+}
+machine digit(at: u64) -> u8 requires at < 16 {
+    transition at < 10 { true -> ((48 + at) as u8), false -> ((55 + at) as u8) }
+}
+machine check_path(input: @[u8; 1024], end: u64, parents: u64, rooted: bool, count: u64) -> bool {
+    let path: |model|::PathResult = |names|::namestring(input, input.length, 0);
+    path.outcome == |model|::Outcome::Success && path.next == end && path.value.count == count && path.value.parents == parents && path.value.absolute == rooted && values(path.value, 0)
+}
+machine values(path: |model|::Path, at: u64) -> bool
+    requires at <= 16
+    terminates by 16 - at
+{
+    transition {
+        at == path.count -> true,
+        at >= 16 -> false,
+        path.segments[at] != (0x474553 | ((digit(at) as u32) <<% 24)) -> false,
+        _ -> values(path, at + 1)
+    }
+}
