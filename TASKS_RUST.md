@@ -11064,7 +11064,9 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   [Linux and UEFI qualification](tools/edu-register-canary/README.md#callback-qualification-on-omega-a050eb83cf2)
   Omega `74c37635a2a` checked the stock kernel and reproduced the same three
   guest placement failures. The five Linux controls also reproduced the
-  callback specialization and backing-path boundaries.
+  callback specialization and backing-path boundaries. The full stock build
+  then stopped at the installed-handler padding check during native EFI
+  composition. The same kernel booted with guest compiler `f57df1e5d5c`.
   [Compiler results and required guest witness](tools/edu-register-canary/README.md#callback-qualification-on-omega-74c37635a2a)
   After the AML namespace and interpreter changes, the complete UEFI kernel
   at `3cecf6470bf9`, `e3ae66419fae` and `42bd2b48fcd9` passed the stock smoke verifier with

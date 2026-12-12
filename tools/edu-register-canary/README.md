@@ -569,6 +569,14 @@ non-linear-element requirement at `Run::initialize_zeroed` (exit 1).
 Keeping it in a separate member stopped at `install_bootstrap_interrupts`
 and the callback's missing `ResourceProfileSupply` invocation (exit 3).
 
+A full build of the stock kernel with this compiler passed source checking
+and emitted the terminal Psi manifest. Native artifact composition then
+rejected installed handler `MachineId(16)` because the function padding
+differed from its checked placement. This stopped EFI publication before
+QEMU launch. On the same Cathedral revision the previously qualified guest
+compiler `f57df1e5d5c` published an image and passed the full smoke boot.
+[Image hash and guest configuration](#full-kernel-boots-after-the-aml-changes)
+
 The guest driver needs a pre-opened, bounded register view whose backing
 lifetime survives callback installation alongside scheduler RAM. Its live
 qualification requires the driver to read inverted liveness, wake on its
