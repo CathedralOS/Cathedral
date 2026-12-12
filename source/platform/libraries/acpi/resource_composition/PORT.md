@@ -58,7 +58,7 @@ resource acquisition remain outside this component.
 
 ## Native AML execution
 
-The [method fixture](../../../../tools/acpi-method-canary/README.md#concatenaterestemplate)
+The [method fixture](../../../../../tools/acpi-method-canary/README.md#concatenaterestemplate)
 now reaches this composition helper through opcode 0x84, including left and
 right descriptor validation, the output limit and Store into a named Buffer.
 The final byte-write helper explicitly requires both EndTag indexes to be below
