@@ -2,6 +2,7 @@
 // iASL DSDT with an intact 43-byte SSDT in an AML Buffer.
 use {aml}/model.omg;
 use {aml}/namespace.omg;
+use {aml}/object_references.omg;
 use {aml}/byte_storage.omg;
 use {pipeline}/module_initialization.omg as init;
 use {pipeline}/secondary_tables.omg;
@@ -41,6 +42,7 @@ const READ: u32 = 0x44414552;
 const CNTR: u32 = 0x52544e43;
 public machine check() -> bool {
     width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+        && computed_install(|integers|::IntegerSize::FourBytes) && computed_install(|integers|::IntegerSize::EightBytes)
         && buffer_install(|integers|::IntegerSize::FourBytes) && buffer_install(|integers|::IntegerSize::EightBytes)
 }
 machine width(size: |integers|::IntegerSize) -> bool {
@@ -105,4 +107,19 @@ machine bad_header(input: [u8; 1024], size: |integers|::IntegerSize, expected: |
     let rejected: bool = match result.outcome { |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == expected, _ -> false };
     rejected && state.sources.count == 1 && state.length == BODY.length && count == state.store.space.count
         && |methods|::error(|methods|::call(state, size, BLOD), expected)
+}
+
+machine computed_install(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    mutable prepared: |init|::Initialized = |init|::prepare_firmware(input, BODY.length, 1, size, 256, 256, |model|::DebugOutput::RequireService);
+    let state: @mutable |program|::Program = @mutable prepared.program;
+    let selected: bool = |methods|::number(|methods|::call(state, size, SLOT), 1);
+    let pkg: |model|::Lookup = |namespace|::get(state.store.space, |methods|::path(0x3054554f));
+    let child: |model|::ReferenceState = |object_references|::package_element(@state.store.space, pkg.object, 1, 64);
+    let assigned: bool = match |namespace|::object_at(state.store.space, child.object).value {
+        |model|::Value::Integer { number } -> number == |integers|::integer_mask(size), _ -> false
+    };
+    selected && pkg.outcome == |model|::Outcome::Success && child.outcome == |model|::Outcome::Success && assigned && |methods|::number(|methods|::call(state, size, CNTR), 1)
+        && |methods|::number(|methods|::call(state, size, READ), 0) && state.sources.count == 2
 }

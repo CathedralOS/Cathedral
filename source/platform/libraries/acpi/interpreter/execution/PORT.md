@@ -259,8 +259,8 @@ named buffer or region identity without invoking a named method. An Index
 destination can evaluate a method while selecting its element. A SystemMemory
 OperationRegion or a region field requires the granted region reader. A whole
 region in a different address space is rejected. A buffer requests installation
-into the running Program. The destination remains unchanged until an installer
-can report a result.
+into the running Program. Before device initialization, a width-initialized
+Program publishes the verified table and writes Ones to the destination.
 
 The 267-byte DSDT contains a 43-byte SSDT. ACPICA loads the SSDT from the
 buffer alias, defines XVAL with value 42 and sets the result to Ones. Its
@@ -268,8 +268,8 @@ indexed-destination variant updates the second package element and calls the
 index method once. The pinned Rust interpreter reports an internal argument
 type error on the simple Load. Cathedral distinguishes a missing service from a
 missing region and tests the target selection, side effects, source grammar and
-type checks at both integer widths. Installing caller-supplied tables before
-initialization is available through [secondary definition blocks](../../pipeline/PORT.md#loading-secondary-definition-blocks).
+type checks at both integer widths. The same program can also install
+caller-supplied tables through [secondary definition blocks](../../pipeline/PORT.md#loading-secondary-definition-blocks).
 
 A Buffer operand to Load is checked against the SSDT signature, header
 length and checksum before requesting installation. Truncated tables

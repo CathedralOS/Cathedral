@@ -72,24 +72,32 @@ public machine load(
     store: @|model|::ObjectStore,
     source: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
+    transition definition(input, frame, store, source) {
+        |table_buffer|::DefinitionBlock::Valid { bytes, length } -> |execution|::ExecutionOutcome::UnresolvedService,
+        |table_buffer|::DefinitionBlock::HeaderError { error } -> |table_buffer|::header_outcome(error),
+        |table_buffer|::DefinitionBlock::Failure { reason } -> reason
+    }
+}
+machine definition(
+    input: @[u8; 1024],
+    frame: @|execution|::Frame,
+    store: @|model|::ObjectStore,
+    source: |execution|::Operand
+) -> |table_buffer|::DefinitionBlock {
     let found: |execution|::ValueResult = |supername_operands|::object(store, source);
     transition found.outcome == |execution|::ExecutionOutcome::Success {
-        false -> found.outcome,
+        false -> |table_buffer|::DefinitionBlock::Failure { reason: found.outcome },
         true ->
             match found.value {
-                |model|::Value::Buffer { buffer_storage } ->
-                    match |table_buffer|::read(input, frame.source_length, frame.body.unit, store, found.object) {
-                        |table_buffer|::DefinitionBlock::Valid { bytes, length } -> |execution|::ExecutionOutcome::UnresolvedService,
-                        |table_buffer|::DefinitionBlock::HeaderError { error } -> |table_buffer|::header_outcome(error),
-                        |table_buffer|::DefinitionBlock::Failure { reason } -> reason
-                    },
-                |model|::Value::FieldUnit { binding, declaration, field } -> |execution|::ExecutionOutcome::UnresolvedRegion,
+                |model|::Value::Buffer { buffer_storage } -> |table_buffer|::read(input, frame.source_length, frame.body.unit, store, found.object),
+                |model|::Value::FieldUnit { binding, declaration, field } ->
+                    |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnresolvedRegion },
                 |model|::Value::OperationRegion { space, base, length, scope } ->
                     match space == 0 {
-                        true -> |execution|::ExecutionOutcome::UnresolvedRegion,
-                        false -> |execution|::ExecutionOutcome::UnsupportedValue
+                        true -> |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnresolvedRegion },
+                        false -> |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnsupportedValue }
                     },
-                _ -> |execution|::ExecutionOutcome::UnsupportedValue
+                _ -> |table_buffer|::DefinitionBlock::Failure { reason: |execution|::ExecutionOutcome::UnsupportedValue }
             }
     }
 }

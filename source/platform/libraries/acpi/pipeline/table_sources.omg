@@ -5,6 +5,8 @@ use {aml}/model.omg;
 public data Sources [copy] {
     count: u64;
     ranges: [|model|::Span; 16];
+    // A checked SSDT header on dynamically installed blocks, zero otherwise.
+    headers: [[u8; 36]; 16];
 }
 public data Admission [copy] {
     case Append;
@@ -98,5 +100,72 @@ machine same(
         start >= 1024 || at >= 1024 - start -> false,
         image[start + at] != input[at] -> false,
         _ -> same(image, input, start, at + 1)
+    }
+}
+
+machine next_unit(
+    sources: @Sources,
+    candidate: u64
+) -> u64
+    requires candidate <= 16
+    terminates by 16 - candidate
+{
+    transition {
+        candidate == 16 || sources.count > 16 -> candidate,
+        duplicate(sources, candidate, 0, sources.count) -> next_unit(sources, candidate + 1),
+        _ -> candidate
+    }
+}
+machine loaded_buffer(
+    sources: @Sources,
+    image: @[u8; 1024],
+    bytes: @[u8; 256],
+    length: u64,
+    at: u64
+) -> bool
+    requires at <= 16
+    terminates by 16 - at
+{
+    transition {
+        at >= sources.count || at == 16 || length < 36 || length > 256 -> false,
+        _ -> {
+            let span: |model|::Span = sources.ranges[at];
+            transition {
+                span.end >= span.start && span.end - span.start == length - 36 && same_header(@sources.headers[at], bytes, 0) && same(image, @bytes[36..length], span.start, 0) ->
+                    true,
+                _ -> loaded_buffer(sources, image, bytes, length, at + 1)
+            }
+        }
+    }
+}
+machine same_header(
+    header: @[u8; 36],
+    bytes: @[u8; 256],
+    at: u64
+) -> bool
+    requires at <= 36
+    terminates by 36 - at
+{
+    transition {
+        at == 36 -> true,
+        header[at] != bytes[at] -> false,
+        _ -> same_header(header, bytes, at + 1)
+    }
+}
+machine keep_header(
+    header: @mutable [u8; 36],
+    bytes: @[u8; 256],
+    at: u64
+)
+    requires at <= 36
+    terminates by 36 - at
+{
+    transition at < 36 {
+        true -> {
+            header[at] = bytes[at];
+            keep_header(header, bytes, at + 1)
+        },
+        false -> {
+        }
     }
 }

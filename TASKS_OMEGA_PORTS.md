@@ -1174,6 +1174,8 @@ receipts retain their original source identities.
 
 An initialized Program can install a checked SSDT from an AML Buffer. The loader retains only the declared TermList. [Limits and fixture](source/platform/libraries/acpi/pipeline/PORT.md#loading-a-definition-block-from-an-aml-buffer)
 
+A running AML method can load a Buffer-backed SSDT and call its methods in the same invocation. The source, namespace and result target commit together under the caller's remaining budget. Both widths cover nested private names, computed destinations, duplicate loads and rollback. [Fixture and limits](source/platform/libraries/acpi/pipeline/PORT.md#loading-a-definition-block-from-an-aml-buffer)
+
 ## Phase 5 — only after the corpus above is healthy
 
 - [ ] Port selected pure pieces and tests from APIC, xHCI, USB, PS/2, VGA, and
