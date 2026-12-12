@@ -23,12 +23,20 @@ discovery, the hosted picker and the isolated guest checks.
 Windows x86-64 passed the harness self-test, all five hosted suites natively
 and through both cold and warm `cached` runs, the boundary check and the QEMU
 kernel smoke test. The warm Chooser child took 30 seconds to exit once.
-Source layout passed on a clean export (840 edges). In this older checkout
-the checker reached a generated package-manager path under the omega-ui
-layout test that Windows could not enumerate. The six desktop commands passed
-the F5 memory check. Full desktop staging, the local compiler build and the
-remaining host tool sweep are pending. Linux and macOS launches have not been
-run in this Windows session.
+The clean export passed all 27 host tool self-tests, the six F5 desktop
+memory checks and source layout (840 edges). In this older checkout the
+layout checker reached a generated package-manager path under the omega-ui
+layout test that Windows could not enumerate.
+
+Omega `b8dd197bd2e44` builds the hosted suites but rejects the UEFI interrupt
+handler at native code generation. A newer Windows development compiler
+(SHA-256 prefix `5A7534E12ADA7DD9`) built both. The local executable and its
+library are under the ignored `build/omega-compiler/` directory. The Windows
+fresh desktop command reached `Cathedral desktop: ready; choose a user` in
+QEMU with `interactive-fresh/guest.raw`. The saved disk SHA-256 was unchanged.
+Fresh staging also produced a separate disk and QEMU argument file. The
+saved disk was deliberately left unopened. Linux and macOS launches have
+not been run in this Windows session.
 
 ### Hosted session replay
 
