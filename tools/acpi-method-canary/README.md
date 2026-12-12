@@ -679,9 +679,8 @@ name. Each new declaration consumes a bounded namespace object ID.
 In the 158-byte DSDT, MAKE declares STEP, calls it with 0x22 and returns
 0x28 after STEP adds its own local named value. MAIN calls MAKE twice and
 returns 0x50. The pinned Rust interpreter and ACPIExec agree with both
-results and with the surviving global value 0x41. Calling a nested
-Serialized method reaches Cathedral’s synchronization boundary. ACPIExec
-can service the lock and returns one. A third check enters a temporary Device
+results and with the surviving global value 0x41. Calling the method-private
+Serialized child returns one in Cathedral and ACPIExec. A third check enters a temporary Device
 and defines a method under its parent using `^STEP`. MAIN returns 0x28 in
 Cathedral, ACPICA and the pinned Rust interpreter.
 [Invocation and cleanup checks](nested_methods.omg)

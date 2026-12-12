@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// One synchronous AML invocation owns objects declared directly under its active methods.
+use {aml}/model.omg;
+use {aml}/names.omg;
+use control.omg;
+use execution_model.omg as exec;
+use runtime_model.omg;
+
+machine declare(
+    frame: @mutable |exec|::Frame,
+    path: |model|::Path,
+    id: u64
+) {
+    let parent: |model|::PathResult = |names|::parent(path);
+    let owner: |model|::Path = |control|::method_scope(frame);
+    match id < 64 && frame.declarations in |exec|::DeclarationContext::Method && owner.count > 0 && parent.outcome == |model|::Outcome::Success
+            && |names|::path_equal(parent.value, owner) {
+        true -> {
+            frame.private_synchronizers = frame.private_synchronizers | (1u64 <<% id);
+        },
+        false -> {
+        }
+    }
+}
+
+machine visible(
+    runtime: @|runtime_model|::Runtime,
+    bit: u64,
+    at: u64
+) -> bool
+    requires at <= 4
+    terminates by 4 - at
+{
+    transition {
+        at >= 4 || at >= runtime.count -> false,
+        (runtime.frames[at].private_synchronizers & bit) != 0 -> true,
+        _ -> visible(runtime, bit, at + 1)
+    }
+}
+
+machine enter(
+    locks: @mutable |runtime_model|::HeldMutexes,
+    id: u64,
+    level: u8
+) -> |exec|::ExecutionOutcome {
+    let count: u64 = locks.count;
+    transition {
+        count >= 64 -> |exec|::ExecutionOutcome::Capacity,
+        count > 0 && locks.levels[count - 1] > level -> |exec|::ExecutionOutcome::InvalidState,
+        _ -> {
+            locks.objects[count] = id;
+            locks.levels[count] = level;
+            locks.count = count + 1;
+            |exec|::ExecutionOutcome::Success
+        }
+    }
+}
+
+machine release(
+    locks: @mutable |runtime_model|::HeldMutexes,
+    id: u64
+) -> |exec|::ExecutionOutcome {
+    let count: u64 = locks.count;
+    transition {
+        count == 0 || count > 64 -> |exec|::ExecutionOutcome::InvalidState,
+        locks.objects[count - 1] != id -> |exec|::ExecutionOutcome::InvalidState,
+        _ -> {
+            locks.count = count - 1;
+            |exec|::ExecutionOutcome::Success
+        }
+    }
+}
+
+public machine holds_private(
+    locks: @|runtime_model|::HeldMutexes,
+    private_ids: u64,
+    at: u64
+) -> bool
+    requires at <= 64
+    terminates by 64 - at
+{
+    transition {
+        at >= locks.count || at >= 64 -> false,
+        (private_ids & (1u64 <<% locks.objects[at])) != 0 -> true,
+        _ -> holds_private(locks, private_ids, at + 1)
+    }
+}

@@ -107,9 +107,10 @@ without Omega native or firmware execution.
 - Calls retain their source span and flags and require a matching definition
   observation for the original scope, including calls through aliases or names
   rebound with `namespace::bind`. An observation survives original-name removal
-  or replacement because it belongs to the stable object ID. Serialized methods stop with
-  UnresolvedSynchronization; no mutex, sync level or method lock is fabricated.
-  Namespace declarations/local-name cleanup inside methods are not implemented.
+  or replacement because it belongs to the stable object ID. A directly
+  method-private Serialized declaration participates in the invocation's
+  synchronization stack. Shared Serialized methods require an OS provider.
+  Returning or failing retires the invocation's temporary name bindings.
 - Frame span comparisons stage start/end/unit as typed scalar locals. A direct
   record-field ordering with a `u64::MAX` start produced the wrong rejection in
   the pinned evaluator; the canonical maximum-start/end cases guard this source
@@ -138,8 +139,8 @@ without Omega native or firmware execution.
 
 ## Service boundary and integration
 
-OperationRegion values produce UnresolvedRegion when consumed. Serialized calls
-produce UnresolvedSynchronization. Stall and Sleep evaluate an Integer delay before requesting the timing
+OperationRegion values produce UnresolvedRegion when consumed. Shared Serialized
+calls produce UnresolvedSynchronization. Stall and Sleep evaluate an Integer delay before requesting the timing
 service. Fatal reads its raw ByteData type and little-endian DWordData code,
 then evaluates its Integer TermArg before returning UnresolvedService. A method
 call in that argument may change the namespace. Invalid and truncated operands
@@ -305,6 +306,27 @@ requirements of ACPI 6.6 §§19.6.89 and 19.6.117. The pinned Rust interpreter
 passes timeouts 0, 41983 and 65535 to the recording handler and releases
 the same handles. It contributes no integer result from Acquire, so the
 method's addition fails with an Uninitialized operand.
+
+## Method-private Serialized calls
+
+A Serialized method declared directly under its executing owner has one
+synchronous caller chain. On entry the interpreter verifies the method's
+canonical declaration, span, arguments and flags, then acquires its object ID
+at the SyncLevel in the upper four flag bits. Entry shares the ordering and
+64-acquisition limit with private Mutex objects. Returning releases the
+implicit acquisition. Recursive calls retain the outer acquisition. An order
+violation reports InvalidState, and a failed invocation discards its stack.
+Table-defined methods and declarations placed outside the owner's private
+scope require the synchronization provider.
+
+The 377-byte DSDT exercises sequential, nested, recursive and equal-level
+calls, failure cleanup, and both directions of interaction with Acquire.
+ACPICA 20250404 returned 3, 42, 2 and 9 for GOOD, NEST, RECU and EQLV.
+It rejected all three descending-level cases with AE_AML_MUTEX_ORDER.
+The pinned Rust interpreter returned 4 for GOOD, reported a Reference
+operand for RECU, and admitted the descending-level calls. Its recording
+handler observed the explicit Acquire and Release operations.
+[Native regression](../../../../../../tools/acpi-method-canary/private_serialized_methods.omg)
 
 ## Computed result targets
 
