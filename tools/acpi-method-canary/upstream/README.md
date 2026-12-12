@@ -112,7 +112,7 @@ cannot grant access to a memory or I/O region.
 
 The native method suite retains the assembled TermLists for `buffer_logic`, `to_x`, `logical_not` and `complex_package`. All four original MAIN methods return zero at their declared DSDT widths. Changing the initial failure count to one in the first two tables changes MAIN to one. Replacing the operand of LNot with zero returns Ones at the selected width. The nested package test changes the innermost Integer from 999 to 1000 and follows all eight indices to verify it. [Original tests and controls](../original_main_tables.omg)
 
-The hosted runner declares that it has no kernel debugger. The original
+By default the hosted runner declares that it has no kernel debugger. The original
 `complex_package` MAIN builds its eight-level Package, writes it to Debug and
 returns zero. The default library mode still exposes an unresolved debug
 service. Module and method code share the selected mode.
@@ -511,3 +511,13 @@ and its SyncLevel. Operations on the predefined firmware mutex report
 `indefinite`. The method or module retains its ordinary
 `UnresolvedSynchronization` result.
 [Lock semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
+
+### Timer reads and debugger stops
+
+A Timer read with `--service-request` prints `Timer 100-nanosecond ticks`.
+To observe BreakPoint, pass `--debugger` before the table or width argument.
+For example, `upstream-method --debugger --tables 64 '\MAIN' --service-request`
+prints `BreakPoint` when the method reaches the statement. The switch selects
+the interpreter profile that requests a debugger service. The caller can
+inspect the pending operation before supplying any host response.
+[Clock and debugger semantics](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#timer-reads-and-debugger-stops)

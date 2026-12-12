@@ -505,6 +505,9 @@ Fatal evaluates its argument before requesting the host service. The recording R
 
 Signal, Reset and immediately decidable Wait operations now run on the Program's Event objects. Blocking waits require a scheduler. [Counter semantics and reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
 
+Timer reads and BreakPoint statements expose their pending host operation.
+The hosted runner can explicitly select debugger-service mode. [Clock units and debugger profiles](source/platform/libraries/acpi/interpreter/execution/PORT.md#timer-reads-and-debugger-stops)
+
 Shared mutex and Global Lock Acquire and Release expose a typed request
 while waiting for an external synchronization provider. [Receiver and timeout](source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
 

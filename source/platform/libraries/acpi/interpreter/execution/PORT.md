@@ -506,6 +506,23 @@ interpreters. The source inventory maps the two original DEF_ELSE_OP
 lookaheads to the bounded Else envelope check.
 [Native predicate suite](../../../../../../tools/acpi-method-canary/conditional_predicates.omg)
 
+## Timer reads and debugger stops
+
+The Timer opcode returns an unresolved `ReadTimer` request at the point
+where AML needs a monotonically increasing count of 100-nanosecond ticks.
+A host servicing the request supplies time since boot. The pinned Rust
+interpreter reads its clock once per Timer evaluation and divides elapsed
+nanoseconds by 100. With a recording handler, 99 ns yielded zero ticks,
+100 and 199 ns each yielded one, and the maximum u64 nanosecond reading
+yielded 184467440737095516 ticks.
+
+A BreakPoint statement requests debugger entry in the service-requiring
+profile. It completes immediately in the detached-debugger profile. A
+skipped branch never requests debugger entry. BreakPoint in an operand
+position reports BadEncoding. The pending operation survives method return
+propagation and failed table initialization.
+[Native method fixture](../../../../../../tools/acpi-method-canary/timing_operands.omg) · [Pinned implementation](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs#L1380)
+
 ## Arguments at the timing and fatal service boundary
 
 When AML reaches Stall or Sleep, the pending request retains the computed
