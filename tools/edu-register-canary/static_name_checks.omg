@@ -86,7 +86,7 @@ public machine check(
         && rejected(invalid_tail, |model|::Outcome::BadEncoding) && rejected(short_work, |model|::Outcome::WorkLimit) && rejected(
         missing,
         |model|::Outcome::MissingObject
-    ) && rejected(invalid, |model|::Outcome::InvalidState) && damaged() && nesting() && device_kind() && power_and_thermal() && integer_literals() && indirect_fields() && synchronization_objects() && |static_alias_checks|::check() && |static_external_checks|::check() && |static_buffer_field_checks|::check() && |static_package_checks|::check()
+    ) && rejected(invalid, |model|::Outcome::InvalidState) && damaged() && nesting() && device_kind() && power_and_thermal() && integer_literals() && indirect_fields() && synchronization_objects() && data_table_regions() && |static_alias_checks|::check() && |static_external_checks|::check() && |static_buffer_field_checks|::check() && |static_package_checks|::check()
 }
 
 machine damaged(
@@ -327,4 +327,43 @@ machine synchronization_objects() -> bool {
         && rejected(incomplete_event, |model|::Outcome::Truncated)
         && mutex.outcome == |model|::Outcome::Success && mutex.body == 6 && mutex.end == 13 && rejected(incomplete_mutex, |model|::Outcome::Truncated)
         && tail.outcome == |model|::Outcome::Success && tail.body == 18 && tail.end == 20 && rejected(collision, |model|::Outcome::NameCollision)
+}
+
+// iASL 20250404 SSDT, DEV0.TAB0 selects DSDT and ROOT selects FACP.
+// The method following the scoped declaration reads TAIL (0x42).
+machine data_table_regions() -> bool {
+    let terms: [u8; 73] = [
+        0x5b, 0x82, 0x37, 0x44, 0x45, 0x56, 0x30, 0x08, 0x5f, 0x48, 0x49, 0x44,
+        0x0d, 0x43, 0x41, 0x54, 0x48, 0x30, 0x30, 0x30, 0x31, 0x00, 0x5b, 0x88,
+        0x54, 0x41, 0x42, 0x30, 0x0d, 0x44, 0x53, 0x44, 0x54, 0x00, 0x0d, 0x00,
+        0x0d, 0x00, 0x08, 0x54, 0x41, 0x49, 0x4c, 0x0a, 0x42, 0x14, 0x0b, 0x52,
+        0x45, 0x41, 0x44, 0x00, 0xa4, 0x54, 0x41, 0x49, 0x4c, 0x5b, 0x88, 0x52,
+        0x4f, 0x4f, 0x54, 0x0d, 0x46, 0x41, 0x43, 0x50, 0x00, 0x0d, 0x00, 0x0d,
+        0x00
+    ];
+    mutable path: |model|::Path;
+    path.absolute = true;
+    path.count = 2;
+    path.segments[0] = 0x30564544;
+    path.segments[1] = 0x30424154;
+    let region: |model|::Envelope = |static_declarations|::declaration(@terms[..],0,terms.length,path,|static_declarations|::DeclarationKind::DataTableRegion,32);
+    let wrong: |model|::Envelope = |static_declarations|::find_name(@terms[..],0,terms.length,path,32);
+    path.segments[1] = 0x4c494154;
+    let tail: |model|::Envelope = |static_declarations|::find_name(@terms[..],0,terms.length,path,32);
+    path.count = 1;
+    path.segments[0] = 0x544f4f52;
+    let root: |model|::Envelope = |static_declarations|::binding(@terms[..],0,terms.length,path,32);
+    let cut: |model|::Envelope = |static_declarations|::binding(@terms[..],0,terms.length-1,path,32);
+    let fuel: |model|::Envelope = |static_declarations|::binding(@terms[..],0,terms.length,path,2);
+    let dynamic: [u8;16] = [0x5b,0x88,82,79,79,84,0x0d,0,0x0d,0,0x4d,0x54,0x48,0x44,0,0];
+    let invalid: [u8;13] = [0x5b,0x88,82,79,79,84,0x0d,0,0x0d,0x80,0,0x0d,0];
+    let duplicate: [u8;18] = [0x5b,0x88,82,79,79,84,0x0d,0,0x0d,0,0x0d,0,8,82,79,79,84,1];
+    region.outcome == |model|::Outcome::Success && region.body == 22 && region.end == 38
+        && rejected(wrong,|model|::Outcome::MissingObject)
+        && tail.outcome == |model|::Outcome::Success && tail.body == 43 && tail.end == 45
+        && root.outcome == |model|::Outcome::Success && root.body == 57 && root.end == terms.length
+        && rejected(cut,|model|::Outcome::Truncated) && rejected(fuel,|model|::Outcome::WorkLimit)
+        && rejected(|static_declarations|::binding(@dynamic[..],0,dynamic.length,path,6),|model|::Outcome::UnsupportedSyntax)
+        && rejected(|static_declarations|::binding(@invalid[..],0,invalid.length,path,6),|model|::Outcome::BadEncoding)
+        && rejected(|static_declarations|::binding(@duplicate[..],0,duplicate.length,path,6),|model|::Outcome::NameCollision)
 }

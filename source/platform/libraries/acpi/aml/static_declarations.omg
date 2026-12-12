@@ -57,6 +57,7 @@ public data DeclarationKind [copy] {
     case Processor;
     case PowerResource;
     case ThermalZone;
+    case DataTableRegion;
     case Event;
     case Mutex;
 }
@@ -91,6 +92,7 @@ public machine declaration(
         DeclarationKind::Processor -> |opcodes|::OP_Processor as u64,
         DeclarationKind::PowerResource -> |opcodes|::OP_PowerRes as u64,
         DeclarationKind::ThermalZone -> |opcodes|::OP_ThermalZone as u64,
+        DeclarationKind::DataTableRegion -> |opcodes|::OP_DataRegion as u64,
         DeclarationKind::Event -> |opcodes|::OP_Event as u64,
         DeclarationKind::Mutex -> |opcodes|::OP_Mutex as u64
     };
@@ -214,7 +216,7 @@ machine step(
                     packaged(input, cursor, current, op, target),
                 (op.value >= 0x8a && op.value <= 0x8d) || op.value == 0x8f || op.value == 0x5b13 -> buffer_field(input, cursor, current, op, target),
                 op.value == |opcodes|::OP_Alias as u64 -> alias(input, cursor, current, op, target),
-                op.value == 0x08 || op.value == |opcodes|::OP_OpRegion as u64 || op.value == |opcodes|::OP_Mutex as u64 || op.value == |opcodes|::OP_Event as u64 ->
+                op.value == 0x08 || op.value == |opcodes|::OP_DataRegion as u64 || op.value == |opcodes|::OP_OpRegion as u64 || op.value == |opcodes|::OP_Mutex as u64 || op.value == |opcodes|::OP_Event as u64 ->
                     named(input, cursor, current, op, target),
                 _ -> |model|::Outcome::UnsupportedSyntax
             }
@@ -455,8 +457,11 @@ machine named(
         name.value.count == 0 -> |model|::Outcome::InvalidName,
         path.outcome != |model|::Outcome::Success -> path.outcome,
         op.value == |opcodes|::OP_Event as u64 -> remember(cursor, path.value, target, op.value, name.next, name.next),
-        op.value == 0x08 -> {
-            let data: |model|::Read = |static_data|::span(input, current.end, name.next);
+        op.value == 0x08 || op.value == |opcodes|::OP_DataRegion as u64 -> {
+            let data: |model|::Read = match op.value == 0x08 {
+                true -> |static_data|::span(input, current.end, name.next),
+                false -> table_identifiers(input, current.end, name.next, 3)
+            };
             transition {
                 data.outcome != |model|::Outcome::Success -> data.outcome,
                 _ -> remember(cursor, path.value, target, op.value, name.next, data.next)
@@ -478,6 +483,45 @@ machine named(
                             }
                         },
                         false -> address_term.outcome
+                    }
+                }
+            }
+        }
+    }
+}
+
+// DataTableRegion has three String TermArgs. Only literal boundaries can be
+// determined here without the method arities of a live namespace.
+machine table_identifiers(
+    input: @[u8],
+    end: u64,
+    at: u64,
+    remaining: u64
+) -> |model|::Read
+    terminates by remaining
+{
+    transition remaining == 0 {
+        true -> |model|::Read {
+                outcome: |model|::Outcome::Success,
+                value: 0,
+                next: at,
+                offset: 0
+            },
+        false -> {
+            let tag: |model|::Read = |bytes|::read_le_slice(input, end, at, 1);
+            transition {
+                tag.outcome != |model|::Outcome::Success -> tag,
+                tag.value != |opcodes|::OP_StringPrefix as u64 -> |model|::Read {
+                        outcome: |model|::Outcome::UnsupportedSyntax,
+                        value: 0,
+                        next: 0,
+                        offset: at
+                    },
+                _ -> {
+                    let text: |model|::Read = |static_data|::span(input, end, at);
+                    transition text.outcome == |model|::Outcome::Success {
+                        true -> table_identifiers(input, end, text.next, remaining - 1),
+                        false -> text
                     }
                 }
             }
