@@ -208,10 +208,40 @@ machine step(
                 op.value == |opcodes|::OP_If as u64 -> external_block(input, cursor, current, op.next),
                 op.value == 0x10 || op.value == 0x14 || (op.value >= |opcodes|::OP_Field as u64 && op.value <= |opcodes|::OP_BankField as u64) ->
                     packaged(input, cursor, current, op, target),
+                (op.value >= 0x8a && op.value <= 0x8d) || op.value == 0x8f -> buffer_field(input, cursor, current, op, target),
                 op.value == |opcodes|::OP_Alias as u64 -> alias(input, cursor, current, op, target),
                 op.value == 0x08 || op.value == |opcodes|::OP_OpRegion as u64 || op.value == |opcodes|::OP_Mutex as u64 || op.value == |opcodes|::OP_Event as u64 ->
                     named(input, cursor, current, op, target),
                 _ -> |model|::Outcome::UnsupportedSyntax
+            }
+        }
+    }
+}
+
+// The scanner needs the namespace binding and the end of the declaration.
+// The loader evaluates the backing reference and checks the field extent.
+machine buffer_field(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let source: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
+    transition {
+        source.outcome != |model|::Outcome::Success -> source.outcome,
+        source.value.count == 0 -> |model|::Outcome::InvalidName,
+        _ -> {
+            let index: |model|::Read = |static_data|::integer(input, current.end, source.next);
+            transition index.outcome {
+                |model|::Outcome::Success -> {
+                    let field: |model|::PathResult = |names|::declared(input, current.end, index.next, current.scope);
+                    transition field.outcome {
+                        |model|::Outcome::Success -> remember(cursor, field.value, target, op.value, op.next, field.next),
+                        _ -> field.outcome
+                    }
+                },
+                _ -> index.outcome
             }
         }
     }
