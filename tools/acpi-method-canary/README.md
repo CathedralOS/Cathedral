@@ -189,3 +189,18 @@ Cathedral and ACPICA agree on all five results. For
 label and returns `ab[Package]`. ACPICA returned `ab[Package Object]`.
 Concatenating two 160-byte buffers exceeds Cathedral's 256-byte result
 limit. The failed method leaves the prior three bytes in DEST.
+
+### DerefOf
+
+The method fixture runs opcode `0x83` on both string names and explicit
+references. From a method in DEV0, `"BASE"` selects the device's integer 66
+and `"\\BASE"` selects the root integer 42. Dereferencing `"TEXT"` returns
+the stored string `BASE` after one lookup. Dereferencing `"DATA"` returns
+the three bytes `41 42 43`. A missing name and an integer operand fail.
+The bounded text parser reports BadEncoding for `A..B`. ACPICA 20250404
+reported AE_NOT_FOUND for that string. [Method fixture](dereference.omg)
+
+The prepared argument cases exercise a reference to BASE and an indexed
+eight-bit field in DATA at bit offset 8. ACPICA methods passing
+`RefOf (BASE)` and `Index (DATA, One)` to `Return (DerefOf (Arg0))`
+returned 42 and 66 respectively.
