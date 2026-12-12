@@ -521,7 +521,7 @@ Method-private mutexes and Serialized methods share SyncLevel ordering. Directly
 
 Notify resolves the target identity and evaluates the value before requesting OS delivery. [Target types and ACPICA notification trace](source/platform/libraries/acpi/interpreter/execution/PORT.md#notify-operand-evaluation)
 
-Device initialization runs the root and system-bus methods before the device walk and preserves children of functioning bridges. [Ordering, status rules and reference traces](source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
+Device initialization runs the root and system-bus methods before the device walk and preserves children of functioning bridges. A stopped initializer returns its pending Field, connection bytes or host request with the failing path. [Ordering, status rules and reference traces](source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
 
 Named evaluation now distinguishes an absent object from a method that fails during execution. [Program outcomes and comparisons](source/platform/libraries/acpi/pipeline/PORT.md#optional-named-evaluation)
 

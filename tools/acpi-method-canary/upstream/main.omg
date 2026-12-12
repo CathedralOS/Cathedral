@@ -6,6 +6,7 @@ use {aml}/operation_regions.omg;
 use {aml}/name_text.omg;
 use {aml}/byte_storage.omg;
 use {pipeline}/program.omg;
+use {pipeline}/device_initialization.omg as devices;
 use {pipeline}/pci_region_address.omg;
 use {pipeline}/pci_field_location.omg;
 use {pipeline}/linear_field_location.omg as linear;
@@ -46,6 +47,7 @@ data Query [copy] {
     width: u64;
     path: |model|::Path;
     named: bool;
+    initialize_devices: bool;
     mode: InputMode;
     field_query: FieldQuery;
     physical_base: u64;
@@ -65,7 +67,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request | --table-field]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [--initialize-devices] [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request | --table-field]] < table.aml");
             2
         }
     };
@@ -128,8 +130,16 @@ machine arguments(
     query.path.absolute = true;
     query.path.count = 1;
     query.path.segments[0] = 0x4e49414d;
-    let method_index: u64 = width_index + 1;
-    let method: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(method_index, @mutable arg[..]);
+    let after_width: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(width_index + 1, @mutable arg[..]);
+    query.initialize_devices = match after_width {
+        |args|::ArgumentRead::Ok { length } -> argument_matches(@arg, length, "--initialize-devices", 0),
+        _ -> false
+    };
+    let method_index: u64 = match query.initialize_devices { true -> width_index + 2, false -> width_index + 1 };
+    let method: |args|::ArgumentRead = match query.initialize_devices {
+        true -> |args|::ProcessArgumentReader::read_argument(method_index, @mutable arg[..]),
+        false -> after_width
+    };
     match method {
         |args|::ArgumentRead::End -> {
         },
@@ -340,6 +350,35 @@ machine append_tables(
     }
 }
 machine evaluate(
+    state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, snapshot: @[u8]
+) -> i32 reaches |proc_auth|::StandardOutput {
+    transition query.initialize_devices {
+        false -> query_object(state, query, size, snapshot),
+        true -> {
+            let result: |devices|::Progress = |devices|::initialize(state, size, 1024);
+            match result.outcome {
+                |devices|::Outcome::Complete -> match query.named {
+                    true -> query_object(state, query, size, snapshot),
+                    false -> { |console|::Console::write("Initialized devices "); |report|::hex(result.initialized_devices); 0 }
+                },
+                |devices|::Outcome::MethodFailure { reason } -> {
+                    |report|::label(result.path, true);
+                    |report|::method_error(reason, result.fault_offset);
+                    match {
+                        query.field_query == FieldQuery::TableRead -> |table_read|::show(@result.field_fault.request, size, snapshot, query.physical_base, query.mode == InputMode::Nvs),
+                        reason == |execution|::ExecutionOutcome::UnresolvedRegion -> show_request(result.field_fault.request, result.field_fault.connection, size),
+                        reason == |execution|::ExecutionOutcome::UnresolvedService || reason == |execution|::ExecutionOutcome::UnresolvedSynchronization -> show_host(result.host_request),
+                        _ -> {}
+                    };
+                    4
+                },
+                |devices|::Outcome::NamespaceFailure { reason } -> { |report|::label(result.path, true); |report|::load_error(reason, result.fault_offset); 3 },
+                |devices|::Outcome::AlreadyStarted -> { |console|::Console::write_line("Device initialization already started"); 4 }
+            }
+        }
+    }
+}
+machine query_object(
     state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, snapshot: @[u8]
 ) -> i32 reaches |proc_auth|::StandardOutput {
     let found: |model|::Lookup = |namespace|::locate(state.store.space, query.path);
