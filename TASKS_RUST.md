@@ -43,6 +43,16 @@ An edit during compilation prevented a new record. The harness self-test,
 policy in both backends and QEMU TCG smoke passed. The existing kernel
 input records remained byte-identical.
 
+With five suites, [sharing the compiler check](tools/boot-harness-rs/hosted-measurements.md#checking-the-compiler-across-five-suites)
+within `all cached` reduced the warm median from 7.773 to 3.717 s on the
+same host. Each requested suite rebuilds once for the new v2 record.
+The command verifies the compiler again before success. A changed or
+missing compiler copy failed this check and a missing one also stopped
+a pending rebuild. Swapping Notes for Colors rebuilt only Colors. A
+mid-build edit prevented publication of a new Chooser record. The harness,
+packager and kernel tool self-tests passed with Omega `a2c7dfc721a`.
+QEMU TCG smoke passed and both kernel input records stayed byte-identical.
+
 The [installed app scenarios](source/distribution/lab/omega-harnesses/README.md)
 run Colors twice, Notes three times and Background five times in one
 `omega-apps-test` boot. The fixtures admit the shipping processes through

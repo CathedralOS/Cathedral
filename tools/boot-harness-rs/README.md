@@ -66,7 +66,21 @@ writes a record beside the executable. On a hit, look for
 `native_check_ms` covers tool preparation, input checks and verification
 of any saved executable. A miss also reports `native_build_ms` and
 `native_record_ms`. The latter includes checking inputs again. A failed
-measurement forces a build. A failed build stops the run.
+initial measurement forces a build. A failed build stops the run.
+
+For `all cached`, the harness hashes the compiler when checking the first
+suite and checks it again before reporting success. Every suite still
+checks its packages, helpers, bundled library and executable. A miss checks
+the compiler again before rebuilding and measures the inputs after the
+build before publishing a record. If the compiler changes or disappears
+at a recheck, the command fails even if individual suites printed PASS.
+Use the command exit status and keep `compiler_recheck_ms` in timing
+comparisons. A single-suite hit reads the compiler once.
+
+The first cached run after the change rebuilds each requested suite.
+The new `linux_x86_64.v2.inputs` records keep the compiler path and content
+digests separate from the local package list. See the
+[five-suite measurements](hosted-measurements.md#checking-the-compiler-across-five-suites).
 
 The [cache](harness/hosted_cache.omg) uses the same
 [content records](harness/build_record.omg) as the kernel image.
@@ -75,8 +89,10 @@ It covers the current suites' local Omega packages under `source/` and
 sources, `packages.tsv` and the test binary. The packager follows literal
 `location:` paths in `build.omg`. Use a fresh `native` or `both` run for
 new dependency mechanisms or changes to the external toolchain or host
-environment. Keep one writer per output directory. Local build records
-provide no assurance against malicious changes to the checkout.
+environment. Keep one writer per output directory. Keep the compiler
+fixed during a run. A change reversed between measurements can go
+undetected. Local build records provide no assurance against malicious
+changes to the checkout.
 
 ### Reading boot times
 

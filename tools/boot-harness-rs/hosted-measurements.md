@@ -216,4 +216,33 @@ from 52 to 51. Both builds must pick up the change. The host now sees a
 valid page in the wrong-cursor case. The installed picker requests the
 continuation and the fixture fails at suite 2 step 41, round 5.
 Restore 52 and require both runs to pass.
+
+### Checking the compiler across five suites
+
+On Linux x86-64 with Omega `a2c7dfc721a`, the component packager took
+1.406 s to hash the 163,881,832-byte compiler alone. Enumerating and
+hashing the Chooser package dependencies alone took 0.011 s. These
+individual observations motivated sharing the compiler measurement.
+
+Prime `--hosted <repo> <compiler> all cached <library>` once per version.
+With no guest running, time the outer command three more times. Require
+five verified builds, five test executions and exit status zero each time.
+The baseline is [#919](https://github.com/CathedralOS/Cathedral/pull/919).
+
+| Compiler measurement on five hits | Warm range | Median |
+| --- | ---: | ---: |
+| Once per suite | 7.734–8.067 s | 7.773 s |
+| At the start and end of the command | 3.717–3.723 s | 3.717 s |
+
+The new run still hashes local inputs, helper tools, library contents
+and output separately for each suite. In one run the first check took
+1.544 s, the next four took 0.168–0.216 s each and the final compiler
+check took 1.390 s. A separate `chooser cached` hit took 1.600 s.
+
+Use a disposable checkout and compiler copy for negative checks. Removing
+or replacing that compiler after the first hit caused the final check to
+fail. With a pending rebuild it failed before compilation. Substituting
+the Notes executable for Colors rebuilt only Colors. A second source edit
+during Chooser compilation kept the previous record byte-identical and
+ran the fresh output.
 They check the command sequence and count writes without desktop setup.
