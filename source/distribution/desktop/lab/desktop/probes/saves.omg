@@ -1,0 +1,100 @@
+use {common}/control.omg;
+use {common}/protocol.omg;
+use {common}/setup.omg;
+use {matrix}/matrix.omg;
+use {runtime}/connection/main.omg as conn;
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+
+// A durable write can outlast an ordinary owner forwarding window on
+// a capped subtree. Submit it once, then observe the completed result.
+public machine save(
+    gate: @|kernel|::Gate,
+    matrix: @mutable |conn|::Peer,
+    clock: u64,
+    nested: bool,
+    want: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let submitted: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, nested, 12u64);
+    let accepted: bool = match submitted {
+        |control|::PacketResult::Ok { words } -> words[0] == 0,
+        _ -> false
+    };
+    transition accepted {
+        true -> blocks? completed(gate, matrix, clock, nested, want),
+        false -> false
+    }
+}
+
+public machine completed(
+    gate: @|kernel|::Gate,
+    matrix: @mutable |conn|::Peer,
+    clock: u64,
+    nested: bool,
+    want: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition |time|::read(gate, clock) {
+        |time|::Tick::Read { value } -> blocks? observe_save(gate, matrix, clock, nested, want, |time|::after(value, |protocol|::STARTUP_TIMEOUT)),
+        _ -> false
+    }
+}
+
+machine observe_save(
+    gate: @|kernel|::Gate,
+    matrix: @mutable |conn|::Peer,
+    clock: u64,
+    nested: bool,
+    want: u64,
+    deadline: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let reply: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, nested, |matrix|::HEALTH);
+    transition reply {
+        |control|::PacketResult::Ok { words } ->
+            match words[0] {
+                0u64 -> (words[5] == want),
+                _ ->
+                    match words[0] == |kernel|::BUSY || words[0] == |kernel|::TIMED_OUT {
+                        true -> blocks? wait_save(gate, matrix, clock, nested, want, deadline),
+                        false -> false
+                    }
+            },
+        _ -> false
+    }
+}
+
+machine wait_save(
+    gate: @|kernel|::Gate,
+    matrix: @mutable |conn|::Peer,
+    clock: u64,
+    nested: bool,
+    want: u64,
+    deadline: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    transition |time|::read(gate, clock) {
+        |time|::Tick::Read { value } ->
+            match |time|::reached(value, deadline) {
+                true -> false,
+                false -> {
+                    let ignored: u64 = blocks? |control|::idle(gate, matrix, |time|::after(value, 1));
+                    blocks? observe_save(gate, matrix, clock, nested, want, deadline)
+                }
+            },
+        _ -> false
+    }
+}

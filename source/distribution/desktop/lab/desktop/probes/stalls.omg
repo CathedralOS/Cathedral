@@ -1,6 +1,7 @@
 // Shared source probe and storage stall / timeout / late-reply / lost-commit
 // reconciliation probes matching lab/source.rs, lab/stalls.rs, and lab/stalls_peer.rs.
 use {omega}/language/core/numeric/numeric_policy.omg;
+use saves.omg;
 use {common}/admission.omg;
 use {common}/control.omg;
 use {common}/protocol.omg;
@@ -384,9 +385,25 @@ public machine exercise(
     let rw: bool = blocks? replace_writer(gate, session, @mutable src, cfg);
     let stp: bool = blocks? |setup|::stalls_peer_stop(gate, session);
     let ignored: u64 = blocks? |conn|::close(gate, @mutable src.peer);
-    transition opened && sp && m0 && m1 && m2 && rw && stp {
-        true -> announce_done(gate),
-        _ -> (false)
+    transition {
+        !opened -> failure(gate, "Stall probe: source admission failed\n"),
+        !sp -> failure(gate, "Stall probe: peer setup failed\n"),
+        !m0 -> failure(gate, "Stall probe: released save failed\n"),
+        !m1 -> failure(gate, "Stall probe: timeout recovery failed\n"),
+        !m2 -> failure(gate, "Stall probe: lost reply recovery failed\n"),
+        !rw -> failure(gate, "Stall probe: writer replacement failed\n"),
+        !stp -> failure(gate, "Stall probe: peer retirement failed\n"),
+        _ -> announce_done(gate)
+    }
+
+    machine failure(
+        gate: @|kernel|::Gate,
+        message: @[u8]
+    ) -> bool
+        reaches none
+    {
+        |protocol|::write_line(gate, message);
+        false
     }
 
     machine run_mode(
@@ -496,10 +513,10 @@ public machine exercise(
         terminates?
     {
         let rel: bool = blocks? |provider|::gate_release(gate, session.clock, @mutable session.storage);
-        let h: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, true, |matrix|::HEALTH);
+        let completed: bool = blocks? |saves|::completed(gate, @mutable session.matrix, session.clock, true, 0u64);
         let px: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::ALTERNATE);
-        let tog: bool = blocks? app_st(gate, session, true, 8u64, 0u64);
-        rel && check_w5(h, 0u64) && px && tog
+        let tog: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
+        rel && completed && px && tog
     }
 
     machine finish_mode1_setup(
@@ -632,12 +649,12 @@ public machine exercise(
             session.clock,
             |protocol|::route([|matrix|::STORAGE_GRANT, 0u64, 0u64, |protocol|::STORED_APP, 0u64, 0u64, 0u64, 0u64], 0u64)
         );
-        let d8: bool = blocks? app_st(gate, session, true, 8u64, |kernel|::DENIED);
+        let d8: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, |kernel|::DENIED);
         let rl0: bool = blocks? app_st(gate, session, true, 7u64, 0u64);
         let rl1: bool = blocks? app_st(gate, session, false, 7u64, 0u64);
         let want_col: u64 = pick_reconcile_col(mode == 1u64);
         let px1: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, want_col);
-        let t1: bool = blocks? app_st(gate, session, true, 8u64, 0u64);
+        let t1: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
         let t_extra: bool = blocks? maybe_toggle_back(gate, session, mode == 1u64);
         let px2: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::LEFT);
         let pi2: bool = blocks? peer_interact(gate, session, src);
@@ -677,7 +694,7 @@ public machine exercise(
             terminates?
         {
             let px: bool = blocks? |setup|::pixel(gate, @mutable session.matrix, session.clock, 140u64, 190u64, |protocol|::ALTERNATE);
-            let t: bool = blocks? app_st(gate, session, true, 8u64, 0u64);
+            let t: bool = blocks? |saves|::save(gate, @mutable session.matrix, session.clock, true, 0u64);
             px && t
         }
     }

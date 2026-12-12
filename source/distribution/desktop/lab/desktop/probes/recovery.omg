@@ -1,3 +1,4 @@
+use saves.omg;
 // Persistence, revocation, staged-work death, and reboot restoration checks
 // matching lab/recovery.rs.
 use {common}/control.omg;
@@ -7,7 +8,6 @@ use {input}/input.omg as inp;
 use {matrix}/matrix.omg;
 use {runtime}/connection/main.omg as conn;
 use {runtime}/kernel.omg;
-use {runtime}/time.omg;
 
 public machine restored(
     gate: @|kernel|::Gate,
@@ -119,29 +119,29 @@ public machine exercise(
     blocks?
     terminates?
 {
-    let t0: bool = blocks? save(gate, matrix, clock, true, 0u64);
+    let t0: bool = blocks? |saves|::save(gate, matrix, clock, true, 0u64);
     let p0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::ALTERNATE);
     let p1: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
     let rev: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::STORAGE_REVOKE, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
-    let d0: bool = blocks? save(gate, matrix, clock, true, |kernel|::DENIED);
+    let d0: bool = blocks? |saves|::save(gate, matrix, clock, true, |kernel|::DENIED);
     let p2: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::ALTERNATE);
-    let t1: bool = blocks? save(gate, matrix, clock, false, 0u64);
+    let t1: bool = blocks? |saves|::save(gate, matrix, clock, false, 0u64);
     let p3: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::ALTERNATE);
     let g0: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::STORAGE_GRANT, 0u64, 0u64, |protocol|::STORED_MATRIX, 0u64, 0u64, 0u64, 0u64]);
-    let d1: bool = blocks? save(gate, matrix, clock, true, |kernel|::DENIED);
+    let d1: bool = blocks? |saves|::save(gate, matrix, clock, true, |kernel|::DENIED);
     let g1: bool = blocks? |control|::owner(
         gate,
         matrix,
         clock,
         |protocol|::route([|matrix|::STORAGE_GRANT, 0u64, 0u64, |protocol|::STORED_APP, 0u64, 0u64, 0u64, 0u64], 0u64)
     );
-    let d2: bool = blocks? save(gate, matrix, clock, true, |kernel|::DENIED);
+    let d2: bool = blocks? |saves|::save(gate, matrix, clock, true, |kernel|::DENIED);
     let rel_r: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, true, 7u64);
     let rel: u64 = check_zero_code(rel_r);
     let cyc0: u64 = blocks? death_cycle(gate, matrix, clock, cfg, pressure, false);
     let cyc1: u64 = blocks? death_cycle(gate, matrix, clock, cfg, pressure, true);
-    let r0: bool = blocks? save(gate, matrix, clock, true, 0u64);
-    let r1: bool = blocks? save(gate, matrix, clock, false, 0u64);
+    let r0: bool = blocks? |saves|::save(gate, matrix, clock, true, 0u64);
+    let r1: bool = blocks? |saves|::save(gate, matrix, clock, false, 0u64);
     let pf0: bool = blocks? |setup|::pixel(gate, matrix, clock, 140u64, 190u64, |protocol|::LEFT);
     let pf1: bool = blocks? |setup|::pixel(gate, matrix, clock, 510u64, 190u64, |protocol|::RIGHT);
     transition {
@@ -309,82 +309,6 @@ public machine exercise(
                 !bg -> (999u64),
                 _ -> (0u64)
             }
-        }
-    }
-
-    // A durable write can outlast an ordinary owner forwarding window on
-    // a capped subtree. Submit it once, then observe the completed result.
-    machine save(
-        gate: @|kernel|::Gate,
-        matrix: @mutable |conn|::Peer,
-        clock: u64,
-        nested: bool,
-        want: u64
-    ) -> bool
-        reaches none
-        blocks?
-        terminates?
-    {
-        let accepted: bool = blocks? app_st(gate, matrix, clock, nested, 12u64, 0u64);
-        transition accepted {
-            true ->
-                match |time|::read(gate, clock) {
-                    |time|::Tick::Read { value } -> blocks? observe_save(gate, matrix, clock, nested, want, |time|::after(value, |protocol|::STARTUP_TIMEOUT)),
-                    _ -> false
-                },
-            false -> false
-        }
-    }
-
-    machine observe_save(
-        gate: @|kernel|::Gate,
-        matrix: @mutable |conn|::Peer,
-        clock: u64,
-        nested: bool,
-        want: u64,
-        deadline: u64
-    ) -> bool
-        reaches none
-        blocks?
-        terminates?
-    {
-        let reply: |control|::PacketResult = blocks? |setup|::app_call(gate, matrix, clock, nested, |matrix|::HEALTH);
-        transition reply {
-            |control|::PacketResult::Ok { words } ->
-                match words[0] {
-                    0u64 -> (words[5] == want),
-                    _ ->
-                        match words[0] == |kernel|::BUSY || words[0] == |kernel|::TIMED_OUT {
-                            true -> blocks? wait_save(gate, matrix, clock, nested, want, deadline),
-                            false -> false
-                        }
-                },
-            _ -> false
-        }
-    }
-
-    machine wait_save(
-        gate: @|kernel|::Gate,
-        matrix: @mutable |conn|::Peer,
-        clock: u64,
-        nested: bool,
-        want: u64,
-        deadline: u64
-    ) -> bool
-        reaches none
-        blocks?
-        terminates?
-    {
-        transition |time|::read(gate, clock) {
-            |time|::Tick::Read { value } ->
-                match |time|::reached(value, deadline) {
-                    true -> false,
-                    false -> {
-                        let ignored: u64 = blocks? |control|::idle(gate, matrix, |time|::after(value, 1));
-                        blocks? observe_save(gate, matrix, clock, nested, want, deadline)
-                    }
-                },
-            _ -> false
         }
     }
 
