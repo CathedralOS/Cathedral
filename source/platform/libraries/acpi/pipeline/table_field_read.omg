@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Read one pending SystemMemory Field from an explicitly supplied SDT copy.
+use {execution}/field_request.omg;
+use {execution}/execution_model.omg;
+use {aml}/operation_regions.omg;
+use {aml}/table_locations.omg;
+use {aml}/field_model.omg;
+use {field_access}/model.omg as fields;
+use {field_values}/read.omg;
+use {field_values}/model.omg as values;
+use {integer_helpers}/integers.omg;
+use linear_field_location.omg as linear;
+use located_tables.omg;
+
+public data Result [copy] {
+    case NotReadable;
+    case InvalidTable;
+    case OutsideTable;
+    case RequiresGlobalLock;
+    case Integer(value: u64);
+    case Buffer(length: u64, bytes: [u8; 256]);
+}
+
+public machine decode(
+    request: @|field_request|::Request,
+    size: |integers|::IntegerSize,
+    table: @[u8],
+    base: u64,
+    range: |table_locations|::MemoryRange
+) -> Result {
+    transition request {
+        |field_request|::Request::Normal { region, field, access } ->
+            match access in |field_request|::Access::Read && region.space in |operation_regions|::Space::SystemMemory {
+                true -> normal(region, @field, size, table, base, range),
+                false -> Result::NotReadable
+            },
+        _ -> Result::NotReadable
+    }
+}
+
+machine normal(
+    region: |operation_regions|::Descriptor,
+    field: @|field_model|::Field,
+    size: |integers|::IntegerSize,
+    table: @[u8],
+    base: u64,
+    range: |table_locations|::MemoryRange
+) -> Result {
+    mutable checked: |table_locations|::Locations = |located_tables|::empty();
+    let admitted: |execution_model|::ExecutionOutcome = |located_tables|::add(@mutable checked, table, base, range);
+    transition {
+        admitted != |execution_model|::ExecutionOutcome::Success -> Result::InvalidTable,
+        region.base < base -> Result::OutsideTable,
+        _ ->
+            match |linear|::describe(region, |field_model|::DeclarationKind::Field, field, size) {
+                |linear|::Location::Located { first, last, geometry,.. } ->
+                    match {
+                        first < base || last < first || last - base >= table.length -> Result::OutsideTable,
+                        geometry.lock == |fields|::LockRequirement::UnmetGlobalLock -> Result::RequiresGlobalLock,
+                        _ -> {
+                            mutable words: [u64; 257];
+                            match sample(table, region.base - base, @geometry, @mutable words, 0) {
+                                true ->
+                                    match |read|::assemble(|field_model|::DeclarationKind::Field, field, region.length, size, @words, geometry.count) {
+                                        |values|::ReadResult::Integer { value,.. } -> Result::Integer { value: value },
+                                        |values|::ReadResult::Buffer { length, bytes,.. } -> Result::Buffer { length: length, bytes: bytes },
+                                        _ -> Result::NotReadable
+                                    },
+                                false -> Result::OutsideTable
+                            }
+                        }
+                    },
+                _ -> Result::NotReadable
+            }
+    }
+}
+machine sample(
+    table: @[u8],
+    start: u64,
+    plan: @|fields|::Plan,
+    words: @mutable [u64; 257],
+    index: u64
+) -> bool
+    requires index <= 257
+    terminates by 257 - index
+{
+    transition {
+        index == plan.count -> true,
+        index >= 257 || start > table.length -> false,
+        _ -> {
+            let chunk: |fields|::Chunk = plan.chunks[index];
+            match chunk.offset <= table.length - start {
+                false -> false,
+                true -> {
+                    let at: u64 = start + chunk.offset;
+                    match at <= table.length && chunk.width <= table.length - at && chunk.width > 0 && chunk.width <= 8 {
+                        false -> false,
+                        true -> {
+                            words[index] = word(@table[at..at + chunk.width], 0);
+                            sample(table, start, plan, words, index + 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+machine word(
+    bytes: @[u8],
+    index: u64
+) -> u64
+    requires index <= 8
+    terminates by 8 - index
+{
+    transition index < bytes.length && index < 8 {
+        true -> ((bytes[index] as u64) << (index * 8)) | word(bytes, index + 1),
+        false -> 0
+    }
+}

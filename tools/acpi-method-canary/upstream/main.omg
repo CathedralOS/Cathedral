@@ -35,11 +35,12 @@ use {system}/arguments.omg as args;
 use {system}/console.omg;
 use {system}/filesystem.omg as fs;
 use report.omg;
+use table_read.omg;
 use connection_report.omg;
 use serial_report.omg;
 use package_query.omg;
 
-data FieldQuery [copy] {case None; case Address; case Field; case Linear; case Request; case Service;}
+data FieldQuery [copy] {case None; case Address; case Field; case Linear; case Request; case Service; case TableRead;}
 data InputMode [copy] {case Single; case Installed; case Catalog; case Reserved; case Nvs;}
 data Query [copy] {
     width: u64;
@@ -64,7 +65,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--debugger] [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request | --service-request | --table-field]] < table.aml");
             2
         }
     };
@@ -163,6 +164,7 @@ machine field_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> FieldQuer
             argument_matches(arg, length, "--pci-address", 0) -> FieldQuery::Address,
             argument_matches(arg, length, "--pci-field", 0) -> FieldQuery::Field,
             argument_matches(arg, length, "--linear-field", 0) -> FieldQuery::Linear,
+            argument_matches(arg, length, "--table-field", 0) -> FieldQuery::TableRead,
             argument_matches(arg, length, "--field-request", 0) -> FieldQuery::Request,
             argument_matches(arg, length, "--service-request", 0) -> FieldQuery::Service,
             _ -> FieldQuery::None
@@ -264,6 +266,7 @@ machine execute(
         false -> 0
     };
     transition {
+        query.field_query == FieldQuery::TableRead && !located -> fail("--table-field requires a located SDT"),
         catalog_status != 0 -> catalog_status,
         admitted != |execution|::ExecutionOutcome::Success -> fail("invalid located table, checksum, or physical extent"),
         _ -> {
@@ -276,7 +279,7 @@ machine finish(prepared: @mutable |module_initialization|::Initialized, remainin
     reaches |proc_auth|::StandardOutput {
     transition prepared.outcome {
         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
-            module_error(query,size,reason,prepared.offset,prepared.field_fault,prepared.host_request)
+            module_error(query,size,reason,prepared.offset,prepared.field_fault,prepared.host_request,remaining_tables)
         },
         |module_initialization|::InitializationOutcome::NamespaceFailure { reason } -> {
             |report|::load_error(reason, prepared.offset);
@@ -284,7 +287,7 @@ machine finish(prepared: @mutable |module_initialization|::Initialized, remainin
         },
         |module_initialization|::InitializationOutcome::Loaded -> match query.mode {
             InputMode::Installed -> append_tables(@mutable prepared.program, remaining_tables, query, size, 1),
-            _ -> evaluate(@mutable prepared.program, query, size)
+            _ -> evaluate(@mutable prepared.program, query, size, remaining_tables)
         }
     }
 }
@@ -314,7 +317,7 @@ machine append_tables(
     state: @mutable |program|::Program, remaining: @[u8], query: Query, size: |integers|::IntegerSize, count: u64
 ) -> i32 requires count <= 16 reaches |proc_auth|::StandardOutput terminates by 16 - count {
     transition {
-        remaining.length == 0 -> evaluate(state, query, size),
+        remaining.length == 0 -> evaluate(state, query, size, remaining),
         count >= 16 || state.sources.count >= 16 -> fail("more than 16 AML tables"),
         _ -> {
             let header: |headers|::SdtResult = |sdt|::parse(remaining, |headers|::SIGNATURE_SSDT);
@@ -327,7 +330,7 @@ machine append_tables(
                     transition installed.outcome {
                         |module_initialization|::InitializationOutcome::Loaded -> append_tables(state, @remaining[end..remaining.length], query, size, count + 1),
                         |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
-                            module_error(query,size,reason,installed.offset,installed.field_fault,installed.host_request)
+                            module_error(query,size,reason,installed.offset,installed.field_fault,installed.host_request,remaining)
                         },
                         |module_initialization|::InitializationOutcome::NamespaceFailure { reason } -> { |report|::load_error(reason, installed.offset); 3 }
                     }
@@ -337,7 +340,7 @@ machine append_tables(
     }
 }
 machine evaluate(
-    state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize
+    state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, snapshot: @[u8]
 ) -> i32 reaches |proc_auth|::StandardOutput {
     let found: |model|::Lookup = |namespace|::locate(state.store.space, query.path);
     let id: u64 = found.object;
@@ -348,15 +351,15 @@ machine evaluate(
         query.field_query == FieldQuery::Address -> show_address(query.path, |pci_region_address|::identify(state, id, 1024)),
         query.field_query == FieldQuery::Field -> pci_field(state, query.path, id),
         query.field_query == FieldQuery::Linear -> linear_field(state, query.path, id),
-        query.field_query == FieldQuery::Request || query.field_query == FieldQuery::Service -> method(state, query, size),
+        query.field_query == FieldQuery::TableRead || query.field_query == FieldQuery::Request || query.field_query == FieldQuery::Service -> method(state, query, size, snapshot),
         named && id < 64 -> {
             let value: |model|::Value = state.store.space.objects[id].value;
             match query.indices.count == 0 && !display_value(value) || value in |model|::Value::Method {
-                true -> method(state, query, size),
+                true -> method(state, query, size, snapshot),
                 false -> show_selected(state, query, size, id)
             }
         },
-        _ -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
+        _ -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size, snapshot) }
     }
 }
 data FieldReport [copy] { case Geometry; case Read; case Store; }
@@ -486,11 +489,22 @@ machine show_selected(state: @|program|::Program, query: Query, size: |integers|
     }
 }
 machine method(
-    state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize
+    state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize, snapshot: @[u8]
 ) -> i32 reaches |proc_auth|::StandardOutput {
     mutable args: [|model|::Value; 7];
     let result: |engine|::ExecutionResult = |program|::run_program(state, query.path, @args, 0, size, 1024);
     transition {
+        query.field_query == FieldQuery::TableRead -> {
+            |report|::label(query.path, true);
+            match result.outcome == |execution|::ExecutionOutcome::Success {
+                true -> |console|::Console::write_line("method completed without a field request"),
+                false -> {
+                    |report|::method_error(result.outcome, result.fault_offset);
+                    |table_read|::show(@result.field_request, size, snapshot, query.physical_base, query.mode == InputMode::Nvs);
+                }
+            };
+            4
+        },
         query.field_query == FieldQuery::Service -> service_fault(result, query.path),
         query.field_query == FieldQuery::Request -> field_fault(result, query.path, size),
         result.outcome != |execution|::ExecutionOutcome::Success -> {
@@ -598,10 +612,11 @@ machine show_host(request: |execution|::HostRequest) reaches |proc_auth|::Standa
         _ -> {}
     }
 }
-machine module_error(query: Query,size: |integers|::IntegerSize,reason: |execution|::ExecutionOutcome,offset: u64,fault: |engine|::FieldFault, host: |execution|::HostRequest) -> i32 reaches |proc_auth|::StandardOutput {
+machine module_error(query: Query,size: |integers|::IntegerSize,reason: |execution|::ExecutionOutcome,offset: u64,fault: |engine|::FieldFault, host: |execution|::HostRequest, snapshot: @[u8]) -> i32 reaches |proc_auth|::StandardOutput {
     |console|::Console::write("module ");
     |report|::method_error(reason,offset);
     match query.field_query {
+        FieldQuery::TableRead -> |table_read|::show(@fault.request, size, snapshot, query.physical_base, query.mode == InputMode::Nvs),
         FieldQuery::Request -> show_request(fault.request,fault.connection,size),
         FieldQuery::Service -> show_host(host),
         _ -> {}
