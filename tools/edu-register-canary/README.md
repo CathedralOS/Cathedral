@@ -789,3 +789,20 @@ passed six fresh boots.
 The route record supplies platform metadata. The userspace EDU interrupt
 milestone still requires an installed handler, a wake, register acknowledgement
 and retirement of the driver's authority.
+
+### Interrupt mode before preparing a pin route
+
+The firmware probe snapshots the selected EDU function's 256-byte
+conventional configuration space. It checks the Type 0 header, walks the
+capability headers and compares the observed pin and Interrupt Disable bit
+with the independently read configuration. It proceeds to the masked I/O APIC
+test only when pin delivery is selected. Either MSI Enable or MSI-X Enable
+selects message delivery, including when MSI-X Function Mask is set.
+
+In a stopped QEMU 8.2.2 q35 guest, toggling EDU's MSI control from 0x80 to
+0x81 and a VirtIO tablet's MSI-X control from 0x0001 to 0x8001 changed both
+snapshots from pin to message delivery. Clearing PCI Interrupt Disable while
+messages were enabled left message delivery selected. All 256 configuration
+bytes matched the originals after restoration. The native decoder checked all
+eight device snapshots and an absent slot.
+[Configuration decoder](../../source/platform/libraries/pci/pin_interrupt.omg)
