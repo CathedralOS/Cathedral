@@ -1079,6 +1079,11 @@ cathedral_cpu_read:
 cathedral_task_spawn_with:
 cathedral_supervision_probe:
 cathedral_spin_forever:
+cathedral_channels_probe:
+cathedral_legacy_spawn_tree:
+    mov x0, #-22
+    ret
+
 cathedral_matrix_install:
     mov x10, x0
     stage_buffer x1
@@ -1110,9 +1115,4 @@ cathedral_task_resume:
     mov x2, xzr
     mov x8, #96                      // TASK_RESUME
     svc #0
-    ret
-
-cathedral_channels_probe:
-cathedral_legacy_spawn_tree:
-    mov x0, #-22
     ret
