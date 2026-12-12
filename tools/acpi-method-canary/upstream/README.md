@@ -142,6 +142,13 @@ The Rust harness and its custom handlers have separate execution status.
   The method-local OperationRegion fixture declares the region from Arg0 and
   installs its Field. Cathedral stops at the first Store at TermList offset 38.
 
+The three numeric BufferField cases also run in the native suite at both
+widths. The original methods first read a byte value of 0xaa and then attempt
+to dereference that Integer. An explicit `RefOf(BF00)` gives DerefOf a
+reference in each control, so the subsequent subtraction returns zero.
+ACPICA agreed on both outcomes. The pinned Rust tests accept all three
+original methods. [Original and control TermLists](../pinned_returns.omg)
+
 The native method suite also includes the original TermLists for the two
 successful DerefOf cases above and the pinned four-opcode stray-One body
 wrapped in MAIN. Each returns zero at both AML widths. The three pinned
