@@ -456,8 +456,22 @@ ACPIExec 20250404 and Cathedral agree on retained prefix values, missing
 members, zero padding, and sizes taken from the String "05". The two-width
 fixture checks a zero-count nested package while its containing package uses
 the last available object slot. Corrupting a discarded Buffer’s extent leaves
-the cursor, parent operand and arena unchanged. Nested computed expressions
-beyond register reads remain outside this parser.
+the cursor, parent operand and arena unchanged.
+
+A nested Buffer size or VarPackage count can also name an object. The iASL
+PKGCOUNT table reads an alias, the String "03", a Buffer containing 2, and
+a CreateByteField on that Buffer. Cathedral and ACPIExec 20250404 returned
+the same package members, including the third uninitialized element and the
+two-byte Buffer `cd00`. A relative name in a Device gave a six-byte Buffer
+and an absolute alias gave four bytes. Storing One through the original
+name changed the next Buffer to one byte.
+
+A size that reads an OperationRegion Field produces a detached read request,
+including inside a method-local Name initializer. The public runner checks
+the one-byte SystemMemory access at 0x40000. A missing name, truncated
+NameSeg and oversized Buffer report MissingObject, Truncated and Capacity
+respectively. Method calls and arithmetic inside these nested size operands
+still need execution support. [Named-size fixture](named_package_sizes.omg)
 
 ### Named fields in method-created Packages
 
