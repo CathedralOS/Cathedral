@@ -612,7 +612,7 @@ either declaration hid the outer interrupt-link Device. Both the native scanner
 and ACPICA 20250404 found the trailing TAIL integer. Dynamic BankValue terms
 still require evaluation.
 
-ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
+ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. Nested Scope reopening also matches [three ACPICA reads](source/platform/libraries/acpi/aml/PORT.md#reopening-an-existing-scope). See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
 
 ACPI-004 partial evidence: [static AML syntax and namespace](source/platform/libraries/acpi/aml/PORT.md)
 passes 27 Omega scenarios with 27 body mutations and an 18-file source check.
