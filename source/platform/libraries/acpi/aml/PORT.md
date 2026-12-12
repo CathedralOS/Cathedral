@@ -312,6 +312,21 @@ Consumers evaluating the value select the DSDT integer width. ACPICA
 20250404 returned `FFFFFFFF` and `76543210` for Ones and the low half of
 `FEDCBA9876543210` in revision 1. Revision 2 retained all 64 bits.
 
+### Fixed-width buffer fields in full tables
+
+The static reader consumes CreateBitField, CreateByteField, CreateWordField,
+CreateDWordField and CreateQWordField with a named backing object and a
+constant index. It records each destination in its declaring scope. The
+bounded loader checks the backing type and the bit range when installing
+the field. [Scanner fixture](../../../../../tools/edu-register-canary/static_buffer_field_checks.omg)
+
+In an 8,433-byte variation of the captured q35 DSDT, inserting all five
+declarations before the firmware TermList preserved GSI 21, 22 and 16 for
+devices 1, 2 and 25 on pin 0. In a second variation a Word field named GSIF
+inside PCI0 hid the outer interrupt-link Device. The q35 query rejected the
+incomplete eight-link namespace. Renaming only that field to ZFLD restored
+the routes for devices 1 and 2.
+
 ### Alias source lookup
 
 The loader searches from the declaring scope for a bare source NameSeg. An

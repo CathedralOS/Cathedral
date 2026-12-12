@@ -420,6 +420,9 @@ The bounded loader installs the five fixed-width Create*Field declarations
 from named source Buffers and literal offsets. The fixture exercises an alias,
 an enclosing-scope lookup and the final valid byte. Its six field values and
 two ObjectType results agree with ACPICA. [Buffer field declarations](source/platform/libraries/acpi/aml/PORT.md#fixed-width-buffer-field-declarations)
+The full-table reader now traverses these declarations and includes their
+names in scope lookup. Three selected routes survived a q35 DSDT variation
+with all five opcodes. [Full-table field checks](source/platform/libraries/acpi/aml/PORT.md#fixed-width-buffer-fields-in-full-tables)
 
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
