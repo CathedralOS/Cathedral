@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/method_declarations.omg;
+use execution_model.omg as execution;
+use runtime_model.omg;
+use execution_names.omg;
+use control.omg;
+
+machine declare(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    runtime: @mutable |runtime_model|::Runtime,
+    index: u64
+) -> |execution|::ExecutionOutcome
+    requires index < 4
+{
+    let frame: @|execution|::Frame = @runtime.frames[index];
+    transition {
+        runtime.unit != frame.body.unit -> |execution|::ExecutionOutcome::SourceUnit,
+        frame.end > frame.source_length || frame.source_length > 1024 || frame.pc >= frame.end || frame.declarations in |execution|::DeclarationContext::Table ->
+            |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let parsed: |method_declarations|::Declaration = |method_declarations|::read(input, frame.end, frame.pc + 1, frame.scope, runtime.unit);
+            match parsed.outcome == |model|::Outcome::Success {
+                true -> publish(store, definitions, runtime, index, parsed.definition),
+                false -> |execution_names|::declaration_outcome(parsed.outcome)
+            }
+        }
+    }
+}
+machine publish(
+    store: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    runtime: @mutable |runtime_model|::Runtime,
+    index: u64,
+    parsed: |model|::MethodDefinition
+) -> |execution|::ExecutionOutcome
+    requires index < 4
+{
+    mutable candidate: |model|::Namespace = store.space;
+    let method: |model|::Value = |model|::Value::Method { flags: parsed.flags, body: parsed.body };
+    let object: |model|::Read = |namespace|::allocate_mut(@mutable candidate, method);
+    let id: u64 = object.value;
+    transition {
+        object.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(object.outcome),
+        id >= 64 -> |execution|::ExecutionOutcome::Capacity,
+        definitions[id].present || runtime.local_methods.entries[id].present -> |execution|::ExecutionOutcome::MethodDefinition,
+        _ -> {
+            let bound: |model|::Outcome = |namespace|::bind_created(@mutable candidate, |control|::method_scope(@runtime.frames[index]), parsed.scope, id);
+            match bound == |model|::Outcome::Success && id < 64 {
+                true -> {
+                    mutable observed: |model|::MethodDefinition = parsed;
+                    observed.object_id = id;
+                    runtime.local_methods.entries[id] = observed;
+                    store.space = candidate;
+                    runtime.frames[index].pc = parsed.body.end;
+                    runtime.frames[index].cache_count = 0;
+                },
+                false -> {
+                }
+            };
+            |execution_names|::declaration_outcome(bound)
+        }
+    }
+}

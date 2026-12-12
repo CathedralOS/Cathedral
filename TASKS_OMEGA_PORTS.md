@@ -498,6 +498,10 @@ Methods can open existing namespace scopes and create Device, Processor,
 PowerResource and ThermalZone blocks. Two DSDTs exercise repeated calls,
 nested names and cleanup. [Checks and independent results](tools/acpi-method-canary/README.md#namespace-scopes-inside-methods)
 
+A running method can declare and call a nested Method. The runtime checks
+its declaration-time scope, flags and source span on invocation.
+[Calls and namespace lifetime](tools/acpi-method-canary/README.md#methods-declared-inside-a-method)
+
 Method-local Alias declarations share their source object. Returning or
 failing removes the alias name and preserves its source. [Invocation and lifetime checks](tools/acpi-method-canary/README.md#aliases-inside-methods)
 
