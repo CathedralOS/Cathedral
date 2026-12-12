@@ -1,3 +1,6 @@
+use {system}/time.omg;
+use {system}/time_host.omg;
+use {system}/stderr.omg;
 // Pure-Omega QEMU/OVMF boot, protocol-test, and desktop workload orchestrator.
 // Replaces `tools/boot-harness-rs/run.py` and `tools/boot-harness-rs/desktop_test.py`
 // by composing the existing pure-Omega `omega-kernel`, `bundle-v2`, `volume-cli`,
@@ -531,6 +534,17 @@ reaches |launch_auth|::ProgramLaunch {
     }
 }
 
+machine elapsed(label: @[u8], start: |time|::Instant)
+reaches |time_host|::TimeHost + |proc_auth|::StandardError {
+    let duration: |time|::Duration = |time|::elapsed_since(start);
+    let ms: u64 = duration.seconds *| 1000u64 +| ((duration.subsecond_nanoseconds / 1000000) as u64);
+    mutable message: |u|::PathBuf;
+    transition |u|::p_set(@mutable message, label) && |u|::p_append_u64(@mutable message, ms) {
+        true -> |stderr|::ErrorConsole::write_line(|u|::pslice(@message)),
+        false -> {}
+    }
+}
+
 public machine cmd_boot(
     repo: @[u8],
     compiler: @[u8],
@@ -544,7 +558,7 @@ public machine cmd_boot(
     llvm_dir: @[u8]
 ) -> i32
 blocks? terminates?
-reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
       + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     transition is_valid_boot_mode(mode) {
@@ -557,18 +571,22 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         timeout_ms: @[u8], memory_mib: @[u8], qemu_exe: @[u8], ovmf_path: @[u8], lib_root: @[u8], llvm_dir: @[u8]
     ) -> i32
     blocks? terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         mutable ok_bin: |u|::PathBuf;
         mutable qr_bin: |u|::PathBuf;
         mutable efi_bin: |u|::PathBuf;
         mutable out_dir: |u|::PathBuf;
+        let tools_start: |time|::Instant = |time|::instant_now();
         let ok_tools: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 10, @mutable ok_bin))
             && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 12, @mutable qr_bin));
+        elapsed("boot host_tools_ms=", tools_start);
         transition ok_tools {
             true -> {
+                let kernel_start: |time|::Instant = |time|::instant_now();
                 let ok_efi: bool = blocks? |kernel_image|::ensure(repo, compiler, target, lib_root, |u|::pslice(@ok_bin), @mutable efi_bin);
+                elapsed("boot kernel_image_ms=", kernel_start);
                 let ok_out: bool = |u|::p_join3(repo, "build/boot-harness-rs", mode, @mutable out_dir);
                 transition ok_efi && ok_out {
                     true -> blocks? stage_esp_and_profile(
@@ -628,10 +646,11 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
         qr_bin: @[u8], efi_bin: @'a [u8], out_dir: @'a [u8]
     ) -> i32
     blocks? terminates?
-    reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
+    reaches |time_host|::TimeHost + |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
         let env: [@'a [u8]; 0] = [];
+        let stage_start: |time|::Instant = |time|::instant_now();
         let is_smoke: bool = |u|::bytes_eq(mode, "smoke");
         let clear_bundle: @'a [u8] = match is_smoke { true -> "1", false -> "0" };
         let av_st: [@'a [u8]; 4] = ["--stage-esp", out_dir, efi_bin, clear_bundle];
@@ -660,6 +679,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                         }
                     }
                 };
+                elapsed("boot esp_and_profile_ms=", stage_start);
                 transition ok_stage {
                     true -> {
                         transition |u|::bytes_eq(mode, "build-only") {

@@ -20,6 +20,29 @@ A warm `--boot` verifies the UEFI image against the compiler and builder executa
 
 For a user-installed LLVM toolchain, append its binary directory after the Omega library root. Use `-` for the library root to keep its default. Bundled userspace profiles use the `clang` and `ld.lld` executables in that directory.
 
+### Reading boot times
+
+Save stderr with the run log. Every `boot` timing line uses a monotonic
+clock. The harness reports `host_tools_ms` for the kernel builder and QEMU
+runner, `kernel_image_ms` for checking or building the EFI image and
+`esp_and_profile_ms` for staging the ESP, programs and disk. Cold runs
+include compilation in the phase that requests the artifact. A warm run
+still checks the inputs.
+
+For `smoke`, `launch_to_marker_ms` measures spawning the guest through the
+successful serial check. For QMP tests each boot emits three measurements.
+`launch_to_qmp_ms` covers process launch and QMP connection,
+`qmp_to_marker_ms` ends when the runner observes the serial ready marker,
+and `scenario_and_shutdown_ms` includes exercising and closing the guest.
+Keep all three sets for `desktop-colors` in order. They describe fixture
+setup, toggle and reopen, then cold verification. The last boot overwrites
+`boot-timing.json`. The log retains each observation.
+
+Time the outer command too. Mode-specific tool checks, reporting and final
+disk verification can fall outside these intervals. Reject failed runs
+from a timing sample and retain their diagnostics. The serial, pixel and
+disk assertions still determine success.
+
 Supported `--boot` modes: `build-only`, `smoke`, `minimal`, `interactive`, `interactive-stage`, `volume-test`, `database-test`, `objects-test`, `objects-retention-test`, `batch-test`, `deletion-test`, `watch-test`, `cursor-test`, `drawing-test`, `audio-test`, `budget-test`, `shared-ipc-test`, `suspension-test`, `bootstrap-test`, `omega-matrix-test`, `omega-matrix-upstream-test`, `database-recovery-test`, `notes-test`, `notes-recovery-test`, `update-test`, `ipc-test`, `admission-test`, `matrix-test`, `matrix-storage-test`, `compositor-test`, `pointer-test`, `session-test`, `matrix-desktop-test`, `matrix-database-test`, `omega-desktop`, `desktop`, `desktop-audio`, `desktop-lock`, `desktop-live-recovery`, `desktop-colors`, `desktop-settings`, `desktop-hierarchy`, `desktop-startup`, `desktop-lifecycle`, `desktop-launcher-recovery`, `desktop-management`, `desktop-provider-startup`, `desktop-provider-live`, `desktop-provider-live-offline`, `desktop-provider-live-nested`, `desktop-bootstrap`, `desktop-bootstrap-display`, `desktop-bootstrap-input`, `desktop-bootstrap-root`, `desktop-omega-ui`, `desktop-split`, `desktop-split-deep`, `desktop-nested`, `desktop-latency`, `desktop-storage-latency`, `desktop-soak`, `desktop-storage-capacity`, `desktop-service-imports`, and `desktop-service-imports-incompatible`.
 
 The `matrix-desktop-test` profile installs the nested Matrix and Colors probe in storage and runs a fresh boot followed by a cold boot on the same disk. `matrix-desktop-pressure-test` installs the spinner under the same nested Matrix and checks focus and scanout under its CPU ceiling. `matrix-database-test` checks both private data roots against the seeded image. `database-recovery-test` injects provider stalls and lost replies in the guest.

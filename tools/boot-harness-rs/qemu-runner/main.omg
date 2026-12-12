@@ -455,6 +455,18 @@ reaches none {
 
 // --- `--protocol` mode (replaces `protocol_test.py`) ---
 
+// Keep stdout and boot-timing.json compatible with existing consumers.
+// Each measurement survives the next boot reusing the output directory.
+machine log_time(label: @[u8], tenths: u64) reaches |proc_auth|::StandardError {
+    mutable line: |qmp|::SmallBuf;
+    let ok: bool = |qmp|::buf_append(@mutable line, label)
+        && |qmp|::buf_append_tenths_ms(@mutable line, tenths);
+    transition ok {
+        true -> |stderr|::ErrorConsole::write_line(@line.bytes[0..|qmp|::clamp_u64(line.len, 1024)]),
+        false -> {}
+    }
+}
+
 machine run_protocol(slab: @ArgSlab) -> i32
 blocks?
 reaches |proc_auth|::StandardOutput
@@ -532,12 +544,12 @@ terminates? {
         let trunc_ok: bool = blocks? write_file_bytes(serial_s, "");
         transition trunc_ok {
             true -> {
+                let started: |time|::Instant = |time|::instant_now();
                 let sp: |cp|::SpawnOutcome = blocks? spawn_with_child_args(child_exe, cargs, out_dir);
                 match sp {
                     |cp|::SpawnOutcome::Ok { child } -> {
                         _ = |cp|::ConsoleProcessService::close_writer(child.stdin);
                         _ = |cp|::ConsoleProcessService::close_reader(child.stdout);
-                        let started: |time|::Instant = |time|::instant_now();
                         mutable sbuf: |qmp|::SerialBuf;
                         blocks? poll_loop(child.process, child.stderr, started, timeout_ms, out_dir, marker, serial_s, log_s, @mutable sbuf)
                     },
@@ -580,6 +592,7 @@ terminates? {
                 1
             },
             |qmp|::SerialVerdict::Ready -> {
+                log_time("boot launch_to_marker_ms=", duration_to_tenths_ms(|time|::elapsed_since(started)));
                 _ = blocks? |cp|::ConsoleProcessService::terminate(proc);
                 blocks? drain_stderr_to_log(err_pipe, log_s);
                 |console|::Console::write("PASS: ");
@@ -1053,7 +1066,13 @@ terminates? {
                             mutable jbuf: |qmp|::SmallBuf;
                             _ = |qmp|::format_boot_timing_json(launch_tenths, ready_tenths, ready_marker, @mutable jbuf);
                             _ = blocks? write_file_bytes(timing_s, @jbuf.bytes[0..|qmp|::clamp_u64(jbuf.len, 1024)]);
-                            blocks? dispatch_ready(flow, qb, proc, err_pipe, mode, out_dir, extra, serial_s, log_s, sbuf, ready_tenths)
+                            let ready_at: |time|::Instant = |time|::instant_now();
+                            let rc: i32 = blocks? dispatch_ready(flow, qb, proc, err_pipe, mode, out_dir, extra, serial_s, log_s, sbuf, ready_tenths);
+                            let drive: u64 = duration_to_tenths_ms(|time|::elapsed_since(ready_at));
+                            log_time("boot launch_to_qmp_ms=", launch_tenths);
+                            log_time("boot qmp_to_marker_ms=", ready_tenths);
+                            log_time("boot scenario_and_shutdown_ms=", drive);
+                            rc
                         }
                     }
                 }
