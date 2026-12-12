@@ -1,0 +1,45 @@
+// The supported q35 _PRT rows use wildcard functions and zero-based PCI pins.
+use table_methods.omg;
+use interrupt_model.omg;
+use link_namespace.omg;
+use link_current.omg;
+use {aml}/model.omg as aml;
+use {aml}/namespace.omg;
+use {routing}/literal.omg;
+use {routing}/model.omg as routing;
+
+public machine interrupt(
+    dsdt: @[u8],
+    device: u8,
+    pin: u8
+) -> |link_current|::Current {
+    transition device < 32 && pin < 4 && dsdt.length > 36 && dsdt.length <= 16384 {
+        true ->
+            match |table_methods|::selected(dsdt) {
+                |interrupt_model|::Packages::Selected { apic_start, apic_end, pic_start, pic_end } ->
+                    match apic_start < apic_end && apic_end <= dsdt.length {
+                        true -> select_link(dsdt, @dsdt[apic_start..apic_end], device, pin),
+                        false -> |link_current|::Current::Unavailable
+                    },
+                _ -> |link_current|::Current::Unavailable
+            },
+        false -> |link_current|::Current::Unavailable
+    }
+}
+
+machine select_link(
+    dsdt: @[u8],
+    package: @[u8],
+    device: u8,
+    pin: u8
+) -> |link_current|::Current {
+    mutable space: |aml|::Namespace = |namespace|::empty();
+    let pci: |aml|::Path = |link_namespace|::pci_root();
+    transition |link_namespace|::load(dsdt, pci, @mutable space) {
+        true -> {
+            let selected: |routing|::Selection = |literal|::select(package, @space, pci, device as u16, pin);
+            |link_current|::resolve(dsdt, selected)
+        },
+        false -> |link_current|::Current::Unavailable
+    }
+}

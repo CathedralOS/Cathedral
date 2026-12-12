@@ -174,6 +174,13 @@ check covers INTA on slots 1, 2 and 3.
 
 ### Resolve the enumerated endpoint
 
+The board-specific ACPI package accepts one complete q35 DSDT, a PCI device
+number and a zero-based interrupt pin. It checks the table and resolves its
+own APIC-mode package before looking up the link. A supported link yields
+one GSI. Invalid inputs and unsupported firmware return `Unavailable`.
+The hosted checker and EFI guest both call this entry point.
+[Endpoint resolver](../../source/platform/libraries/acpi/q35_routing/endpoint.omg)
+
 The EFI guest keeps a checked copy of the active DSDT. It takes the device
 and zero-based interrupt pin returned by PCI discovery, selects the APIC
 package returned by the firmware methods and resolves the matching link’s

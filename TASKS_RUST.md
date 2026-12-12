@@ -11250,6 +11250,8 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   EFI guest independently queries PI DXE for current cache attributes and
   checks UC MMIO for the selected BAR and WB system RAM for its stack.
   [Firmware cache query](tools/edu-register-canary/README.md#firmware-cache-attributes-before-exitbootservices).
+  The reusable [q35 endpoint resolver](source/platform/libraries/acpi/q35_routing/endpoint.omg)
+  accepts the DSDT, device and pin and returns an inert GSI for the supported firmware.
   All 128 host-side slot/pin queries matched ACPICA. The kernel now verifies the selected BAR's
   identity-mapped, writable, supervisor-only, execute-disabled register page
   under its active CR3. The dedicated IPC profile requires all three witnesses.
