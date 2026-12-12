@@ -422,6 +422,10 @@ The AML NameString decoder maps its three wire prefixes to the pinned source. Te
 
 PCI_Config regions expose their scope-local AML address properties with individual absence flags and one shared evaluation budget. The original PCI region DSDT identifies 0004:03:02.1. [Source mapping and field boundary](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
 
+Connected Field requests now expose the validated GPIO pin list or I²C
+address and speed from a single resource descriptor.
+[Decoder and source comparison](source/platform/libraries/acpi/resources/PORT.md#resource-descriptors-on-connected-field-requests)
+
 GPIO and GenericSerialBus Field requests preserve named and inline connection
 Buffers before private AML names retire. [Source ownership and verification](source/platform/libraries/acpi/aml/field-namespace.PORT.md#connection-buffers-at-the-field-service-boundary)
 
