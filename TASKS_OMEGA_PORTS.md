@@ -410,6 +410,10 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+The AML region descriptor preserves the declaring scope, 64-bit base and length,
+and all 256 region-space bytes. The pinned interpreter comparison covers every
+ID. [OperationRegion source map and verification](source/platform/libraries/acpi/aml/operation-regions.PORT.md)
+
 ACPI-005 executes method-local IndexField and BankField declarations. The
 bank selector is evaluated once per execution of the declaration, including
 each loop iteration. Indexed reads and banked writes still require a region
