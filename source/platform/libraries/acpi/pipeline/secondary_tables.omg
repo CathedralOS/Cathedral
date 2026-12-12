@@ -5,6 +5,7 @@ use program.omg;
 use table_sources.omg;
 use module_initialization.omg as initialization;
 use {aml}/model.omg;
+use {aml}/names.omg;
 use {execution}/table_buffer.omg;
 use {execution}/execution_model.omg as exec;
 
@@ -14,6 +15,16 @@ public machine append(
     terms: @[u8],
     term_budget: u64,
     value_budget: u64
+) -> |initialization|::LoadResult {
+    append_at(state, unit, terms, term_budget, value_budget, |names|::root())
+}
+machine append_at(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    term_budget: u64,
+    value_budget: u64,
+    scope: |model|::Path
 ) -> |initialization|::LoadResult {
     transition {
         !state.loaded || !state.initialized_for_width || term_budget > 1024 || value_budget > 1024 -> failure(|model|::Outcome::InvalidState),
@@ -30,7 +41,7 @@ public machine append(
                 |table_sources|::Admission::Append ->
                     match state.device_initialization_started {
                         true -> failure(|model|::Outcome::InvalidState),
-                        false -> install(state, unit, terms, term_budget, value_budget)
+                        false -> install(state, unit, terms, term_budget, value_budget, scope)
                     }
             }
         }
@@ -79,7 +90,8 @@ machine install(
     unit: u64,
     terms: @[u8],
     term_budget: u64,
-    value_budget: u64
+    value_budget: u64,
+    scope: |model|::Path
 ) -> |initialization|::LoadResult {
     let start: u64 = state.length;
     let count: u64 = state.sources.count;
@@ -99,7 +111,8 @@ machine install(
             staged.store = state.store;
             staged.definitions = state.definitions;
             staged.sources = state.sources;
-            let loaded: |initialization|::LoadResult = |initialization|::load_range(@image, @mutable staged, start, term_budget, value_budget);
+            staged.catalog = state.catalog;
+            let loaded: |initialization|::LoadResult = |initialization|::load_scoped(@image, @mutable staged, start, term_budget, value_budget, scope);
             match loaded.outcome in |initialization|::InitializationOutcome::Loaded {
                 true -> {
                     staged.source = image;

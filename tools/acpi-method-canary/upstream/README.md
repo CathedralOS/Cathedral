@@ -318,3 +318,17 @@ With the same pinned table, the following query reports one byte at 0x50.
 ~~~sh
 upstream-method 32 '\TEST.DATA' --pci-field < test_region_in_pci_device.aml
 ~~~
+
+### Supplying a LoadTable catalog
+
+Pass `--catalog` before the width and provide a DSDT followed by complete OEMx
+definition blocks. The hosted runner registers the OEM tables in input order.
+A named method can then install one using AML LoadTable. A DSDT alone supplies
+an empty catalog. The limit is 16 OEM tables of 256 bytes each.
+
+~~~sh
+cat base.aml conditional.aml | upstream-method --catalog 64 '\MAIN'
+~~~
+
+In the [reference fixture](../catalog_loads.omg) MAIN loads TABLEONE, calls
+its PLUS method and returns 49. A query for TABLETWO loads the other table.

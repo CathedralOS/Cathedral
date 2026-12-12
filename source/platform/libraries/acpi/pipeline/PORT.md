@@ -176,9 +176,7 @@ and method identities. Each block starts with its own loader cursor and locals.
 A successful append publishes its entire namespace, declarations and module
 effects together. Failure keeps the previous Program usable. Repeating the
 same identity and bytes costs zero execution steps. Reusing an identity for
-different bytes is an error. The API takes bytes from its caller. In-AML
-LoadTable catalog lookup, Unload and post-initialization hotplug still require
-separate handling.
+different bytes is an error. The API takes bytes from its caller. A running method can also request an OEM definition block from a supplied catalog. Unload and post-initialization hotplug still require separate handling.
 
 The original 88-byte DSDT and two SSDTs (123 and 61 bytes including headers)
 exercise cross-table calls and retained String and Buffer sources. The second
@@ -242,7 +240,7 @@ In the iASL fixture the inner and outer methods declare private names.
 ACPICA and Cathedral return 5 to the outer method, and the method installed
 by the SSDT returns 49 for argument 7. Both systems preserve the result
 from the first successful load on a duplicate request. Region input,
-table catalog lookup, installation inside a table initializer, and changes
+installation inside a table initializer and changes
 after device initialization begins still have separate service boundaries.
 [Method and transaction checks](../../../../../tools/acpi-method-canary/table_resume.omg)
 
@@ -289,3 +287,34 @@ a function. Its masks are 0xf000 and 0x00ff. Invalid alignment, a field that
 extends past the function, a base of Ones, QWordAcc and SystemMemory all
 leave the address method's invocation counter at zero.
 [Native fixtures](../../../../../tools/acpi-method-canary/pci_fields.omg)
+
+## Loading an OEM definition block by name
+
+A caller can supply `table_catalog::empty()` and register complete OEMx
+definition blocks with `table_catalog::add`. Each of the 16 entries can hold
+256 bytes including its header. Registration checks the signature, exact
+length and checksum and copies the bytes. A Program retains the catalog when
+another table is installed. The existing 16 installed blocks and 1,024 packed
+TermList bytes still bound the resulting namespace.
+
+A method's LoadTable searches in registration order. The signature and
+nonempty OEM selectors are case sensitive. Empty OEM selectors match any ID.
+A shorter selector matches a zero-padded header field. With a supplied
+catalog, a miss returns Zero. A hit checks the selected namespace root,
+installs the declarations and stores optional parameter data using AML Store.
+The parameter can target an object declared by the new table. Only a successful
+transaction publishes the table and returns Ones. Duplicate loads, missing
+destinations and exhausted execution budgets leave the previous tables usable.
+A caller without a catalog observes UnresolvedService.
+
+The 524-byte DSDT calls a method in a 59-byte OEM1 definition block and
+selects a second, 43-byte OEM1 by its table ID. ACPICA 20250404 returns 49 on
+the first call, reports AlreadyExists on a duplicate, and returns Ones for
+the second table. Loading into the system-bus scope returns 49. Parameter
+assignment to the existing root counter returns 72. ACPICA reports NotFound
+when a parameter names a newly declared object. Cathedral follows the
+post-installation assignment order of ACPI 6.6 section 19.6.78. Its newly
+declared integer receives 1 at the root or 12 under the system bus, so the
+new method returns 44 or 55 respectively. The pinned Rust interpreter
+reports LibUnimplemented on the catalog calls.
+[Program fixtures](../../../../../tools/acpi-method-canary/catalog_loads.omg)
