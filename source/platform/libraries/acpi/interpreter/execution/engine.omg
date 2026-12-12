@@ -388,7 +388,7 @@ public machine execution_run_scan(
 {
     let result: |execution_model|::ExecutionOutcome = execution_run_turn(input, space, definitions, runtime, index, limit);
     transition {
-        runtime.finished || runtime.outcome != |execution_model|::ExecutionOutcome::Success || runtime.table_request in |runtime_model|::TableRequest::Buffer ->
+        runtime.finished || runtime.outcome != |execution_model|::ExecutionOutcome::Success || !(runtime.table_request in |runtime_model|::TableRequest::None) ->
             (runtime.outcome),
         index < limit -> execution_run_scan(input, space, definitions, runtime, index + 1, limit),
         _ -> (runtime.outcome)
@@ -543,6 +543,25 @@ machine execution_turn(
     {
         transition {
             operation.opcode == 0x5b23 || operation.opcode == 0x5b27 -> |mutex_operations|::retire(input, space, runtime, index, operation),
+            runtime.catalog_service && operation.opcode == 0x5b1f -> {
+                mutable query: |table_requests|::Query;
+                let status: |execution_model|::ExecutionOutcome = |table_requests|::read_query(
+                    input,
+                    space,
+                    @runtime.frames[index],
+                    operation,
+                    @mutable query,
+                    0
+                );
+                match status == |execution_model|::ExecutionOutcome::Success {
+                    true -> {
+                        runtime.table_request = |runtime_model|::TableRequest::Catalog { query: query };
+                    },
+                    false -> {
+                    }
+                };
+                status
+            },
             runtime.table_service && operation.opcode == 0x5b20 -> {
                 let block: |table_buffer|::DefinitionBlock = |table_requests|::definition(input, @runtime.frames[index], space, operation.operands[0]);
                 transition block {

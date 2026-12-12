@@ -69,8 +69,7 @@ table ID, root path and parameter path. The last operand is the parameter
 object. ACPI 6.6 section 19.6.78 limits the converted signature to four
 characters, the OEM ID to six and the OEM table ID to eight. Longer header
 selectors return Bounds. The two namespace paths retain their separate
-String limits. Without a supplied catalog a valid request reaches UnresolvedService. The table provider owns signature
-matching, root lookup and installation of an additional table. A failure
+String limits. Without a supplied catalog a valid request reaches UnresolvedService. A supplied [detached OEM catalog](PORT.md#loading-an-oem-definition-block-by-name) bounds the search to 16 headers and installs a matching block under the remaining execution budget. A failure
 during module initialization discards the candidate namespace.
 
 An independently assembled 235-byte DSDT records evaluation order by

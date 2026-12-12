@@ -10,11 +10,40 @@ use operands.omg;
 use supername_operands.omg;
 use table_buffer.omg;
 
+public data Selector [copy] {
+    length: u64;
+    bytes: [u8; 256];
+}
+public data Query [copy] {
+    selectors: [Selector; 5];
+    parameter: |execution|::Operand;
+    scope: |model|::Path;
+}
+
 public machine load_table(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
     frame: @|execution|::Frame,
     op: |execution|::Operation,
+    at: u64
+) -> |execution|::ExecutionOutcome
+    requires at <= 5
+    terminates by 5 - at
+{
+    mutable result: Query;
+    let status: |execution|::ExecutionOutcome = read_query(input, store, frame, op, @mutable result, at);
+    transition status == |execution|::ExecutionOutcome::Success {
+        true -> |execution|::ExecutionOutcome::UnresolvedService,
+        false -> status
+    }
+}
+
+public machine read_query(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    op: |execution|::Operation,
+    result: @mutable Query,
     at: u64
 ) -> |execution|::ExecutionOutcome
     requires at <= 5
@@ -35,7 +64,10 @@ public machine load_table(
                                 |conversions|::ImplicitResult::String { length, bytes } ->
                                     match {
                                         (at == 0 && length > 4) || (at == 1 && length > 6) || (at == 2 && length > 8) -> |execution|::ExecutionOutcome::Bounds,
-                                        _ -> load_table(input, store, frame, op, at + 1)
+                                        _ -> {
+                                            result.selectors[at] = Selector { length: length, bytes: bytes };
+                                            read_query(input, store, frame, op, result, at + 1)
+                                        }
                                     },
                                 |conversions|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
                                 _ -> |execution|::ExecutionOutcome::InvalidState
@@ -52,10 +84,9 @@ public machine load_table(
                 store,
                 op.operands[5]
             );
-            match parameter == |execution|::ExecutionOutcome::Success {
-                true -> |execution|::ExecutionOutcome::UnresolvedService,
-                false -> parameter
-            }
+            result.parameter = op.operands[5];
+            result.scope = frame.scope;
+            parameter
         }
     }
 }
