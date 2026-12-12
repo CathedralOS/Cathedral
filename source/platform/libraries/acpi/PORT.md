@@ -523,9 +523,9 @@ The header of the pinned Rust file identifies the source as uACPI commit
 The README contains the corresponding nine named examples. The upstream MIT
 notice credits Daniil Tatianin. Cathedral retains it alongside the existing
 Rust source licenses. The inventory records SHA-256 hashes of the README,
-notice and five original compiled DSDTs. [Original README](https://github.com/uACPI/uACPI/blob/1ca45f34f3364344db0622615fb72a94a17b967a/README.md) · [MIT notice](../../../../licenses/uacpi/LICENSE) · [Rust adaptations](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/uacpi_examples.rs)
+notice and seven original compiled DSDTs. [Original README](https://github.com/uACPI/uACPI/blob/1ca45f34f3364344db0622615fb72a94a17b967a/README.md) · [MIT notice](../../../../licenses/uacpi/LICENSE) · [Rust adaptations](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/uacpi_examples.rs)
 
-All five fixtures use the original revision-1 tables and their 32-bit
+The five fixtures below use the original revision-1 tables and their 32-bit
 Integer width. Four have a MAIN method. The Rust column records explicit MAIN evaluations, including
 the reference-rebinding case that upstream excludes from its default run.
 The ACPICA column uses acpiexec 20250404.
@@ -546,6 +546,17 @@ namespace object and returned one from MAIN. ACPIExec 20250404 reported
 AE_AML_INTERNAL at Store and AE_AML_UNINITIALIZED_LOCAL at Index in the
 original table. Its later successful query for the predefined `_REV` does
 not establish that the initializer completed.
+
+Two further README examples distinguish a local's reference from its Integer
+referent. In `multilevel_references`, the pinned Rust test returned zero.
+Cathedral stopped at offset 29 with UnsupportedValue and ACPICA reported
+AE_AML_OPERAND_TYPE at LEqual. Reading through a second explicit DerefOf
+made the comparison return zero in both engines. In the module-level
+`increment_decrement` example, Cathedral stopped at offset 10 and ACPICA
+reported AE_AML_OPERAND_TYPE at Increment. The Rust pin ignores this test.
+Incrementing the Integer local directly produced 124 in an authored
+module-initialization control. The two original DSDTs are 65 and 46 bytes.
+[Native tests](../../../../tools/acpi-method-canary/readme_examples.omg) · [ACPI 6.6 DerefOf](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#derefof-dereference-an-object-reference)
 
 The existing String extent example now has permanent three-way coverage.
 The other three fixtures retain explicit outcome differences. The global
