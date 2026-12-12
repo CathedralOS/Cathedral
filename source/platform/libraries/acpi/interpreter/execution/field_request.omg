@@ -9,9 +9,14 @@ public data Access [copy] {
     case Read;
     case Store(value: u64);
 }
+public data Register [copy] {
+    region: |regions|::Descriptor;
+    field: |field_model|::Field;
+}
 public data Request [copy] {
     case None;
     case Normal(region: |regions|::Descriptor, field: |field_model|::Field, access: Access);
+    case Bank(selector: Register, bank_value: u64, payload: Register, access: Access);
 }
 machine snapshot(
     space: @|model|::Namespace,
@@ -43,9 +48,63 @@ machine field(
                                     },
                                 _ -> Request::None
                             },
+                        |model|::FieldBinding::Bank { region_object, selector_object } ->
+                            match declaration.kind == |field_model|::DeclarationKind::Bank {
+                                true -> bank(space, region_object, selector_object, declaration.bank_value, field, access),
+                                false -> Request::None
+                            },
                         _ -> Request::None
                     },
                 _ -> Request::None
             }
+    }
+}
+
+machine bank(
+    space: @|model|::Namespace,
+    region_id: u64,
+    selector_id: u64,
+    value: u64,
+    field: |field_model|::Field,
+    access: Access
+) -> Request {
+    transition selector_id < 64 && selector_id < space.object_count {
+        false -> Request::None,
+        true ->
+            match space.objects[selector_id].value {
+                |model|::Value::FieldUnit { binding, declaration, field as selector } ->
+                    match binding {
+                        |model|::FieldBinding::Region { region_object } ->
+                            match declaration.kind == |field_model|::DeclarationKind::Field {
+                                true -> selected(|regions|::at(space, region_object), selector, value, |regions|::at(space, region_id), field, access),
+                                false -> Request::None
+                            },
+                        _ -> Request::None
+                    },
+                _ -> Request::None
+            }
+    }
+}
+machine selected(
+    selector: |regions|::Description,
+    selector_field: |field_model|::Field,
+    value: u64,
+    payload: |regions|::Description,
+    payload_field: |field_model|::Field,
+    access: Access
+) -> Request {
+    transition selector {
+        |regions|::Description::Region { descriptor as first } ->
+            match payload {
+                |regions|::Description::Region { descriptor as second } ->
+                    Request::Bank {
+                        selector: Register { region: first, field: selector_field },
+                        bank_value: value,
+                        payload: Register { region: second, field: payload_field },
+                        access: access
+                    },
+                _ -> Request::None
+            },
+        _ -> Request::None
     }
 }
