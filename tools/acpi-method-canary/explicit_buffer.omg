@@ -1,0 +1,109 @@
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {aml}/byte_storage.omg;
+use {execution}/engine.omg;
+use {execution}/to_buffer_execution.omg;
+use {execution}/execution_model.omg;
+use {integers}/integers.omg;
+use objects.omg;
+
+// SSDT payload assembled from the explicit conversion methods in README.md.
+const METHODS: [u8; 117] = [
+    0x08, 0x44, 0x45, 0x53, 0x54, 0x0a, 0x11, 0x14, 0x0a, 0x42, 0x49, 0x4e,
+    0x54, 0x01, 0xa4, 0x96, 0x68, 0x00, 0x14, 0x0e, 0x42, 0x53, 0x54, 0x52,
+    0x00, 0x96, 0x0d, 0x41, 0x42, 0x00, 0x60, 0xa4, 0x60, 0x14, 0x0b, 0x42,
+    0x45, 0x4d, 0x50, 0x00, 0xa4, 0x96, 0x0d, 0x00, 0x00, 0x14, 0x10, 0x42,
+    0x42, 0x55, 0x46, 0x00, 0xa4, 0x96, 0x11, 0x06, 0x0a, 0x03, 0x00, 0xfe,
+    0x00, 0x00, 0x14, 0x11, 0x42, 0x4e, 0x41, 0x4d, 0x01, 0x96, 0x68, 0x44,
+    0x45, 0x53, 0x54, 0xa4, 0x44, 0x45, 0x53, 0x54, 0x08, 0x50, 0x4b, 0x47,
+    0x30, 0x12, 0x03, 0x01, 0x01, 0x14, 0x0f, 0x42, 0x50, 0x4b, 0x47, 0x00,
+    0xa4, 0x42, 0x4e, 0x41, 0x4d, 0x50, 0x4b, 0x47, 0x30, 0x14, 0x0b, 0x42,
+    0x47, 0x45, 0x54, 0x00, 0xa4, 0x44, 0x45, 0x53, 0x54
+];
+
+const BINT: u32 = 0x544e4942;
+const BSTR: u32 = 0x52545342;
+const BEMP: u32 = 0x504d4542;
+const BBUF: u32 = 0x46554242;
+const BNAM: u32 = 0x4d414e42;
+const BPKG: u32 = 0x474b5042;
+const BGET: u32 = 0x54454742;
+
+public machine check() -> bool {
+    mutable input: [u8; 1024];
+    _ = copy(@mutable input, 0);
+    mutable prepared: |program|::Prepared = |program|::prepare_program(input, METHODS.length, 1, 32, 32);
+    let state: @mutable |program|::Program = @mutable prepared.program;
+    let wide: |integers|::IntegerSize = |integers|::IntegerSize::EightBytes;
+    let narrow: |integers|::IntegerSize = |integers|::IntegerSize::FourBytes;
+    let number: u64 = 0x8877665544332211;
+    let little: [u8; 8] = [0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88];
+    let prefix: [u8; 4] = [0x11,0x22,0x33,0x44];
+    let text: [u8; 3] = [0x41,0x42,0];
+    let raw: [u8; 3] = [0,0xfe,0];
+    let stored: [u8; 8] = [0xa5,0,0,0,0,0,0,0];
+    let wide_integer: bool = expect(state, BINT, 1, number, wide, @little[..]);
+    let narrow_integer: bool = expect(state, BINT, 1, number, narrow, @prefix[..]);
+    let string: bool = expect(state, BSTR, 0, 0, wide, @text[..]);
+    let empty_string: bool = expect(state, BEMP, 0, 0, wide, "");
+    let buffer: bool = expect(state, BBUF, 0, 0, wide, @raw[..]);
+    let named: bool = expect(state, BNAM, 1, 0xa5, wide, @stored[..]);
+    let failed: |engine|::ExecutionResult = run(state, BPKG, 0, 0, wide);
+    let unchanged: bool = expect(state, BGET, 0, 0, wide, @stored[..]);
+    prepared.outcome == |model|::Outcome::Success && wide_integer && narrow_integer && string && empty_string && buffer && named && unchanged
+        && failed.outcome == |execution_model|::ExecutionOutcome::UnsupportedValue && !failed.has_value && rollback()
+}
+
+machine copy(input: @mutable [u8; 1024], index: u64) -> bool
+    requires index <= 117
+    terminates by 117 - index
+{
+    transition index < METHODS.length {
+        true -> { input[index] = METHODS[index]; copy(input, index + 1) },
+        false -> true
+    }
+}
+
+machine expect(state: @mutable |program|::Program, name: u32, count: u64, number: u64, size: |integers|::IntegerSize, expected: @[u8]) -> bool {
+    let result: |engine|::ExecutionResult = run(state, name, count, number, size);
+    |objects|::bytes(state, result, |byte_storage|::ByteKind::Buffer, expected)
+}
+
+machine run(state: @mutable |program|::Program, name: u32, count: u64, number: u64, size: |integers|::IntegerSize) -> |engine|::ExecutionResult {
+    mutable path: |model|::Path;
+    path.absolute = true;
+    path.count = 1;
+    path.segments[0] = name;
+    mutable args: [|model|::Value; 7];
+    args[0] = |model|::Value::Integer { number: number };
+    |program|::run_program(state, path, @args, count, size, 64)
+}
+
+// Reject a malformed parent after the staged named write, then reject allocation
+// in a full store. Both paths must preserve the original Integer and next ID.
+machine rollback() -> bool {
+    mutable source: [u8; 1024];
+    mutable store: |model|::ObjectStore;
+    store.space.object_count = 1;
+    store.space.objects[0].value = |model|::Value::Integer { number: 17 };
+    mutable frame: |execution_model|::Frame;
+    frame.size = |integers|::IntegerSize::EightBytes;
+    frame.operation_count = 1;
+    frame.operations[0].value_arity = 0;
+    let input: |execution_model|::Operand = |execution_model|::Operand::Integer { number: 42 };
+    let target: |execution_model|::Target = |execution_model|::Target::Named { object_id: 0 };
+    let refused: |execution_model|::ExecutionOutcome = |to_buffer_execution|::retire(@source, @mutable store, @mutable frame, input, target);
+    let kept: bool = refused == |execution_model|::ExecutionOutcome::InvalidState
+        && store.space.object_count == 1 && original(@store) && !store.bytes.blocks[1].initialized && frame.operations[0].count == 0;
+    frame.operation_count = 0;
+    store.space.object_count = 64;
+    let full: |execution_model|::ExecutionOutcome = |to_buffer_execution|::retire(@source, @mutable store, @mutable frame, input, target);
+    kept && full == |execution_model|::ExecutionOutcome::Capacity && store.space.object_count == 64 && original(@store)
+}
+
+machine original(store: @|model|::ObjectStore) -> bool {
+    transition store.space.objects[0].value {
+        |model|::Value::Integer { number } -> (number == 17),
+        _ -> false
+    }
+}

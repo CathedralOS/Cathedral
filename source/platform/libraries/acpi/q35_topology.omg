@@ -1,0 +1,59 @@
+// The dedicated Q35 fixture has a single IOAPIC covering GSI base zero and
+// an enabled CPU 0. Visit every MADT entry so a later override or duplicate
+// cannot invalidate the result after an early match.
+use topology.omg;
+
+public machine q35(
+    input: @[u8; 4096],
+    length: u64
+) -> bool {
+    let header: |topology|::TopologyHeader = |topology|::topology_header(input, length);
+    transition header.error == 0 && header.also_has_legacy_pics && length >= 44 && length <= 4096 {
+        true -> entries(input, length, 44, length - 44, header.initial_local_apic_address, false, false, false),
+        false -> false
+    }
+}
+
+machine entries(
+    input: @[u8; 4096],
+    length: u64,
+    cursor: u64,
+    remaining: u64,
+    local: u64,
+    overridden: bool,
+    io_seen: bool,
+    cpu_seen: bool
+) -> bool
+    requires cursor <= length && length <= 4096
+    terminates by remaining
+{
+    let record: |topology|::TopologyStep = |topology|::topology_next(input, length, cursor, |topology|::ObservedBootApic { known: false, id: 0 });
+    transition {
+        record.error != 0 -> false,
+        record.done -> (cursor == length && io_seen && cpu_seen && local == 0xfee00000),
+        remaining > 0 && record.next_offset > cursor && record.next_offset <= length ->
+            match record.fact {
+                |topology|::TopologyFact::IoController { controller } ->
+                    match !io_seen && controller.id == 0 && controller.address == 0xfec00000 && controller.global_system_interrupt_base == 0 {
+                        true -> entries(input, length, record.next_offset, remaining - 1, local, overridden, true, cpu_seen),
+                        false -> false
+                    },
+                |topology|::TopologyFact::LocalApicAddress { local_apic_address } ->
+                    match overridden {
+                        false -> entries(input, length, record.next_offset, remaining - 1, local_apic_address, true, io_seen, cpu_seen),
+                        true -> false
+                    },
+                |topology|::TopologyFact::Cpu { cpu } ->
+                    match cpu.local_apic_id == 0 {
+                        true ->
+                            match !cpu_seen && cpu.enabled && !cpu.x2apic {
+                                true -> entries(input, length, record.next_offset, remaining - 1, local, overridden, io_seen, true),
+                                false -> false
+                            },
+                        false -> entries(input, length, record.next_offset, remaining - 1, local, overridden, io_seen, cpu_seen)
+                    },
+                _ -> entries(input, length, record.next_offset, remaining - 1, local, overridden, io_seen, cpu_seen)
+            },
+        _ -> false
+    }
+}

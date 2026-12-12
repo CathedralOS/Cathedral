@@ -10845,15 +10845,18 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   cold saves, in depth order, with two flushes per save and zero collection
   passes. Every boot finished all 43 fresh or 39 cold steps. The revised driver
   also passed both boots on the older kernel through its scalar fallback.
-- [ ] **Let the lab desktops run from the store too.** Both Notes fixtures
+- [x] **Let the lab desktops run from the store too.** Both Notes fixtures
   install and launch Matrix and Notes from the store. Each fresh/cold pair
   verifies both private notes and all 442 expected records. The recovery
   fixture also verifies explicit grants after replacing the storage provider.
   The Colors probe desktop, storage recovery and funding probes also use
   installed programs. The desktop selects a separate pressure supervisor to
   start the installed spinner under the nested 20 ms/100 ms CPU ceiling.
-  The shell still uses catalogue RUN for its boot-bundled recovery program.
-  Recovery must remain available when the store cannot supply any program. In
+  The shell can request one fixed boot recovery image from the root Matrix.
+  Generic catalogue RUN has been retired. The lock guest preserved an unsaved
+  draft through unlock and its saved contents across a cold boot. The launcher
+  recovery suite passed. Missing Login, missing users and malformed Login
+  each reached recovery and explicit retry with zero physical disk bytes changed. In
   `matrix-storage-test`, an owner twice attempted to launch the same stored
   executable into the same slot with insufficient physical funding. Both
   attempts returned `NO_MEMORY`. Restaging four private and four reader pages
@@ -10874,10 +10877,13 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   stayed interactive. The database guest verified 390 records. Both provider
   replacement cases preserved the expected revisions and live siblings. Notes
   recovery independently booted twice and verified its 442 records.
-  During concurrent compiler and guest runs, an inner Matrix sometimes exited
-  during its three-second startup handshake. A repeat on a dedicated logical
-  CPU passed the full pressure sequence. The startup timing remains a
-  follow-up for the general admission path.
+  Owner admission now consumes an already queued reply at its absolute
+  deadline. The physical IPC lab read the byte and timed out on the drained
+  channel at the same deadline. During concurrent builds, the parent cancelled
+  an inner Matrix before its control handshake completed. On a dedicated CPU
+  the pressure sequence passed at 427 ms from key to scanout and both private
+  colors survived cold boot. The cause of the cancellation under contention
+  remains open.
   The cursor and drawing fixtures also boot with an empty executable catalogue.
   Each reads Matrix and its rendering client from two installed objects, with
   storage withheld from the rendering client. On q35, cursor verified all 20
@@ -10897,7 +10903,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   acknowledge registers individually. DMA control shares the first BAR page,
   so mapping that whole page into the driver would exceed the grant.
   The [register canary and q35 observations](tools/edu-register-canary/README.md) cover the aperture, liveness and IRQ status. Three slot placements asserted different IOAPIC inputs with PCI interrupt line 255. The native ACPI resource decoder resolves the captured link buffers to the same GSIs. The native row decoder and selector now resolve all 128 captured four-field q35 packages by device and pin through their declared link scope. The native declaration walker finds the 1,852-byte APIC-mode package by its absolute path in the complete DSDT. The same 128 queries pass after inserting another declaration ahead of the routing packages. The EFI witness now evaluates the firmware methods that choose the routing package.
-  A stopped-VM qtest also verified level-triggered delivery to CPU 0's local APIC in all three slots, including remote IRR and acknowledgement. The native board encoder covers the corresponding redirection entries.
+  A stopped-VM qtest also verified level-triggered delivery to CPU 0's local APIC in all three slots, including remote IRR and acknowledgement. The native board encoder covers the corresponding redirection entries. The EFI guest now programs the
+  resolved I/O APIC input while masked, reads back vector 81 with a level
+  trigger and CPU 0 destination, then restores both redirection words and
+  the register selector.
   The live witness must verify the inverted liveness value, interrupt wake and
   acknowledge, cancellation of a blocked waiter on driver retirement, and
   fresh authority on relaunch. Keep DMA buffer isolation as a separate design.

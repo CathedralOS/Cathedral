@@ -1,6 +1,5 @@
-// Pure-Omega FIPS 180-4 SHA-256 streaming hasher for `tools/omega-user/linker`.
-
-const U32_MASK: u64 = 4294967295;
+// FIPS 180-4 streaming hash for component receipts and kernel image inputs.
+// SHA-256 sums and rotates operate on 32-bit words modulo 2^32.
 
 const SHA_K: [u32; 64] = [
     1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
@@ -31,30 +30,8 @@ ensures result <= v && result <= hi {
     match v <= hi { true -> v, false -> hi }
 }
 
-machine wadd2(a: u32, b: u32) -> u32
-reaches none {
-    (((a as u64) + (b as u64)) & U32_MASK) as u32
-}
-
-machine wadd4(a: u32, b: u32, c: u32, d: u32) -> u32
-reaches none {
-    wadd2(wadd2(a, b), wadd2(c, d))
-}
-
-machine wadd5(a: u32, b: u32, c: u32, d: u32, e: u32) -> u32
-reaches none {
-    wadd2(wadd4(a, b, c, d), e)
-}
-
-machine rotr32(x: u32, n: u32) -> u32
-requires n > 0 && n < 32
-reaches none {
-    let hi: u32 = (((x as u64) << ((32 - n) as u64)) & U32_MASK) as u32;
-    hi | (x >> n)
-}
-
-machine be_u32(b: @[u8; 64], off: u64) -> u32
-requires off <= 60
+machine be_u32(b: @[u8], off: u64) -> u32
+requires off <= 60 && b.length == 64
 reaches none {
     let b0: u32 = (b[off] as u32) << 24;
     let b1: u32 = (b[off + 1] as u32) << 16;
@@ -63,24 +40,25 @@ reaches none {
     b0 | b1 | b2 | b3
 }
 
-machine compress(st: @mutable Sha256)
+machine compress(chain: @mutable [u32; 8], block: @[u8])
+requires block.length == 64
 reaches none {
     mutable w: [u32; 64];
-    load_w(@st.block, @mutable w, 0);
+    load_w(block, @mutable w, 0);
     expand_w(@mutable w, 16);
-    mutable v: [u32; 8] = st.h;
+    mutable v: [u32; 8] = $chain;
     rounds(@w, @mutable v, 0);
-    st.h[0] = wadd2(st.h[0], v[0]);
-    st.h[1] = wadd2(st.h[1], v[1]);
-    st.h[2] = wadd2(st.h[2], v[2]);
-    st.h[3] = wadd2(st.h[3], v[3]);
-    st.h[4] = wadd2(st.h[4], v[4]);
-    st.h[5] = wadd2(st.h[5], v[5]);
-    st.h[6] = wadd2(st.h[6], v[6]);
-    st.h[7] = wadd2(st.h[7], v[7]);
+    chain[0] = chain[0] +% v[0];
+    chain[1] = chain[1] +% v[1];
+    chain[2] = chain[2] +% v[2];
+    chain[3] = chain[3] +% v[3];
+    chain[4] = chain[4] +% v[4];
+    chain[5] = chain[5] +% v[5];
+    chain[6] = chain[6] +% v[6];
+    chain[7] = chain[7] +% v[7];
 
-    machine load_w(blk: @[u8; 64], w: @mutable [u32; 64], i: u64)
-    requires i <= 16
+    machine load_w(blk: @[u8], w: @mutable [u32; 64], i: u64)
+    requires i <= 16 && blk.length == 64
     terminates by 16 - i {
         transition i < 16 {
             true -> {
@@ -98,9 +76,9 @@ reaches none {
             true -> {
                 let w15: u32 = w[i - 15];
                 let w2: u32 = w[i - 2];
-                let s0: u32 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (w15 >> 3);
-                let s1: u32 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (w2 >> 10);
-                w[i] = wadd4(w[i - 16], s0, w[i - 7], s1);
+                let s0: u32 = ((w15 >> 7) | (w15 <<% 25)) ^ ((w15 >> 18) | (w15 <<% 14)) ^ (w15 >> 3);
+                let s1: u32 = ((w2 >> 17) | (w2 <<% 15)) ^ ((w2 >> 19) | (w2 <<% 13)) ^ (w2 >> 10);
+                w[i] = w[i - 16] +% s0 +% w[i - 7] +% s1;
                 expand_w(w, i + 1)
             },
             false -> {}
@@ -120,20 +98,20 @@ reaches none {
                 let f: u32 = v[5];
                 let g: u32 = v[6];
                 let h: u32 = v[7];
-                let s1: u32 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-                let ch: u32 = (e & f) ^ ((e ^ 4294967295u32) & g);
-                let t1: u32 = wadd5(h, s1, ch, SHA_K[i], w[i]);
-                let s0: u32 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+                let s1: u32 = ((e >> 6) | (e <<% 26)) ^ ((e >> 11) | (e <<% 21)) ^ ((e >> 25) | (e <<% 7));
+                let ch: u32 = g ^ (e & (f ^ g));
+                let t1: u32 = h +% s1 +% ch +% SHA_K[i] +% w[i];
+                let s0: u32 = ((a >> 2) | (a <<% 30)) ^ ((a >> 13) | (a <<% 19)) ^ ((a >> 22) | (a <<% 10));
                 let maj: u32 = (a & b) ^ (a & c) ^ (b & c);
-                let t2: u32 = wadd2(s0, maj);
+                let t2: u32 = s0 +% maj;
                 v[7] = g;
                 v[6] = f;
                 v[5] = e;
-                v[4] = wadd2(d, t1);
+                v[4] = d +% t1;
                 v[3] = c;
                 v[2] = b;
                 v[1] = a;
-                v[0] = wadd2(t1, t2);
+                v[0] = t1 +% t2;
                 rounds(w, v, i + 1)
             },
             false -> {}
@@ -157,23 +135,26 @@ reaches none {
 
 public machine sha256_update(st: @mutable Sha256, bytes: @[u8])
 reaches none {
+    st.total_len = clamp_u64(st.total_len +| bytes.length, 1152921504606846976);
     walk(st, bytes, 0);
 
     machine walk(st: @mutable Sha256, bytes: @[u8], i: u64)
     requires i <= bytes.length
     terminates by bytes.length - i {
-        transition i < bytes.length {
-            true -> {
+        transition {
+            // Consume whole input blocks directly. Only a partial block
+            // needs to survive the next call to sha256_update.
+            st.block_len == 0 && bytes.length - i >= 64 -> {
+                compress(@mutable st.h, @bytes[i..i + 64]);
+                walk(st, bytes, i + 64)
+            },
+            i < bytes.length -> {
                 let bl: u64 = clamp_u64(st.block_len, 63);
                 st.block[bl] = bytes[i];
                 let next_bl: u64 = bl + 1;
-                match st.total_len < 1152921504606846976 {
-                    true -> { st.total_len = st.total_len + 1; },
-                    false -> {}
-                };
                 match next_bl == 64 {
                     true -> {
-                        compress(st);
+                        compress(@mutable st.h, @st.block[..]);
                         st.block_len = 0;
                     },
                     false -> {
@@ -182,7 +163,7 @@ reaches none {
                 };
                 walk(st, bytes, i + 1)
             },
-            false -> {}
+            _ -> {}
         }
     }
 }
@@ -208,7 +189,7 @@ reaches none {
     match start_zero > 56 {
         true -> {
             zero_range(@mutable st.block, start_zero, 64);
-            compress(st);
+            compress(@mutable st.h, @st.block[..]);
             zero_range(@mutable st.block, 0, 56);
         },
         false -> {
@@ -223,7 +204,7 @@ reaches none {
     st.block[61] = ((bits >> 16) & 255) as u8;
     st.block[62] = ((bits >> 8) & 255) as u8;
     st.block[63] = (bits & 255) as u8;
-    compress(st);
+    compress(@mutable st.h, @st.block[..]);
     mutable out: DigestHex;
     out.ok = true;
     emit_hex(@st.h, @mutable out.hex, 0);

@@ -318,7 +318,7 @@ machine dev_act(
 
 data LaunchDeviceInfo [copy] {
     case None;
-    case Found(index: u64, device_id: u64, disk: bool, has_fb: bool);
+    case Found(index: u64, disk: bool, has_fb: bool);
 }
 
 machine find_child_grant(
@@ -355,7 +355,7 @@ machine find_child_grant(
         {
             let launch: |sess|::LaunchState = s.launches[launch_index];
             transition launch.model.child == slot {
-                true -> (LaunchDeviceInfo::Found { index: launch_index, device_id: launch.device_id, disk: launch.disk, has_fb: launch.has_framebuffer }),
+                true -> (LaunchDeviceInfo::Found { index: launch_index, disk: launch.disk, has_fb: launch.has_framebuffer }),
                 _ -> scan(s, slot, launch_index + 1u64, launch_count)
             }
         }
@@ -487,41 +487,10 @@ public machine session_device_op(
         {
             transition |devices|::devices_check(@s.devices, slot, name) {
                 |devices|::DeviceStatus::Err { code } -> dev_done(|sess|::syscall_err(code)),
-                |devices|::DeviceStatus::Ok -> route_dev(s, slot, number, name, second, third)
-            }
-        }
-        machine route_dev(
-            s: @mutable |sess|::Session,
-            slot: u64,
-            number: u64,
-            name: u64,
-            second: u64,
-            third: u64
-        ) -> DeviceSyscallOutcome
-            requires slot < |sess|::MAX_TASKS
-            reaches none
-        {
-            transition find_child_grant(s, slot) {
-                LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::BAD_HANDLE)),
-                LaunchDeviceInfo::Found { index, device_id, disk, has_fb } -> check_has_dev(s, slot, number, name, second, third, index, device_id)
-            }
-        }
-        machine check_has_dev(
-            s: @mutable |sess|::Session,
-            slot: u64,
-            number: u64,
-            name: u64,
-            second: u64,
-            third: u64,
-            index: u64,
-            dev_id: u64
-        ) -> DeviceSyscallOutcome
-            requires slot < |sess|::MAX_TASKS
-            reaches none
-        {
-            transition index < |sess|::MAX_LAUNCHES {
-                true -> run_dev(s, slot, number, name, second, third, index, dev_id),
-                _ -> dev_done(|sess|::syscall_err(|user|::BAD_HANDLE))
+                |devices|::DeviceStatus::Ok -> {
+                    let dev_id: u64 = s.devices.grants[slot].device_id;
+                    run_dev(s, slot, number, name, second, third, dev_id)
+                }
             }
         }
         machine run_dev(
@@ -531,14 +500,12 @@ public machine session_device_op(
             name: u64,
             second: u64,
             third: u64,
-            index: u64,
             dev_id: u64
         ) -> DeviceSyscallOutcome
-            requires slot < |sess|::MAX_TASKS && index < |sess|::MAX_LAUNCHES
+            requires slot < |sess|::MAX_TASKS
             reaches none
         {
             transition {
-                !s.launches[index].has_device -> dev_done(|sess|::syscall_err(|user|::BAD_HANDLE)),
                 number == |user|::DEVICE_READ8 || number == |user|::DEVICE_WRITE8 -> do_rw(s, slot, number, name, second, third, dev_id),
                 number == |user|::DEVICE_IRQ_WAIT -> do_irq_wait(s, slot, name, second, third),
                 number == |user|::DEVICE_IRQ_ARM -> do_irq_arm(s, slot, name, second, third, dev_id),
@@ -793,7 +760,7 @@ public machine session_device_op(
         reaches none
     {
         transition find_child_grant(s, slot) {
-            LaunchDeviceInfo::Found { index, device_id, disk, has_fb } -> check_disk(number, first, second, third, disk, has_disk_hw, ok_buf),
+            LaunchDeviceInfo::Found { index, disk, has_fb } -> check_disk(number, first, second, third, disk, has_disk_hw, ok_buf),
             LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::DENIED))
         }
         machine check_disk(
@@ -826,7 +793,7 @@ public machine session_device_op(
         reaches none
     {
         transition find_child_grant(s, slot) {
-            LaunchDeviceInfo::Found { index, device_id, disk, has_fb } -> check_fb(s, index, has_fb, length, ok_dst),
+            LaunchDeviceInfo::Found { index, disk, has_fb } -> check_fb(s, index, has_fb, length, ok_dst),
             LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::DENIED))
         }
         machine check_fb(
@@ -1031,51 +998,50 @@ public machine session_keyboard_poll(
     }
 }
 
-// Process fired hardware interrupts (bit `slot` in `irq_mask`) across leased device owners.
+// Hardware IRQ bits identify platform devices. A task slot may change on
+// relaunch. Consult the live grant before delivering a pending device IRQ.
 public machine session_device_interrupts(
     s: @mutable |sess|::Session,
-    irq_mask: u32
+    device_mask: u32
 )
     reaches none
 {
-    let owners: u32 = |devices|::devices_owners(@s.devices) & irq_mask;
-    scan(s, owners, 0u64)
+    let owners: u32 = |devices|::devices_owners(@s.devices);
+    transition device_mask != 0 && owners != 0 {
+        true -> scan(s, owners, device_mask, 0),
+        false -> {
+        }
+    }
     machine scan(
         s: @mutable |sess|::Session,
-        mask: u32,
+        owners: u32,
+        device_mask: u32,
         i: u64
     )
         requires i <= |sess|::MAX_TASKS
         reaches none
         terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
     {
-        transition mask != 0u32 && i < |sess|::MAX_TASKS {
-            true -> step(s, mask, i),
-            _ -> done()
+        transition i < |sess|::MAX_TASKS {
+            true -> {
+                let id: u64 = s.devices.grants[i].device_id;
+                let own: bool = (owners & (1u32 << (i as u32))) != 0;
+                fire_if(s, i, own && id < 32 && (device_mask & (1u32 << (id as u32))) != 0);
+                scan(s, owners, device_mask, i + 1)
+            },
+            false -> done()
         }
-        machine step(
+        machine fire_if(
             s: @mutable |sess|::Session,
-            mask: u32,
-            i: u64
-        )
-            requires i < |sess|::MAX_TASKS
-            reaches none
-            terminates by i -> |nat|::Nat::IncreasingTo(|sess|::MAX_TASKS)
-        {
-            maybe_fire(s, (mask & (1u32 << (i as u32))) != 0u32, i);
-            scan(s, mask, i + 1u64)
-        }
-        machine maybe_fire(
-            s: @mutable |sess|::Session,
-            hit: bool,
-            i: u64
+            i: u64,
+            selected: bool
         )
             requires i < |sess|::MAX_TASKS
             reaches none
         {
-            transition hit {
+            transition selected {
                 true -> fire(s, i),
-                _ -> done()
+                false -> done()
             }
         }
         machine fire(
@@ -1085,42 +1051,9 @@ public machine session_device_interrupts(
             requires i < |sess|::MAX_TASKS
             reaches none
         {
-            let has_h: bool = dh_ok(|devices|::devices_handle(@s.devices, i, 0u64));
-            bump_if(s, i, has_h);
+            s.tasks[i].report.device_interrupts = s.tasks[i].report.device_interrupts +% 1u64;
             let woke: bool = |devices|::devices_interrupt(@mutable s.devices, i);
             maybe_unblock(s, i, woke);
-        }
-        machine dh_ok(
-            o: |devices|::DeviceHandleOutcome
-        ) -> bool
-            reaches none
-        {
-            transition o {
-                |devices|::DeviceHandleOutcome::Ok { name } -> (true),
-                _ -> (false)
-            }
-        }
-        machine bump_if(
-            s: @mutable |sess|::Session,
-            i: u64,
-            hit: bool
-        )
-            requires i < |sess|::MAX_TASKS
-            reaches none
-        {
-            transition hit {
-                true -> inc(s, i),
-                _ -> done()
-            }
-            machine inc(
-                s: @mutable |sess|::Session,
-                i: u64
-            )
-                requires i < |sess|::MAX_TASKS
-                reaches none
-            {
-                s.tasks[i].report.device_interrupts = s.tasks[i].report.device_interrupts +% 1u64;
-            }
         }
         machine maybe_unblock(
             s: @mutable |sess|::Session,

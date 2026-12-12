@@ -1,0 +1,62 @@
+// Device zero is leased to slot one. The other driver owns device two in slot
+// zero. IRQ routing must follow the leased device across teardown and reuse.
+use {hosted}/fixture.omg;
+use {session}/session.omg;
+use {session}/memory_devices.omg;
+use {tasks}/devices.omg;
+use {scheduler}/scheduler.omg as scheduler;
+use {contracts}/user.omg;
+
+public machine run() -> bool {
+    mutable s: |session|::Session;
+    let started: bool = |fixture|::start(@mutable s, 10);
+    let first: bool = |devices|::devices_install(@mutable s.devices, 0, 100, 128, 2);
+    let uart: bool = |devices|::devices_install(@mutable s.devices, 1, 101, 8, 0);
+    transition started && first && uart {
+        true -> exercise(@mutable s),
+        false -> false
+    }
+}
+
+machine exercise(s: @mutable |session|::Session) -> bool {
+    let armed: bool = |devices|::devices_arm(@mutable s.devices, 0, 100) in |devices|::DeviceStatus::Ok
+        && |devices|::devices_arm(@mutable s.devices, 1, 101) in |devices|::DeviceStatus::Ok;
+    let waiting: |devices|::DeviceBoolOutcome = |devices|::devices_wait(@mutable s.devices, 0, 100, true);
+    let parked: bool = |fixture|::select_slot(s, |scheduler|::Event::Block, 11, 1);
+    // A UART interrupt queues only on its endpoint. The other task remains blocked.
+    |memory_devices|::session_device_interrupts(s, 1);
+    let isolated: bool = !s.tasks[0].completion.has_result && s.devices.grants[0].waiting && s.devices.grants[0].armed
+        && s.devices.grants[1].pending && s.tasks[1].report.device_interrupts == 1 && s.tasks[0].report.device_interrupts == 0;
+    let ack: |devices|::DeviceBoolOutcome = |devices|::devices_wait(@mutable s.devices, 1, 101, false);
+    |memory_devices|::session_device_interrupts(s, 4);
+    let woke: bool = s.tasks[0].completion.has_result && s.tasks[0].completion.ok && s.tasks[0].completion.value == 0
+        && !s.devices.grants[0].waiting && !s.devices.grants[0].pending && s.tasks[0].report.device_interrupts == 1;
+    let closed: bool = |devices|::devices_close(@mutable s.devices, 1);
+    |memory_devices|::session_device_interrupts(s, 1);
+    let stale: |devices|::DeviceStatus = |devices|::devices_check(@s.devices, 1, 101);
+    let new_grant: bool = |devices|::devices_install(@mutable s.devices, 1, 102, 8, 0);
+    let fresh: bool = s.tasks[1].report.device_interrupts == 1 && !s.devices.grants[1].armed && !s.devices.grants[1].pending && !s.devices.grants[1].waiting
+        && |devices|::devices_check(@s.devices, 1, 102) in |devices|::DeviceStatus::Ok;
+    let routed: bool = register_route(s);
+    armed && parked && isolated && woke && closed && new_grant && fresh && routed && waiting in |devices|::DeviceBoolOutcome::Ok && ack in |devices|::DeviceBoolOutcome::Ok
+        && match stale { |devices|::DeviceStatus::Err {code} -> code == |user|::BAD_HANDLE, _ -> false }
+}
+
+// Live names are the authority even if a former launch record still names
+// another device. A foreign name cannot reach a register or alter the lease.
+machine register_route(s: @mutable |session|::Session) -> bool {
+    s.launches_count = 1;
+    s.launches[0] = |session|::empty_launch_state(1);
+    s.launches[0].has_device = true;
+    s.launches[0].device_id = 2;
+    let read: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_READ8, 100, 3, 0, false, false, false, 10);
+    let wrong: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_RELEASE, 102, 0, 0, false, false, false, 10);
+    let write: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 1, |user|::DEVICE_WRITE8, 102, 7, 165, false, false, false, 10);
+    let release: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_RELEASE, 100, 0, 0, false, false, false, 10);
+    let stale: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_READ8, 100, 3, 0, false, false, false, 10);
+    read.outcome.ok && match read.action {|memory_devices|::DeviceAction::ReadReg {device_id, offset} -> device_id == 2 && offset == 3, _ -> false}
+        && !wrong.outcome.ok && wrong.outcome.value == |user|::BAD_HANDLE && wrong.action in |memory_devices|::DeviceAction::None
+        && write.outcome.ok && match write.action {|memory_devices|::DeviceAction::WriteReg {device_id, offset, value} -> device_id == 0 && offset == 7 && value == 165, _ -> false}
+        && release.outcome.ok && match release.action {|memory_devices|::DeviceAction::ResetDevice {device_id} -> device_id == 2, _ -> false}
+        && !stale.outcome.ok && stale.outcome.value == |user|::BAD_HANDLE && stale.action in |memory_devices|::DeviceAction::None
+}

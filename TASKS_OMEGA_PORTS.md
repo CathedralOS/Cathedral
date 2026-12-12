@@ -429,6 +429,10 @@ reads OVMF's ACPI 2.0 RSDP, follows its XSDT to the unique FADT and reads
 the complete DSDT through the FADT address. Each physical read is bounded by
 the live EFI descriptor map. The three table checksums passed in four boots,
 and changing the final byte of the DSDT copy failed its checksum each time.
+The EFI configuration entry supplies an address for the RSDP. The reader
+now checks all 36 bytes against the same acquired descriptor map as the
+XSDT, FADT, MADT and DSDT before accessing that address. The portable q35
+controller check consumes a copied MADT in the ACPI library.
 The host AML Program executes the captured root `_PIC` with both interrupt models
 and observes the corresponding namespace writes on the original and relocated DSDTs.
 The same Program executes the PCI root `_PRT` control flow and suspends at
@@ -467,6 +471,11 @@ discovery snapshots, named source custody, device-scoped requests, conserved
 attenuation, complete transfer/page footprints, mediated versus placed lifetimes,
 and teardown/rejection obligations. This is a specification milestone; no grants,
 provider integration or adapter execution tests are claimed.
+
+The native method canary also runs AML `ToBuffer` on Integer, String and Buffer
+operands and checks named-target replacement and failed Package conversion.
+The [fixture and ACPICA results](tools/acpi-method-canary/README.md#explicit-buffer-conversion)
+record the bytes and retained target.
 
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
@@ -580,6 +589,18 @@ A nested iASL 20250404 fixture checks the two complete declarations, the
 PowerResource header and the initializer of its child Name. ACPICA returns 7
 for that child. Truncated headers and a request for the wrong container kind
 are refused. [Static AML namespace coverage](source/platform/libraries/acpi/aml/PORT.md)
+
+Static declaration lookup recognizes Event and Mutex objects by kind and
+returns their complete encoded spans. An iASL fixture with both objects and a
+trailing Name matched ACPICA namespace types and the value 42. The native
+scanner checks name collisions, truncated definitions and wrong-kind lookups.
+
+Static namespace lookup also walks named members of IndexField and constant-bank
+BankField packages. On three iASL-compiled extensions of the captured q35 DSDT,
+unrelated field names preserved the slot 1 route to GSI 21. A local GSIF in
+either declaration hid the outer interrupt-link Device. Both the native scanner
+and ACPICA 20250404 found the trailing TAIL integer. Dynamic BankValue terms
+still require evaluation.
 
 ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
 

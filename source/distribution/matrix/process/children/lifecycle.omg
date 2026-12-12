@@ -3,9 +3,8 @@ use {shared}/bounds.omg;
 use {runtime}/admission/main.omg as admission_main;
 use {runtime}/server/main.omg as server_main;
 // Manages children that this matrix funds and starts directly. RUN_PAGES and
-// RUN_MEMORY stage resource limits for the next launch in a slot. RUN reserves
-// an image from the owner's catalogue under those limits and starts the child
-// with an interaction connection. Retirement stops and reaps the child subtree,
+// RUN_MEMORY stage resource limits for the next stored launch in a slot.
+// Retirement stops and reaps the child subtree,
 // closes its services, and returns its reservation. program/stopping handles
 // the owner's STOP reply; stored and launch handle starting from realm objects.
 use {protocol}/main.omg;
@@ -47,12 +46,11 @@ public const MAX_IMAGES: u64 = 14u64;
 public machine owner_word(
     op: u64
 ) -> bool {
-    op == |matrix|::SPAWN || op == |matrix|::RUN_PAGES || op == |matrix|::RUN_MEMORY || op == |matrix|::RUN
+    op == |matrix|::SPAWN || op == |matrix|::RUN_PAGES || op == |matrix|::RUN_MEMORY
 }
 public machine owner(
     gate: @|kernel|::Gate,
     context: @mutable |shared_state|::State,
-    now: u64,
     frame: |connection_main|::Frame
 ) -> u64
     reaches none
@@ -60,13 +58,12 @@ public machine owner(
     terminates?
 {
     transition frame.payload[1] < 5u64 {
-        true -> blocks? slotted(gate, context, now, frame, frame.payload[1]),
+        true -> blocks? slotted(gate, context, frame, frame.payload[1]),
         _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
     }
     machine slotted(
         gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        now: u64,
         frame: |connection_main|::Frame,
         slot: u64
     ) -> u64
@@ -81,7 +78,6 @@ public machine owner(
             frame.payload[0] == |matrix|::RUN_PAGES && |geometry|::zeros_from(@frame.payload, 4u64) ->
                 blocks? paged(gate, context, slot, frame.payload[2], frame.payload[3]),
             frame.payload[0] == |matrix|::RUN_MEMORY && |geometry|::zeros_from(@frame.payload, 3u64) -> blocks? funded(gate, context, slot, frame.payload[2]),
-            frame.payload[0] == |matrix|::RUN && frame.payload[5] < 16384u64 && frame.payload[4] < 64u64 -> blocks? running(gate, context, now, slot, frame),
             _ -> blocks? reply(gate, context, error(|kernel|::DENIED))
         }
     }
@@ -129,32 +125,6 @@ public machine owner(
     {
         context.staged_frames[slot] = frames;
         blocks? reply(gate, context, ok())
-    }
-    machine running(
-        gate: @|kernel|::Gate,
-        context: @mutable |shared_state|::State,
-        now: u64,
-        slot: u64,
-        frame: |connection_main|::Frame
-    ) -> u64
-        reaches none
-        requires slot <= 4u64
-        blocks?
-        terminates?
-    {
-        let status: u64 = blocks? run(
-            gate,
-            context,
-            now,
-            slot,
-            frame.payload[2],
-            frame.payload[3],
-            frame.payload[4],
-            frame.payload[5],
-            frame.payload[6],
-            frame.payload[7]
-        );
-        blocks? reply(gate, context, error(status))
     }
 }
 public machine spawn(
@@ -292,106 +262,6 @@ public machine spawn(
     {
         loans[count] = loan;
         blocks? collect(gate, context, slot, target, mask, argument, loans, index + 1u64, count + 1u64)
-    }
-}
-// Reserve and start a child from the owner's image catalogue using the staged
-// limits (defaulting physical frames to load + private pages + per-descendant
-// slots), CPU limit, and allowed sub-images, offering interaction and storage
-// just as the Rust host does. Failed steps leave no reservation behind.
-public machine run(
-    gate: @|kernel|::Gate,
-    context: @mutable |shared_state|::State,
-    now: u64,
-    slot: u64,
-    image: u64,
-    argument: u64,
-    channels: u64,
-    descendants: u64,
-    images: u64,
-    cpu: u64
-) -> u64
-    reaches none
-    requires slot <= 4u64
-    blocks?
-    terminates?
-{
-    transition !context.retire_after_present[slot] && !context.slots[slot].live && context.slots[slot].pending == 0u64 && images < 16384u64 && descendants < 64u64
-            && !(context.launch.phase != 0u64 && |bounds|::child_slot(context.launch.slot) == slot) {
-        true -> blocks? imaged(gate, context, now, slot, image, argument, channels, descendants, images, cpu),
-        _ -> (|kernel|::BUSY)
-    }
-    machine imaged(
-        gate: @|kernel|::Gate,
-        context: @mutable |shared_state|::State,
-        now: u64,
-        slot: u64,
-        image: u64,
-        argument: u64,
-        channels: u64,
-        descendants: u64,
-        images: u64,
-        cpu: u64
-    ) -> u64
-        reaches none
-        requires slot <= 4u64 && images < 16384u64 && descendants < 64u64
-        blocks?
-        terminates?
-    {
-        let executable: u64 = |task_main|::image_at(gate, image);
-        transition executable < |kernel|::ERROR_BASE {
-            true -> blocks? reserving(gate, context, now, slot, executable, argument, channels, descendants, images, cpu),
-            _ -> (executable)
-        }
-    }
-    machine reserving(
-        gate: @|kernel|::Gate,
-        context: @mutable |shared_state|::State,
-        now: u64,
-        slot: u64,
-        executable: u64,
-        argument: u64,
-        channels: u64,
-        descendants: u64,
-        images: u64,
-        cpu: u64
-    ) -> u64
-        reaches none
-        requires slot <= 4u64 && images < 16384u64 && descendants < 64u64
-        blocks?
-        terminates?
-    {
-        let private_pages: u64 = context.staged_private[slot];
-        // Every admitted Matrix child receives a 2-page launch-established
-        // connector (c2m + m2c) charged against its shared reader limit.
-        let reader_pages: u64 = larger(context.staged_reader[slot], 2u64);
-        // Catalogue images have no known size here; fund them as one slot's load.
-        let frames: u64 = physical_frames(context.staged_frames[slot], 0u64, 0u64, private_pages, descendants);
-        context.staged_private[slot] = 0u64;
-        context.staged_reader[slot] = 0u64;
-        context.staged_frames[slot] = 0u64;
-        let launch: u64 = |task_main|::reserve(gate, executable, private_pages, reader_pages, channels, descendants, |kernel|::MAX_ADMISSION_FRAMES, frames);
-        context.funding[slot] = |funding|::policy([private_pages, reader_pages, channels, descendants, frames]);
-        transition launch < |kernel|::ERROR_BASE {
-            true -> blocks? limited(gate, context, now, slot, launch, argument, images, cpu),
-            _ -> (launch)
-        }
-    }
-    machine limited(
-        gate: @|kernel|::Gate,
-        context: @mutable |shared_state|::State,
-        now: u64,
-        slot: u64,
-        launch: u64,
-        argument: u64,
-        images: u64,
-        cpu: u64
-    ) -> u64
-        reaches none
-        requires slot <= 4u64 && images < 16384u64
-        blocks?
-        terminates?
-    {
-        blocks? |construction|::start_reserved(gate, context, slot, launch, argument, images, cpu, |services|::INTERACTION | |services|::STORAGE, false)
     }
 }
 // Compute physical frames: load (image + stack + page tables, at least
@@ -1402,7 +1272,6 @@ machine opening_slot(
         context.retire_after_present[slot] -> done(),
         deadline == 0u64 -> done(),
         !context.slots[slot].live -> forgotten(context, slot),
-        |time|::reached(now, deadline) -> abandoned(context, slot),
         window < 0x8000000000000000u64 -> blocks? probed(gate, context, now, slot, deadline, window),
         _ -> done()
     }
@@ -1428,17 +1297,17 @@ machine opening_slot(
         terminates?
     {
         // `now` is from turn start, so earlier work may have passed this short window.
-        // Wait directly so the kernel checks readiness before timeout; setup::ready
-        // would reject the stale deadline and starve queued replies on busy turns.
+        // Observe the first reply even on the last turn. Every handshake phase
+        // uses the same absolute deadline, including when that reply is queued.
         mutable wait: |waiting|::Set;
         |waiting|::reset(@mutable wait, |time|::after(now, window));
         |waiting|::expire_by(@mutable wait, deadline);
         |waiting|::add(@mutable wait, |waiting|::IPC, context.controls[slot].receiver);
         let status: u64 = blocks? |waiting|::wait(gate, @wait);
-        let answered: bool = status == 0u64;
-        transition answered {
-            true -> blocks? finishing(gate, context, slot, deadline),
-            _ -> done()
+        transition {
+            status == 0u64 -> blocks? finishing(gate, context, slot, deadline),
+            status == |kernel|::TIMED_OUT && !|time|::reached(now, deadline) -> done(),
+            _ -> abandoned(gate, context, slot, 12, status)
         }
     }
     machine finishing(
@@ -1453,10 +1322,9 @@ machine opening_slot(
         terminates?
     {
         let status: u64 = blocks? |connection_main|::connect_resume(gate, @mutable context.controls[slot], deadline);
-        context.opening[slot] = 0u64;
         transition status == 0u64 {
             true -> control_opened(gate, context, slot),
-            _ -> request_retirement(context, slot)
+            _ -> abandoned(gate, context, slot, 13, status)
         }
         machine control_opened(
             gate: @|kernel|::Gate,
@@ -1466,6 +1334,7 @@ machine opening_slot(
             reaches none
             requires slot <= 4u64
         {
+            context.opening[slot] = 0u64;
             |report|::child_control_ready(gate);
             refresh_listener_deadline(gate, context, slot);
         }
@@ -1510,12 +1379,17 @@ machine opening_slot(
             }
         }
     }
+    // Launch stages 12 and 13 identify the first reply and the resumed handshake.
     machine abandoned(
+        gate: @|kernel|::Gate,
         context: @mutable |shared_state|::State,
-        slot: u64
+        slot: u64,
+        stage: u64,
+        status: u64
     )
         requires slot <= 4u64
     {
+        |report|::launch_stage(gate, slot, stage, status);
         context.opening[slot] = 0u64;
         request_retirement(context, slot);
     }

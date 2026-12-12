@@ -57,3 +57,40 @@ The canary reads returned objects from the program's retained store. It also
 checks insufficient result-byte and result-object quotas, a String missing
 its terminator within the active frame, a rejected parent operand, a full
 object store and a discarded literal.
+
+## Explicit Buffer conversion
+
+A separate 117-byte AML payload exercises opcode 0x96 through the same public
+program entry. Assemble this fixture with ACPICA 20250404 and `iasl -oa` to
+preserve the conversion instructions.
+
+```asl
+DefinitionBlock ("", "SSDT", 2, "CATH", "EXPLBUFF", 1) {
+    Name (DEST, 0x11)
+    Method (BINT, 1) { Return (ToBuffer (Arg0)) }
+    Method (BSTR, 0) { ToBuffer ("AB", Local0) Return (Local0) }
+    Method (BEMP, 0) { Return (ToBuffer ("")) }
+    Method (BBUF, 0) { Return (ToBuffer (Buffer () { 0, 0xFE, 0 })) }
+    Method (BNAM, 1) { ToBuffer (Arg0, DEST) Return (DEST) }
+    Name (PKG0, Package () { One })
+    Method (BPKG, 0) { Return (BNAM (PKG0)) }
+    Method (BGET, 0) { Return (DEST) }
+}
+```
+
+| Method | Expected result |
+| --- | --- |
+| BINT(0x8877665544332211) | `11 22 33 44 55 66 77 88` at 64 bits, `11 22 33 44` at 32 bits |
+| BSTR(), BEMP() | `41 42 00` and a zero-length Buffer |
+| BBUF() | `00 FE 00` |
+| BNAM(0xA5) | DEST changes from Integer to Buffer containing `A5 00 00 00 00 00 00 00` |
+| BPKG(), then BGET() | Package conversion fails and DEST retains those eight bytes |
+
+ACPICA acpiexec evaluated the revision-2 table with 64-bit Integers. The native
+canary also calls BINT with the port’s 32-bit Integer setting. For the empty
+String, ACPICA returned a one-byte Buffer containing zero. Cathedral follows
+the zero-length exception in ACPI 6.6 §19.6.138 and the existing explicit
+conversion helper.
+
+Two direct retirement checks reject a malformed parent operation and a full
+object store. Both preserve the integer target and the allocation count.

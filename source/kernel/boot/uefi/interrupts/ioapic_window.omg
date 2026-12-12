@@ -1,0 +1,49 @@
+// An exclusive caller owns the mapped I/O APIC selector and data window.
+// Save and restore IOREGSEL even if the selected transfer fails.
+use mmio_word.omg as word;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+
+public data Transfer [copy] {
+    case Read;
+    case Write(value: u32);
+}
+
+public machine access(
+    base: u64,
+    select: u8,
+    op: Transfer
+) -> |word|::Read
+    requires address::Bound == 18446744073709551616
+    invokes |extent|::ExtentRootProvider
+    invokes |layout|::ResourceProfileSupply<|word|::ReadRole>
+    invokes |layout|::ResourceProfileSupply<|word|::WriteRole>
+    crashes? Trap
+    crashes? Abort
+{
+    transition base != 0 && (base & 4095) == 0 && base <= 0xffffffffffffefff {
+        true ->
+            match |word|::read_at(base) {
+                |word|::Read::Value { bits } ->
+                    match bits <= 255 && |word|::write_at(base, select as u32) {
+                        true -> {
+                            let result: |word|::Read = match op {
+                                Transfer::Read -> |word|::read_at(base + 16),
+                                Transfer::Write { value } ->
+                                    match |word|::write_at(base + 16, value) {
+                                        true -> |word|::Read::Value { bits: value },
+                                        false -> |word|::Read::Unavailable
+                                    }
+                            };
+                            match |word|::write_at(base, bits) {
+                                true -> result,
+                                false -> |word|::Read::Unavailable
+                            }
+                        },
+                        false -> |word|::Read::Unavailable
+                    },
+                _ -> |word|::Read::Unavailable
+            },
+        false -> |word|::Read::Unavailable
+    }
+}

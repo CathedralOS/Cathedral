@@ -52,6 +52,8 @@ public data DeclarationKind [copy] {
     case Processor;
     case PowerResource;
     case ThermalZone;
+    case Event;
+    case Mutex;
 }
 
 // Look up any named declaration recognized by this scanner. Callers that
@@ -82,7 +84,9 @@ public machine declaration(
         DeclarationKind::Device -> |opcodes|::OP_Device as u64,
         DeclarationKind::Processor -> |opcodes|::OP_Processor as u64,
         DeclarationKind::PowerResource -> |opcodes|::OP_PowerRes as u64,
-        DeclarationKind::ThermalZone -> |opcodes|::OP_ThermalZone as u64
+        DeclarationKind::ThermalZone -> |opcodes|::OP_ThermalZone as u64,
+        DeclarationKind::Event -> |opcodes|::OP_Event as u64,
+        DeclarationKind::Mutex -> |opcodes|::OP_Mutex as u64
     };
     find(input, start, end, target, fuel, opcode, true)
 }
@@ -157,9 +161,10 @@ machine step(
             let op: |model|::Read = |bytes|::opcode_slice(input, current.end, cursor.pc);
             transition {
                 op.outcome != |model|::Outcome::Success -> op.outcome,
-                op.value == 0x10 || (op.value >= 0x5b82 && op.value <= 0x5b85) || op.value == 0x14 || op.value == 0x5b81 ->
+                op.value == 0x10 || op.value == 0x14 || (op.value >= |opcodes|::OP_Field as u64 && op.value <= |opcodes|::OP_BankField as u64) ->
                     packaged(input, cursor, current, op, target),
-                op.value == 0x08 || op.value == 0x5b80 || op.value == 0x5b01 -> named(input, cursor, current, op, target),
+                op.value == 0x08 || op.value == |opcodes|::OP_OpRegion as u64 || op.value == |opcodes|::OP_Mutex as u64 || op.value == |opcodes|::OP_Event as u64 ->
+                    named(input, cursor, current, op, target),
                 _ -> |model|::Outcome::UnsupportedSyntax
             }
         }
@@ -176,7 +181,7 @@ machine packaged(
     let pkg: |model|::Envelope = |bytes|::envelope_slice(input, current.end, op.next);
     transition {
         pkg.outcome != |model|::Outcome::Success -> pkg.outcome,
-        op.value == 0x5b81 -> {
+        op.value == |opcodes|::OP_Field as u64 || op.value == |opcodes|::OP_IndexField as u64 || op.value == |opcodes|::OP_BankField as u64 -> {
             let field_start: u64 = cursor.pc;
             let member: |model|::Outcome = |static_fields|::member(input, field_start, pkg.end, current.scope, target);
             transition member {
@@ -292,6 +297,7 @@ machine named(
         name.outcome != |model|::Outcome::Success -> name.outcome,
         name.value.count == 0 -> |model|::Outcome::InvalidName,
         path.outcome != |model|::Outcome::Success -> path.outcome,
+        op.value == |opcodes|::OP_Event as u64 -> remember(cursor, path.value, target, op.value, name.next, name.next),
         op.value == 0x08 -> {
             let data: |model|::Read = |static_data|::span(input, current.end, name.next);
             transition {
@@ -303,7 +309,7 @@ machine named(
             let flags: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 1);
             transition {
                 flags.outcome != |model|::Outcome::Success -> flags.outcome,
-                op.value == 0x5b01 -> remember(cursor, path.value, target, op.value, name.next, flags.next),
+                op.value == |opcodes|::OP_Mutex as u64 -> remember(cursor, path.value, target, op.value, name.next, flags.next),
                 _ -> {
                     let address_term: |model|::Read = |static_data|::integer(input, current.end, flags.next);
                     transition address_term.outcome == |model|::Outcome::Success {

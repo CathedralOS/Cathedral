@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 ToBuffer. The canonical object conversion owns byte admission
+// and explicit String termination. The optional target takes the result type.
+use {aml}/model.omg;
+use {aml}/byte_storage.omg;
+use {aml}/object_conversions.omg as convert;
+use {aml}/object_references.omg;
+use {integer_helpers}/integers.omg;
+use {integer_helpers}/conversions.omg;
+use execution_model.omg as execution;
+use named_store.omg;
+use byte_result.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operand: |execution|::Operand,
+    target: |execution|::Target
+) -> |execution|::ExecutionOutcome {
+    transition operand {
+        |execution|::Operand::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+        |execution|::Operand::Integer { number } -> {
+            mutable bytes: [u8; 256] = |byte_storage|::empty_bytes();
+            let result: |integers|::IntegerResult = |conversions|::integer_to_buffer(frame.size, number, @mutable bytes);
+            commit(input, store, frame, target, result.value, bytes)
+        },
+        |execution|::Operand::Object { object_id } -> {
+            let resolved: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, object_id, 64);
+            transition resolved.outcome {
+                |model|::Outcome::Success -> {
+                    let result: |convert|::ConversionResult = |convert|::to_buffer(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        resolved.object,
+                        frame.size,
+                        |convert|::BufferRule::ExplicitTerminated
+                    );
+                    transition result {
+                        |convert|::ConversionResult::Bytes { length, bytes } -> commit(input, store, frame, target, length, bytes),
+                        |convert|::ConversionResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+                        _ -> |execution|::ExecutionOutcome::InvalidState
+                    }
+                },
+                |model|::Outcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
+                |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
+                _ -> |execution|::ExecutionOutcome::InvalidState
+            }
+        }
+    }
+}
+machine commit(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    target: |execution|::Target,
+    length: u64,
+    bytes: [u8; 256]
+) -> |execution|::ExecutionOutcome {
+    let result: |byte_result|::Prepared = |byte_result|::Prepared {
+        outcome: |execution|::ExecutionOutcome::Success,
+        string: false,
+        length: length,
+        bytes: bytes
+    };
+    // Explicit conversions accept Null and defer Debug to its service. Only a
+    // named destination needs different write semantics from an ordinary target.
+    let replace_named_type: bool = match target {
+        |execution|::Target::Named { object_id } -> true,
+        _ -> false
+    };
+    |byte_result|::commit(input, store, frame, result, target, replace_named_type)
+}

@@ -285,9 +285,10 @@ waiter retirement still require the dedicated Cathedral guest profile.
 
 ### Guest register transfers
 
-The EFI guest calls the [platform register interface](../../source/kernel/boot/uefi/interrupts/edu_mmio.omg)
-on the endpoint returned by PCI discovery. Each allowed transfer uses one
-aligned four-byte external access. The probe enables memory decoding, masks
+The EFI guest borrows one 104-byte register view of the discovered BAR. Its
+resource profile describes five aligned four-byte fields with individual read
+and write permissions. Reserved gaps have no accessor. The same view remains
+live through every operation in the probe. [Register view](../../source/kernel/boot/uefi/interrupts/edu_aperture.omg) The probe enables memory decoding, masks
 INTx and verifies that bus mastering stays clear. It reads the device ID,
 writes `0x396c08e1` to liveness, observes `0xc693f71e` and restores the
 previous value. It raises IRQ status bits `0x21`, acknowledges bit zero,
@@ -295,3 +296,9 @@ observes `0x20` and clears the remaining status. Byte and unaligned writes,
 writes to the ID, reads from the raise register and writes to DMA control
 are refused. The guest restores and reads back the PCI command word before
 reporting success. These checks run at each single-device placement above.
+
+The EFI guest also borrows the selected I/O APIC entry while it is masked and
+idle. It saves the old words, stages CPU 0 and masked level-triggered vector
+81, reads both words back, then restores and verifies the original entry and
+IOREGSEL. Each selector or data transfer uses one aligned 32-bit external
+access. The firmware retains its IDT throughout the test.
