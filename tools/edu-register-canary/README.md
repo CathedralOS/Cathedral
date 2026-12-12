@@ -550,11 +550,44 @@ callback installation and retained alongside scheduler state, with its
 backing lifetime preserved. The guest interrupt, acknowledgement,
 withdrawal and regrant sequence remains open.
 
+### Callback qualification on Omega 74c37635a2a
+
+Omega revision `74c37635a2ab4ce83bc5bc8c5e33aafa5d92a903` checked all
+269 stock UEFI kernel sources at Cathedral `6d9113fc90e6`. Its Linux release
+compiler used the library from the same checkout. Three Linux controls
+built and exited zero: a direct call borrowing the register view, an
+installed callback owning plain state, and an installed callback owning a RAM
+run. Installing the callback with a lifetime-qualified borrow failed static
+specialization in `enter` (exit 1). Passing a RAM run and its sibling member
+to `write_both` failed backing-path verification (exit 3).
+
+The same compiler checked the three complete kernel placement experiments
+in the [previous qualification](#callback-qualification-on-omega-a050eb83cf2).
+The owned mapping stopped at `drive` with an unresolved backing path
+(exit 3). Putting the extent inside the zeroed work state failed the
+non-linear-element requirement at `Run::initialize_zeroed` (exit 1).
+Keeping it in a separate member stopped at `install_bootstrap_interrupts`
+and the callback's missing `ResourceProfileSupply` invocation (exit 3).
+
+A full build of the stock kernel with this compiler passed source checking
+and emitted the terminal Psi manifest. Native artifact composition then
+rejected installed handler `MachineId(16)` because the function padding
+differed from its checked placement. This stopped EFI publication before
+QEMU launch. On the same Cathedral revision the previously qualified guest
+compiler `f57df1e5d5c` published an image and passed the full smoke boot.
+[Image hash and guest configuration](#full-kernel-boots-after-the-aml-changes)
+
+The guest driver needs a pre-opened, bounded register view whose backing
+lifetime survives callback installation alongside scheduler RAM. Its live
+qualification requires the driver to read inverted liveness, wake on its
+interrupt, acknowledge it, cancel a blocked wait on retirement, and obtain
+a fresh grant on relaunch.
+
 ### Full kernel boots after the AML changes
 
 The standard UEFI kernel booted from clean build directories with stock
 Omega `f57df1e5d5c` and its matching library for the guest, and
-`3b822fb2e60` for the Linux host tools. All three runs used QEMU 8.2.2,
+`3b822fb2e60` for the Linux host tools. These runs used QEMU 8.2.2,
 OVMF 4 MiB and 256 MiB guest RAM. The smoke verifier observed W^X,
 eight timer wakes, a successful Ring-3 syscall and a contained Ring-3 fault.
 
@@ -563,6 +596,7 @@ eight timer wakes, a successful Ring-3 syscall and a contained Ring-3 fault.
 | `3cecf6470bf9` | `960d41396000b8eae3117d977563ebae9e1c2cb90d42f0a9b857243ae0d22554` | 7.157 s |
 | `e3ae66419fae` | `dea2f2c721414cf2eb98ba7fc52410dfd5ed8b914577db7f9fa643835e9a1960` | 10.050 s |
 | `42bd2b48fcd9` | `c78d796c09d64bef8a00193bc4091d318d2d96577bcab5fb703ffc94ca84966e` | 7.038 s |
+| `6d9113fc90e6` | `3049e490d9e53bac371a8771e3baf4865294fbaabbea9e4fd4ed337e73ba7c3d` | 11.210 s |
 
 On the earlier Cathedral revision `aaeefe48f871`, Omega `f9741def776`
 rejected the full kernel's installed handler placement at native artifact
