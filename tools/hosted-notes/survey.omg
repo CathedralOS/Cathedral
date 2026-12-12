@@ -1,0 +1,112 @@
+// A root Matrix asks a nested Matrix about an editor. Each Matrix sends
+// the request and blocks until its direct child has answered. Both use
+// the installed service's survey state and close decision.
+use {matrix}/children/control/main.omg as control;
+use {protocol}/main.omg as protocol;
+use {app}/document/document.omg;
+use {app}/state.omg as local_state;
+use {hosted}/channel.omg;
+use {hosted}/fixture.omg;
+use {hosted}/transport.omg;
+use {session}/session.omg;
+use {session}/ipc_ops.omg as ops;
+use {contracts}/user.omg;
+use {ipc}/table.omg;
+use {scheduler}/scheduler.omg as sch;
+
+public machine verify(editor: @|local_state|::State, recovery: bool, refuse: bool) -> bool {
+    mutable s: |session|::Session;
+    mutable root: |control|::LossSurvey;
+    mutable nested: |control|::LossSurvey;
+    let endpoints: [|table|::EndpointSpec; 4] = [link(0, 1), link(1, 0), link(1, 2), link(2, 1)];
+    |fixture|::start_three(@mutable s, 10, @endpoints[..])
+        && ask(@mutable s, @mutable root, 0, 0, 1)
+        && request(@mutable s, 1)
+        && ask(@mutable s, @mutable nested, 1, 2, 3)
+        && request(@mutable s, 2)
+        && reply(@mutable s, 2, 1, |document|::changed(editor))
+        && |transport|::yield_to(@mutable s, 1)
+        && forward(@mutable s, @mutable nested, recovery)
+        && |transport|::yield_to(@mutable s, 2)
+        && |transport|::yield_to(@mutable s, 0)
+        && decide(@mutable s, @mutable root, refuse)
+        && |transport|::yield_to(@mutable s, 1)
+        && |transport|::yield_to(@mutable s, 2)
+        && |fixture|::finish_three(@mutable s, 10)
+}
+
+machine link(sender: u64, receiver: u64) -> |table|::EndpointSpec {
+    |table|::EndpointSpec { sender: sender, receiver: receiver, has_revoker: false, revoker: 0 }
+}
+
+machine ask(s: @mutable |session|::Session, survey: @mutable |control|::LossSurvey,
+    caller: u64, outgoing: u64, incoming: u64) -> bool {
+    mutable bytes: [u8; 80];
+    |session|::put_le64_80(@mutable bytes, 0, |protocol|::LOSS);
+    let sent: bool = |transport|::send(s, caller, outgoing, @bytes[0..64]);
+    let handle: |session|::SyscallOutcome = |channel|::simple(s, caller, |user|::IPC_HANDLE, incoming, 0, 10);
+    let wait: |session|::SyscallOutcome = |channel|::simple(s, caller, |user|::IPC_RECEIVE_UNTIL, handle.value, 20, 10);
+    sent && |control|::begin_survey(false, survey) && |control|::record_query(survey, 0, sent)
+        && |control|::finish_survey(survey, false) in |control|::SurveyConclusion::Waiting
+        && handle.ok && wait.ok && wait.event in |sch|::Event::Block
+        && |fixture|::select_slot(s, wait.event, 10, caller +| 1)
+}
+
+machine request(s: @mutable |session|::Session, caller: u64) -> bool {
+    let packet: |session|::SyscallOutcome = |transport|::receive(s, caller, 0);
+    packet.ok && packet.copyout_len == 64 && |channel|::word(@packet.copyout, 0) == |protocol|::LOSS
+}
+
+machine reply(s: @mutable |session|::Session, caller: u64, outgoing: u64, changed: bool) -> bool {
+    mutable bytes: [u8; 80];
+    |session|::put_le64_80(@mutable bytes, 8, changed as u64);
+    let sent: bool = |transport|::send(s, caller, outgoing, @bytes[0..64]);
+    |ops|::session_wake_waits(s, 10, 7u32);
+    sent && (caller != 2 || (!s.tasks[0].completion.has_result && s.scheduler.states[0] in |sch|::TaskState::Blocked))
+}
+
+machine accept(s: @mutable |session|::Session, survey: @mutable |control|::LossSurvey, slot: u64) -> bool
+requires slot < 2 {
+    let completion: |session|::TaskCompletion = s.tasks[slot].completion;
+    s.tasks[slot].completion = |session|::empty_completion();
+    let answer: |control|::LossAnswer = match clean(@completion.copyout, 8) {
+        true -> |control|::LossAnswer::NothingToLose,
+        false -> |control|::LossAnswer::Uncertain
+    };
+    completion.has_result && completion.ok && completion.copyout_len == 64
+        && |control|::record_answer(survey, 0, answer)
+        && !|control|::record_answer(survey, 0, |control|::LossAnswer::Uncertain)
+    machine clean(bytes: @[u8; 80], remaining: u64) -> bool
+    requires remaining <= 8
+    terminates by remaining {
+        transition {
+            remaining == 0 -> true,
+            |channel|::word(bytes, (remaining - 1) * 8) != 0 -> false,
+            _ -> clean(bytes, remaining - 1)
+        }
+    }
+}
+
+machine forward(s: @mutable |session|::Session, nested: @mutable |control|::LossSurvey, recovery: bool) -> bool {
+    transition accept(s, nested, 1) {
+        true -> match |control|::finish_survey(nested, recovery) {
+            |control|::SurveyConclusion::NothingToLose -> reply(s, 1, 1, false),
+            |control|::SurveyConclusion::LossPossible -> reply(s, 1, 1, true),
+            _ -> false
+        },
+        false -> false
+    }
+}
+
+machine decide(s: @mutable |session|::Session, root: @mutable |control|::LossSurvey, refuse: bool) -> bool {
+    transition accept(s, root, 0) {
+        true -> match |control|::finish_survey(root, false) {
+            |control|::SurveyConclusion::NothingToLose ->
+                !refuse && |control|::decide_close(false, |control|::LossAnswer::NothingToLose) in |control|::CloseDecision::Stop,
+            |control|::SurveyConclusion::LossPossible ->
+                refuse && |control|::decide_close(false, |control|::LossAnswer::Uncertain) in |control|::CloseDecision::Refuse,
+            _ -> false
+        },
+        false -> false
+    }
+}

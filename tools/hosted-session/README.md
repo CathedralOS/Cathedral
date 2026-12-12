@@ -38,3 +38,7 @@ The fixture supplies copied buffers at the session adapter and retires tasks
 without physical mappings. User pointers, frame reclamation, native trap
 entry, interrupts and preemption still need the guest tests. See the
 [hosted testing plan](../../wiki/drafts/hosted_cathedral.md).
+
+The [Colors](../hosted-colors/README.md) and [Notes](../hosted-notes/README.md)
+tests reuse the [four-channel service transport](kernel/transport.omg).
+Notes also exercises a three-task fixture for nested Matrix close decisions.
