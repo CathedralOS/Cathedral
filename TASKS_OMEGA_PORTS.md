@@ -436,6 +436,10 @@ PCI_Config regions expose their scope-local AML address properties with individu
 Table initializers retain the unresolved Field request when a primary or secondary
 definition block rolls back, including nested AML Loads. [Request and rollback checks](source/platform/libraries/acpi/pipeline/PORT.md#field-requests-during-table-initialization)
 
+SMBus Fields expose the slave address and protocol for all seven accessors.
+Buffer Stores retain the input bytes while waiting for the controller.
+[SMBus commands and reference checks](source/platform/libraries/acpi/pipeline/PORT.md#smbus-field-protocols-and-buffers)
+
 GenericSerialBus Fields expose the protocol, command byte and optional read
 length for all ten ACPI accessors. [Command calculation and reference results](source/platform/libraries/acpi/pipeline/PORT.md#genericserialbus-protocols-and-command-values)
 
