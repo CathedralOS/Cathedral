@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use {aml}/model.omg;
+use {aml}/namespace.omg;
 use {aml}/name_text.omg;
 use {aml}/byte_storage.omg;
 use {pipeline}/program.omg;
+use {pipeline}/module_initialization.omg;
 use {execution}/engine.omg;
 use {execution}/execution_model.omg as execution;
 use {integers}/integers.omg;
@@ -137,35 +139,65 @@ machine execute(
 {
     mutable input: [u8; 1024];
     copy(terms, @mutable input, 0);
-    mutable prepared: |program|::Prepared = |program|::prepare_program(input, terms.length, 1, 1024, 1024);
-    transition prepared.outcome == |model|::Outcome::Success {
-        false -> {
-            |report|::load_error(prepared.outcome, prepared.offset);
+    let size: |integers|::IntegerSize = match query.width == 32 {
+        true -> |integers|::IntegerSize::FourBytes,
+        false -> |integers|::IntegerSize::EightBytes
+    };
+    mutable prepared: |module_initialization|::Initialized = |module_initialization|::prepare(input, terms.length, 1, size, 1024, 1024);
+    transition prepared.outcome {
+        |module_initialization|::InitializationOutcome::ExecutionFailure { reason } -> {
+            |console|::Console::write("module ");
+            |report|::method_error(reason, prepared.offset);
             3
         },
-        true -> {
-            mutable args: [|model|::Value; 7];
-            let size: |integers|::IntegerSize = match query.width == 32 {
-                true -> |integers|::IntegerSize::FourBytes,
-                false -> |integers|::IntegerSize::EightBytes
-            };
-            let result: |engine|::ExecutionResult = |program|::run_program(@mutable prepared.program, query.path, @args, 0, size, 1024);
-            transition {
-                result.outcome != |execution|::ExecutionOutcome::Success -> {
-                    |report|::label(query.path, query.named);
-                    |report|::method_error(result.outcome, result.fault_offset);
-                    4
-                },
-                query.named -> named_result(@prepared.program, query.path, result),
-                !result.has_value || !result.value.initialized -> fail("MAIN did not return an Integer"),
-                _ -> {
-                    |console|::Console::write("MAIN returned ");
-                    |report|::hex(result.value.number);
-                    match result.value.number == 0 {
-                        true -> 0,
-                        false -> 1
-                    }
-                }
+        |module_initialization|::InitializationOutcome::NamespaceFailure { reason } -> {
+            |report|::load_error(reason, prepared.offset);
+            3
+        },
+        |module_initialization|::InitializationOutcome::Loaded -> evaluate(@mutable prepared.program, query, size)
+    }
+}
+
+machine evaluate(
+    state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize
+) -> i32 reaches |proc_auth|::StandardOutput {
+    let found: |model|::Lookup = |namespace|::locate(state.store.space, query.path);
+    let id: u64 = found.object;
+    transition query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count
+            && found.index < 32 && found.index < state.store.space.count && state.store.space.entries[found.index].has_object {
+        true -> match state.store.space.objects[id].value {
+            |model|::Value::Integer { number } -> {
+                |report|::label(query.path, true);
+                |console|::Console::write("Integer ");
+                |report|::hex(number & |integers|::integer_mask(size));
+                0
+            },
+            |model|::Value::String { string_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
+            |model|::Value::Buffer { buffer_storage } -> { |report|::label(query.path, true); show_bytes(state, id) },
+            _ -> method(state, query, size)
+        },
+        false -> method(state, query, size)
+    }
+}
+machine method(
+    state: @mutable |program|::Program, query: Query, size: |integers|::IntegerSize
+) -> i32 reaches |proc_auth|::StandardOutput {
+    mutable args: [|model|::Value; 7];
+    let result: |engine|::ExecutionResult = |program|::run_program(state, query.path, @args, 0, size, 1024);
+    transition {
+        result.outcome != |execution|::ExecutionOutcome::Success -> {
+            |report|::label(query.path, query.named);
+            |report|::method_error(result.outcome, result.fault_offset);
+            4
+        },
+        query.named -> named_result(state, query.path, result),
+        !result.has_value || !result.value.initialized -> fail("MAIN did not return an Integer"),
+        _ -> {
+            |console|::Console::write("MAIN returned ");
+            |report|::hex(result.value.number);
+            match result.value.number == 0 {
+                true -> 0,
+                false -> 1
             }
         }
     }
@@ -188,22 +220,24 @@ machine named_result(
         },
         _ ->
             match result.operand {
-                |execution|::Operand::Object { object_id } -> {
-                    let value: |byte_storage|::ByteRead = |byte_storage|::read_bytes(@state.source, state.length, state.unit, @state.store, object_id);
-                    transition value.outcome == |byte_storage|::ByteOutcome::Success && value.length <= 256 {
-                        true -> {
-                            match value.kind {
-                                |byte_storage|::ByteKind::String -> |console|::Console::write("String "),
-                                |byte_storage|::ByteKind::Buffer -> |console|::Console::write("Buffer ")
-                            };
-                            |report|::byte_result(@value.bytes, value.length);
-                            0
-                        },
-                        false -> fail("returned an object outside the Integer/String/Buffer output profile")
-                    }
-                },
+                |execution|::Operand::Object { object_id } -> show_bytes(state, object_id),
                 _ -> fail("returned an unsupported value")
             }
+    }
+}
+
+machine show_bytes(state: @|program|::Program, object_id: u64) -> i32 reaches |proc_auth|::StandardOutput {
+    let value: |byte_storage|::ByteRead = |byte_storage|::read_bytes(@state.source, state.length, state.unit, @state.store, object_id);
+    transition value.outcome == |byte_storage|::ByteOutcome::Success && value.length <= 256 {
+        true -> {
+            match value.kind {
+                |byte_storage|::ByteKind::String -> |console|::Console::write("String "),
+                |byte_storage|::ByteKind::Buffer -> |console|::Console::write("Buffer ")
+            };
+            |report|::byte_result(@value.bytes, value.length);
+            0
+        },
+        false -> fail("returned an object outside the Integer/String/Buffer output profile")
     }
 }
 

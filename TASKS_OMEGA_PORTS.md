@@ -415,6 +415,11 @@ bank selector is evaluated once per execution of the declaration, including
 each loop iteration. Indexed reads and banked writes still require a region
 handler. [ACPICA comparisons and limits](tools/acpi-method-canary/README.md#method-local-indexfield-and-bankfield)
 
+ACPI-004/005 now initialize module-level Store, Increment and Decrement at
+the DSDT Integer width, sharing interpreter fuel with calls inside each
+initializer. Four original upstream tables reproduce the expected scalar
+and buffer changes. [Tables and checks](tools/acpi-method-canary/upstream/README.md#module-initialization)
+
 For ACPI-004 the bounded loader now applies namespace search rules to the
 source of an Alias, with [nested-scope checks](source/platform/libraries/acpi/aml/PORT.md#alias-source-lookup).
 The canonical loader retains iASL's constant-false External declarations as

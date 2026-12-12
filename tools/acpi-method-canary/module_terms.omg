@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A table with declarations interleaved with Store, Increment and Decrement.
+// The initialization calls NEXT, retains Local0, and enters a Device scope.
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/program.omg;
+use {execution}/execution_model.omg as execution;
+use {integers}/integers.omg;
+use {aml}/model.omg;
+use method_regions.omg as methods;
+
+const TERMS: [u8; 141] = [
+    0x08, 0x56, 0x41, 0x4c, 0x55, 0x00, 0x75, 0x56, 0x41, 0x4c, 0x55, 0x70,
+    0x56, 0x41, 0x4c, 0x55, 0x60, 0x08, 0x43, 0x4f, 0x50, 0x59, 0x00, 0x14,
+    0x0b, 0x4e, 0x45, 0x58, 0x54, 0x01, 0xa4, 0x72, 0x68, 0x01, 0x00, 0x70,
+    0x4e, 0x45, 0x58, 0x54, 0x60, 0x43, 0x4f, 0x50, 0x59, 0x76, 0x56, 0x41,
+    0x4c, 0x55, 0x08, 0x46, 0x55, 0x4c, 0x4c, 0x0c, 0xff, 0xff, 0xff, 0xff,
+    0x75, 0x46, 0x55, 0x4c, 0x4c, 0x5b, 0x82, 0x20, 0x54, 0x45, 0x53, 0x54,
+    0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x43, 0x41, 0x54, 0x30, 0x30, 0x30,
+    0x31, 0x00, 0x08, 0x43, 0x4f, 0x50, 0x59, 0x00, 0x70, 0x0a, 0x22, 0x43,
+    0x4f, 0x50, 0x59, 0x14, 0x0b, 0x48, 0x49, 0x47, 0x48, 0x00, 0xa4, 0x46,
+    0x55, 0x4c, 0x4c, 0x14, 0x1d, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x72,
+    0x72, 0x56, 0x41, 0x4c, 0x55, 0x43, 0x4f, 0x50, 0x59, 0x00, 0x5c, 0x2e,
+    0x54, 0x45, 0x53, 0x54, 0x43, 0x4f, 0x50, 0x59, 0x00
+];
+
+const HIGH: u32 = 0x48474948;
+const MAIN: u32 = 0x4e49414d;
+public machine check() -> bool {
+    mutable input: [u8; 1024];
+    copy(@mutable input, 0);
+    let narrow: bool = width(input, |integers|::IntegerSize::FourBytes, |integers|::IntegerSize::EightBytes);
+    let wide: bool = width(input, |integers|::IntegerSize::EightBytes, |integers|::IntegerSize::FourBytes);
+    let declarations: |program|::Prepared = |program|::prepare_program(input, TERMS.length, 1, 128, 128);
+    narrow && wide && failed(input) && declarations.outcome == |model|::Outcome::UnsupportedSyntax && !declarations.program.loaded
+}
+machine copy(dst: @mutable [u8; 1024], at: u64)
+    requires at <= 1024
+    terminates by 1024 - at
+{
+    transition at < TERMS.length && at < 1024 {
+        true -> { dst[at] = TERMS[at]; copy(dst, at + 1) },
+        false -> {}
+    }
+}
+machine width(input: [u8; 1024], size: |integers|::IntegerSize, other: |integers|::IntegerSize) -> bool {
+    mutable loaded: |init|::Initialized = |init|::prepare(input, TERMS.length, 1, size, 128, 128);
+    let value: bool = |methods|::number(|methods|::call(@mutable loaded.program, size, MAIN), 0x24);
+    let high: u64 = match size { |integers|::IntegerSize::FourBytes -> 0, _ -> 0x100000000 };
+    let wrapped: bool = |methods|::number(|methods|::call(@mutable loaded.program, size, HIGH), high);
+    let fixed: bool = |methods|::error(|methods|::call(@mutable loaded.program, other, MAIN), |execution|::ExecutionOutcome::InvalidState);
+    let steps: u64 = loaded.steps;
+    transition steps > 0 && steps <= 128 {
+        false -> false,
+        true -> {
+            let exact: |init|::Initialized = |init|::prepare(input, TERMS.length, 1, size, steps, 128);
+            let short: |init|::Initialized = |init|::prepare(input, TERMS.length, 1, size, steps - 1, 128);
+            let exhausted: bool = match short.outcome {
+                |init|::InitializationOutcome::NamespaceFailure { reason } -> reason == |model|::Outcome::WorkLimit,
+                _ -> false
+            };
+            loaded.outcome in |init|::InitializationOutcome::Loaded && value && wrapped && fixed && exact.outcome in |init|::InitializationOutcome::Loaded
+                && exact.steps == steps && exhausted && !short.program.loaded && short.program.store.space.count == 0
+        }
+    }
+}
+machine failed(input: [u8; 1024]) -> bool {
+    mutable broken: [u8; 1024] = input;
+    // Store (Divide (One, Zero), VALU) after every valid initializer.
+    let at: u64 = TERMS.length;
+    broken[at] = 0x70;
+    broken[at + 1] = 0x78;
+    broken[at + 2] = 1;
+    broken[at + 6] = 0x56;
+    broken[at + 7] = 0x41;
+    broken[at + 8] = 0x4c;
+    broken[at + 9] = 0x55;
+    let result: |init|::Initialized = |init|::prepare(broken, at + 10, 1, |integers|::IntegerSize::EightBytes, 128, 128);
+    transition result.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } ->
+            (reason == |execution|::ExecutionOutcome::DivideByZero && result.offset == at + 6 && !result.program.loaded
+            && result.program.store.space.count == 0 && result.program.store.space.object_count == 0),
+        _ -> false
+    }
+}

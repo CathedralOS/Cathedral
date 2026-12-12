@@ -21,10 +21,10 @@ Supply the system DSDT Integer width, `32` or `64`. A DSDT input must agree
 with the selected width. An SSDT uses the width supplied by its caller.
 The runner exits with 0 for a zero failure count, 1 for a nonzero count, 2
 for an invalid invocation, input table or return type, 3 for a namespace
-load failure and 4 for a method execution failure. The interpreter retains
-its 1024-turn work budget and its ordinary object and returned-graph limits.
+load failure and 4 for a method execution failure. Table initialization and each method call have separate 1024-turn budgets. The interpreter retains
+its ordinary object and returned-graph limits.
 
-An optional absolute ASL path selects a zero-argument method. In this mode
+An optional absolute ASL path selects a zero-argument method or a named Integer, String or Buffer. In this mode
 success returns exit 0 for any admitted Integer, String or Buffer. The
 output gives the canonical path and type. String and Buffer data use two
 hexadecimal digits per byte so embedded control bytes remain visible.
@@ -106,3 +106,29 @@ MAIN return 0xFFFFFFFF in both Cathedral and ACPIExec. In
 `buffer_size_mutability`, two String stores grew their destinations and
 both engines returned zero. These are engine observations. The inventory
 retains the Rust test status and the external source-origin review.
+
+### Module initialization
+
+The named runner initializes the submitted table at its DSDT Integer width.
+Module-level Store, Increment and Decrement use the same operand and method
+stack as an ordinary AML method. Declarations and statements execute in
+source order, including in a Device scope. A failed initializer reports its
+TermList offset and discards the partial namespace.
+
+These original tables were assembled with iASL -oa at the pinned revision.
+All six used 32-bit Integers. The first five rows have identical Cathedral
+and ACPIExec 20250404 results.
+
+| Upstream ASL | TermList bytes | Named observations |
+| --- | ---: | --- |
+| incdec | 43 | X = 2, Y = 3 |
+| method | 48 | FOO() = 0x3f, Y = 0x3f |
+| object_type | 115 | TYPS.INT = 1, TYPS.STR = 2, TYPS.BUFF = 3 |
+| buffer_fields | 164 | X = ff0102030405060708090a0b0c0d0000, Y = 0x07060504 |
+| power_res | 60 | _SB.PIDE._STA() = 0 |
+| thermal_zone | 377 | _SB.TZ0._TMP() reaches UnresolvedRegion at 0x80. ACPIExec reads zero from its simulated region. |
+
+The native [initialization checks](../module_terms.omg) also cover scope,
+module locals across declarations, a nested method, arithmetic wrap at
+both Integer widths, exact and exhausted fuel, rollback after division by
+zero and rejection of a subsequent call using the wrong DSDT width.
