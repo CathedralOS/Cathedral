@@ -157,7 +157,10 @@ If F5 builds with no QEMU window, check the terminal: pre-object-program images 
 
 ## Storage, matrix, compositor, and kernel lab suites
 
-- `cathedral-harness --boot ... omega-apps-test` runs the [installed Colors and Notes scenarios](../../source/distribution/lab/omega-harnesses/README.md) in one guest with synthetic storage, input and display. The runner requires the Colors result before the Notes result and a clean supervisor exit. Diagnostic lines may appear between app results.
+- `omega-apps-test` runs the [installed app scenarios](../../source/distribution/lab/omega-harnesses/README.md)
+  in one guest with controlled providers. The runner requires the Colors,
+  Notes and Background pass lines in order and a clean supervisor exit.
+  Diagnostic lines may appear between app results.
 
 - `cathedral-harness --boot ... smoke`: verifies the UEFI boot path, persistent W^X enforcement, hardware timer wakes, and Ring-3 syscall/fault containment ([kernel architecture guide](../../source/kernel/arch/README.md)).
 - `cathedral-harness --boot ... minimal`: boots [profiles/minimal.json](profiles/minimal.json) running a bare separately compiled Omega `hello` user ELF.

@@ -44,9 +44,22 @@ policy in both backends and QEMU TCG smoke passed. The existing kernel
 input records remained byte-identical.
 
 The [installed app scenarios](source/distribution/lab/omega-harnesses/README.md)
-run Colors twice and Notes three times in one `omega-apps-test` boot.
-Both fixtures now admit the shipping processes through their Matrix
-connector and require collection and budget recovery after every case.
+run Colors twice, Notes three times and Background twice in one
+`omega-apps-test` boot. The fixtures admit the shipping processes through
+their Matrix connectors and require collection and budget recovery after
+every case. A warm QEMU TCG run with Omega `a2c7dfc721a` took 24.90 s.
+The harness requires all three app markers in order before the clean exit.
+
+[Background](source/distribution/lab/omega-harnesses/background/main.omg)
+receives interaction alone. The runtime refuses storage, and the app
+answers owner requests during held polls. The fixture replaces the
+640 × 480 grant with a 320 × 200 grant, including one case that retires
+owner control during the change. Expecting the old surface in the second
+paint failed at suite 1 step 30 in a local control. Both host self-tests,
+format checks and source layout passed with 828 Omega edges and zero Rust
+edges. The runner rejects missing, reordered and reused serial evidence.
+
+The original two-app profile in #903 used five scenarios.
 On QEMU TCG with OVMF and Omega `a2c7dfc721a`, three warm runs reached
 the terminal marker in 9.98–10.15 seconds from launch. The first version
 of the host check incorrectly demanded adjacent pass lines. The runner

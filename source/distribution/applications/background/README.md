@@ -25,9 +25,12 @@ nesting and startup-failure recovery. An intermittent nested close timeout also
 reproduces in the Rust baseline. Normal F5 installs this process: see
 [the current tasks](../../../../TASKS_RUST.md).
 
-[The independent control test](../../../../tools/omega-user/background_test.py)
-holds the real process's broker reply while issuing HEALTH, LOSS and malformed
-owner requests. It checks startup and steady-state progress, owner disconnect
-isolation, and channel, page and notification refunds after repeated teardown.
+The [independent control test](../../lab/omega-harnesses/background/main.omg)
+in [`omega-apps-test`](../../lab/omega-harnesses/README.md) holds a real
+poll while issuing HEALTH, LOSS and malformed owner requests. Background
+receives interaction alone. The runtime must refuse its storage probe.
+The fixture changes the display grant and checks a fresh surface and exact
+paint dimensions, including after owner disconnect. It checks idle waits,
+wakes, cancellation and budget recovery after each launch.
 [The hosted desktop policy tests](../../../../tools/omega-user/policy-test/README.md)
 exercise the app model directly in Omega.

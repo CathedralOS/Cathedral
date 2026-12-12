@@ -68,9 +68,9 @@ An optional `link.json` declares `stack_pages` (1..256), written into PT_GNU_STA
 Because the compiler rejects raw `int` in checked user assembly as a hidden jump, native wrappers use Omega's declared `TableFunction` boundary until a native Cathedral target replaces this adapter.
 
 Run [`omega-apps-test`](../../source/distribution/lab/omega-harnesses/README.md)
-for installed Colors and Notes against controlled Omega providers. It checks
-owner replies during held saves, idle and wake behavior, rejected mutations,
-image contents and budget recovery for both processes in one boot.
+for installed Colors, Notes and Background against controlled Omega providers.
+It checks owner replies during held requests, idle and wake behavior,
+storage errors, refused access, display changes and budget recovery in one boot.
 
 Historical standalone comparisons
 

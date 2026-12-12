@@ -354,8 +354,28 @@ reaches none {
     machine precedes_marker(text: @[u8], witness: @[u8], marker: @[u8]) -> bool reaches none {
         let start: u64 = find_bytes(text, 0, marker);
         transition start <= text.length {
-            true -> contains(@text[0..start], witness),
+            true -> ordered(@text[0..start], witness, witness.length),
             false -> false
+        }
+    }
+    // Each line must finish before the next one. Guest diagnostics may
+    // appear between them, and a final newline stays part of the match.
+    machine ordered(text: @[u8], required: @[u8], fuel: u64) -> bool
+    reaches none terminates by fuel {
+        let split: u64 = find_bytes(required, 0, "\n");
+        transition {
+            required.length == 0 -> true,
+            fuel == 0 || split == 0 -> false,
+            split >= required.length -> contains(text, required),
+            _ -> {
+                let length: u64 = split + 1;
+                let pos: u64 = find_bytes(text, 0, @required[0..length]);
+                let after: u64 = pos +| length;
+                transition pos != NOT_FOUND && after <= text.length {
+                    true -> ordered(@text[after..text.length], @required[length..required.length], fuel - 1),
+                    false -> false
+                }
+            }
         }
     }
 }
@@ -432,6 +452,11 @@ reaches none {
         && (evaluate_protocol_serial("Cathedral kernel: initial program stopped: Returned(6003)\r\n", expected, "") in SerialVerdict::Failed)
         && (evaluate_protocol_serial("Cathedral kernel: initial program stopped: Returned(0)\n", "initial program stopped: Returned(0)\nmore", "") in SerialVerdict::Pending);
     let ok_proto: bool = exits && (evaluate_protocol_serial("proof\nboot\nPASS_MARK", "PASS_MARK", "proof") in SerialVerdict::Ready)
+        && (evaluate_protocol_serial("A\nlog\nB\nlog\nC", "C", "A\nB\n") in SerialVerdict::Ready)
+        && (evaluate_protocol_serial("A\nC", "C", "A\nB\n") in SerialVerdict::Failed)
+        && (evaluate_protocol_serial("B\nA\nC", "C", "A\nB\n") in SerialVerdict::Failed)
+        && (evaluate_protocol_serial("A\nC", "C", "A\nA\n") in SerialVerdict::Failed)
+        && (evaluate_protocol_serial("A\nB\nC", "C", "A\n\nB\n") in SerialVerdict::Failed)
         && (evaluate_protocol_serial("PASS_MARK\nproof", "PASS_MARK", "proof") in SerialVerdict::Failed)
         && (evaluate_protocol_serial("proof", "proof", "proof") in SerialVerdict::Failed)
         && (evaluate_protocol_serial("proof\nnotes loaded\nPASS_", "PASS_MARK", "proof") in SerialVerdict::Pending)

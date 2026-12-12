@@ -1,0 +1,289 @@
+// Hold a real Background broker request while querying its installed owner link.
+// A presentation dependency must not prevent the app from answering safe-close.
+use {runtime}/kernel.omg;
+use {runtime}/time.omg;
+use {runtime}/entry.omg;
+use {runtime}/admission/main.omg as admission;
+use {runtime}/admission/offer.omg;
+use {support}/application.omg;
+use {runtime}/connection/main.omg as conn_main;
+use {runtime}/connection/call.omg as conn_call;
+use {runtime}/server/main.omg as server_main;
+use {protocol}/services.omg;
+use {matrix_contracts}/matrix.omg;
+use {support}/common.omg;
+
+const SUITE: u64 = 1u64;
+
+data Session {
+    child: |admission|::Admitted;
+    owner: |conn_main|::Peer;
+    unused: |server_main|::Server;
+    clock: u64;
+}
+data View [copy] {
+    epoch: u64;
+    surface: u64;
+    width: u64;
+    height: u64;
+}
+
+public BackgroundProvider satisfies |entry|::Program {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let clock: u64 = |kernel|::Kernel::clock(gate);
+        transition clock < |kernel|::ERROR_BASE {
+            true -> blocks? round(gate, clock, false),
+            _ -> (1u64)
+        }
+        machine round(
+            gate: @|kernel|::Gate,
+            clock: u64,
+            retire_owner: bool
+        ) -> u64
+            reaches none
+            blocks?
+            terminates?
+        {
+            let before: |common|::Budgets = |common|::snapshot_budgets(gate);
+            let st: u64 = blocks? exercise(gate, clock, retire_owner);
+            let after: |common|::Budgets = |common|::snapshot_budgets(gate);
+            transition {
+                st != 0u64 -> (|common|::fail_code(gate, SUITE, st, 0u64, st)),
+                !|common|::budgets_equal(@before, @after) -> (|common|::fail_code(gate, SUITE, 2u64, 0u64, 2u64)),
+                !retire_owner -> blocks? round(gate, clock, true),
+                _ -> finish(gate)
+            }
+        }
+        machine finish(
+            gate: @|kernel|::Gate
+        ) -> u64
+            reaches none
+        {
+            let marker_text: [u8; 42] = "Omega Background independent control PASS\n";
+            |common|::marker(gate, @marker_text[..]);
+            0u64
+        }
+    }
+}
+
+machine exercise(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    retire_owner: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable session: Session;
+    session.clock = clock;
+    let status: u64 = blocks? |application|::open(gate, clock, @mutable session.child, @mutable session.owner, |services|::INTERACTION);
+    let result: u64 = match status == 0u64 {
+        true -> blocks? scenario(gate, @mutable session, retire_owner),
+        _ -> status
+    };
+    blocks? |application|::finish(gate, @mutable session.child, @mutable session.owner, @mutable session.unused, result)
+}
+
+// First grant a normal view. With the second poll outstanding, either keep
+// the owner or disconnect it. The next paint needs a new, smaller surface.
+machine scenario(
+    gate: @|kernel|::Gate,
+    s: @mutable Session,
+    retire: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let first: View = View { epoch: 77u64, surface: 11u64, width: 640u64, height: 480u64 };
+    let second: View = View { epoch: 78u64, surface: 12u64, width: 320u64, height: 200u64 };
+    transition {
+        s.child.granted != |services|::INTERACTION || s.child.storage.sender != 0u64 || s.child.storage.receiver != 0u64 || s.child.offers[0] != 0u64 || s.child.offers[1] != 0u64 ->
+            (22u64),
+        !(blocks? acquire(gate, s, |services|::INTERACTION)) -> (23u64),
+        !(blocks? hold_poll(gate, s, true)) -> (24u64),
+        !(blocks? grant(gate, s, first)) -> (25u64),
+        !(blocks? acquire(gate, s, |services|::STORAGE)) -> (26u64),
+        !(blocks? paint_and_wake(gate, s, first)) -> (27u64),
+        !(blocks? hold_poll(gate, s, true)) -> (28u64),
+        _ -> {
+            blocks? |application|::retire_if_requested(gate, @mutable s.owner, retire);
+            transition {
+                !(blocks? grant(gate, s, second)) -> (29u64),
+                !(blocks? paint_and_wake(gate, s, second)) -> (30u64),
+                !(blocks? hold_poll(gate, s, !retire)) -> (31u64),
+                _ -> (0u64)
+            }
+        }
+    }
+}
+
+machine expect(
+    gate: @|kernel|::Gate,
+    s: @mutable Session,
+    words: @[u64; 8]
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let deadline: u64 = |time|::after(|common|::read_now(gate, s.clock), 600u64);
+    let event: |common|::MuxEvent = blocks? |common|::wait_servers(gate, s.clock, @mutable s.child.listener, false, @mutable s.unused, true, deadline);
+    transition event {
+        |common|::MuxEvent::Client0 { frame } -> (frame.bytes == 64u64 && |common|::words_equal(@frame.payload, words)),
+        _ -> (false)
+    }
+}
+
+// Use the runtime's actual selection and refusal path. Only interaction
+// has a transferable right. Background requires UNAVAILABLE for storage.
+machine acquire(
+    gate: @|kernel|::Gate,
+    s: @mutable Session,
+    service: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = |services|::request(service, 1u64, 1u64, 0u64);
+    transition blocks? expect(gate, s, @words) {
+        true -> {
+            let ticket: |server_main|::Ticket = |server_main|::ticket(@s.child.listener);
+            let code: u64 = blocks? |offer|::reply(gate, @mutable s.child, ticket, @words);
+            code == 0u64 && |admission|::interaction_ready(@s.child)
+        },
+        _ -> (false)
+    }
+}
+
+machine hold_poll(
+    gate: @|kernel|::Gate,
+    s: @mutable Session,
+    connected: bool
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let poll: [u64; 8] = [|matrix|::POLL, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    transition {
+        !(blocks? expect(gate, s, @poll)) -> (false),
+        !connected -> (true),
+        _ ->
+            ((blocks? owner_check(gate, s.clock, @mutable s.owner, |matrix|::LOSS, 0u64, 0u64)) == 0u64 && (blocks? owner_check(
+                gate,
+                s.clock,
+                @mutable s.owner,
+                |matrix|::HEALTH,
+                0u64,
+                0u64
+            )) == 0u64 && (blocks? owner_check(gate, s.clock, @mutable s.owner, |matrix|::LOSS, 1u64, |kernel|::DENIED)) == 0u64)
+    }
+}
+
+machine grant(
+    gate: @|kernel|::Gate,
+    s: @mutable Session,
+    view: View
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let reply: [u64; 8] = [
+        0u64,
+        view.epoch,
+        view.width,
+        view.height,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    (blocks? |server_main|::reply(gate, @mutable s.child.listener, @reply)) == 0u64
+}
+
+machine paint_and_wake(
+    gate: @|kernel|::Gate,
+    s: @mutable Session,
+    view: View
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let create: [u64; 8] = [
+        |matrix|::SURFACE_CREATE,
+        view.epoch,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64,
+        0u64
+    ];
+    let surface: [u64; 8] = [0u64, view.surface, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let paint: [u64; 8] = [
+        |matrix|::PAINT,
+        view.epoch,
+        view.surface,
+        0u64,
+        0u64,
+        view.width,
+        view.height,
+        0x101827u64
+    ];
+    let ok: [u64; 8];
+    let painted: bool = (blocks? expect(gate, s, @create)) && (blocks? |server_main|::reply(gate, @mutable s.child.listener, @surface)) == 0u64
+        && (blocks? expect(gate, s, @paint)) && (blocks? |server_main|::reply(gate, @mutable s.child.listener, @ok)) == 0u64;
+    transition painted {
+        true -> {
+            let until: u64 = |time|::after(|common|::read_now(gate, s.clock), 20u64);
+            let idle: |common|::MuxEvent = blocks? |common|::wait_servers(gate, s.clock, @mutable s.child.listener, false, @mutable s.unused, true, until);
+            (idle in |common|::MuxEvent::TimedOut) && |kernel|::Kernel::notify_signal(gate, s.child.bell.signal) == 0u64
+        },
+        _ -> (false)
+    }
+}
+
+machine owner_check(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    owner: @mutable |conn_main|::Peer,
+    op: u64,
+    tail: u64,
+    expected_status: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let req: [u64; 8] = [op, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, tail];
+    let exp: [u64; 8] = [expected_status, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    let reply: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @req, 0u64, 1000u64);
+    transition reply {
+        |conn_call|::CallReply::Received { frame, notification } -> check_frame(frame, notification, @exp),
+        |conn_call|::CallReply::Failed { code } -> (|common|::fail_code(gate, SUITE, 32u64, code, 32u64)),
+        _ -> (33u64)
+    }
+    machine check_frame(
+        frame: |conn_main|::Frame,
+        notification: u64,
+        exp: @[u64; 8]
+    ) -> u64 {
+        transition notification == 0u64 && frame.bytes == 64u64 && |common|::words_equal(@frame.payload, exp) {
+            true -> (0u64),
+            _ -> (34u64)
+        }
+    }
+}
