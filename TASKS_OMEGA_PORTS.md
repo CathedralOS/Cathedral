@@ -412,6 +412,9 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
 
 For ACPI-004 the bounded loader now applies namespace search rules to the
 source of an Alias, with [nested-scope checks](source/platform/libraries/acpi/aml/PORT.md#alias-source-lookup).
+The full-table scanner also traverses iASL's constant-false External declaration
+blocks. A q35 DSDT with two externals preserved both routing packages and
+the local GSIF alias. [External declaration fixtures](source/platform/libraries/acpi/aml/PORT.md#external-declarations-in-full-tables).
 
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.

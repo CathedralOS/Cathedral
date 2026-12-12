@@ -11,6 +11,7 @@ use opcodes.omg;
 data Level [copy] {
     scope: |model|::Path;
     end: u64;
+    externals_only: bool;
 }
 data Cursor [copy] {
     level: [Level; 16];
@@ -141,7 +142,7 @@ machine locate(
     cursor.seen = false;
     cursor.found = false;
     cursor.pc = start;
-    cursor.level[0] = Level { scope: |names|::root(), end: end };
+    cursor.level[0] = Level { scope: |names|::root(), end: end, externals_only: false };
     let span: |model|::Envelope = match {
         start > end || end > input.length || !target.absolute || !|names|::path_valid(target) || target.count == 0 ->
             failed(|model|::Outcome::InvalidState, start),
@@ -201,12 +202,63 @@ machine step(
             let op: |model|::Read = |bytes|::opcode_slice(input, current.end, cursor.pc);
             transition {
                 op.outcome != |model|::Outcome::Success -> op.outcome,
+                op.value == |opcodes|::OP_External as u64 -> external(input, cursor, current, op.next),
+                current.externals_only -> |model|::Outcome::UnsupportedSyntax,
+                op.value == |opcodes|::OP_If as u64 -> external_block(input, cursor, current, op.next),
                 op.value == 0x10 || op.value == 0x14 || (op.value >= |opcodes|::OP_Field as u64 && op.value <= |opcodes|::OP_BankField as u64) ->
                     packaged(input, cursor, current, op, target),
                 op.value == |opcodes|::OP_Alias as u64 -> alias(input, cursor, current, op, target),
                 op.value == 0x08 || op.value == |opcodes|::OP_OpRegion as u64 || op.value == |opcodes|::OP_Mutex as u64 || op.value == |opcodes|::OP_Event as u64 ->
                     named(input, cursor, current, op, target),
                 _ -> |model|::Outcome::UnsupportedSyntax
+            }
+        }
+    }
+}
+
+// iASL puts External metadata inside a module-level If (Zero). Walk only
+// External declarations in this envelope, charging each one to the shared fuel.
+machine external_block(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    at: u64
+) -> |model|::Outcome {
+    let pkg: |model|::Envelope = |bytes|::envelope_slice(input, current.end, at);
+    transition {
+        pkg.outcome != |model|::Outcome::Success -> pkg.outcome,
+        _ -> {
+            let predicate: |model|::Read = |bytes|::read_le_slice(input, pkg.end, pkg.body, 1);
+            transition {
+                predicate.outcome != |model|::Outcome::Success -> predicate.outcome,
+                predicate.value != 0 -> |model|::Outcome::UnsupportedSyntax,
+                _ -> enter(cursor, current.scope, predicate.next, pkg.end, true)
+            }
+        }
+    }
+}
+
+machine external(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    at: u64
+) -> |model|::Outcome {
+    let name: |model|::PathResult = |names|::namestring_slice(input, current.end, at);
+    let path: |model|::PathResult = |names|::resolve(name.value, current.scope);
+    transition {
+        name.outcome != |model|::Outcome::Success -> name.outcome,
+        name.value.count == 0 -> |model|::Outcome::InvalidName,
+        path.outcome != |model|::Outcome::Success -> path.outcome,
+        _ -> {
+            let fields: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 2);
+            transition {
+                fields.outcome != |model|::Outcome::Success -> fields.outcome,
+                (fields.value & 255) > 16 || (fields.value >> 8) > 7 -> |model|::Outcome::BadEncoding,
+                _ -> {
+                    cursor.pc = fields.next;
+                    |model|::Outcome::Success
+                }
             }
         }
     }
@@ -259,7 +311,7 @@ machine packaged(
                 },
                 op.value == |opcodes|::OP_Device as u64 || op.value == |opcodes|::OP_ThermalZone as u64 ->
                     enter_named(cursor, scope.value, target, op.value, name.next, pkg.end),
-                _ -> enter(cursor, scope.value, name.next, pkg.end)
+                _ -> enter(cursor, scope.value, name.next, pkg.end, false)
             }
         }
     }
@@ -276,7 +328,7 @@ machine enter_named(
 ) -> |model|::Outcome {
     let status: |model|::Outcome = remember(cursor, path, target, opcode, body, end);
     transition status {
-        |model|::Outcome::Success -> enter(cursor, path, body, end),
+        |model|::Outcome::Success -> enter(cursor, path, body, end, false),
         _ -> status
     }
 }
@@ -285,13 +337,14 @@ machine enter(
     cursor: @mutable Cursor,
     scope: |model|::Path,
     at: u64,
-    end: u64
+    end: u64,
+    externals_only: bool
 ) -> |model|::Outcome {
     let n: u64 = cursor.count;
     transition {
         n >= 16 -> |model|::Outcome::Depth,
         _ -> {
-            cursor.level[n] = Level { scope: scope, end: end };
+            cursor.level[n] = Level { scope: scope, end: end, externals_only: externals_only };
             cursor.count = n + 1;
             cursor.pc = at;
             |model|::Outcome::Success
