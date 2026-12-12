@@ -10840,8 +10840,8 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   completed the 43 or 39 desktop steps. Across 16 saves per build, median
   provider elapsed time was 74.8 vs 75.7 ms and CPU time was 65.7 vs 65.3 ms.
   Each depth wrote the same sectors and flushed twice in both variants.
-  The full Notes workload has yet to show a repeatable latency reduction.
-  Batching the four ATA alternate-status reads per settle reduced the median
+  The full Notes workload showed no repeatable latency reduction from the
+  BLAKE3 change. Batching the four ATA alternate-status reads per settle reduced the median
   Notes PUBLISH across four interleaved fresh/cold boot pairs from 80.8 to
   61.7 ms elapsed and from 66.9 to 52.6 ms provider CPU. QEMU used identical
   seeded media and applications. Only the kernel and storage ELF varied.
@@ -10857,6 +10857,21 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   cold saves, in depth order, with two flushes per save and zero collection
   passes. Every boot finished all 43 fresh or 39 cold steps. The revised driver
   also passed both boots on the older kernel through its scalar fallback.
+
+  Under same-CPU contention the root once retired storage during a 1,288-sector
+  executable read. Its old 1,200-tick limit expired 19 ticks before the
+  provider reported success. Whole-image BULK and BULK_PIN now get 1,800 ticks
+  at a root. An earlier caller deadline still wins. The desktop's asynchronous
+  provider health probe allows 1,900 ticks because the provider answers between
+  requests. Ordinary operations keep their 1,200-tick failure deadline.
+
+  The revised desktop and its competing guest each completed 43 fresh and
+  39 cold steps while sharing one host CPU. In a separate q35 control, the same traced
+  provider parked for 1,315 guest ticks before its first bulk read. The parent
+  build sent at tick 80 and retired storage at 1,280. The revised build sent
+  at 124. The provider finished at 1,473 and the desktop completed all 43 steps.
+  Notes recovery verified both private notes, guard sectors and all 442
+  records. The historical ATA transport timeout remains a separate open issue.
 - [x] **Let the lab desktops run from the store too.** Both Notes fixtures
   install and launch Matrix and Notes from the store. Each fresh/cold pair
   verifies both private notes and all 442 expected records. The recovery
