@@ -1,23 +1,22 @@
-// Drive the real Omega Notes process, load a sealed record, hold and fail its save.
-// Control must progress without replaying the mutation or discarding its loss.
-use {omega}/language/core/math/nat.omg;
+// Load an installed note, edit it and hold its save. After the provider reports
+// an error, F1 must reconcile the submitted record without a second write.
+use storage.omg as notes_store;
 use {runtime}/entry.omg;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 use {runtime}/admission/main.omg as admission;
 use {support}/application.omg;
 use {runtime}/connection/main.omg as conn_main;
-use {runtime}/connection/call.omg as conn_call;
 use {runtime}/server/main.omg as server_main;
 use {protocol}/services.omg;
-use {protocol}/storage/operations.omg as stor_ops;
 use {matrix_contracts}/matrix.omg;
 use {support}/common.omg;
 
 const SUITE: u64 = 4u64;
 
 data State {
-    saves: u64;
+    store: |notes_store|::Store;
+    color: u64;
     polls: u64;
     images: u64;
     surfaces: u64;
@@ -117,19 +116,9 @@ machine exercise(
         terminates?
     {
         mutable scenario_state: State;
+        |notes_store|::seed(@mutable scenario_state.store, full_document);
         let status: u64 = blocks? loop_step(gate, clock, retire_owner, full_document, owner, child, storage, @mutable scenario_state);
         blocks? |application|::finish(gate, child, owner, storage, status)
-    }
-}
-
-machine saved_len_for(
-    full: bool
-) -> u64
-    ensures result <= 239u64
-{
-    transition full {
-        true -> (239u64),
-        _ -> (3u64)
     }
 }
 
@@ -151,8 +140,23 @@ machine loop_step(
     transition server_event {
         |common|::MuxEvent::Client0 { frame } ->
             blocks? handle_control_request(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, frame),
-        |common|::MuxEvent::Client1 { frame } ->
-            blocks? handle_storage_request(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, frame),
+        |common|::MuxEvent::Client1 { frame } -> {
+            let status: u64 = blocks? |notes_store|::serve(
+                gate,
+                clock,
+                owner,
+                storage_server,
+                @mutable scenario_state.store,
+                full_document,
+                retire_owner,
+                scenario_state.polls,
+                frame
+            );
+            transition status == 0u64 {
+                true -> blocks? loop_step(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
+                _ -> (status)
+            }
+        },
         |common|::MuxEvent::Failed0 { code } -> (|common|::fail_code(gate, SUITE, 22u64, code, 22u64)),
         |common|::MuxEvent::Failed1 { code } -> (|common|::fail_code(gate, SUITE, 23u64, code, 23u64)),
         _ -> (24u64)
@@ -175,6 +179,13 @@ machine handle_control_request(
     terminates?
 {
     let words: [u64; 8] = frame.payload;
+    match words[0] == |matrix|::PAINT {
+        true -> {
+            scenario_state.color = words[7];
+        },
+        false -> {
+        }
+    };
     transition {
         frame.bytes != 64u64 -> (25u64),
         words[0u64] == |services|::ACQUIRE ->
@@ -280,7 +291,7 @@ machine handle_control_request(
                     scenario_state,
                     [0u64, 77u64, 640u64, 480u64, 0u64, |matrix|::MORE, 0u64, 0u64]
                 ),
-            scenario_state.polls == 12u64 ->
+            scenario_state.polls == 12u64 || (!retire_owner && |notes_store|::retry(@scenario_state.store, scenario_state.polls, full_document)) ->
                 blocks? reply_plain(
                     gate,
                     clock,
@@ -363,10 +374,12 @@ machine handle_control_request(
             let h: u64 = words[6u64];
             let valid_dims: bool = (w == 180u64 && h == 64u64) || (w == 20u64 && h == 16u64) || (w == 124u64 && h == 8u64);
             transition {
-                w == 124u64 && scenario_state.saves == 0u64 ->
+                !valid_dims -> (33u64),
+                w == 124u64 && scenario_state.store.saves == 0u64 ->
                     blocks? notes_idle_check(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
-                scenario_state.saves == 1u64 -> blocks? final_check(gate, clock, retire_owner, full_document, owner),
-                valid_dims ->
+                scenario_state.store.saves == 1u64 ->
+                    blocks? after_save(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, w),
+                _ ->
                     blocks? reply_plain(
                         gate,
                         clock,
@@ -377,56 +390,46 @@ machine handle_control_request(
                         storage_server,
                         scenario_state,
                         [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-                    ),
-                _ -> (33u64)
+                    )
             }
         }
-        machine final_check(
-            gate: @|kernel|::Gate,
-            clock: u64,
-            retire_owner: bool,
-            full_document: bool,
-            owner: @mutable |conn_main|::Peer
-        ) -> u64
-            reaches none
-            blocks?
-            terminates?
-        {
-            transition retire_owner {
-                true -> (0u64),
-                _ -> blocks? check_owner(gate, clock, full_document, owner)
+    }
+}
+
+// The owner must see the draft through the uncertain save and the held
+// readback. Only the returned NTS1 page can turn the display green again.
+machine after_save(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    retire_owner: bool,
+    full_document: bool,
+    owner: @mutable |conn_main|::Peer,
+    child: @mutable |admission|::Admitted,
+    storage_server: @mutable |server_main|::Server,
+    scenario_state: @mutable State,
+    width: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        width != 180u64 -> (33u64),
+        scenario_state.store.phase in |notes_store|::Phase::Done -> {
+            let complete: bool = match full_document {
+                true -> scenario_state.polls == 14u64 && scenario_state.store.reads == 3u64,
+                false -> scenario_state.polls == 13u64 && scenario_state.store.reads == 2u64
+            };
+            let clean: bool = complete && scenario_state.color == 0x27664au64 && (blocks? |notes_store|::survey(gate, clock, owner, full_document, 2, 0, 0));
+            match clean {
+                true -> 0u64,
+                false -> 51u64
             }
-            machine check_owner(
-                gate: @|kernel|::Gate,
-                clock: u64,
-                full_document: bool,
-                owner: @mutable |conn_main|::Peer
-            ) -> u64
-                reaches none
-                blocks?
-                terminates?
-            {
-                let edited_len: u64 = saved_len_for(full_document) + 1u64;
-                let loss_req: [u64; 8] = [|matrix|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-                let health_req: [u64; 8] = [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-                let exp_health: [u64; 8] = [
-                    0u64,
-                    1u64,
-                    edited_len,
-                    |kernel|::IO_ERROR,
-                    1u64,
-                    1u64,
-                    1u64,
-                    0u64
-                ];
-                let r1: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @loss_req, 0u64, 600u64);
-                let r2: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @health_req, 0u64, 600u64);
-                transition check_loss1(r1) && check_exact(r2, @exp_health) {
-                    true -> (0u64),
-                    _ -> (37u64)
-                }
-            }
-        }
+        },
+        scenario_state.color != 0x993f46u64 -> (52u64),
+        retire_owner -> (0u64),
+        !(blocks? |notes_store|::survey(gate, clock, owner, full_document, 1, |kernel|::IO_ERROR, 1)) -> (37u64),
+        _ -> blocks? notes_idle_check(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state)
     }
 }
 
@@ -444,7 +447,9 @@ machine notes_idle_check(
     blocks?
     terminates?
 {
-    transition scenario_state.polls == 1u64 && scenario_state.images == 3u64 {
+    let initial: bool = scenario_state.polls == 1u64 && scenario_state.images == 3u64;
+    let uncertain: bool = |notes_store|::retry(@scenario_state.store, scenario_state.polls +| 1u64, full_document);
+    transition initial || uncertain {
         true -> blocks? do_idle(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
         _ -> (34u64)
     }
@@ -499,428 +504,6 @@ machine notes_idle_check(
         transition reply_status == 0u64 && sig == 0u64 {
             true -> blocks? loop_step(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
             _ -> (36u64)
-        }
-    }
-}
-
-machine check_loss1(
-    call_reply: |conn_call|::CallReply
-) -> bool {
-    transition call_reply {
-        |conn_call|::CallReply::Received { frame, notification } -> (notification == 0u64 && frame.bytes == 64u64 && frame.payload[1u64] == 1u64),
-        _ -> (false)
-    }
-}
-
-machine check_exact(
-    call_reply: |conn_call|::CallReply,
-    exp: @[u64; 8]
-) -> bool {
-    transition call_reply {
-        |conn_call|::CallReply::Received { frame, notification } -> (notification == 0u64 && frame.bytes == 64u64 && |common|::words_equal(@frame.payload, exp)),
-        _ -> (false)
-    }
-}
-
-machine handle_storage_request(
-    gate: @|kernel|::Gate,
-    clock: u64,
-    retire_owner: bool,
-    full_document: bool,
-    owner: @mutable |conn_main|::Peer,
-    child: @mutable |admission|::Admitted,
-    storage_server: @mutable |server_main|::Server,
-    scenario_state: @mutable State,
-    frame: |conn_main|::Frame
-) -> u64
-    reaches none
-    blocks?
-    terminates?
-{
-    let words: [u64; 8] = frame.payload;
-    transition frame.bytes == 64u64 && words[7u64] != 0u64 {
-        true -> blocks? dispatch(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, @words),
-        _ -> (42u64)
-    }
-    machine reply_s1(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        retire_owner: bool,
-        full_document: bool,
-        owner: @mutable |conn_main|::Peer,
-        child: @mutable |admission|::Admitted,
-        storage_server: @mutable |server_main|::Server,
-        scenario_state: @mutable State,
-        reply_words: [u64; 8]
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let reply_status: u64 = blocks? |server_main|::reply(gate, storage_server, @reply_words);
-        transition reply_status == 0u64 {
-            true -> blocks? loop_step(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
-            _ -> (43u64)
-        }
-    }
-    machine dispatch(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        retire_owner: bool,
-        full_document: bool,
-        owner: @mutable |conn_main|::Peer,
-        child: @mutable |admission|::Admitted,
-        storage_server: @mutable |server_main|::Server,
-        scenario_state: @mutable State,
-        words: @[u64; 8]
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        transition words[0u64] == |matrix|::STORAGE_INFO {
-            true ->
-                blocks? reply_s1(
-                    gate,
-                    clock,
-                    retire_owner,
-                    full_document,
-                    owner,
-                    child,
-                    storage_server,
-                    scenario_state,
-                    [0u64, 9u64, 17u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-                ),
-            _ -> blocks? dispatch_op(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, words[0u64])
-        }
-    }
-    machine dispatch_op(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        retire_owner: bool,
-        full_document: bool,
-        owner: @mutable |conn_main|::Peer,
-        child: @mutable |admission|::Admitted,
-        storage_server: @mutable |server_main|::Server,
-        scenario_state: @mutable State,
-        w0: u64
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let scope: u64 = w0 >> 16u64;
-        let low: u64 = w0 & 65535u64;
-        let rec_len: u64 = saved_len_for(full_document) + 4u64;
-        transition {
-            scope != 9u64 || low < |matrix|::STORAGE_BASE -> (44u64),
-            low - |matrix|::STORAGE_BASE == |stor_ops|::LIST ->
-                blocks? reply_s1(
-                    gate,
-                    clock,
-                    retire_owner,
-                    full_document,
-                    owner,
-                    child,
-                    storage_server,
-                    scenario_state,
-                    [0u64, 1u64, 42u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-                ),
-            low - |matrix|::STORAGE_BASE == |stor_ops|::HEAD ->
-                blocks? reply_s1(
-                    gate,
-                    clock,
-                    retire_owner,
-                    full_document,
-                    owner,
-                    child,
-                    storage_server,
-                    scenario_state,
-                    [0u64, 42u64, 1u64, rec_len, 0u64, 0u64, 0u64, 0u64]
-                ),
-            low - |matrix|::STORAGE_BASE == |stor_ops|::BULK ->
-                blocks? handle_bulk(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, rec_len),
-            low - |matrix|::STORAGE_BASE == |stor_ops|::PUBLISH ->
-                blocks? handle_publish(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
-            _ -> (45u64)
-        }
-    }
-    machine handle_bulk(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        retire_owner: bool,
-        full_document: bool,
-        owner: @mutable |conn_main|::Peer,
-        child: @mutable |admission|::Admitted,
-        storage_server: @mutable |server_main|::Server,
-        scenario_state: @mutable State,
-        rec_len: u64
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        let doc: u64 = blocks? build_notes_page(gate, full_document);
-        transition doc < |kernel|::ERROR_BASE {
-            true -> blocks? send_doc(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state, doc, rec_len),
-            _ -> (46u64)
-        }
-        machine send_doc(
-            gate: @|kernel|::Gate,
-            clock: u64,
-            retire_owner: bool,
-            full_document: bool,
-            owner: @mutable |conn_main|::Peer,
-            child: @mutable |admission|::Admitted,
-            storage_server: @mutable |server_main|::Server,
-            scenario_state: @mutable State,
-            doc: u64,
-            rec_len: u64
-        ) -> u64
-            reaches none
-            blocks?
-            terminates?
-        {
-            let reply_words: [u64; 8] = [0u64, 42u64, 1u64, 0u64, rec_len, 0u64, 0u64, 0u64];
-            let t: |server_main|::Ticket = |server_main|::ticket(storage_server);
-            let reply_status: u64 = blocks? |server_main|::reply_object_to(gate, storage_server, t, @reply_words, doc);
-            let rel: u64 = blocks? |kernel|::Kernel::memory_release(gate, doc);
-            transition reply_status == 0u64 && rel == 0u64 {
-                true -> blocks? loop_step(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
-                _ -> (47u64)
-            }
-        }
-    }
-    machine handle_publish(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        retire_owner: bool,
-        full_document: bool,
-        owner: @mutable |conn_main|::Peer,
-        child: @mutable |admission|::Admitted,
-        storage_server: @mutable |server_main|::Server,
-        scenario_state: @mutable State
-    ) -> u64
-        reaches none
-        blocks?
-        terminates?
-    {
-        scenario_state.saves = scenario_state.saves +% 1u64;
-        let obj: u64 = storage_server.object;
-        transition scenario_state.saves == 1u64 && obj != 0u64 && (blocks? verify_notes_record(gate, obj, full_document)) {
-            true -> blocks? check_and_fail(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
-            _ -> (48u64)
-        }
-        machine check_and_fail(
-            gate: @|kernel|::Gate,
-            clock: u64,
-            retire_owner: bool,
-            full_document: bool,
-            owner: @mutable |conn_main|::Peer,
-            child: @mutable |admission|::Admitted,
-            storage_server: @mutable |server_main|::Server,
-            scenario_state: @mutable State
-        ) -> u64
-            reaches none
-            blocks?
-            terminates?
-        {
-            let edited_len: u64 = saved_len_for(full_document) + 1u64;
-            let loss_req: [u64; 8] = [|matrix|::LOSS, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-            let health_req: [u64; 8] = [|matrix|::HEALTH, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-            let exp_health: [u64; 8] = [0u64, 1u64, edited_len, 0u64, 1u64, 1u64, 1u64, 0u64];
-            let r1: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @loss_req, 0u64, 600u64);
-            let r2: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @health_req, 0u64, 600u64);
-            transition check_loss1(r1) && check_exact(r2, @exp_health) {
-                true -> blocks? maybe_retire(gate, clock, retire_owner, full_document, owner, child, storage_server, scenario_state),
-                _ -> (49u64)
-            }
-        }
-        machine maybe_retire(
-            gate: @|kernel|::Gate,
-            clock: u64,
-            retire_owner: bool,
-            full_document: bool,
-            owner: @mutable |conn_main|::Peer,
-            child: @mutable |admission|::Admitted,
-            storage_server: @mutable |server_main|::Server,
-            scenario_state: @mutable State
-        ) -> u64
-            reaches none
-            blocks?
-            terminates?
-        {
-            blocks? |application|::retire_if_requested(gate, owner, retire_owner);
-            blocks? reply_s1(
-                gate,
-                clock,
-                retire_owner,
-                full_document,
-                owner,
-                child,
-                storage_server,
-                scenario_state,
-                [|kernel|::IO_ERROR, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-            )
-        }
-    }
-}
-
-machine build_notes_page(
-    gate: @|kernel|::Gate,
-    full: bool
-) -> u64
-    reaches none
-    blocks?
-{
-    mutable notes_page: [u8; 4096];
-    let record_header: [u8; 4] = "NTS1";
-    |common|::copy_into_page(@mutable notes_page, 0u64, @record_header[..]);
-    fill_doc(@mutable notes_page, full);
-    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
-    transition h != 0u64 && h < |kernel|::ERROR_BASE {
-        true -> blocks? write_and_freeze(gate, h, @notes_page),
-        _ -> (h)
-    }
-    machine fill_doc(
-        notes_page: @mutable [u8; 4096],
-        full: bool
-    ) {
-        transition full {
-            true -> fill_a(notes_page, 4u64),
-            _ -> fill_abc(notes_page)
-        }
-    }
-    machine fill_abc(
-        notes_page: @mutable [u8; 4096]
-    ) {
-        notes_page[4u64] = 97u8;
-        notes_page[5u64] = 98u8;
-        notes_page[6u64] = 99u8;
-    }
-    machine fill_a(
-        notes_page: @mutable [u8; 4096],
-        page_byte_index: u64
-    )
-        requires page_byte_index >= 4u64 && page_byte_index <= 243u64
-        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
-    {
-        transition page_byte_index < 243u64 {
-            true -> step(notes_page, page_byte_index),
-            _ -> done()
-        }
-        machine step(
-            notes_page: @mutable [u8; 4096],
-            page_byte_index: u64
-        )
-            requires page_byte_index >= 4u64 && page_byte_index < 243u64
-            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
-        {
-            notes_page[page_byte_index] = 97u8;
-            fill_a(notes_page, page_byte_index + 1u64)
-        }
-        machine done() {
-        }
-    }
-    machine write_and_freeze(
-        gate: @|kernel|::Gate,
-        h: u64,
-        notes_page: @[u8; 4096]
-    ) -> u64
-        reaches none
-        blocks?
-    {
-        let w: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, notes_page, 4096u64);
-        let f: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
-        transition w == 0u64 && f == 0u64 {
-            true -> (h),
-            _ -> blocks? fail_rel(gate, h)
-        }
-    }
-    machine fail_rel(
-        gate: @|kernel|::Gate,
-        h: u64
-    ) -> u64
-        reaches none
-        blocks?
-    {
-        let object_release_status: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
-        |kernel|::IO_ERROR
-    }
-}
-
-machine verify_notes_record(
-    gate: @|kernel|::Gate,
-    obj: u64,
-    full: bool
-) -> bool
-    reaches none
-    blocks?
-{
-    let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj);
-    mutable record_page: [u8; 4096];
-    let read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, @mutable record_page, 4096u64);
-    let record_byte_count: u64 = saved_len_for(full) + 4u64;
-    transition pages == 1u64 && read_status == 0u64 && record_page[0u64] == 78u8 && record_page[1u64] == 84u8 && record_page[2u64] == 83u8 && record_page[3u64] == 49u8
-            && check_body(@record_page, full) && record_page[record_byte_count] == 120u8 {
-        true -> zeros_from(@record_page, record_byte_count + 1u64),
-        _ -> (false)
-    }
-    machine check_body(
-        record_page: @[u8; 4096],
-        full: bool
-    ) -> bool {
-        transition full {
-            true -> check_a(record_page, 4u64),
-            _ -> (record_page[4u64] == 97u8 && record_page[5u64] == 98u8 && record_page[6u64] == 99u8)
-        }
-    }
-    machine check_a(
-        record_page: @[u8; 4096],
-        page_byte_index: u64
-    ) -> bool
-        requires page_byte_index >= 4u64 && page_byte_index <= 243u64
-        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
-    {
-        transition page_byte_index < 243u64 {
-            true -> step(record_page, page_byte_index),
-            _ -> (true)
-        }
-        machine step(
-            record_page: @[u8; 4096],
-            page_byte_index: u64
-        ) -> bool
-            requires page_byte_index >= 4u64 && page_byte_index < 243u64
-            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
-        {
-            transition record_page[page_byte_index] == 97u8 {
-                true -> check_a(record_page, page_byte_index + 1u64),
-                _ -> (false)
-            }
-        }
-    }
-    machine zeros_from(
-        record_page: @[u8; 4096],
-        page_byte_index: u64
-    ) -> bool
-        requires page_byte_index <= 4096u64
-        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
-    {
-        transition page_byte_index < 4096u64 {
-            true -> step(record_page, page_byte_index),
-            _ -> (true)
-        }
-        machine step(
-            record_page: @[u8; 4096],
-            page_byte_index: u64
-        ) -> bool
-            requires page_byte_index < 4096u64
-            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
-        {
-            transition record_page[page_byte_index] == 0u8 {
-                true -> zeros_from(record_page, page_byte_index + 1u64),
-                _ -> (false)
-            }
         }
     }
 }

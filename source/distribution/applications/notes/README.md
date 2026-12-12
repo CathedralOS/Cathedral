@@ -68,9 +68,12 @@ receiver, management, and render-gate probes live under `probes/` as thin
 pure-Omega wrappers over [process/main.omg](process/main.omg); harness fixture
 setup selects them explicitly via `probe_programs.notes`.
 
-Run [`omega-apps-test`](../../lab/omega-harnesses/README.md)
-for actual-process storage, image, owner-control, idle/wake and resource-refund
-checks. The desktop harness additionally checks exact pixels, independent
+Run the [hosted Notes check](../../../../tools/hosted-notes/README.md)
+for a lost create reply and a stale readback. Run
+[`omega-apps-test`](../../lab/omega-harnesses/README.md#notes-readback)
+for a failed acknowledgement after updating a sealed record, including
+the 240-byte draft limit. It checks owner replies, display changes,
+idle waits, wakes and collection. The desktop harness checks exact pixels, independent
 drafts, successful saves, duplication, close protection and cold reopen. See
 [the current handoff](../../../../TASKS_RUST.md) for qualification scope and
 remaining work.

@@ -1,0 +1,408 @@
+// One scoped NTS1 file. Save exactly the bytes sent by Notes, but lose
+// the success status. Only a new F1 may start a second pinned read.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {runtime}/connection/main.omg as conn_main;
+use {runtime}/connection/call.omg as conn_call;
+use {runtime}/server/main.omg as server_main;
+use {support}/common.omg;
+use {support}/application.omg;
+use {protocol}/storage/operations.omg as ops;
+use {matrix_contracts}/matrix.omg;
+
+public data Store {
+    page: [u8; 4096];
+    phase: Phase;
+    saves: u64;
+    reads: u64;
+}
+public data Phase [copy] {
+    case Bind;
+    case List;
+    case Head;
+    case Read;
+    case Publish;
+    case Done;
+}
+
+machine saved_len_for(
+    full: bool
+) -> u64
+    ensures result <= 239u64
+{
+    transition full {
+        true -> (239u64),
+        _ -> (3u64)
+    }
+}
+
+public machine seed(
+    store: @mutable Store,
+    full: bool
+) {
+    let record_header: [u8; 4] = "NTS1";
+    |common|::copy_into_page(@mutable store.page, 0u64, @record_header[..]);
+    fill_doc(@mutable store.page, full);
+    machine fill_doc(
+        notes_page: @mutable [u8; 4096],
+        full: bool
+    ) {
+        transition full {
+            true -> fill_a(notes_page, 4u64),
+            _ -> fill_abc(notes_page)
+        }
+    }
+    machine fill_abc(
+        notes_page: @mutable [u8; 4096]
+    ) {
+        notes_page[4u64] = 97u8;
+        notes_page[5u64] = 98u8;
+        notes_page[6u64] = 99u8;
+    }
+    machine fill_a(
+        notes_page: @mutable [u8; 4096],
+        page_byte_index: u64
+    )
+        requires page_byte_index >= 4u64 && page_byte_index <= 243u64
+        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
+    {
+        transition page_byte_index < 243u64 {
+            true -> step(notes_page, page_byte_index),
+            _ -> done()
+        }
+        machine step(
+            notes_page: @mutable [u8; 4096],
+            page_byte_index: u64
+        )
+            requires page_byte_index >= 4u64 && page_byte_index < 243u64
+            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
+        {
+            notes_page[page_byte_index] = 97u8;
+            fill_a(notes_page, page_byte_index + 1u64)
+        }
+        machine done() {
+        }
+    }
+}
+
+// Poll 12 saves. Each later F1 can authorize one new read, including a
+// third read in the full-document case after a stale reply to the second.
+public machine retry(
+    store: @Store,
+    polls: u64,
+    full: bool
+) -> bool {
+    store.phase in Phase::Bind && store.saves == 1 && ((polls == 13 && store.reads == 1) || (full && polls == 14 && store.reads == 2))
+}
+
+public machine serve(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    owner: @mutable |conn_main|::Peer,
+    server: @mutable |server_main|::Server,
+    store: @mutable Store,
+    full: bool,
+    retire: bool,
+    polls: u64,
+    frame: |conn_main|::Frame
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let words: [u64; 8] = frame.payload;
+    let scope: u64 = (9u64 << 16u64) | |matrix|::STORAGE_BASE;
+    let revision: u64 = 1u64 +| store.saves;
+    let length: u64 = saved_len_for(full) + 4u64 +| store.saves;
+    let deadline: u64 = words[7];
+    let bind: [u64; 8] = [|matrix|::STORAGE_INFO, 0, 0, 0, 0, 0, 0, deadline];
+    let list: [u64; 8] = [scope + |ops|::LIST, 17, 0, 0, 0, 0, 0, deadline];
+    let head: [u64; 8] = [scope + |ops|::HEAD, 42, 0, 0, 0, 0, 0, deadline];
+    let bulk: [u64; 8] = [scope + |ops|::BULK, 42, revision, 0, length, 0, 0, deadline];
+    let publish: [u64; 8] = [
+        scope + |ops|::PUBLISH,
+        42,
+        1,
+        0,
+        saved_len_for(full) + 5u64,
+        0,
+        0,
+        deadline
+    ];
+    transition {
+        frame.bytes != 64 || deadline == 0 -> (42u64),
+        store.phase in Phase::Bind && |common|::words_equal(@words, @bind) && ((store.saves == 0 && polls == 1) || (!retire && retry(store, polls, full))) -> {
+            store.phase = Phase::List;
+            blocks? reply(gate, server, [0, 9, 17, 0, 0, 0, 0, 0])
+        },
+        store.phase in Phase::List && |common|::words_equal(@words, @list) -> {
+            store.phase = Phase::Head;
+            blocks? reply(gate, server, [0, 1, 42, 0, 0, 0, 0, 0])
+        },
+        store.phase in Phase::Head && |common|::words_equal(@words, @head) -> {
+            store.phase = Phase::Read;
+            blocks? reply(gate, server, [0, 42, revision, length, 0, 0, 0, 0])
+        },
+        store.phase in Phase::Read && |common|::words_equal(@words, @bulk) -> blocks? read(gate, clock, owner, server, store, full, revision, length),
+        store.phase in Phase::Publish && polls == 12 && |common|::words_equal(@words, @publish) ->
+            blocks? commit(gate, clock, owner, server, store, full, retire),
+        _ -> (45u64)
+    }
+}
+
+machine reply(
+    gate: @|kernel|::Gate,
+    server: @mutable |server_main|::Server,
+    words: [u64; 8]
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let status: u64 = blocks? |server_main|::reply(gate, server, @words);
+    transition status == 0 {
+        true -> (0u64),
+        _ -> (43u64)
+    }
+}
+
+machine commit(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    owner: @mutable |conn_main|::Peer,
+    server: @mutable |server_main|::Server,
+    store: @mutable Store,
+    full: bool,
+    retire: bool
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    transition {
+        store.saves != 0 || store.reads != 1 || server.object == 0 -> (48u64),
+        !(blocks? verify_notes_record(gate, server.object, full, @mutable store.page)) -> (48u64),
+        !(blocks? survey(gate, clock, owner, full, 1, 0, 1)) -> (49u64),
+        _ -> {
+            store.saves = 1;
+            store.phase = Phase::Bind;
+            blocks? |application|::retire_if_requested(gate, owner, retire);
+            blocks? reply(gate, server, [|kernel|::IO_ERROR, 0, 0, 0, 0, 0, 0, 0])
+        }
+    }
+}
+
+machine read(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    owner: @mutable |conn_main|::Peer,
+    server: @mutable |server_main|::Server,
+    store: @mutable Store,
+    full: bool,
+    revision: u64,
+    length: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let stale: bool = full && store.reads == 1;
+    transition store.saves == 1 && !(blocks? survey(gate, clock, owner, full, 1, |kernel|::IO_ERROR, 1)) {
+        true -> (50u64),
+        _ -> blocks? send(gate, server, store, revision, length, stale)
+    }
+    machine send(
+        gate: @|kernel|::Gate,
+        server: @mutable |server_main|::Server,
+        store: @mutable Store,
+        revision: u64,
+        length: u64,
+        stale: bool
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
+        let doc: u64 = blocks? seal(gate, @store.page);
+        transition doc != 0 && doc < |kernel|::ERROR_BASE {
+            true -> {
+                // Send the actual committed bytes under the wrong revision once.
+                let reported: u64 = match stale {
+                    true -> 1u64,
+                    false -> revision
+                };
+                let words: [u64; 8] = [0, 42, reported, 0, length, 0, 0, 0];
+                let ticket: |server_main|::Ticket = |server_main|::ticket(server);
+                let status: u64 = blocks? |server_main|::reply_object_to(gate, server, ticket, @words, doc);
+                let released: u64 = blocks? |kernel|::Kernel::memory_release(gate, doc);
+                store.reads = store.reads +| 1;
+                store.phase = match {
+                    store.saves == 0 -> Phase::Publish,
+                    stale -> Phase::Bind,
+                    _ -> Phase::Done
+                };
+                match status == 0 && released == 0 {
+                    true -> 0u64,
+                    false -> 47u64
+                }
+            },
+            _ -> (46u64)
+        }
+    }
+}
+
+public machine survey(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    owner: @mutable |conn_main|::Peer,
+    full: bool,
+    revision: u64,
+    error: u64,
+    changed: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let loss: [u64; 8] = [|matrix|::LOSS, 0, 0, 0, 0, 0, 0, 0];
+    let health: [u64; 8] = [|matrix|::HEALTH, 0, 0, 0, 0, 0, 0, 0];
+    let expected_loss: [u64; 8] = [0, changed, 0, 0, 0, 0, 0, 0];
+    let expected_health: [u64; 8] = [
+        0,
+        revision,
+        saved_len_for(full) + 1u64,
+        error,
+        changed,
+        1,
+        1,
+        0
+    ];
+    let r1: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @loss, 0, 600);
+    let r2: |conn_call|::CallReply = blocks? |common|::call_deadline(gate, owner, clock, @health, 0, 600);
+    check_exact(r1, @expected_loss) && check_exact(r2, @expected_health)
+}
+
+machine check_exact(
+    call_reply: |conn_call|::CallReply,
+    exp: @[u64; 8]
+) -> bool {
+    transition call_reply {
+        |conn_call|::CallReply::Received { frame, notification } -> (notification == 0u64 && frame.bytes == 64u64 && |common|::words_equal(@frame.payload, exp)),
+        _ -> (false)
+    }
+}
+
+machine seal(
+    gate: @|kernel|::Gate,
+    page: @[u8; 4096]
+) -> u64
+    reaches none
+    blocks?
+{
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition h != 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_and_freeze(gate, h, page),
+        _ -> (h)
+    }
+    machine write_and_freeze(
+        gate: @|kernel|::Gate,
+        h: u64,
+        notes_page: @[u8; 4096]
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let w: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, notes_page, 4096u64);
+        let f: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition w == 0u64 && f == 0u64 {
+            true -> (h),
+            _ -> blocks? fail_rel(gate, h)
+        }
+    }
+    machine fail_rel(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let object_release_status: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        |kernel|::IO_ERROR
+    }
+}
+
+machine verify_notes_record(
+    gate: @|kernel|::Gate,
+    obj: u64,
+    full: bool,
+    record_page: @mutable [u8; 4096]
+) -> bool
+    reaches none
+    blocks?
+{
+    let pages: u64 = |kernel|::Kernel::memory_pages(gate, obj);
+    let read_status: u64 = blocks? |kernel|::Kernel::object_read_bytes(gate, obj, 0u64, record_page, 4096u64);
+    let record_byte_count: u64 = saved_len_for(full) + 4u64;
+    transition pages == 1u64 && read_status == 0u64 && record_page[0u64] == 78u8 && record_page[1u64] == 84u8 && record_page[2u64] == 83u8 && record_page[3u64] == 49u8
+            && check_body(record_page, full) && record_page[record_byte_count] == 120u8 {
+        true -> zeros_from(record_page, record_byte_count + 1u64),
+        _ -> (false)
+    }
+    machine check_body(
+        record_page: @[u8; 4096],
+        full: bool
+    ) -> bool {
+        transition full {
+            true -> check_a(record_page, 4u64),
+            _ -> (record_page[4u64] == 97u8 && record_page[5u64] == 98u8 && record_page[6u64] == 99u8)
+        }
+    }
+    machine check_a(
+        record_page: @[u8; 4096],
+        page_byte_index: u64
+    ) -> bool
+        requires page_byte_index >= 4u64 && page_byte_index <= 243u64
+        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
+    {
+        transition page_byte_index < 243u64 {
+            true -> step(record_page, page_byte_index),
+            _ -> (true)
+        }
+        machine step(
+            record_page: @[u8; 4096],
+            page_byte_index: u64
+        ) -> bool
+            requires page_byte_index >= 4u64 && page_byte_index < 243u64
+            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(243u64)
+        {
+            transition record_page[page_byte_index] == 97u8 {
+                true -> check_a(record_page, page_byte_index + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+    machine zeros_from(
+        record_page: @[u8; 4096],
+        page_byte_index: u64
+    ) -> bool
+        requires page_byte_index <= 4096u64
+        terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
+    {
+        transition page_byte_index < 4096u64 {
+            true -> step(record_page, page_byte_index),
+            _ -> (true)
+        }
+        machine step(
+            record_page: @[u8; 4096],
+            page_byte_index: u64
+        ) -> bool
+            requires page_byte_index < 4096u64
+            terminates by page_byte_index -> |nat|::Nat::IncreasingTo(4096u64)
+        {
+            transition record_page[page_byte_index] == 0u8 {
+                true -> zeros_from(record_page, page_byte_index + 1u64),
+                _ -> (false)
+            }
+        }
+    }
+}
