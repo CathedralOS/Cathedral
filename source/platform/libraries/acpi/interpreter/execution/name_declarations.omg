@@ -50,25 +50,31 @@ machine publish(
         _ -> {
             mutable staged: |model|::ObjectStore = $store;
             staged.space = parsed.space;
-            let admitted: |execution|::ExecutionOutcome = |package_literals|::members(input, @mutable staged, store, frame, first, parsed.space.object_count);
+            let permanent: bool = frame.declarations in |execution|::DeclarationContext::Table;
+            let admitted: |execution|::ExecutionOutcome = |package_literals|::members(
+                input,
+                @mutable staged,
+                store,
+                frame,
+                first,
+                parsed.space.object_count,
+                !permanent
+            );
             transition admitted == |execution|::ExecutionOutcome::Success {
                 false -> admitted,
                 true -> {
-                    let cell: |model|::Read = |namespace|::allocate_mut(
-                        @mutable staged.space,
-                        |model|::Value::Reference {
-                            kind: |model|::ReferenceKind::MethodName,
-                            object_id: parsed.object
-                        }
-                    );
-                    let bound: |model|::Outcome = match cell.outcome == |model|::Outcome::Success {
-                        true -> |namespace|::bind_created(@mutable staged.space, |control|::method_scope(frame), name, cell.value),
-                        false -> cell.outcome
-                    };
+                    let bound: |model|::Outcome = bind(@mutable staged.space, frame, name, parsed.object, permanent);
                     transition bound == |model|::Outcome::Success {
                         true -> {
                             $store = staged;
                             frame.cache_count = 0;
+                            match permanent {
+                                true -> {
+                                    frame.namespace_base = staged.space.count;
+                                },
+                                false -> {
+                                }
+                            };
                             frame.pc = parsed.at;
                             |execution|::ExecutionOutcome::Success
                         },
@@ -80,6 +86,31 @@ machine publish(
     }
 }
 
+machine bind(
+    space: @mutable |model|::Namespace,
+    frame: @|execution|::Frame,
+    name: |model|::Path,
+    object: u64,
+    permanent: bool
+) -> |model|::Outcome {
+    transition permanent {
+        true -> {
+            let bound: |model|::NamespaceResult = |namespace|::bind($space, name, object);
+            $space = bound.space;
+            bound.outcome
+        },
+        false -> {
+            let cell: |model|::Read = |namespace|::allocate_mut(
+                space,
+                |model|::Value::Reference { kind: |model|::ReferenceKind::MethodName, object_id: object }
+            );
+            match cell.outcome == |model|::Outcome::Success {
+                true -> |namespace|::bind_created(space, |control|::method_scope(frame), name, cell.value),
+                false -> cell.outcome
+            }
+        }
+    }
+}
 machine alias(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,

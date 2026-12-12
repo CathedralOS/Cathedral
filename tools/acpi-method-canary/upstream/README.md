@@ -246,6 +246,27 @@ surplus package members. MAIN returns 0x30312 in Cathedral and ACPIExec.
 The declaration-only loader retains its width-independent profile.
 [Fixtures](../module_sized_data.omg)
 
+A module Name can also use a Local, conversion, arithmetic expression or
+method call as a Buffer size or VarPackage count. When the static parser
+reaches one of those operands, the initializer resumes on the table's
+execution frame. It keeps the declaration scope, remaining work budget and
+normal table ownership for the new name. Forward package references retain
+their paths. A size method can install a catalog table and continue its caller.
+
+ACPIExec 20250404 and Cathedral both returned 322 from COUNTSEQ, which uses
+two size-method calls to construct Buffers of three and two bytes. TABCOUNT
+also checks a forward reference, a Device-local count and a Name declared
+inside If. Cathedral retained the byte 0x11 from the declared BufferField
+member before its backing changed to 0x22. ACPIExec returned 0x22 for both
+queries. Cathedral evaluated the surplus initializer size, giving five calls
+in total. ACPIExec reported four. The separate catalog example returned five
+on a miss and fifteen after installing the supplied child.
+
+A failed secondary declaration restores the previously installed source,
+objects and counter even when its size method already changed that counter.
+The same source unit can then succeed after a value-budget failure.
+[Table size and retry cases](../table_package_sizes.omg)
+
 ### Remaining pinned tables
 
 The inventory records an observed verification scope for each of the 19 ASL
