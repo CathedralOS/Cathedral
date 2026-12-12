@@ -365,7 +365,7 @@ upstream-method 32 '\B' --linear-field < test_narrow_access_store_and_load.aml
 
 ### Inspecting a method's unresolved Field access
 
-Use `--field-request` with a zero-argument method to inspect a named Field or BankField read or direct integer Store that stopped the method. The diagnostic includes the region address space, base, length and declaring scope. A Store also reports the evaluated Integer. SystemMemory and SystemIO also show the checked access geometry. The method retains its normal failure offset and the query exits with status 4.
+Use `--field-request` with a zero-argument method to inspect a named Field, BankField or IndexField read or direct integer Store that stopped the method. The diagnostic includes the region address space, base, length and declaring scope. A Store also reports the evaluated Integer. SystemMemory and SystemIO also show the checked access geometry. The method retains its normal failure offset and the query exits with status 4.
 
 ~~~sh
 upstream-method 32 '\MAIN' --field-request < test_region_in_method.aml
@@ -377,3 +377,9 @@ For a BankField, `--field-request` prints the bank selector Store followed
 by the payload operation. Running the original `test_basic_bank_store_and_load`
 MAIN reports a selector of zero at 0x40000 and a Store of 0xa55a at 0x40006.
 [BankField access and scope](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#bank-selection-at-the-field-service-boundary)
+
+For an IndexField, the same query shows the operation, first and last
+aligned index, byte stride, datum count and register declarations. With the
+pinned `test_index_narrower_than_data` DSDT, the first Store targets indices
+4 and 5 at a stride of one byte. The declared index and data registers both
+span two bytes. [Reference traces and bounds](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#indexed-field-requests)

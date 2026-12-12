@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Original tests/index_fields.rs misaligned TermList from rust-osdev/acpi
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, copyright 2018 Isaac Woods.
+use {aml}/field_model.omg;
+use {aml}/operation_regions.omg as regions;
+use {pipeline}/module_initialization.omg as init;
+use {execution}/engine.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/field_request.omg as requests;
+use {pipeline}/indirect_field_request.omg as indirect;
+use {field_protocol}/model.omg as protocol;
+use {field_access}/model.omg as fields;
+use {field_access}/chunks.omg;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use pci_addresses.omg as fixture;
+const ORIGINAL: [u8; 89] = [
+    0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x5f, 0x00, 0x0c, 0x00, 0x00, 0x04, 0x00,
+    0x0b, 0x00, 0x10, 0x5b, 0x81, 0x13, 0x4d, 0x45, 0x4d, 0x5f, 0x01, 0x00,
+    0x40, 0x04, 0x49, 0x4e, 0x44, 0x58, 0x08, 0x44, 0x41, 0x54, 0x41, 0x08,
+    0x5b, 0x86, 0x19, 0x49, 0x4e, 0x44, 0x58, 0x44, 0x41, 0x54, 0x41, 0x01,
+    0x53, 0x4b, 0x49, 0x50, 0x04, 0x41, 0x5f, 0x5f, 0x5f, 0x08, 0x42, 0x5f,
+    0x5f, 0x5f, 0x08, 0x14, 0x19, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x70, 0x0a,
+    0xb6, 0x42, 0x5f, 0x5f, 0x5f, 0x70, 0x42, 0x5f, 0x5f, 0x5f, 0x41, 0x5f,
+    0x5f, 0x5f, 0xa4, 0x0a, 0x00
+];
+const PRIVATE: [u8; 135] = [
+    0x14, 0x4c, 0x06, 0x57, 0x4f, 0x52, 0x4b, 0x01, 0x5b, 0x80, 0x49, 0x4f,
+    0x50, 0x30, 0x01, 0x0a, 0x80, 0x0a, 0x08, 0x5b, 0x81, 0x0d, 0x49, 0x4f,
+    0x50, 0x30, 0x01, 0x00, 0x08, 0x49, 0x4e, 0x44, 0x58, 0x08, 0x5b, 0x80,
+    0x4d, 0x45, 0x4d, 0x30, 0x00, 0x0c, 0x00, 0x00, 0x05, 0x00, 0x0a, 0x10,
+    0x5b, 0x81, 0x0d, 0x4d, 0x45, 0x4d, 0x30, 0x03, 0x00, 0x20, 0x44, 0x41,
+    0x54, 0x41, 0x20, 0x5b, 0x86, 0x11, 0x49, 0x4e, 0x44, 0x58, 0x44, 0x41,
+    0x54, 0x41, 0x03, 0x00, 0x08, 0x50, 0x41, 0x52, 0x54, 0x20, 0x06, 0x50,
+    0x41, 0x52, 0x54, 0x41, 0x4c, 0x49, 0x41, 0xa0, 0x0c, 0x68, 0x70, 0x0c,
+    0x78, 0x56, 0x34, 0x12, 0x41, 0x4c, 0x49, 0x41, 0xa4, 0x41, 0x4c, 0x49,
+    0x41, 0x14, 0x0c, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4, 0x57, 0x4f, 0x52,
+    0x4b, 0x00, 0x14, 0x0c, 0x57, 0x52, 0x49, 0x54, 0x00, 0xa4, 0x57, 0x4f,
+    0x52, 0x4b, 0x01
+];
+
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable table: |init|::Initialized = |fixture|::load(@ORIGINAL[..], size);
+    let result: |engine|::ExecutionResult = |methods|::call(@mutable table.program,size,0x4e49414d);
+    let original: bool = table.outcome in |init|::InitializationOutcome::Loaded && result.outcome == |exec|::ExecutionOutcome::UnresolvedRegion
+        && match result.field_request {
+            |requests|::Request::Index {selector,data_register,field,access} -> selector.region.base == 0x40000 && selector.field.bit_offset == 64
+                && data_register.region.base == 0x40000 && data_register.field.bit_offset == 72 && field.bit_offset == 12
+                && match access { |requests|::Access::Store {value} -> value == 0xb6 && preserved(@result.field_request,size,value), _ -> false },
+            _ -> false
+        };
+    mutable local: |init|::Initialized = |fixture|::load(@PRIVATE[..], size);
+    let names: u64 = local.program.store.space.count;
+    let read: |engine|::ExecutionResult = |methods|::call(@mutable local.program,size,0x44414552);
+    let write: |engine|::ExecutionResult = |methods|::call(@mutable local.program,size,0x54495257);
+    original && local.outcome in |init|::InitializationOutcome::Loaded && private_request(read,size,false) && private_request(write,size,true)
+        && local.program.store.space.count == names
+}
+machine word(result: |fields|::WordResult, expected: u64) -> bool {
+    match result { |fields|::WordResult::Word {value} -> value == expected, _ -> false }
+}
+machine preserved(request: @|requests|::Request, size: |integers|::IntegerSize, value: u64) -> bool {
+    match |indirect|::plan(request,size) {
+        |protocol|::ProtocolResult::Ready {recipe} -> {
+            let plan: @|fields|::Plan = @recipe.outer;
+            recipe.count == 8 && plan.width == 1 && plan.count == 2 && plan.preserve_reads == 2
+            && plan.chunks[0].offset == 1 && plan.chunks[1].offset == 2
+            && word(|chunks|::merge(plan.chunks[0],plan.update,|fields|::Previous::Value {word: 0x0a},value),0x6a)
+            && word(|chunks|::merge(plan.chunks[1],plan.update,|fields|::Previous::Value {word: 0},value >> 4),0x0b)
+        },
+        _ -> false
+    }
+}
+machine private_request(result: |engine|::ExecutionResult, size: |integers|::IntegerSize, write: bool) -> bool {
+    result.outcome == |exec|::ExecutionOutcome::UnresolvedRegion && !result.has_value && match result.field_request {
+        |requests|::Request::Index {selector,data_register,field,access} -> selector.region.space in |regions|::Space::SystemIO
+            && selector.region.base == 0x80 && selector.field.bit_offset == 8
+            && data_register.region.space in |regions|::Space::SystemMemory && data_register.region.base == 0x50000 && data_register.field.bit_offset == 32
+            && selector.region.scope.count == 1 && selector.region.scope.segments[0] == 0x4b524f57
+            && data_register.region.scope.count == 1 && data_register.region.scope.segments[0] == 0x4b524f57
+            && match access { |requests|::Access::Read -> !write, |requests|::Access::Store {value} -> write && value == 0x12345678 }
+            && match |indirect|::plan(@result.field_request,size) {
+                |protocol|::ProtocolResult::Ready {recipe} -> {
+                    let plan: @|fields|::Plan = @recipe.outer;
+                    plan.start == 0 && plan.width == 4 && plan.count == 2 && plan.preserve_reads == 2
+                    && plan.chunks[1].offset == 4 && plan.chunks[0].mask == 0xffffff00 && plan.chunks[1].mask == 255
+                },
+                _ -> false
+            } && bounded(selector,data_register,field,size),
+        _ -> false
+    }
+}
+machine bounded(selector: |requests|::Register, data_register: |requests|::Register, field: |field_model|::Field, size: |integers|::IntegerSize) -> bool {
+    mutable narrow: |requests|::Register = selector;
+    narrow.field.bit_length = 1;
+    let large: |requests|::Request = |requests|::Request::Index { selector: narrow, data_register: data_register, field: field, access: |requests|::Access::Read };
+    let exhausted: bool = |indirect|::plan(@large,size) in |protocol|::ProtocolResult::SelectorOverflow;
+    mutable single: |field_model|::Field = field;
+    single.bit_offset = 0;
+    single.bit_length = 32;
+    let one: |requests|::Request = |requests|::Request::Index { selector: narrow, data_register: data_register, field: single, access: |requests|::Access::Read };
+    exhausted && match |indirect|::plan(@one,size) {
+        |protocol|::ProtocolResult::Ready {recipe} -> recipe.outer.start == 0 && recipe.outer.count == 1 && recipe.outer.width == 4,
+        _ -> false
+    }
+}

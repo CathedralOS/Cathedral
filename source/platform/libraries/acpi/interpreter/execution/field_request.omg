@@ -13,10 +13,15 @@ public data Register [copy] {
     region: |regions|::Descriptor;
     field: |field_model|::Field;
 }
+data RegisterResult [copy] {
+    case Missing;
+    case Found(register: Register);
+}
 public data Request [copy] {
     case None;
     case Normal(region: |regions|::Descriptor, field: |field_model|::Field, access: Access);
     case Bank(selector: Register, bank_value: u64, payload: Register, access: Access);
+    case Index(selector: Register, data_register: Register, field: |field_model|::Field, access: Access);
 }
 machine snapshot(
     space: @|model|::Namespace,
@@ -53,7 +58,11 @@ machine field(
                                 true -> bank(space, region_object, selector_object, declaration.bank_value, field, access),
                                 false -> Request::None
                             },
-                        _ -> Request::None
+                        |model|::FieldBinding::Index { index_object, data_object } ->
+                            match declaration.kind == |field_model|::DeclarationKind::Index {
+                                true -> indexed(normal_register(space, index_object), normal_register(space, data_object), field, access),
+                                false -> Request::None
+                            }
                     },
                 _ -> Request::None
             }
@@ -68,39 +77,59 @@ machine bank(
     field: |field_model|::Field,
     access: Access
 ) -> Request {
-    transition selector_id < 64 && selector_id < space.object_count {
-        false -> Request::None,
-        true ->
-            match space.objects[selector_id].value {
-                |model|::Value::FieldUnit { binding, declaration, field as selector } ->
-                    match binding {
-                        |model|::FieldBinding::Region { region_object } ->
-                            match declaration.kind == |field_model|::DeclarationKind::Field {
-                                true -> selected(|regions|::at(space, region_object), selector, value, |regions|::at(space, region_id), field, access),
-                                false -> Request::None
-                            },
-                        _ -> Request::None
+    transition normal_register(space, selector_id) {
+        RegisterResult::Found { register } ->
+            match |regions|::at(space, region_id) {
+                |regions|::Description::Region { descriptor } ->
+                    Request::Bank {
+                        selector: register,
+                        bank_value: value,
+                        payload: Register { region: descriptor, field: field },
+                        access: access
                     },
                 _ -> Request::None
+            },
+        _ -> Request::None
+    }
+}
+machine normal_register(
+    space: @|model|::Namespace,
+    id: u64
+) -> RegisterResult {
+    transition id < 64 && id < space.object_count {
+        false -> RegisterResult::Missing,
+        true ->
+            match space.objects[id].value {
+                |model|::Value::FieldUnit { binding, declaration, field } ->
+                    match binding {
+                        |model|::FieldBinding::Region { region_object } ->
+                            match |regions|::at(space, region_object) {
+                                |regions|::Description::Region { descriptor } ->
+                                    match declaration.kind == |field_model|::DeclarationKind::Field {
+                                        true -> RegisterResult::Found { register: Register { region: descriptor, field: field } },
+                                        false -> RegisterResult::Missing
+                                    },
+                                _ -> RegisterResult::Missing
+                            },
+                        _ -> RegisterResult::Missing
+                    },
+                _ -> RegisterResult::Missing
             }
     }
 }
-machine selected(
-    selector: |regions|::Description,
-    selector_field: |field_model|::Field,
-    value: u64,
-    payload: |regions|::Description,
-    payload_field: |field_model|::Field,
+machine indexed(
+    selector: RegisterResult,
+    data: RegisterResult,
+    field: |field_model|::Field,
     access: Access
 ) -> Request {
     transition selector {
-        |regions|::Description::Region { descriptor as first } ->
-            match payload {
-                |regions|::Description::Region { descriptor as second } ->
-                    Request::Bank {
-                        selector: Register { region: first, field: selector_field },
-                        bank_value: value,
-                        payload: Register { region: second, field: payload_field },
+        RegisterResult::Found { register as index } ->
+            match data {
+                RegisterResult::Found { register as port } -> Request::Index {
+                        selector: index,
+                        data_register: port,
+                        field: field,
                         access: access
                     },
                 _ -> Request::None

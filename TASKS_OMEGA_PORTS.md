@@ -428,6 +428,8 @@ An unresolved integer Store into a named normal Field retains its declaring Oper
 
 A named BankField request retains the selector Store and the following payload read or Store, including both declaring regions. [Original recording-handler comparison](source/platform/libraries/acpi/interpreter/execution/PORT.md#bank-selection-at-the-field-service-boundary)
 
+IndexField reads and integer Stores retain both register declarations and the aligned logical byte indices. The five original recording-handler tests and an aligned DWord control cover the data widths and selector bounds. [IndexField requests](source/platform/libraries/acpi/interpreter/execution/PORT.md#indexed-field-requests)
+
 The DSDT runner seeds the standard scopes, predefined revision and typed Global Lock before table loading. [Namespace bounds and reference results](source/platform/libraries/acpi/pipeline/PORT.md#initial-firmware-namespace)
 
 The four upstream namespace-path tests and two name-search DSDTs have source-level mappings. [Native assertions and original fixture results](source/platform/libraries/acpi/aml/PORT.md#pinned-namespace-regression-tests)
