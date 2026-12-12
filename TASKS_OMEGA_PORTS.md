@@ -433,6 +433,10 @@ method definitions. A field and method declared in a taken branch reproduce
 ACPICA's buffer bytes and result at both Integer widths.
 [Conditional checks](tools/acpi-method-canary/upstream/README.md#persistent-declarations-in-conditional-blocks)
 
+Conditional declarations can enter and reopen namespace scopes. The native
+fixtures cover nested relative lookup, a method declared inside a Device,
+and restoration on Break and Continue. [Scope and depth checks](tools/acpi-method-canary/upstream/README.md#scopes-inside-module-control-flow)
+
 The width-aware module loader snapshots named Integer sizes for Buffer and
 VarPackage declarations. The pinned package.asl reproduces both package
 sizes and all 15 members around a Store to the size object.
