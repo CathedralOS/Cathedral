@@ -521,6 +521,26 @@ smoke verifier with W^X, syscall and fault handling, and eight timer wakes.
 The EDU callback still needs its own live driver interrupt, acknowledgement,
 retirement and relaunch witness.
 
+### Full kernel boots after the AML changes
+
+The standard UEFI kernel booted from clean build directories with stock
+Omega `f57df1e5d5c` and its matching library for the guest, and
+`3b822fb2e60` for the Linux host tools. Both runs used QEMU 8.2.2,
+OVMF 4 MiB and 256 MiB guest RAM. The smoke verifier observed W^X,
+eight timer wakes, a successful Ring-3 syscall and a contained Ring-3 fault.
+
+| Cathedral revision | EFI image SHA-256 | Launch to fault marker |
+| --- | --- | --- |
+| `3cecf6470bf9` | `960d41396000b8eae3117d977563ebae9e1c2cb90d42f0a9b857243ae0d22554` | 7.157 s |
+| `e3ae66419fae` | `dea2f2c721414cf2eb98ba7fc52410dfd5ed8b914577db7f9fa643835e9a1960` | 10.050 s |
+
+On the earlier Cathedral revision `aaeefe48f871`, Omega `f9741def776`
+rejected the full kernel's installed handler placement at native artifact
+validation. Using `3b822fb2e60` as the guest compiler stopped at the
+interrupt entry ABI check. Select the guest compiler explicitly when
+repeating the full boot.
+[Boot harness](../boot-harness-rs/README.md)
+
 ## Cache type of the kernel’s EDU register page
 
 A QEMU 8.2.2 q35/Haswell guest with 256 MiB RAM and EDU at 19.0 finished
