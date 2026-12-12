@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Detached location of a normal Field bound to a PCI_Config OperationRegion.
-use {aml}/model.omg;
-use {aml}/field_model.omg;
+use {aml}/operation_regions.omg as regions;
+use region_field.omg;
 use {field_access}/model.omg as fields;
 use {field_access}/geometry.omg;
 use {pci}/snapshot.omg;
@@ -24,46 +24,18 @@ public machine locate(
     object: u64,
     budget: u64
 ) -> Location {
-    transition !state.loaded || !state.initialized_for_width || state.store.space.object_count > 64 || object >= state.store.space.object_count
-            || object >= 64 {
-        true -> Location::InvalidState,
-        false -> {
-            let value: |model|::Value = state.store.space.objects[object].value;
-            match value {
-                |model|::Value::FieldUnit { binding, declaration, field } ->
-                    match binding {
-                        |model|::FieldBinding::Region { region_object } -> bound(state, region_object, declaration.kind, @field, budget),
-                        _ -> Location::UnsupportedField
-                    },
-                _ -> Location::UnsupportedField
+    transition |region_field|::resolve(state, object) {
+        |region_field|::Binding::InvalidState -> Location::InvalidState,
+        |region_field|::Binding::UnsupportedField -> Location::UnsupportedField,
+        |region_field|::Binding::Bound { region_object, region, kind, field } ->
+            match region.space in |regions|::Space::PciConfig {
+                false -> Location::UnsupportedField,
+                true ->
+                    match |geometry|::plan(kind, @field, region.length, state.initial_size) {
+                        |fields|::PlanResult::Failure { error } -> Location::Geometry { error: error },
+                        |fields|::PlanResult::Ready { plan } -> checked(state, region_object, region.base, plan, budget)
+                    }
             }
-        }
-    }
-}
-machine bound(
-    state: @mutable |program|::Program,
-    region: u64,
-    kind: |field_model|::DeclarationKind,
-    field: @|field_model|::Field,
-    budget: u64
-) -> Location {
-    transition region < state.store.space.object_count && region < 64 {
-        false -> Location::InvalidState,
-        true -> {
-            let value: |model|::Value = state.store.space.objects[region].value;
-            match value {
-                |model|::Value::OperationRegion { space, base, length, scope } ->
-                    match space == 2 {
-                        false -> Location::UnsupportedField,
-                        true ->
-                            match |geometry|::plan(kind, field, length, state.initial_size) {
-                                |fields|::PlanResult::Failure { error } -> Location::Geometry { error: error },
-                                |fields|::PlanResult::Ready { plan } -> checked(state, region, base, plan, budget)
-                            }
-                    },
-                _ -> Location::InvalidState
-            }
-        }
     }
 }
 machine checked(

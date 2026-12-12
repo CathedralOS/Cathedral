@@ -7,6 +7,8 @@ use {aml}/byte_storage.omg;
 use {pipeline}/program.omg;
 use {pipeline}/pci_region_address.omg;
 use {pipeline}/pci_field_location.omg;
+use {pipeline}/linear_field_location.omg as linear;
+use {aml}/operation_regions.omg as regions;
 use {pipeline}/module_initialization.omg;
 use {pipeline}/secondary_tables.omg;
 use {pipeline}/table_catalog.omg;
@@ -27,14 +29,14 @@ use {system}/filesystem.omg as fs;
 use report.omg;
 use package_query.omg;
 
-data PciQuery [copy] {case None; case Address; case Field;}
+data FieldQuery [copy] {case None; case Address; case Field; case Linear;}
 data InputMode [copy] {case Single; case Installed; case Catalog; case Reserved; case Nvs;}
 data Query [copy] {
     width: u64;
     path: |model|::Path;
     named: bool;
     mode: InputMode;
-    pci_query: PciQuery;
+    field_query: FieldQuery;
     physical_base: u64;
     indices: |package_query|::Indices;
 }
@@ -51,7 +53,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field]] < table.aml");
             2
         }
     };
@@ -112,8 +114,8 @@ machine arguments(
         |args|::ArgumentRead::Ok { length } -> {
             let path: |model|::PathResult = |name_text|::parse(@arg, length);
             let option: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(method_index + 1, @mutable arg[..]);
-            query.pci_query = pci_option(option, @arg);
-            let indexed: bool = match query.pci_query != PciQuery::None {
+            query.field_query = field_option(option, @arg);
+            let indexed: bool = match query.field_query != FieldQuery::None {
                 true -> |args|::ProcessArgumentReader::read_argument(method_index + 2, @mutable arg[..]) in |args|::ArgumentRead::End,
                 false -> |package_query|::arguments(@mutable query.indices, 0, method_index + 1)
             };
@@ -134,14 +136,15 @@ machine arguments(
     query
 }
 
-machine pci_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> PciQuery {
+machine field_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> FieldQuery {
     transition option {
         |args|::ArgumentRead::Ok { length } -> match {
-            argument_matches(arg, length, "--pci-address", 0) -> PciQuery::Address,
-            argument_matches(arg, length, "--pci-field", 0) -> PciQuery::Field,
-            _ -> PciQuery::None
+            argument_matches(arg, length, "--pci-address", 0) -> FieldQuery::Address,
+            argument_matches(arg, length, "--pci-field", 0) -> FieldQuery::Field,
+            argument_matches(arg, length, "--linear-field", 0) -> FieldQuery::Linear,
+            _ -> FieldQuery::None
         },
-        _ -> PciQuery::None
+        _ -> FieldQuery::None
     }
 }
 machine argument_matches(arg: @[u8; 256], length: u64, expected: @[u8], at: u64) -> bool
@@ -314,9 +317,10 @@ machine evaluate(
     let named: bool = query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count
             && found.index < 32 && found.index < state.store.space.count && state.store.space.entries[found.index].has_object;
     transition {
-        query.pci_query != PciQuery::None && !named -> { |report|::label(query.path, true); |console|::Console::write_line("MissingObject"); 4 },
-        query.pci_query == PciQuery::Address -> show_address(query.path, |pci_region_address|::identify(state, id, 1024)),
-        query.pci_query == PciQuery::Field -> pci_field(state, query.path, id),
+        query.field_query != FieldQuery::None && !named -> { |report|::label(query.path, true); |console|::Console::write_line("MissingObject"); 4 },
+        query.field_query == FieldQuery::Address -> show_address(query.path, |pci_region_address|::identify(state, id, 1024)),
+        query.field_query == FieldQuery::Field -> pci_field(state, query.path, id),
+        query.field_query == FieldQuery::Linear -> linear_field(state, query.path, id),
         named -> {
             let selected: |model|::ReferenceState = |package_query|::select(@state.store.space, id, @query.indices, 0);
             transition selected.outcome == |model|::Outcome::Success && selected.object < state.store.space.object_count && selected.object < 64 {
@@ -326,6 +330,33 @@ machine evaluate(
         },
         _ -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
     }
+}
+machine linear_field(state: @|program|::Program, path: |model|::Path, id: u64) -> i32 reaches |proc_auth|::StandardOutput {
+    |report|::label(path, true);
+    transition |linear|::locate(state, id) {
+        |linear|::Location::Located { region, first, last, geometry } -> {
+            match region.space in |regions|::Space::SystemIO {
+                true -> |console|::Console::write_line("SystemIO"),
+                false -> |console|::Console::write_line("SystemMemory")
+            };
+            |console|::Console::write("first byte "); |report|::hex(first);
+            |console|::Console::write("last byte "); |report|::hex(last);
+            |console|::Console::write("access width "); |report|::hex(geometry.width);
+            |console|::Console::write("access count "); |report|::hex(geometry.count);
+            |console|::Console::write("partial Preserve reads "); |report|::hex(geometry.preserve_reads);
+            0
+        },
+        |linear|::Location::InvalidState -> fail_field("InvalidState"),
+        |linear|::Location::UnsupportedField -> fail_field("UnsupportedField"),
+        |linear|::Location::Geometry { error } -> fail_field("InvalidFieldGeometry"),
+        |linear|::Location::OutsideSpace -> fail_field("OutsideSpace"),
+        |linear|::Location::UnsupportedWidth -> fail_field("UnsupportedWidth"),
+        |linear|::Location::Unaligned -> fail_field("Unaligned")
+    }
+}
+machine fail_field(reason: @[u8]) -> i32 reaches |proc_auth|::StandardOutput {
+    |console|::Console::write_line(reason);
+    4
 }
 machine pci_field(state: @mutable |program|::Program, path: |model|::Path, id: u64) -> i32 reaches |proc_auth|::StandardOutput {
     let field: |pci_field_location|::Location = |pci_field_location|::locate(state, id, 1024);

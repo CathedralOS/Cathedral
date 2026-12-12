@@ -344,3 +344,13 @@ AML width. A named OperationRegion query prints its base, length and scope.
 ~~~sh
 cat regions.aml tableone.aml | upstream-method --region-nvs 0x100001000 32 '\DEV0.TAB0'
 ~~~
+
+### Inspecting SystemMemory and SystemIO fields
+
+The `--linear-field` query prints the address space, first and last byte, access width and count, and number of partial Preserve reads required by a write. On the original narrow-access table, the following command reports two byte accesses at ports 0x42 and 0x43.
+
+~~~sh
+upstream-method 32 '\B' --linear-field < test_narrow_access_store_and_load.aml
+~~~
+
+[Reference tables and limits](../../../source/platform/libraries/acpi/pipeline/PORT.md#systemmemory-and-systemio-field-addresses)
