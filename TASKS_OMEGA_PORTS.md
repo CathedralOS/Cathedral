@@ -450,6 +450,10 @@ names and failed definition blocks. [Receiver snapshots](source/platform/librari
 Stall, Sleep and Fatal expose their evaluated requests to the caller after method
 or table-initializer failure. [Argument units and native checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#arguments-at-the-timing-and-fatal-service-boundary)
 
+A shared Serialized method reports the declaration path and SyncLevel of the
+implicit mutex it needs before entry, including during nested table loads.
+[Method-entry checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-serialized-method-entry)
+
 An AML Wait that needs the scheduler reports its Event name and finite or
 indefinite timeout, including after table rollback. [Wait behavior and pinned results](source/platform/libraries/acpi/interpreter/execution/PORT.md#event-signals-and-waits)
 
