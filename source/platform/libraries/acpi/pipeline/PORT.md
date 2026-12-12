@@ -374,3 +374,29 @@ The pinned Rust `tests/normal_fields.rs` checks exact simulated handler calls. I
 | Unaligned field store | Bits 0–6 of the word at port 0x40 | Bits 7–14 of the same word | A Preserve read precedes each partial write. The values written are 0x0004 and 0x0204. |
 
 With these tables the executing AML methods still report `UnresolvedRegion` on access. The existing PCI query shares the field-to-region lookup and keeps its own configuration-space limits and address methods. Bank and Index fields require their selector/data protocol. [Native tests](../../../../../tools/acpi-method-canary/linear_fields.omg)
+
+## Embedded-controller Field offsets
+
+The bounded linear Field query accepts effective ByteAcc on EmbeddedControl.
+It checks the whole declared region against the 256-byte controller space,
+then describes the byte offsets, masks and Preserve reads for the field.
+AnyAcc and wider access types fail the controller width check. An access
+request retains its declaring scope, access direction and lock requirement.
+[ACPI 6.6 Field access types](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#field-declare-field-objects) · [Embedded controller address space](https://uefi.org/specs/ACPI/6.6/12_Embedded_Controller_Interface_Specification.html)
+
+In the unmodified pinned `tests/thermal_zone.asl`, the five temperature methods
+request reads of byte pairs 1–2, 3–4, 7–8, 9–10 and 11–12. Calling `_SCP(1)`
+requests a one-bit Store at offset zero with one Preserve read. All six
+observations passed with the isolated Program initializer at both Integer
+widths. ACPICA 20250404 returned zero for the five simulated values and
+read back one from MODE after `_SCP(1)`. The pinned Rust region paths
+require a custom handler for EmbeddedControl.
+[Pinned table](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/thermal_zone.asl) · [Pinned read and write paths](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/src/aml/mod.rs)
+
+With the standard firmware namespace, that complete 413-byte DSDT exceeds the
+32-entry limit at TermList offset 0x13a. The public runner also exercised a
+336-byte variant omitting the five unrelated `_TC1`, `_TC2`, `_TSP`, `_TZP`
+and `_STR` declarations. A caller SSDT invoked the retained `_SCP` method.
+The native regression uses a locked field spanning the final two controller
+bytes and checks both masks, both Preserve reads and the outstanding lock.
+[Regression fixture](../../../../../tools/acpi-method-canary/controller_fields.omg)

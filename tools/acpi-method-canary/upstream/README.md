@@ -404,3 +404,13 @@ aligned index, byte stride, datum count and register declarations. With the
 pinned `test_index_narrower_than_data` DSDT, the first Store targets indices
 4 and 5 at a stride of one byte. The declared index and data registers both
 span two bytes. [Reference traces and bounds](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#indexed-field-requests)
+
+### Embedded-controller fields
+
+Use `--linear-field` on a named EmbeddedControl field for its inclusive
+controller byte offsets and transfer count. Use `--field-request` on a method
+to report the first outstanding read or Store. In the focused thermal-zone DSDT,
+`\_SB.EC0.TMP` describes two byte transfers starting at offset 1, and
+`\_SB.TZ0._TMP` requests those same bytes. The method exits with code 4
+and `UnresolvedRegion`. The initializer and table bounds for the complete
+upstream DSDT are recorded in the [port notes](../../../source/platform/libraries/acpi/pipeline/PORT.md#embedded-controller-field-offsets).
