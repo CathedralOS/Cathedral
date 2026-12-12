@@ -448,6 +448,10 @@ examples match ACPIExec. [Name declaration checks](tools/acpi-method-canary/READ
 
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
+The pinned Rust workspace ran all default tests on Linux x86-64: 63 passed
+and three carried upstream ignore attributes. The named-method runner also
+compared the original touchpad _CRS Buffer byte for byte with ACPIExec.
+[Pinned verification](source/platform/libraries/acpi/PORT.md#pinned-rust-verification)
 External fixture provenance remains explicit; no firmware dumps or externally
 derived test bodies were copied. Parsing and interpretation remain implementation
 work, separate from this completed inventory.

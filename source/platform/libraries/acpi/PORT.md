@@ -152,6 +152,25 @@ No upstream Rust tests, ASL compiler, AML interpreter, Omega parser, simulator
 or hardware checks were run for this inventory milestone. This is not an Omega
 language blocker. Missing future implementation remains ordinary queue work.
 
+## Pinned Rust verification
+
+The upstream workspace’s default unit and integration tests passed on
+Linux x86-64 at `257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5`. Cargo ran
+63 tests and honored three upstream ignore attributes. All 66 results map
+to their original source path and function. The adapter’s single passing
+test checks filename replacement. [Test inventory](test-scenarios.json)
+
+Run the following from the upstream checkout with Rust nightly
+`cb1dc3302` (2026-12-11) and iASL 20250404 on PATH.
+
+```sh
+cargo test --workspace --lib --tests
+```
+
+The separate Cathedral runner checks assembled AML through the Omega Program.
+For the touchpad _CRS method it returned all 47 ACPIExec bytes and satisfied
+both assertions from the Rust regression. [Named-method verification](../../../../tools/acpi-method-canary/upstream/README.md#named-methods-in-pinned-fixtures)
+
 ## Verification
 
 From Cathedral root:
