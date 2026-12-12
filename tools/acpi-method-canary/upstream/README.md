@@ -70,6 +70,12 @@ reports the SystemMemory range at 0x1000, length 0x100. The first table
 declares it inside AMW0 using a root-qualified path, and the second
 declares it from the root and refers to it from a field inside AMW0.
 
+A zero-argument method that returns a Package accepts the same index arguments. The runner evaluates the method once and descends through the returned object. Without an index it prints the Package length. The original `complex_package.asl` returns ten elements from GPKG. Its eighth element is the three-byte Buffer `010203`. The following command selects the Integer 999 from the deepest nested package.
+
+~~~sh
+upstream-method 64 '\GPKG' 2 2 1 2 2 1 2 2 < complex_package.aml
+~~~
+
 ### Named methods in pinned fixtures
 
 The unmodified 153-byte TermList from `concatenate_res_template.rs` returned
@@ -103,6 +109,8 @@ documented strict decimal/hex parsing profile. The submitted DSDT or SSDT
 cannot grant access to a memory or I/O region.
 [Implicit conversion](../../../source/platform/libraries/acpi/interpreter/implicit-integer.PORT.md) ·
 [Explicit conversion](../../../source/platform/libraries/acpi/interpreter/string_numbers.PORT.md)
+
+The native method suite retains the assembled TermLists for `buffer_logic`, `to_x`, `logical_not` and `complex_package`. All four original MAIN methods return zero at their declared DSDT widths. Changing the initial failure count to one in the first two tables changes MAIN to one. Replacing the operand of LNot with zero returns Ones at the selected width. The nested package test changes the innermost Integer from 999 to 1000 and follows all eight indices to verify it. [Original tests and controls](../original_main_tables.omg)
 
 The hosted runner declares that it has no kernel debugger. The original
 `complex_package` MAIN builds its eight-level Package, writes it to Debug and
