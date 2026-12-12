@@ -428,3 +428,29 @@ addresses in two spaces and a selector too narrow for the second datum.
 The same binding accepts BankField requests. It emits Select and ReadDatum
 for a read. For a partial Preserve write it emits Select, ReadDatum, Select,
 WriteDatum. Each operation retains the original bank value. [Canonical bank and index action semantics](../../field_protocol/PORT.md)
+
+## GenericSerialBus Store input
+
+BufferAcc writes pass a transaction Buffer to the serial-bus handler. The
+handler can return a separate response. On an unresolved direct named Store,
+Cathedral retains the complete input Buffer alongside the Field and its
+OperationRegion. The connection descriptor is captured separately. Neither
+snapshot borrows the declaring method's objects. The caller receives
+UnresolvedRegion and the input value survives unchanged.
+[ACPI 6.6 §5.5.2.4.7.1](https://uefi.org/specs/ACPI/6.6/05_ACPI_Software_Programming_Model.html#declaring-genericserialbus-fields)
+· [Request types](field_request.omg)
+
+The 295-byte iASL DSDT writes a five-byte Buffer through a Field alias.
+A literal, Local0, a nested method's private Buffer and an indexed byte
+update all produce their current bytes, including zero padding. The native
+check reads the first snapshot again after the original source changes.
+The hosted runner also exercises a separate caller SSDT and Buffers of
+zero, one and 256 bytes. At 257 bytes the constructor reports Capacity
+before Store. A serialized method requiring synchronization, a failed
+source lookup, CopyObject, a String source and other region types produce
+no serial Buffer write. A Field read on the source side stops first.
+[Native fixture](../../../../../../tools/acpi-method-canary/serial_store_buffers.omg)
+
+ACPICA 20250404's simulated region handler received Word protocol writes
+at offset 0x20. Its source Buffer remained 00 00 54 16 CC after the first
+write and read back as 00 00 5A 16 CC after the explicit byte update.
