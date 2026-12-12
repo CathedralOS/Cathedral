@@ -34,7 +34,23 @@ platform's PCI interrupt routing information for the enumerated function.
 ### Delivery to the local APIC
 
 The 120-byte MADT for these q35 boots described I/O APIC 0 at `0xfec00000`,
-GSI base 0 and enabled CPU APIC ID 0. The controller returned `0x00170020`
+GSI base 0 and enabled CPU APIC ID 0. The EFI probe now reads the complete MADT through the live EFI memory map.
+It requires a unique I/O APIC at this address and GSI base, an enabled xAPIC
+CPU 0 and an effective local APIC address of `0xfee00000`. It walks to the
+end of the table so a later duplicate or address override is visible. The
+same native check accepts the captured table on standard input.
+
+```sh
+build/edu-register-canary/omega-program madt < madt.bin
+```
+
+With a second CPU, OVMF supplied another processor record and the EFI check
+also passed. Checksummed table variants accepted a valid local APIC address
+override and rejected duplicate controllers, duplicate CPU 0, conflicting
+overrides, a disabled CPU 0, a missing controller, a wrong address or GSI
+base and a malformed entry length.
+
+The controller returned `0x00170020`
 from IOAPICVER (24 inputs). A native canary checks the board's physical
 fixed-delivery entry encoding, GSI bounds, polarity and trigger bits, and the
 status checks needed before replacing an existing masked entry.
@@ -205,7 +221,11 @@ The platform parser verifies each complete checksum. Corrupting the final byte
 of the copied DSDT must produce a checksum error.
 
 Build the guest from the repository root and copy it into an empty ESP directory.
-The table-chain-only version passed all four boots with stock Omega `ab36a529ac6`.
+Stock Omega `f9741def776` builds the complete probe including both AML
+methods, the live MADT walk and the register transfers. Use that revision
+to reproduce the six QEMU 8.2.2 placements below.
+
+The earlier table-chain-only version passed all four boots with stock Omega `ab36a529ac6`.
 For the larger method interpreter, that revision and `f57df1e5d5c` stop during
 register allocation. The full probe passed all four boots with Omega
 `c7cc604068e` and the installed-symbol padding verification change recorded
