@@ -14,14 +14,30 @@ Modules by responsibility:
 - [delegation.omg](process/delegation.omg): handles MANAGEMENT_GRANT, MANAGED_TASK, TERMINATE_TASK, LAUNCH_STATUS, plus test words >906 for layout control, placement snapshots, arrangement staging, and synthetic launch receipts.
 - [inspection.omg](process/inspection.omg): test-only owner commands >900 to inspect last presented packets, erasure counts, frame demand/visibility, and active cursors.
 
-Run the live IPC tests against both the Omega matrix and the Rust comparison matrix:
+## Testing in one boot
 
-```powershell
-python tools/boot-harness-rs/matrix_composition_test.py --omega
-python tools/boot-harness-rs/matrix_composition_test.py --upstream
-python tools/boot-harness-rs/matrix_composition_test.py
-```
+Run the [Omega boot harness](../../../../tools/boot-harness-rs/README.md)
+with `omega-matrix-test` for the top-level Matrix and `omega-matrix-upstream-test`
+for the same Matrix and three peers under a parent. Both use the installed
+runtime. In the nested case, the parent supplies a synthetic display and input
+over the launch connector. The kernel still handles process startup, memory,
+IPC and teardown.
 
-Omega profiles build Rust peers with `omega-matrix` (shared v4 transport; the Rust comparison matrix keeps copied IPC). [native/link.json](native/link.json) requests a 24-page stack for the 5-slot World, funded with 17 channels at top level or 18 nested (child channels/bells, listener bells, owner bell, parent bell, plus two spare for exhaustion tests). [Rust fixtures](../../../../source-rs/distribution/lab/matrix-composition/README.md) detail every check: service transfers, forged/bad requests, sibling isolation, stale views, restarts, interrupted handoffs, rollback, subtree reclaim, surface quotas/clipping/erasures, frame demand, input groups/descriptions/retirement/producers/capacity/cursors, layout control/reissue, sibling management, launch receipts, and nested coordinate translation, key attenuation, resize/revoke/regrant, and upstream channel lifecycle.
+The [supervisor](driver/process/nested.omg) starts two successive parents
+with the same launch loans. Each [parent](driver/process/parent.omg) runs
+three rounds of [service checks](driver/process/behavior.omg), collecting
+each subtree and checking its budget. It starts one last replacement,
+queries its view and exits with descendants still live. The supervisor
+checks that the kernel reclaims the whole tree.
 
-This proves an Omega matrix on the common runtime, but its storage grant tests endpoint ownership only (no filesystem or realms), its top-level display is 12 virtual surfaces with no framebuffer, and its synchronous parent poll would block local work behind a slow parent (unlike the stock desktop's async parent handling). Normal F5 still runs the Rust matrix host.
+The [restart checks](driver/process/restart.omg) keep the old handle numbers
+in the parent and try them after the next owner connection opens. A failure
+prints `MC_FAIL=` and a six-digit code. Code 7009 means the original handles
+failed their live checks. Codes 7010 through 7014 mean that cancellation,
+owner send, mailbox writer lookup, mailbox reader lookup or notification,
+respectively, returned something other than `BAD_HANDLE`. The replacement
+must still serve requests. See [subtree lifetime](../../../../wiki/spec/execution/components_and_matrices.md#matrix-failure-and-subtree-lifetime).
+
+Storage checks cover endpoint ownership. The display uses virtual surfaces.
+Use the desktop suites for filesystem persistence and framebuffer output.
+The synchronous upstream poll can block local work behind a slow parent.
