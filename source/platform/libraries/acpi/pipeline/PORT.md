@@ -213,3 +213,17 @@ object. ACPICA and the pinned Rust interpreter return type 9 through both
 names in an 89-byte DSDT. Obtaining
 ownership also requires the shared FACS handshake and the host mutex.
 [Global Lock contract](../ADAPTER.md#facs-global-lock-exchange) · [Executable checks](../../../../../tools/acpi-method-canary/predefined_lock.omg)
+
+## Loading a definition block from an AML Buffer
+
+`secondary_tables::append_buffer` accepts a Buffer object ID, source unit
+and budgets on an initialized Program. It snapshots the logical Buffer,
+validates the SSDT signature, declared length and checksum, and appends
+only the declared TermList. An alias resolves to the same source. The
+256-byte Buffer limit leaves up to 220 bytes of AML after the header.
+An invalid input leaves the source ledger and namespace intact.
+
+An iASL DSDT supplies a 43-byte SSDT through its Buffer alias. Both integer
+widths install `\XVAL = 42` from its seven AML bytes. The same source unit
+can be retried after the Buffer is materialized. Five trailing bytes stay
+outside the installed table. [Executable fixture](../../../../../tools/acpi-method-canary/load_operands.omg)

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // iASL DSDT with an intact 43-byte SSDT in an AML Buffer.
 use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/byte_storage.omg;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/secondary_tables.omg;
 use {execution}/execution_model.omg as exec;
 use {integers}/integers.omg;
 use {pipeline}/program.omg;
@@ -37,6 +41,7 @@ const READ: u32 = 0x44414552;
 const CNTR: u32 = 0x52544e43;
 public machine check() -> bool {
     width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+        && buffer_install(|integers|::IntegerSize::FourBytes) && buffer_install(|integers|::IntegerSize::EightBytes)
 }
 machine width(size: |integers|::IntegerSize) -> bool {
     mutable input: [u8; 1024];
@@ -64,4 +69,40 @@ machine rejected(input: [u8; 1024], size: |integers|::IntegerSize, name: u32, ex
     let st: @mutable |program|::Program = @mutable prepared.program;
     let reason: bool = |methods|::error(|methods|::call(st, size, name), expected);
     prepared.outcome == |model|::Outcome::Success && reason && |methods|::number(|methods|::call(st, size, CNTR), 0)
+}
+
+machine buffer_install(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    // Five zero-filled trailing buffer bytes lie beyond the table's declared 43.
+    input[8] = 48;
+    mutable prepared: |init|::Initialized = |init|::prepare_firmware(input, BODY.length, 1, size, 256, 256, |model|::DebugOutput::RequireService);
+    let state: @mutable |program|::Program = @mutable prepared.program;
+    let source: |model|::Lookup = |namespace|::get(state.store.space, |methods|::path(0x57454956));
+    let added: |init|::LoadResult = |secondary_tables|::append_buffer(state, 2, source.object, 128, 128);
+    let found: |model|::Lookup = |namespace|::get(state.store.space, |methods|::path(0x4c415658));
+    let value: bool = match |namespace|::object_at(state.store.space, found.object).value {
+        |model|::Value::Integer { number } -> number == 42, _ -> false
+    };
+    let owned: |byte_storage|::ByteResult = |byte_storage|::materialize(@state.source, state.length, state.unit, @mutable state.store, source.object);
+    let retried: |init|::LoadResult = |secondary_tables|::append_buffer(state, 2, source.object, 128, 128);
+    let integer: |init|::LoadResult = |secondary_tables|::append_buffer(state, 3, found.object, 128, 128);
+    let rejected: bool = match integer.outcome { |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |exec|::ExecutionOutcome::UnsupportedValue, _ -> false };
+    let admitted: bool = prepared.outcome in |init|::InitializationOutcome::Loaded && source.outcome == |model|::Outcome::Success && added.outcome in |init|::InitializationOutcome::Loaded && value
+        && found.outcome == |model|::Outcome::Success && owned.outcome == |byte_storage|::ByteOutcome::Success && retried.outcome in |init|::InitializationOutcome::Loaded && retried.steps == 0
+        && state.length == BODY.length + 7 && state.sources.count == 2 && rejected;
+    input[18] = 0;
+    let bad_sum: bool = bad_header(input, size, |exec|::ExecutionOutcome::BadEncoding);
+    input[13] = 64;
+    admitted && bad_sum && bad_header(input, size, |exec|::ExecutionOutcome::Truncated)
+}
+machine bad_header(input: [u8; 1024], size: |integers|::IntegerSize, expected: |exec|::ExecutionOutcome) -> bool {
+    mutable prepared: |init|::Initialized = |init|::prepare_firmware(input, BODY.length, 1, size, 256, 256, |model|::DebugOutput::RequireService);
+    let state: @mutable |program|::Program = @mutable prepared.program;
+    let source: |model|::Lookup = |namespace|::get(state.store.space, |methods|::path(0x57454956));
+    let count: u64 = state.store.space.count;
+    let result: |init|::LoadResult = |secondary_tables|::append_buffer(state, 2, source.object, 128, 128);
+    let rejected: bool = match result.outcome { |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == expected, _ -> false };
+    rejected && state.sources.count == 1 && state.length == BODY.length && count == state.store.space.count
+        && |methods|::error(|methods|::call(state, size, BLOD), expected)
 }
