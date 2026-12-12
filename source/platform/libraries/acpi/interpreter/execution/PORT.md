@@ -362,6 +362,20 @@ The original `tests/operation_region.rs::test_region_in_method` declares a Syste
 
 When evaluation of a named Field operand requires a region read, the request identifies the same Field and OperationRegion with a Read operation. A separate DSDT declares a word field at bit 7 inside READ, then returns it through an alias. Its caller receives the 0x60000 address and eight-bit field after the private names retire. ACPICA returned zero from its initially empty simulated region.
 
+An integer-producing arithmetic operator can also reach a named Field as its
+result destination. The request includes the normalized value at the first
+write that needs a region service. Divide presents the remainder before the
+quotient. When the remainder target is ordinary RAM, its successful change
+survives a later quotient request. Increment and Decrement first report the
+named Field read. A source Field read or a zero divisor prevents any result
+write from being reported.
+
+In a 308-byte DSDT with two adjacent WordAcc fields, ACPICA 20250404 wrote 22
+for addition, 2 for the remainder of 17 / 5, 3 for its quotient, and 4 for
+Ones + 5 after width normalization. Cathedral reports those values and their
+respective word offsets at both integer widths.
+[Arithmetic Field requests](../../../../../../tools/acpi-method-canary/arithmetic_region_requests.omg)
+
 ## Bank selection at the Field service boundary
 
 A named BankField read or integer Store retains two ordered parts of the
