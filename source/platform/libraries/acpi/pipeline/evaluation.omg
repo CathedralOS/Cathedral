@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Named evaluation adapted from rust-osdev/acpi 257aa561, copyright 2018 Isaac Woods.
+use program.omg;
+use package_field_initializers.omg as field_members;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {execution}/engine.omg;
+use {integer_helpers}/integers.omg;
+
+// Object identities belong to the supplied Program. Looking up a FieldUnit
+// returns the descriptor and never performs a region read.
+public data Evaluation [copy] {
+    case Absent;
+    case LookupFailure(reason: |model|::Outcome, path: |model|::Path);
+    case Object(object_id: u64);
+    case Method(result: |engine|::ExecutionResult);
+}
+public machine evaluate_if_present(
+    state: @mutable |program|::Program,
+    path: |model|::Path,
+    arguments: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> Evaluation {
+    transition {
+        !state.loaded || (state.initialized_for_width && state.initial_size != size) ->
+            Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
+        state.length > 1024 || count > 7 || budget > 1024 -> Evaluation::LookupFailure { reason: |model|::Outcome::Capacity, path: path },
+        _ -> {
+            let parent: |namespace|::ContainingLevel = |namespace|::containing_level(@state.store.space, path);
+            transition parent.outcome {
+                |model|::Outcome::Success -> resolve_object(state, path, arguments, count, size, budget),
+                _ -> Evaluation::LookupFailure { reason: parent.outcome, path: parent.path }
+            }
+        }
+    }
+}
+machine resolve_object(
+    state: @mutable |program|::Program,
+    path: |model|::Path,
+    arguments: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> Evaluation {
+    let found: |model|::Lookup = |namespace|::locate(state.store.space, path);
+    let id: u64 = found.object;
+    transition {
+        found.outcome == |model|::Outcome::MissingLevel -> Evaluation::Absent,
+        found.outcome != |model|::Outcome::Success -> Evaluation::LookupFailure { reason: found.outcome, path: path },
+        !|namespace|::entry_at(state.store.space, found.index).has_object -> Evaluation::Absent,
+        id >= state.store.space.object_count || id >= 64 -> Evaluation::LookupFailure { reason: |model|::Outcome::InvalidState, path: path },
+        _ -> {
+            let value: |model|::Value = state.store.space.objects[id].value;
+            transition value {
+                |model|::Value::Method { flags, body } -> {
+                    let executed: |engine|::ExecutionResult = |program|::run_program(state, path, arguments, count, size, budget);
+                    Evaluation::Method { result: executed }
+                },
+                _ -> {
+                    let selected: |model|::Outcome = |field_members|::select(@mutable state.store, @state.wide_members, size, 0);
+                    match selected {
+                        |model|::Outcome::Success -> Evaluation::Object { object_id: id },
+                        _ -> Evaluation::LookupFailure { reason: selected, path: path }
+                    }
+                }
+            }
+        }
+    }
+}
