@@ -145,3 +145,17 @@ a module local. Both engines returned 0x24. An appended infinite loop exhausts
 one 256-turn table budget and discards the earlier writes. Executed control
 blocks currently admit executable terms. A namespace declaration inside such
 a block stops initialization at its opcode. [Initialization checks](../module_terms.omg)
+
+### Named sizes in module declarations
+
+The pinned 144-byte package.asl TermList declares BAL while LEN holds five
+and BAZ after a Store changes LEN to ten. The hosted runner reads LEN back
+as ten. The native fixture checks both package lengths and every member
+against ACPIExec 20250404. BAL contains 1, 2, 3, 4 and one uninitialized
+slot. BAZ contains 4, 11, 16 and seven uninitialized slots.
+
+A second table uses an alias and a root-qualified count from a child Device.
+It checks zero-filled buffers, a longer buffer initializer and validated
+surplus package members. MAIN returns 0x30312 in Cathedral and ACPIExec.
+The declaration-only loader retains its width-independent profile.
+[Fixtures](../module_sized_data.omg)

@@ -424,6 +424,11 @@ Module If/Else and While now share the same bounded interpreter as method
 control flow. The pinned while.asl fixture matches ACPIExec across four
 module variables. [Control-flow observations](tools/acpi-method-canary/upstream/README.md#module-control-flow)
 
+The width-aware module loader snapshots named Integer sizes for Buffer and
+VarPackage declarations. The pinned package.asl reproduces both package
+sizes and all 15 members around a Store to the size object.
+[Original table and bounds](tools/acpi-method-canary/upstream/README.md#named-sizes-in-module-declarations)
+
 For ACPI-004 the bounded loader now applies namespace search rules to the
 source of an Alias, with [nested-scope checks](source/platform/libraries/acpi/aml/PORT.md#alias-source-lookup).
 The canonical loader retains iASL's constant-false External declarations as

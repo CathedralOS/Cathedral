@@ -164,7 +164,7 @@ public machine load_step(
         value: @mutable |model|::LoadState,
         at: u64
     ) -> |model|::Outcome {
-        let result: |model|::Outcome = name_declaration(input, value, at);
+        let result: |model|::Outcome = name_declaration(input, value, at, 0);
         result
     }
 
@@ -314,22 +314,43 @@ machine declared_name(
 ) -> |model|::PathResult {
     |names|::declared(@input[..], end, at, scope)
 }
+// Initialization knows the system Integer width and may consult a previously
+// initialized Integer for a BufferSize or VarPackage NumElements operand.
+public machine load_initialized_step(
+    input: @[u8; 1024],
+    state: @mutable |model|::LoadState,
+    definitions: @mutable |model|::MethodDefinitions,
+    width_mask: u64
+) -> |model|::Outcome {
+    let token: |model|::Read = |bytes|::opcode(input, state.end, state.at);
+    transition {
+        width_mask != 0xffffffff && width_mask != 0xffffffffffffffff -> fail(state, |model|::Outcome::InvalidState, token.offset),
+        !state.done && !state.scanning_externals && state.at < state.end && token.outcome == |model|::Outcome::Success && token.value == 0x08 ->
+            name_declaration(input, state, token.next, width_mask),
+        _ -> load_step(input, state, definitions)
+    }
+}
 machine name_declaration(
     input: @[u8; 1024],
     value: @mutable |model|::LoadState,
-    at: u64
+    at: u64,
+    width_mask: u64
 ) -> |model|::Outcome {
     let name: |model|::PathResult = declared_name(input, value.end, at, value.scope);
     transition name.outcome == |model|::Outcome::Success {
-        true -> data (input, value, name),
+        true -> data (input, value, name, width_mask),
         _ -> call_fail_0(value, name.outcome, name.offset)
     }
     machine data(
         input: @[u8; 1024],
         value: @mutable |model|::LoadState,
-        name: |model|::PathResult
+        name: |model|::PathResult,
+        width_mask: u64
     ) -> |model|::Outcome {
-        let parsed: |model|::ValueState = |values|::parse_value(input, value.end, name.next, value.unit, value.scope, value.space, false, value.value_budget);
+        let parsed: |model|::ValueState = match width_mask != 0 {
+            true -> |values|::declared_value(input, value, name.next, width_mask),
+            false -> |values|::parse_value(input, value.end, name.next, value.unit, value.scope, value.space, false, value.value_budget)
+        };
         transition parsed.outcome == |model|::Outcome::Success {
             true -> put(value, name, parsed),
             _ -> call_fail_1(value, parsed.outcome, parsed.offset)
