@@ -104,3 +104,22 @@ ACPICA 20250404 stored an empty String into a four-byte named Buffer holding
 empty-String rule precedence would leave a zero-length Buffer at the same
 object identity. The two choices differ for existing field offsets and
 subsequent SizeOf results.
+
+### Which compatibility claims may Cathedral firmware clients make through `_OS` and `_OSI`?
+
+The AML library creates the five standard namespace scopes. The pinned Rust
+constructor also installs a legacy OS name and a native method that answers
+selected operating-system and feature queries. Those answers can select
+different device initialization paths in firmware. The port excludes OS
+impersonation as a default. The firmware boot specification and ACPI partition
+contract assign platform policy separately and specify no approved identity
+or interface list. [Firmware boot](wiki/boot/01_firmware.md) · [ACPI partition contract](source/platform/libraries/acpi/partitions.json) · [Compatibility policy](source/platform/libraries/acpi/PORT.md)
+
+Should all supported platforms use a single published interface list, or may
+a selected platform profile supply a reviewed list and a legacy identity for
+that platform? A common list gives firmware consistent branch selection.
+Per-platform lists can support machines that select initialization paths by
+identity, and require evidence for every advertised interface. The recommended
+choice is a reviewed per-platform list with an explicit opt-in for a legacy
+identity. The library can continue parsing tables while this decision is open.
+[Predefined namespace boundary](source/platform/libraries/acpi/aml/PORT.md#constructing-namespace-names-and-entries)

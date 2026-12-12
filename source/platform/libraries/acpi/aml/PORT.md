@@ -431,6 +431,23 @@ Other well-formed names pass through as in the source pin. The static loader
 shares the ancestor walk and retains its existing ability to reopen an entry
 or create a local scope.
 
+## Constructing namespace names and entries
+
+A name can retain an ordered component slice, or hold a resolved bounded path.
+The single-segment constructor preserves all four NameSeg bytes. Namespace
+child lookup and field declarations both pass that relative path to the same
+scope-aware validator. Empty levels record the requested kind. Ordinary
+object bindings and aliases use the same entry constructor, with their alias
+flag set independently of the shared object identity.
+
+The native loader and pinned Rust constructors agree on six fresh level
+kinds, both alias flags, and three single-segment names. Additional controls
+check invalid segments and error ordering for relative scopes. The aggregate
+and AML source inventories cover all 52 anchors in the pinned namespace file.
+Five of these describe the Rust host's Unicode tree printer. The predefined
+namespace still needs host compatibility choices and a global lock provider.
+[Construction checks](../../../../../tools/acpi-loader-canary/namespace_construction.omg)
+
 ## Containing namespace levels
 
 For an absolute object name, the namespace returns the index of its

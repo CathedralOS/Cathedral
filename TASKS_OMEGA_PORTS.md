@@ -417,6 +417,8 @@ search predicate across namespace, interpreter and routing lookups.
 Raw AML name formatting now preserves the original components, including interior
 prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-text.PORT.md#ordered-component-text)
 
+Name and entry construction now shares the same segment and alias representation in the loader and field parser. [Source coverage and remaining host policy](source/platform/libraries/acpi/aml/PORT.md#constructing-namespace-names-and-entries)
+
 The namespace cursor traverses levels in NameSeg byte order and supports
 skipping a subtree. Five complete visit sequences match the pinned Rust
 traversal. [Cursor semantics and checks](source/platform/libraries/acpi/aml/PORT.md#namespace-level-traversal)
