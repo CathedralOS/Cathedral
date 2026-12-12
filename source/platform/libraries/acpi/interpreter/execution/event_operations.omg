@@ -2,63 +2,10 @@
 // Adapted from rust-osdev/acpi 257aa561, src/aml/mod.rs (Reset, Signal, Wait).
 // The caller has exclusive access to this Program during synchronous execution.
 use {aml}/model.omg;
-use {aml}/object_queries.omg;
+use supername_operands.omg;
 use execution_model.omg as exec;
-use execution_names.omg;
-use generic_values.omg;
 use operands.omg;
 use {integer_helpers}/integers.omg;
-
-public machine expects_location(
-    frame: @|exec|::Frame,
-    token: u64
-) -> bool {
-    let op: |exec|::Operation = |operands|::current_operation(frame);
-    // ReferenceTypeOpcode expressions supply their object through normal retirement.
-    op.opcode >= 0x5b24 && op.opcode <= 0x5b26 && op.count == 0 && token != 0x71 && token != 0x83 && token != 0x88
-}
-
-public machine location(
-    input: @[u8; 1024],
-    store: @|model|::ObjectStore,
-    frame: @mutable |exec|::Frame,
-    token: |model|::Read
-) -> |exec|::ExecutionOutcome {
-    let parsed: |exec|::TargetResult = |execution_names|::parse_target(input, @store.space, frame);
-    transition {
-        token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
-        parsed.outcome != |exec|::ExecutionOutcome::Success -> parsed.outcome,
-        _ -> {
-            let result: |exec|::ExecutionOutcome = match parsed.target {
-                |exec|::Target::Named { object_id } -> |operands|::contribute_operand(frame, |exec|::Operand::Object { object_id: object_id }),
-                |exec|::Target::Local { local_index } ->
-                    match local_index < 8 {
-                        true -> {
-                            let operand: |exec|::Operand = |generic_values|::binding_operand(frame.locals[local_index]);
-                            |operands|::contribute_operand(frame, operand)
-                        },
-                        false -> |exec|::ExecutionOutcome::InvalidTarget
-                    },
-                |exec|::Target::Argument { argument_index } ->
-                    match argument_index < 7 {
-                        true -> {
-                            let operand: |exec|::Operand = |generic_values|::binding_operand(frame.arguments[argument_index]);
-                            |operands|::contribute_operand(frame, operand)
-                        },
-                        false -> |exec|::ExecutionOutcome::InvalidTarget
-                    },
-                _ -> |exec|::ExecutionOutcome::InvalidTarget
-            };
-            transition result == |exec|::ExecutionOutcome::Success {
-                true -> {
-                    frame.pc = parsed.next;
-                    result
-                },
-                false -> result
-            }
-        }
-    }
-}
 
 public machine retire(
     store: @mutable |model|::ObjectStore,
@@ -66,23 +13,15 @@ public machine retire(
     op: |exec|::Operation,
     timeout: u64
 ) -> |exec|::ExecutionOutcome {
-    transition op.operands[0] {
-        |exec|::Operand::Object { object_id } -> {
-            let found: |model|::ReferenceState = |object_queries|::resolve_object(@store.space, object_id, 64);
-            transition {
-                found.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(found.outcome),
-                found.object >= store.space.object_count || found.object >= 64 -> |exec|::ExecutionOutcome::InvalidState,
-                _ -> {
-                    let value: |model|::Value = store.space.objects[found.object].value;
-                    match value {
-                        |model|::Value::Event { pending_signals } -> update(store, frame, found.object, op.opcode, pending_signals, timeout),
-                        _ -> |exec|::ExecutionOutcome::UnsupportedValue
-                    }
-                }
+    let found: |exec|::ValueResult = |supername_operands|::object(store, op.operands[0]);
+    transition {
+        found.outcome != |exec|::ExecutionOutcome::Success -> found.outcome,
+        found.object >= 64 -> |exec|::ExecutionOutcome::InvalidState,
+        _ ->
+            match found.value {
+                |model|::Value::Event { pending_signals } -> update(store, frame, found.object, op.opcode, pending_signals, timeout),
+                _ -> |exec|::ExecutionOutcome::UnsupportedValue
             }
-        },
-        |exec|::Operand::Uninitialized -> |exec|::ExecutionOutcome::Uninitialized,
-        _ -> |exec|::ExecutionOutcome::UnsupportedValue
     }
 }
 
