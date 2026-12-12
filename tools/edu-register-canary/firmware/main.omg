@@ -3,9 +3,10 @@ use {gcd}/memory.omg as gcd;
 use guest_tables.omg;
 use {tables}/sdt.omg;
 use {q35}/table_methods.omg;
-use {q35}/interrupt_model.omg;
-use {q35}/routing_table.omg;
-use {q35}/link_current.omg;
+use {board_routing}/interrupt_model.omg;
+use {board_routing}/table_methods.omg as board_methods;
+use {board_routing}/endpoint.omg as board_endpoint;
+use {board_routing}/link_current.omg;
 use {omega}/language/core/collections/byte_observation.omg as bytes;
 use config_snapshot.omg;
 use guest_registers.omg;
@@ -96,10 +97,10 @@ machine probe(
             && extended.error == |headers|::ERROR_CHECKSUM {
         true -> {
             let input: @[u8] = @dsdt[0..length];
-            let packages: |interrupt_model|::Packages = |table_methods|::selected(input);
+            let packages: |interrupt_model|::Packages = |board_methods|::selected(input);
             transition packages {
                 |interrupt_model|::Packages::Selected {apic_start, apic_end, pic_start, pic_end} -> match apic_start < apic_end && apic_end <= length && |table_methods|::checked(input, packages, false) {
-                    true -> probe_endpoint(active, st, input, @dsdt[apic_start..apic_end]),
+                    true -> probe_endpoint(active, st, input),
                     false -> |hw_io|::qemu_debug_exit(0x12u32)
                 },
                 _ -> |hw_io|::qemu_debug_exit(0x12u32)
@@ -110,7 +111,7 @@ machine probe(
 }
 
 machine probe_endpoint(active: @|firmware|::EfiBootSession in |session|::EfiBootSession::Active,
-    st: @|firmware|::EfiSystemTable in |session|::FirmwareArrival, dsdt: @[u8], package: @[u8])
+    st: @|firmware|::EfiSystemTable in |session|::FirmwareArrival, dsdt: @[u8])
     requires address::Bound == 18446744073709551616
     reaches |boot|::UefiBootServices + |assembly|::PortIo + |extent|::ExtentRootProvider
     invokes |layout|::ResourceProfileSupply<|table_views|::EfiFirmwareTableRole>
@@ -127,7 +128,7 @@ machine probe_endpoint(active: @|firmware|::EfiBootSession in |session|::EfiBoot
     transition endpoint {
         |edu_discovery|::Endpoint::Found { device, function, base, pin } -> match device < 32 && function < 8 {
             true -> {
-                let irq: |link_current|::Current = |routing_table|::endpoint_irq(dsdt, package, device, pin);
+                let irq: |link_current|::Current = |board_endpoint|::interrupt(dsdt, device, pin);
                 let restored: u32 = |config|::read32(0, device, function, |pci|::REG_BAR0);
                 let command: u16 = |config|::read16(0, device, function, |pci|::REG_COMMAND_STATUS);
                 let id: u32 = |config|::read32(0, device, function, |pci|::REG_VENDOR_DEVICE);
