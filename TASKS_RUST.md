@@ -10840,8 +10840,8 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   completed the 43 or 39 desktop steps. Across 16 saves per build, median
   provider elapsed time was 74.8 vs 75.7 ms and CPU time was 65.7 vs 65.3 ms.
   Each depth wrote the same sectors and flushed twice in both variants.
-  The full Notes workload has yet to show a repeatable latency reduction.
-  Batching the four ATA alternate-status reads per settle reduced the median
+  The full Notes workload showed no repeatable latency reduction from the
+  BLAKE3 change. Batching the four ATA alternate-status reads per settle reduced the median
   Notes PUBLISH across four interleaved fresh/cold boot pairs from 80.8 to
   61.7 ms elapsed and from 66.9 to 52.6 ms provider CPU. QEMU used identical
   seeded media and applications. Only the kernel and storage ELF varied.
