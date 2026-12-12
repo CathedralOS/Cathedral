@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// The pipeline owns source snapshots. Method execution yields here only after
+// both operands of Load have been evaluated, including a computed target.
+use {omega}/language/core/math/nat.omg;
+use program.omg;
+use secondary_tables.omg;
+use table_sources.omg;
+use module_initialization.omg as init;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {execution}/runtime_model.omg;
+use {execution}/engine.omg;
+use {execution}/execution_names.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/targets.omg;
+use {execution}/operands.omg;
+use {integer_helpers}/integers.omg;
+
+machine run(
+    state: @mutable |program|::Program,
+    path: |model|::Path,
+    args: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> |engine|::ExecutionResult {
+    mutable runtime: |runtime_model|::Runtime;
+    let started: |exec|::ExecutionOutcome = |engine|::begin_method(
+        @state.source,
+        state.length,
+        state.unit,
+        @mutable state.store,
+        @state.definitions.entries,
+        path,
+        args,
+        count,
+        size,
+        budget,
+        @mutable runtime
+    );
+    transition started == |exec|::ExecutionOutcome::Success {
+        false -> |engine|::admission_failure(started),
+        true -> {
+            runtime.table_service = state.initialized_for_width && !state.device_initialization_started;
+            drive(state, @mutable runtime, budget);
+            |engine|::finish_method(@mutable state.store, @runtime, size)
+        }
+    }
+}
+machine drive(
+    state: @mutable |program|::Program,
+    runtime: @mutable |runtime_model|::Runtime,
+    remaining: u64
+)
+    terminates by remaining
+{
+    let before: u64 = runtime.steps;
+    _ = |engine|::execution_run_scan(@state.source, @mutable state.store, @state.definitions.entries, runtime, 0, remaining);
+    transition runtime.table_request {
+        |runtime_model|::TableRequest::None -> {
+        },
+        |runtime_model|::TableRequest::Buffer { bytes, length, target } -> {
+            runtime.table_request = |runtime_model|::TableRequest::None;
+            transition runtime.steps > before && runtime.steps - before < remaining {
+                false -> {
+                    runtime.outcome = |exec|::ExecutionOutcome::WorkLimit;
+                },
+                true -> {
+                    let fuel: u64 = remaining - (runtime.steps - before);
+                    let prior: u64 = runtime.steps;
+                    runtime.outcome = install(state, runtime, @bytes, length, target, fuel);
+                    transition runtime.outcome == |exec|::ExecutionOutcome::Success && runtime.steps >= prior && runtime.steps - prior <= fuel {
+                        true -> {
+                            let rest: u64 = fuel - (runtime.steps - prior);
+                            drive(state, runtime, rest)
+                        },
+                        false -> {
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+machine install(
+    state: @mutable |program|::Program,
+    runtime: @mutable |runtime_model|::Runtime,
+    bytes: @[u8; 256],
+    length: u64,
+    target: |exec|::Target,
+    fuel: u64
+) -> |exec|::ExecutionOutcome {
+    let base: u64 = runtime.frames[0].namespace_base;
+    transition {
+        base > state.store.space.count || state.store.space.count > 32 || runtime.count == 0 || runtime.count > 4 || length < 36 || length > 256 ->
+            |exec|::ExecutionOutcome::InvalidState,
+        |table_sources|::loaded_buffer(@state.sources, @state.source, bytes, length, 0) -> |exec|::ExecutionOutcome::InvalidTarget,
+        state.sources.count >= 16 -> |exec|::ExecutionOutcome::Capacity,
+        _ -> stage(state, runtime, base, target, bytes, length, fuel)
+    }
+}
+machine stage(
+    state: @mutable |program|::Program,
+    runtime: @mutable |runtime_model|::Runtime,
+    base: u64,
+    target: |exec|::Target,
+    bytes: @[u8; 256],
+    length: u64,
+    fuel: u64
+) -> |exec|::ExecutionOutcome
+    requires length >= 36 && length <= 256
+{
+    // Install in the permanent namespace. Keep private objects and their IDs
+    // alive, then put their bindings back above the new permanent entries.
+    mutable staged: |program|::Program = $state;
+    staged.store.space.count = base;
+    let unit: u64 = |table_sources|::next_unit(@state.sources, 0);
+    let image: [u8; 256] = $bytes;
+    let loaded: |init|::LoadResult = |secondary_tables|::append(@mutable staged, unit, @image[36..length], fuel, fuel);
+    runtime.steps = runtime.steps +% loaded.steps;
+    transition loaded.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> reason,
+        |init|::InitializationOutcome::NamespaceFailure { reason } -> |execution_names|::declaration_outcome(reason),
+        |init|::InitializationOutcome::Loaded -> publish(state, runtime, @mutable staged, base, target, bytes)
+    }
+}
+machine publish(
+    state: @mutable |program|::Program,
+    runtime: @mutable |runtime_model|::Runtime,
+    staged: @mutable |program|::Program,
+    base: u64,
+    target: |exec|::Target,
+    bytes: @[u8; 256]
+) -> |exec|::ExecutionOutcome {
+    let permanent: u64 = staged.store.space.count;
+    let slot: u64 = state.sources.count;
+    let count: u64 = runtime.count;
+    transition {
+        permanent < base || slot >= 16 || count == 0 || count > 4 -> |exec|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let restored: |exec|::ExecutionOutcome = restore(@state.store.space, @mutable staged.store.space, base);
+            transition restored == |exec|::ExecutionOutcome::Success {
+                false -> restored,
+                true -> {
+                    let status: |exec|::ExecutionOutcome = assign(staged, runtime, count - 1, target);
+                    transition status == |exec|::ExecutionOutcome::Success {
+                        false -> status,
+                        true -> {
+                            mutable header: [u8; 36];
+                            |table_sources|::keep_header(@mutable header, bytes, 0);
+                            staged.sources.headers[slot] = header;
+                            runtime.length = staged.length;
+                            relocate_frames(runtime, permanent - base, 0);
+                            $state = $staged;
+                            status
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+machine assign(
+    staged: @mutable |program|::Program,
+    runtime: @mutable |runtime_model|::Runtime,
+    index: u64,
+    target: |exec|::Target
+) -> |exec|::ExecutionOutcome
+    requires index < 4
+{
+    let ones: u64 = |integers|::integer_mask(staged.initial_size);
+    mutable frame: |exec|::Frame = runtime.frames[index];
+    let wrote: |exec|::ExecutionOutcome = |targets|::store_target(@staged.source, @mutable staged.store, @mutable frame, target, ones);
+    transition wrote == |exec|::ExecutionOutcome::Success {
+        false -> wrote,
+        true -> {
+            let result: |exec|::ExecutionOutcome = |operands|::contribute_integer(@mutable frame, ones);
+            runtime.frames[index] = frame;
+            result
+        }
+    }
+}
+machine restore(
+    original: @|model|::Namespace,
+    updated: @mutable |model|::Namespace,
+    at: u64
+) -> |exec|::ExecutionOutcome
+    terminates by (at, 32) -> |nat|::Nat::BoundedDistance
+{
+    let dest: u64 = updated.count;
+    transition {
+        at == original.count -> |exec|::ExecutionOutcome::Success,
+        at >= 32 || dest >= 32 -> |exec|::ExecutionOutcome::Capacity,
+        _ -> {
+            let entry: |model|::Entry = original.entries[at];
+            let found: |model|::Lookup = |namespace|::locate($updated, entry.path);
+            transition found.outcome {
+                |model|::Outcome::Success -> |exec|::ExecutionOutcome::InvalidTarget,
+                |model|::Outcome::MissingLevel -> {
+                    updated.entries[dest] = entry;
+                    updated.count = dest + 1;
+                    restore(original, updated, at + 1)
+                },
+                _ -> |execution_names|::declaration_outcome(found.outcome)
+            }
+        }
+    }
+}
+machine relocate_frames(
+    runtime: @mutable |runtime_model|::Runtime,
+    added: u64,
+    at: u64
+)
+    requires at <= 4
+    terminates by 4 - at
+{
+    transition at < runtime.count && at < 4 {
+        true -> {
+            runtime.frames[at].source_length = runtime.length;
+            runtime.frames[at].namespace_base = runtime.frames[at].namespace_base +% added;
+            runtime.frames[at].cache_count = 0;
+            relocate_frames(runtime, added, at + 1)
+        },
+        false -> {
+        }
+    }
+}

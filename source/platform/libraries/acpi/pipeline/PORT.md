@@ -227,3 +227,21 @@ An iASL DSDT supplies a 43-byte SSDT through its Buffer alias. Both integer
 widths install `\XVAL = 42` from its seven AML bytes. The same source unit
 can be retried after the Buffer is materialized. Five trailing bytes stay
 outside the installed table. [Executable fixture](../../../../../tools/acpi-method-canary/load_operands.omg)
+
+During an AML method on a width-initialized Program, Load evaluates its
+destination once and snapshots the checked Buffer. The loader stages the new
+TermList and stores Ones in the selected destination. It publishes those
+changes together and resumes the caller with the remaining method budget.
+The caller can immediately invoke newly installed methods. Existing method
+names and objects keep their identities while each active frame retains its
+own temporary bindings. A second AML load of the same header and payload
+reports InvalidTarget. Source units supplied through the host append API
+retain their documented retry semantics.
+
+In the iASL fixture the inner and outer methods declare private names.
+ACPICA and Cathedral return 5 to the outer method, and the method installed
+by the SSDT returns 49 for argument 7. Both systems preserve the result
+from the first successful load on a duplicate request. Region input,
+table catalog lookup, installation inside a table initializer, and changes
+after device initialization begins still have separate service boundaries.
+[Method and transaction checks](../../../../../tools/acpi-method-canary/table_resume.omg)

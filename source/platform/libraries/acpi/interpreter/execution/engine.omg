@@ -13,6 +13,8 @@ use operator_specs.omg;
 use field_operands.omg;
 use runtime_model.omg;
 use mutex_operations.omg;
+use table_requests.omg;
+use table_buffer.omg;
 use frames.omg;
 use execution_names.omg;
 use method_execution.omg;
@@ -41,68 +43,56 @@ public machine run_method(
     size: |integers|::IntegerSize,
     budget: u64
 ) -> ExecutionResult {
+    mutable runtime: |runtime_model|::Runtime;
+    let started: |execution_model|::ExecutionOutcome = begin_method(
+        input,
+        length,
+        unit,
+        space,
+        definitions,
+        method_path,
+        arguments,
+        count,
+        size,
+        budget,
+        @mutable runtime
+    );
+    run_started(input, space, definitions, @mutable runtime, size, budget, started)
+}
+
+public machine begin_method(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    space: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    method_path: |model|::Path,
+    arguments: @[|model|::Value; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    runtime: @mutable |runtime_model|::Runtime
+) -> |execution_model|::ExecutionOutcome {
+    // Reject an invalid call before staging caller-provided values in the store.
     let placeholders: [|execution_model|::Operand; 7];
-    let started: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, @placeholders, count, size, budget);
-    transition started.outcome == |execution_model|::ExecutionOutcome::Success {
-        true -> prepare_arguments(input, length, unit, space, definitions, method_path, arguments, count, size, budget),
-        _ ->
-            (ExecutionResult {
-                outcome: started.outcome,
-                value: |execution_model|::Slot { initialized: false, number: 0 },
-                has_value: false,
-                operand: |execution_model|::Operand::Uninitialized,
-                steps: 0,
-                fault_offset: 0
-            })
-    }
-    machine prepare_arguments(
-        input: @[u8; 1024],
-        length: u64,
-        unit: u64,
-        space: @mutable |model|::ObjectStore,
-        definitions: @[|model|::MethodDefinition; 64],
-        method_path: |model|::Path,
-        arguments: @[|model|::Value; 7],
-        count: u64,
-        size: |integers|::IntegerSize,
-        budget: u64
-    ) -> ExecutionResult {
-        let prepared: |external_arguments|::ExternalArguments = |external_arguments|::prepare_external_arguments(
-            input,
-            length,
-            unit,
-            space,
-            arguments,
-            count,
-            size
-        );
-        transition prepared.outcome == |execution_model|::ExecutionOutcome::Success {
-            true -> run(input, length, unit, space, definitions, method_path, prepared, count, size, budget),
-            _ ->
-                (ExecutionResult {
-                    outcome: prepared.outcome,
-                    value: |execution_model|::Slot { initialized: false, number: 0 },
-                    has_value: false,
-                    operand: |execution_model|::Operand::Uninitialized,
-                    steps: 0,
-                    fault_offset: 0
-                })
+    let frame: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, @placeholders, count, size, budget);
+    transition frame.outcome == |execution_model|::ExecutionOutcome::Success {
+        false -> frame.outcome,
+        true -> {
+            let prepared: |external_arguments|::ExternalArguments = |external_arguments|::prepare_external_arguments(
+                input,
+                length,
+                unit,
+                space,
+                arguments,
+                count,
+                size
+            );
+            transition prepared.outcome == |execution_model|::ExecutionOutcome::Success {
+                false -> prepared.outcome,
+                true -> begin_operands(input, length, unit, space, definitions, method_path, @prepared.operands, count, size, budget, runtime)
+            }
         }
-    }
-    machine run(
-        input: @[u8; 1024],
-        length: u64,
-        unit: u64,
-        space: @mutable |model|::ObjectStore,
-        definitions: @[|model|::MethodDefinition; 64],
-        method_path: |model|::Path,
-        prepared: |external_arguments|::ExternalArguments,
-        count: u64,
-        size: |integers|::IntegerSize,
-        budget: u64
-    ) -> ExecutionResult {
-        let result: ExecutionResult = run_operands(input, length, unit, space, definitions, method_path, @prepared.operands, count, size, budget);
-        result
     }
 }
 // Suspend a zero-argument method at an outermost Return(NameString) ending its current block.
@@ -283,112 +273,110 @@ public machine run_operands(
     size: |integers|::IntegerSize,
     budget: u64
 ) -> ExecutionResult {
-    let started: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, arguments, count, size, budget);
-    transition started.outcome == |execution_model|::ExecutionOutcome::Success {
-        true -> arguments_valid(input, length, unit, space, definitions, started.frame, arguments, count, budget),
-        _ ->
-            (ExecutionResult {
-                outcome: started.outcome,
-                value: |execution_model|::Slot { initialized: false, number: 0 },
-                has_value: false,
-                operand: |execution_model|::Operand::Uninitialized,
-                steps: 0,
-                fault_offset: 0
-            })
-    }
-    machine arguments_valid(
-        input: @[u8; 1024],
-        length: u64,
-        unit: u64,
-        space: @mutable |model|::ObjectStore,
-        definitions: @[|model|::MethodDefinition; 64],
-        frame: |execution_model|::Frame,
-        arguments: @[|execution_model|::Operand; 7],
-        count: u64,
-        budget: u64
-    ) -> ExecutionResult {
-        let valid: |execution_model|::ExecutionOutcome = execution_admit_arguments(
-            input,
-            length,
-            unit,
-            space,
-            arguments,
-            0,
-            count,
-            |execution_model|::ExecutionOutcome::Success
-        );
-        transition valid == |execution_model|::ExecutionOutcome::Success {
-            true -> execute(input, length, unit, space, definitions, frame, budget),
-            _ ->
-                (ExecutionResult {
-                    outcome: valid,
-                    value: |execution_model|::Slot { initialized: false, number: 0 },
-                    has_value: false,
-                    operand: |execution_model|::Operand::Uninitialized,
-                    steps: 0,
-                    fault_offset: 0
-                })
-        }
-    }
-    machine execute(
-        input: @[u8; 1024],
-        length: u64,
-        unit: u64,
-        space: @mutable |model|::ObjectStore,
-        definitions: @[|model|::MethodDefinition; 64],
-        frame: |execution_model|::Frame,
-        budget: u64
-    ) -> ExecutionResult {
-        let size: |integers|::IntegerSize = frame.size;
-        mutable runtime: |runtime_model|::Runtime;
-        runtime.count = 1;
-        runtime.unit = unit;
-        runtime.length = length;
-        runtime.frames[0] = frame;
-        let base: u64 = space.space.count;
-        runtime.frames[0].namespace_base = base;
-        let result: |execution_model|::ExecutionOutcome = execution_run_scan(input, space, definitions, @mutable runtime, 0, budget);
-        |namespace|::retire_created(@mutable space.space, base);
-        let finished: bool = runtime.finished;
-        let outcome: |execution_model|::ExecutionOutcome = runtime.outcome;
-        let operand: |execution_model|::Operand = runtime.result;
-        let present: bool = runtime.has_result;
-        let steps: u64 = runtime.steps;
-        let fault: u64 = runtime.fault_offset;
-        transition !finished && outcome == |execution_model|::ExecutionOutcome::Success {
-            true ->
-                (ExecutionResult {
-                    outcome: |execution_model|::ExecutionOutcome::WorkLimit,
-                    value: |execution_model|::Slot { initialized: false, number: 0 },
-                    has_value: false,
-                    operand: |execution_model|::Operand::Uninitialized,
-                    steps: steps,
-                    fault_offset: fault
-                }),
-            _ -> finish(space, size, outcome, operand, present, steps, fault)
-        }
-    }
-    machine finish(
-        space: @|model|::ObjectStore,
-        size: |integers|::IntegerSize,
-        outcome: |execution_model|::ExecutionOutcome,
-        operand: |execution_model|::Operand,
-        present: bool,
-        steps: u64,
-        fault: u64
-    ) -> ExecutionResult {
-        let scalar: |execution_model|::SlotResult = |generic_values|::integer_operand(space, size, operand);
-        ExecutionResult {
-            outcome: outcome,
-            value: scalar.slot,
-            has_value: present,
-            operand: operand,
-            steps: steps,
-            fault_offset: fault
+    mutable runtime: |runtime_model|::Runtime;
+    let started: |execution_model|::ExecutionOutcome = begin_operands(
+        input,
+        length,
+        unit,
+        space,
+        definitions,
+        method_path,
+        arguments,
+        count,
+        size,
+        budget,
+        @mutable runtime
+    );
+    run_started(input, space, definitions, @mutable runtime, size, budget, started)
+}
+machine begin_operands(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    space: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    method_path: |model|::Path,
+    arguments: @[|execution_model|::Operand; 7],
+    count: u64,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    runtime: @mutable |runtime_model|::Runtime
+) -> |execution_model|::ExecutionOutcome {
+    let frame: |execution_model|::FrameResult = execution_entry_frame(length, unit, space, definitions, method_path, arguments, count, size, budget);
+    transition frame.outcome == |execution_model|::ExecutionOutcome::Success {
+        false -> frame.outcome,
+        true -> {
+            let admitted: |execution_model|::ExecutionOutcome = execution_admit_arguments(
+                input,
+                length,
+                unit,
+                space,
+                arguments,
+                0,
+                count,
+                |execution_model|::ExecutionOutcome::Success
+            );
+            transition admitted == |execution_model|::ExecutionOutcome::Success {
+                false -> admitted,
+                true -> {
+                    mutable fresh: |runtime_model|::Runtime;
+                    fresh.count = 1;
+                    fresh.length = length;
+                    fresh.unit = unit;
+                    fresh.frames[0] = frame.frame;
+                    fresh.frames[0].namespace_base = space.space.count;
+                    $runtime = fresh;
+                    admitted
+                }
+            }
         }
     }
 }
-machine execution_run_scan(
+machine run_started(
+    input: @[u8; 1024],
+    space: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    runtime: @mutable |runtime_model|::Runtime,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    started: |execution_model|::ExecutionOutcome
+) -> ExecutionResult {
+    transition started == |execution_model|::ExecutionOutcome::Success {
+        false -> admission_failure(started),
+        true -> {
+            _ = execution_run_scan(input, space, definitions, runtime, 0, budget);
+            finish_method(space, runtime, size)
+        }
+    }
+}
+public machine admission_failure(
+    reason: |execution_model|::ExecutionOutcome
+) -> ExecutionResult {
+    mutable result: ExecutionResult;
+    result.outcome = reason;
+    result
+}
+public machine finish_method(
+    space: @mutable |model|::ObjectStore,
+    runtime: @|runtime_model|::Runtime,
+    size: |integers|::IntegerSize
+) -> ExecutionResult {
+    |namespace|::retire_created(@mutable space.space, runtime.frames[0].namespace_base);
+    let status: |execution_model|::ExecutionOutcome = match !runtime.finished && runtime.outcome == |execution_model|::ExecutionOutcome::Success {
+        true -> |execution_model|::ExecutionOutcome::WorkLimit,
+        false -> runtime.outcome
+    };
+    let scalar: |execution_model|::SlotResult = |generic_values|::integer_operand(space, size, runtime.result);
+    ExecutionResult {
+        outcome: status,
+        value: scalar.slot,
+        has_value: runtime.has_result,
+        operand: runtime.result,
+        steps: runtime.steps,
+        fault_offset: runtime.fault_offset
+    }
+}
+public machine execution_run_scan(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
     definitions: @[|model|::MethodDefinition; 64],
@@ -400,7 +388,8 @@ machine execution_run_scan(
 {
     let result: |execution_model|::ExecutionOutcome = execution_run_turn(input, space, definitions, runtime, index, limit);
     transition {
-        runtime.finished || runtime.outcome != |execution_model|::ExecutionOutcome::Success -> (runtime.outcome),
+        runtime.finished || runtime.outcome != |execution_model|::ExecutionOutcome::Success || runtime.table_request in |runtime_model|::TableRequest::Buffer ->
+            (runtime.outcome),
         index < limit -> execution_run_scan(input, space, definitions, runtime, index + 1, limit),
         _ -> (runtime.outcome)
     }
@@ -552,9 +541,20 @@ machine execution_turn(
     ) -> |execution_model|::ExecutionOutcome
         requires index < 4
     {
-        transition operation.opcode == 0x5b23 || operation.opcode == 0x5b27 {
-            true -> |mutex_operations|::retire(input, space, runtime, index, operation),
-            false -> |retire|::retire_operation(input, space, @mutable runtime.frames[index], operation)
+        transition {
+            operation.opcode == 0x5b23 || operation.opcode == 0x5b27 -> |mutex_operations|::retire(input, space, runtime, index, operation),
+            runtime.table_service && operation.opcode == 0x5b20 -> {
+                let block: |table_buffer|::DefinitionBlock = |table_requests|::definition(input, @runtime.frames[index], space, operation.operands[0]);
+                transition block {
+                    |table_buffer|::DefinitionBlock::Valid { bytes, length } -> {
+                        runtime.table_request = |runtime_model|::TableRequest::Buffer { bytes: bytes, length: length, target: operation.first_target };
+                        |execution_model|::ExecutionOutcome::Success
+                    },
+                    |table_buffer|::DefinitionBlock::HeaderError { error } -> |table_buffer|::header_outcome(error),
+                    |table_buffer|::DefinitionBlock::Failure { reason } -> reason
+                }
+            },
+            _ -> |retire|::retire_operation(input, space, @mutable runtime.frames[index], operation)
         }
     }
 }
