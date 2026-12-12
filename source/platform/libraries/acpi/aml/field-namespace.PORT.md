@@ -160,3 +160,25 @@ descriptors. Pinned Rust leaves ConnectField unfinished. ACPICA 20250404 and
 Cathedral returned FieldUnit type code 5 for all four methods across the two
 tables. These queries inspect metadata without reading device registers.
 [Executable fixtures](../../../../../tools/acpi-method-canary/field_list_controls.omg)
+
+## Connection buffers at the Field service boundary
+
+A normal GeneralPurposeIO or GenericSerialBus Field request carries a detached
+copy of its connection Buffer when the interpreter can read one. For a named
+connection, lookup starts in the Field declaration's scope and follows the
+current binding. For a literal-size inline Buffer, the retained spans must
+belong to the owning AML image and fit the declaration. Both forms use the
+ordinary Buffer rules for the logical length, zero fill and 256-byte limit.
+An unresolved name, a non-Buffer and a deferred inline size have distinct
+snapshot outcomes. The method still reports `UnresolvedRegion`.
+
+The authored table uses a device-local alias, an inline GPIO descriptor,
+a method-private Buffer, an updated named Buffer and an I²C template.
+Across a DSDT/SSDT split, the read and Store diagnostics retain the exact
+initializer bytes. Reading the named GPIO resource preserves its 0x79 0x00
+EndTag. The inline GPIO Buffer contains just the large descriptor.
+A nested method's private connection survives as copied data after both
+invocations retire their names. These bytes describe the AML operand. A
+consumer must validate the resource and its relationship to the region
+before using it to plan a transfer.
+[Native checks](../../../../../tools/acpi-method-canary/connected_fields.omg) · [ACPI 6.6 Connection](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#connection-declare-field-connection-attributes)

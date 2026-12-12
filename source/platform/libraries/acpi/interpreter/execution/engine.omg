@@ -26,6 +26,7 @@ use {integer_helpers}/integers.omg;
 use field_request.omg;
 public data ExecutionResult [copy] {
     field_request: |field_request|::Request;
+    connection: |connection_buffer|::Snapshot;
     outcome: |execution_model|::ExecutionOutcome;
     value: |execution_model|::Slot;
     has_value: bool;
@@ -34,6 +35,7 @@ public data ExecutionResult [copy] {
     fault_offset: u64;
 }
 use external_arguments.omg;
+use connection_buffer.omg;
 public machine run_method(
     input: @[u8; 1024],
     length: u64,
@@ -348,7 +350,7 @@ machine run_started(
         false -> admission_failure(started),
         true -> {
             _ = execution_run_scan(input, space, definitions, runtime, 0, budget);
-            finish_method(space, runtime, size)
+            finish_method_with_source(input, space, runtime, size)
         }
     }
 }
@@ -357,6 +359,22 @@ public machine admission_failure(
 ) -> ExecutionResult {
     mutable result: ExecutionResult;
     result.outcome = reason;
+    result
+}
+public machine finish_method_with_source(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    runtime: @|runtime_model|::Runtime,
+    size: |integers|::IntegerSize
+) -> ExecutionResult {
+    let count: u64 = runtime.count;
+    let connection: |connection_buffer|::Snapshot = match runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && count > 0
+            && count <= 4 {
+        true -> |connection_buffer|::capture(input, runtime.length, runtime.unit, store, runtime.frames[count - 1].field_operand),
+        false -> |connection_buffer|::Snapshot::None
+    };
+    mutable result: ExecutionResult = finish_method(store, runtime, size);
+    result.connection = connection;
     result
 }
 public machine finish_method(
@@ -382,7 +400,8 @@ public machine finish_method(
         operand: runtime.result,
         steps: runtime.steps,
         fault_offset: runtime.fault_offset,
-        field_request: request
+        field_request: request,
+        connection: |connection_buffer|::Snapshot::None
     }
 }
 public machine execution_run_scan(
