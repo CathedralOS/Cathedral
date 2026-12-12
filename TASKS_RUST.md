@@ -10858,6 +10858,26 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   passes. Every boot finished all 43 fresh or 39 cold steps. The revised driver
   also passed both boots on the older kernel through its scalar fallback.
 
+  Reusing the fourth alternate-status byte already returned by each 400 ns
+  settle (`delay4_status`) and deferring `time::read` until `PhaseState::Wait`
+  (preserving clock-before-status sampling on every retry poll, zero kernel
+  ABI changes) cut 29 syscalls per 4 KiB page (54 -> 25) and 5 syscalls per
+  flush (8 -> 3). Four interleaved ABBA fresh/cold `desktop-storage-latency`
+  pairs on `55e095d8` (QEMU 8.2.2 TCG, 256 MiB, Omega `62418ef9a`, identical
+  kernel, apps, and seeded media; only the storage ELF varied) measured:
+
+  | Median milliseconds (elapsed / provider CPU) | Fresh before | Fresh after | Cold before | Cold after | All before -> after |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Notes PUBLISH (8 fresh, 8 cold) | 131.8 / 105.7 | 95.3 / 71.0 | 123.6 / 92.6 | 98.3 / 80.6 | 125.6 / 97.2 -> 98.3 / 78.5 (-21.7% / -19.2%) |
+  | Durable commit (8 fresh, 8 cold) | 97.6 / 81.3 | 68.0 / 46.7 | 83.3 / 66.1 | 64.5 / 50.0 | 88.2 / 69.2 -> 64.8 / 49.2 (-26.5% / -28.9%) |
+  | Bulk ELF read >=1000 sectors (14 fresh, 14 cold) | 2248.3 / 1633.9 | 1469.4 / 1045.1 | 1977.5 / 1459.2 | 1309.7 / 917.8 | 2076.3 / 1556.8 -> 1364.8 / 998.6 (-34.3% / -35.9%) |
+
+  Both builds wrote 48/48/72/64 fresh sectors and 56/56/56/56 cold sectors
+  with two flushes per save and zero collection passes; full scenario wall
+  time dropped from 69.6/71.9 s to 64.7/62.3 s fresh and 66.5/64.4 s to
+  60.5/60.0 s cold. `volume-test` passed all three cold boots (`flushed`,
+  `reopened`, `refused`, 3x `EXACT OK`, `GUARDS OK`).
+
   Under same-CPU contention the root once retired storage during a 1,288-sector
   executable read. Its old 1,200-tick limit expired 19 ticks before the
   provider reported success. Whole-image BULK and BULK_PIN now get 1,800 ticks

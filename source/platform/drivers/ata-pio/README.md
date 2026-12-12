@@ -12,17 +12,22 @@ and LBA28 register-encoding logic from `source-rs/platform/drivers/ata-pio`.
 
 The runtime settles the selected device with four consecutive 8-bit reads
 from the ATA alternate-status port. The dedicated disk read selector returns
-the fourth byte. Kernels that reject the selector with INVALID_ARGUMENT use
-the existing four scalar reads. The volume lab checks grant denial, byte-width
-results and rejection of adjacent selectors and writes.
+the fourth byte, and the driver classifies that settled byte directly instead
+of issuing a redundant status read and clock check when the phase is already
+ready or failed. Kernels that reject the selector with INVALID_ARGUMENT use
+the four scalar reads and return the fourth byte identically. The volume lab
+checks grant denial, byte-width results and rejection of adjacent selectors
+and writes.
 
 ## Deadline sampling
 
-Each poll reads the clock before reading the alternate-status register. If
-the process loses the CPU after reading BSY, its next poll reads the clock
-and the device again before reporting a timeout. Data phases still have a
-50-tick deadline and FLUSH CACHE has 250 ticks. Ready and device-error
-status keep their existing precedence.
+Initial settled-status checks classify at elapsed 0 without reading the clock;
+only a `Wait` status anchors the clock and enters the retry loop. Each retry
+poll reads the clock before reading the alternate-status register. If the
+process loses the CPU after reading BSY, its next poll reads the clock and the
+device again before reporting a timeout. Data phases still have a 50-tick
+deadline and FLUSH CACHE has 250 ticks. Ready and device-error status keep
+their existing precedence.
 
 A matched q35/OVMF test limited the writeback disk to 80 write IOPS.
 Both traced providers parked for 56 ticks immediately after a real BSY
