@@ -221,3 +221,22 @@ suite agree with their earlier observations. A separate DSDT checks an argument
 side effect, a package write, Divide, ToInteger, ObjectType and the region
 boundary. A second table executes Store and BreakPoint during module loading.
 [Executable fixtures](../../../../../../tools/acpi-method-canary/debug_output.omg)
+
+## Event signals and waits
+
+Each Event object owns a 64-bit pending-signal count in the Program.
+Aliases and references share the same counter. Signal adds one and Reset clears
+all pending signals. Wait evaluates its timeout, then consumes one available
+signal and returns zero. A zero timeout on an empty event returns Ones in the
+current integer width. A positive or indefinite wait on an empty event
+requires the scheduler and returns UnresolvedService. Signal reports Capacity
+if the counter is full. Method-local events have invocation lifetime.
+
+A 280-byte iASL table covers paired signals, alias reset, polling, timeout
+method effects and method-local events. The pinned Rust interpreter agrees
+on repeated signals and acquiring a signaled event with a positive timeout.
+It skips the acquisition attempt for a zero timeout. Cathedral and ACPICA
+consume an available signal in that case as specified in ACPI 6.6 §19.6.149.
+The pinned interpreter also accepts a local reference from RefOf, where ACPICA
+reports AE_AML_OPERAND_TYPE. The hosted method canary checks both integer
+widths, including counter saturation, type rejection and cleanup.
