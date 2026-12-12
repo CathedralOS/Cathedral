@@ -59,3 +59,22 @@ generated bodies, selections and runner hash. They supplement the original
 Checked interpretation, constant evaluation and native execution are distinct
 stages. No native execution, hardware/firmware access, or production boot
 integration is claimed by this resource milestone.
+
+## Requests for secondary tables
+
+DefLoadTable uses the ordinary bounded evaluator for six TermArgs. The first
+five operands undergo implicit String conversion for the signature, OEM ID,
+table ID, root path and parameter path. The last operand is the parameter
+object. A complete request reaches UnresolvedService because the interpreter
+has a single supplied definition block. The table provider owns signature
+matching, root lookup and installation of an additional table. A failure
+during module initialization discards the candidate namespace.
+
+An independently assembled 235-byte DSDT records evaluation order by
+appending each argument position to a counter. ACPICA 20250404 returned
+zero for its absent table and the counter was 123456. The pinned Rust
+interpreter returned LibUnimplemented. At both integer widths Cathedral
+returned UnresolvedService and retained the same counter without installing
+a table. Additional cases cover an integer selector, an unsupported package
+selector, a missing sixth argument and module rollback.
+[LoadTable fixture](../../../../../tools/acpi-method-canary/load_table.omg)
