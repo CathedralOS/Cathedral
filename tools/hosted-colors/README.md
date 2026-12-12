@@ -12,6 +12,7 @@ Both runs should print
 
 ```text
 PASS: Colors d18b35 -> 315ca8 -> 315ca8
+PASS: Colors closed reply, reload without a second write
 PASS: Colors held save, owner queries and disconnect
 ```
 
@@ -28,7 +29,13 @@ commands. Unexpected commands, incomplete scenarios and extra writes fail.
   Enter turns amber into blue. Close by clicking the glyph. Start a fresh
   process and session with only the revision and six bytes received by
   storage. The first frame must be blue, with no second write.
-- [Storage](storage.omg) can hold the single publish. Slot 0 blocks on its
+- [Storage](storage.omg) can commit the six bytes and close the reply
+  endpoint. The kernel wakes Colors on the storage channel. The adapter
+  observes `PEER_CLOSED` and reports a transport error. Require amber with
+  a red indicator at revision 27 while the peer holds blue at revision 28.
+  Enter reloads the peer's bytes. Require blue at revision 28, a cleared
+  error, exactly two reads including startup, and one publish in total.
+- The peer can also hold the single publish. Slot 0 blocks on its
   reply and owner traffic. Slot 1 asks for LOSS and HEALTH in turn.
   [Owner](owner.omg) checks both replies, including BUSY and the original
   revision. Reject the save and require a red error indicator over the

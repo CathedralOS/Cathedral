@@ -16,6 +16,9 @@ machine entry() reaches |auth|::StandardOutput crashes? Trap terminates? {
     check(run(|scenario|::Case::Reopen, @mutable disk), "reopen saved blue");
     |console|::Console::write_line("PASS: Colors d18b35 -> 315ca8 -> 315ca8");
     disk = amber;
+    check(run(|scenario|::Case::LostReply, @mutable disk), "closed reply after commit");
+    |console|::Console::write_line("PASS: Colors closed reply, reload without a second write");
+    disk = amber;
     check(run(|scenario|::Case::Reject, @mutable disk), "owner during stalled save");
     check(run(|scenario|::Case::Disconnect, @mutable disk), "owner closed before failure");
     |console|::Console::write_line("PASS: Colors held save, owner queries and disconnect");
@@ -61,7 +64,9 @@ machine finished(host: @|scenario|::Host) -> bool {
         _ -> 3
     };
     let mutations: u64 = match host.mode { |scenario|::Case::Reopen -> 0, _ -> 1 };
+    let reads: u64 = match host.mode { |scenario|::Case::LostReply -> 2, _ -> 1 };
     host.closed && host.frames == frames && host.waits == frames && host.surfaces == 4
+        && host.reads == reads
         && host.checked_loss == (host.mode in |scenario|::Case::Reject) && host.writes == mutations
 }
 
@@ -75,11 +80,7 @@ machine execute(host: @mutable |scenario|::Host, state: @|local_state|::State,
             true -> |scenario|::reply(|operations|::Reply::Listed { status: 0, count: 1, object: 19 }),
             false -> |scenario|::failed(host)
         },
-        |operations|::Command::Read { object } -> match object == 19 {
-            true -> |scenario|::reply(|operations|::Reply::Read {
-                status: 0, revision: host.stored.revision, length: 6, bytes: host.stored.bytes }),
-            false -> |scenario|::failed(host)
-        },
+        |operations|::Command::Read { object } -> |storage|::read(host, state, object),
         |operations|::Command::Publish { object, revision, realm, bytes } ->
             |storage|::publish(host, state, object, revision, realm, bytes),
         |operations|::Command::Poll -> |display|::poll(host),
