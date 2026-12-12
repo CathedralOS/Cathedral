@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pinned PRTTST observations use the parsed namespace and each link's own _CRS.
+use {tables}/sdt.omg;
+use {tables}/headers.omg;
+use {aml}/loader.omg;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+use {routing}/model.omg as routing;
+use {routing}/routes.omg;
+use {routing}/link_resources.omg;
+use {resources}/resource_irq.omg;
+use {resources}/resource_model.omg as resources;
+
+machine check(input: @[u8]) -> bool {
+    let header: |headers|::SdtResult = |sdt|::parse(input, |headers|::SIGNATURE_DSDT);
+    transition header.error == |headers|::ERROR_OK && header.value.length == input.length && input.length >= 36 && input.length <= 1060 {
+        false -> false,
+        true -> {
+            let length: u64 = input.length - 36;
+            mutable terms: [u8; 1024];
+            copy(@input[36..input.length], @mutable terms, 0);
+            let sb: |model|::Path = |namespace|::child(|names|::root(), 0x5f42535f).value;
+            let initial: |model|::NamespaceResult = |namespace|::add_level(|namespace|::empty(), sb, |model|::LevelKind::Scope);
+            let loaded: |model|::LoadState = |loader|::load(@terms, length, 1, initial.space, 1024, 64);
+            let pci: |model|::Path = |namespace|::child(sb, 0x30494350).value;
+            let prt: |model|::Lookup = |namespace|::get(loaded.space, |namespace|::child(pci, 0x5452505f).value);
+            mutable store: |model|::ObjectStore;
+            store.space = loaded.space;
+            transition initial.outcome == |model|::Outcome::Success && loaded.outcome == |model|::Outcome::Success && prt.outcome == |model|::Outcome::Success {
+                true -> check_routes(@terms, length, @store, prt.object),
+                false -> false
+            }
+        }
+    }
+}
+
+machine copy(input: @[u8], terms: @mutable [u8; 1024], at: u64)
+    requires at <= input.length && input.length <= 1024
+    terminates by input.length - at
+{
+    transition at < input.length {
+        true -> { terms[at] = input[at]; copy(input, terms, at + 1) },
+        false -> {}
+    }
+}
+
+machine check_routes(terms: @[u8; 1024], length: u64, store: @|model|::ObjectStore, object: u64) -> bool {
+    let decoded: |routing|::Decode = |routes|::decode(store, object, 64);
+    let a: |routing|::Selection = |routes|::select(@decoded.routes, 1, 0);
+    let b: |routing|::Selection = |routes|::select(@decoded.routes, 2, 1);
+    let c: |routing|::Selection = |routes|::select(@decoded.routes, 3, 2);
+    let direct: bool = match c.target { |routing|::Target::Gsi { number } -> number == 19, _ -> false };
+    decoded.outcome == |model|::Outcome::Success && decoded.routes.count == 3
+        && link_irq(terms, length, store, a, 11) && link_irq(terms, length, store, b, 10)
+        && c.outcome == |model|::Outcome::Success && direct
+        && |routes|::select(@decoded.routes, 1, 1).outcome != |model|::Outcome::Success
+}
+
+machine link_irq(terms: @[u8; 1024], length: u64, store: @|model|::ObjectStore, row: |routing|::Selection, expected: u64) -> bool {
+    let request: |routing|::Request = |routes|::crs_request(row.target);
+    let found: |model|::Lookup = |namespace|::get(store.space, request.path);
+    transition row.outcome == |model|::Outcome::Success && request.outcome == |model|::Outcome::Success && found.outcome == |model|::Outcome::Success {
+        false -> false,
+        true -> {
+            let selected: |routing|::ResourceSelection = |link_resources|::select_buffer(terms, length, 1, store, found.object, request.source_index);
+            let number: |resources|::NumberResult = |resource_irq|::irq_at(@selected.bytes, selected.length, selected.irq.interrupts, 0);
+            let extra: |resources|::NumberResult = |resource_irq|::irq_at(@selected.bytes, selected.length, selected.irq.interrupts, 1);
+            selected.outcome == |model|::Outcome::Success && number.outcome == |resources|::Outcome::Success && number.value == expected && extra.outcome != |resources|::Outcome::Success
+        }
+    }
+}
