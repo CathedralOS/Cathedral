@@ -171,4 +171,25 @@ images and cleanup. Keep the multi-boot desktop run for persistence,
 actual screen contents and input across the full stack. The workloads
 and initial build states differ, so dividing these times would give a
 misleading speedup.
+
+### Rebuilding only Colors
+
+After [#908](https://github.com/CathedralOS/Cathedral/pull/908), the first
+Colors case also reads back an uncertain save. Prime the suite, temporarily
+return revision 1 for the committed amber bytes in the [fixture](../../source/distribution/lab/omega-harnesses/colors/storage.omg)
+and check for failure in suite 3 at step 39. Restore revision 2, time a
+successful `omega-apps-test`, then repeat without editing. These are
+individual observations on the AMD host above with both apps installed.
+
+| Phase | Shared package | Separate packages |
+| --- | ---: | ---: |
+| Successful command after restoring the revision | 64.262 s | 43.441 s |
+| ESP and profile within that run | 51.165 s | 30.001 s |
+| Unchanged repeat | 20.441 s | 20.218 s |
+
+The [package split](../../source/distribution/lab/omega-harnesses/README.md#rebuilding-one-fixture)
+removed Colors from the Notes build inputs. The Notes receipt's hash and
+timestamp stayed fixed during the failing and restored runs. Both fixtures
+still ran on every successful boot. The change saves work after an edit to
+one fixture. Warm guest execution time remained about the same.
 They check the command sequence and count writes without desktop setup.
