@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// DefLoadTable evaluates five String selectors and one parameter object before
+// a supplied table catalog can look up and install a secondary definition block.
+use {aml}/model.omg;
+use {aml}/implicit_conversions.omg as conversions;
+use execution_model.omg as execution;
+use generic_values.omg;
+use named_store.omg;
+
+public machine load_table(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    op: |execution|::Operation,
+    at: u64
+) -> |execution|::ExecutionOutcome
+    requires at <= 5
+    terminates by 5 - at
+{
+    transition at < 5 {
+        true -> {
+            let operand: |execution|::Operand = op.operands[at];
+            let checked: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, operand);
+            transition checked == |execution|::ExecutionOutcome::Success {
+                false -> checked,
+                true -> {
+                    let read: |execution|::ValueResult = |generic_values|::read_value(store, operand);
+                    transition read.outcome == |execution|::ExecutionOutcome::Success {
+                        false -> read.outcome,
+                        true ->
+                            match |generic_values|::convert_value(input, store, frame, read, |conversions|::ConversionTarget::String) {
+                                |conversions|::ImplicitResult::String { length, bytes } -> load_table(input, store, frame, op, at + 1),
+                                |conversions|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+                                _ -> |execution|::ExecutionOutcome::InvalidState
+                            }
+                    }
+                }
+            }
+        },
+        false -> {
+            let parameter: |execution|::ExecutionOutcome = |generic_values|::validate_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                op.operands[5]
+            );
+            match parameter == |execution|::ExecutionOutcome::Success {
+                true -> |execution|::ExecutionOutcome::UnresolvedService,
+                false -> parameter
+            }
+        }
+    }
+}
