@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// A method owns the name binding. Data returned by value may outlive it.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+use execution_model.omg as execution;
+use package_members.omg;
+use package_literals.omg;
+use execution_names.omg;
+
+machine declare(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    next: u64
+) -> |execution|::ExecutionOutcome {
+    let name: |model|::PathResult = |names|::declared(@input[..], frame.end, next, frame.scope);
+    transition {
+        frame.operation_count != 0 -> |execution|::ExecutionOutcome::BadEncoding,
+        name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(name.outcome),
+        name.next >= frame.end -> |execution|::ExecutionOutcome::Truncated,
+        _ -> {
+            mutable initializer: |execution|::Frame = $frame;
+            initializer.pc = name.next;
+            let first: u64 = store.space.object_count;
+            let parsed: |package_members|::Parsed = |package_members|::read(input, store, @initializer, store.space, false, 0);
+            transition {
+                parsed.outcome != |execution|::ExecutionOutcome::Success -> parsed.outcome,
+                first > 64 || parsed.value.object >= parsed.value.space.object_count || parsed.value.space.object_count > 64 || parsed.value.at <= name.next || parsed.value.at > frame.end ->
+                    |execution|::ExecutionOutcome::InvalidState,
+                _ -> {
+                    mutable staged: |model|::ObjectStore = $store;
+                    staged.space = parsed.value.space;
+                    let admitted: |execution|::ExecutionOutcome = |package_literals|::members(
+                        input,
+                        @mutable staged,
+                        store,
+                        frame,
+                        first,
+                        parsed.value.space.object_count
+                    );
+                    transition admitted == |execution|::ExecutionOutcome::Success {
+                        false -> admitted,
+                        true -> {
+                            let cell: |model|::Read = |namespace|::allocate_mut(
+                                @mutable staged.space,
+                                |model|::Value::Reference {
+                                    kind: |model|::ReferenceKind::MethodName,
+                                    object_id: parsed.value.object
+                                }
+                            );
+                            let bound: |model|::Outcome = match cell.outcome == |model|::Outcome::Success {
+                                true -> |namespace|::bind_created(@mutable staged.space, frame.scope, name.value, cell.value),
+                                false -> cell.outcome
+                            };
+                            transition bound == |model|::Outcome::Success {
+                                true -> {
+                                    $store = staged;
+                                    frame.cache_count = 0;
+                                    frame.pc = parsed.value.at;
+                                    |execution|::ExecutionOutcome::Success
+                                },
+                                false -> |execution_names|::declaration_outcome(bound)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

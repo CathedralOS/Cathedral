@@ -37,6 +37,9 @@ execution rollback is a different contract. Each call records its entry count wi
 the namespace rows for its temporary BufferFields on exit and invalidates
 their object IDs. The 64-slot allocation high-water mark still applies.
 A rejected declaration publishes neither its converted backing nor its field.
+A method-local Name uses one additional object slot for its namespace binding.
+On exit the binding retires. Returned data and package elements retain their
+own slots within the same 64-object limit.
 Reclamation, deep copying, other dynamic declarations, Load/Unload and broader
 field/service execution remain separate implementation work. Their current exclusions do not bypass these bounds.
 
