@@ -140,6 +140,18 @@ both apps unchanged. The other six fixture libraries compiled for Linux
 x86-64. Their guest scenarios were not run. Format checks and source
 layout passed with 824 Omega edges and zero Rust edges.
 
+The [Notes readback cases](source/distribution/lab/omega-harnesses/README.md#notes-readback)
+require a fresh lookup after new bytes arrive under a stale revision.
+The host loses a create reply. The installed app gets an I/O error on
+a 240-byte update. Only the matching revision clears the error and the
+unsaved flag. Sending it one read early failed the native test and
+the guest at suite 4 step 52. With Omega `a2c7dfc721a`, Notes passed in
+Psi and native execution, all five cached suites passed and the ten
+installed cases reached the final marker in 16.76 s on QEMU TCG with
+OVMF. Both boots of `notes-recovery-test` passed with exact text,
+history, quota and intact guards. Format, layout (833 Omega edges, zero
+Rust), boundary and both harness and runner self-tests passed.
+
 Hosted Colors and Notes also passed in Psi and native execution. The
 hosted scenarios below exercise a missing reply after commit by closing
 the endpoint. Neither the hosted nor the one-boot suite checks persistence

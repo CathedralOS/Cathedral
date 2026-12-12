@@ -14,15 +14,20 @@ It types `hi`, presses F1 and verifies the NTS1 bytes received by the peer.
 In one run the save succeeds. In the other, the owner disconnects after the
 peer receives the record. Notes parks on storage alone. The peer closes
 its reply endpoint without sending a status. The kernel must complete the
-receive with `PEER_CLOSED` before the adapter reports a transport error. The next
-F1 must bind, list, head and read the committed note. Both runs must end
-with the original text, one confirmed object and no unsaved changes.
+receive with `PEER_CLOSED` before the adapter reports a transport error.
+
+F1 must bind, list, head and read the committed note. The first read
+returns the submitted bytes with revision 27 although HEAD specified 28.
+Notes must retain the draft, the error and its unconfirmed revision zero.
+Another F1 repeats the lookup without a second create. Only revision 28
+can confirm the note. Both runs must end with the original text, one
+confirmed object and no unsaved changes.
 
 The test uses the same [session transport](../hosted-session/kernel/transport.omg)
 as [Colors](../hosted-colors/README.md). It deliberately picks a note small
 enough for one message. Startup, storage metadata, and the read after the
 lost acknowledgement use scripted replies. Large notes, object sealing and
-native service connections need a guest.
+native service connections need the [installed Notes scenarios](../../source/distribution/lab/omega-harnesses/README.md#notes-readback).
 
 [The nested check](survey.omg) starts a separate session with three slots.
 The root Matrix sends LOSS and blocks. A nested Matrix receives the request,

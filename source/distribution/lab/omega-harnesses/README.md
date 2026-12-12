@@ -25,7 +25,7 @@ gate and enforces task, memory and IPC authority.
 | Program | Scenario | Required observations |
 | --- | --- | --- |
 | [Colors](../../applications/colors/README.md) | Hold the save, accept the record and return an I/O error. Send Enter to reconcile. In a separate round, close owner control and reject the save. | The peer sees one MC01 mutation per round. Owner queries progress during the save. The screen stays blue with a red indicator until readback confirms amber. |
-| [Notes](../../applications/notes/README.md) | Load and edit a short record, repeat with owner disconnect, then edit a 239-byte document. | The published NTS1 bytes include the edit. A pending save preserves the dirty state. The fixture checks owner responses, image contents and wake behavior. |
+| [Notes](../../applications/notes/README.md) | Edit a short record, repeat with owner disconnect, then extend a 239-byte document to 240 bytes. | One publish per run. A stale reply preserves the draft and the error. A matching readback clears both the error and the unsaved flag. |
 | [Background](../../applications/background/README.md) | Grant interaction alone. Replace the display after painting, during creation or during painting. Repeat a refusal under the same grant. | The runtime refuses storage. A changed grant gets a new surface. Refusal under an unchanged grant returns the provider error. |
 
 The [Colors storage fixture](colors/storage.omg) starts with blue
@@ -62,6 +62,27 @@ reply endpoint closure and reconciliation. The supervised guest keeps
 the storage connection open and returns an explicit error. Use
 `desktop-colors`, `notes-test` and `notes-recovery-test` for cold
 persistence, live provider replacement and the desktop display.
+
+## Notes readback
+
+The [Notes provider](notes/storage.omg) exposes object 42 in realm 17.
+It verifies the scoped requests, revision, lengths, NTS1 bytes and zero
+padding. It retains the submitted page and reports `IO_ERROR` after the
+only publish. The [driver](notes/main.omg) requires a red paint. The
+owner-disconnect case stops there.
+
+With an owner, the app must answer LOSS and HEALTH during the held save
+and again after the error. The fixture waits for idle, signals a wake and
+sends F1. Notes must bind, list, head and request exactly the revision and
+length advertised by HEAD. While that read is held, the owner must still
+see revision 1, the edited length, the error and unsaved changes.
+
+For the 240-byte draft, the first readback deliberately reports revision 1
+on the new bytes despite a request for revision 2. Notes must keep the
+error, wait for another wake and repeat the lookup on F1. Only the
+matching readback can yield a green paint, revision 2 and a clean owner
+report. The [hosted check](../../../../tools/hosted-notes/README.md)
+tests the same mismatch after an uncertain create.
 
 ## Chooser catalogue
 

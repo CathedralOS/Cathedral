@@ -96,14 +96,25 @@ machine peer(kernel: @mutable |session|::Session, editor: @mutable |local_state|
 
 machine uncertain(editor: @mutable |local_state|::State, payload: @[u8; 80]) -> bool {
     let lost: |op|::Completion = |op|::Completion { transport_status: |protocol|::IO_ERROR, reply: |op|::Reply::Complete };
-    let entries: [u64; 6] = [19u64, 0u64, 0u64, 0u64, 0u64, 0u64];
-    // The next F1 must start a read, never a second create.
+    // A stale reply carries the committed bytes but disagrees with HEAD.
+    // Each F1 must start a fresh read, never a second create.
     |notes|::advance(editor, @lost) in |op|::Command::Poll
-        && editor.revision == 0 && editor.error == |protocol|::IO_ERROR && |document|::changed(editor)
-        && key(editor, 6) in |op|::Command::BindStorage && bind(editor)
+        && unconfirmed(editor)
+        && readback(editor, payload, 27) && unconfirmed(editor)
+        && readback(editor, payload, 28) && confirmed(editor)
+}
+
+machine unconfirmed(editor: @|local_state|::State) -> bool {
+    editor.revision == 0 && editor.error == |protocol|::IO_ERROR && |document|::changed(editor)
+        && editor.length == 2 && editor.draft[0] == 104 && editor.draft[1] == 105
+}
+
+machine readback(editor: @mutable |local_state|::State, payload: @[u8; 80], reported_revision: u64) -> bool {
+    let entries: [u64; 6] = [19u64, 0u64, 0u64, 0u64, 0u64, 0u64];
+    key(editor, 6) in |op|::Command::BindStorage && bind(editor)
         && selected(storage(editor, |op|::StorageResult::Listed { count: 1, entries: entries }))
         && reading(storage(editor, |op|::StorageResult::Head { revision: 28, length: 6 }))
-        && reconcile(editor, payload)
+        && reconcile(editor, payload, reported_revision)
     machine selected(command: |op|::Command) -> bool {
         transition command { |op|::Command::Head { object } -> (object == 19), _ -> false }
     }
@@ -115,7 +126,7 @@ machine uncertain(editor: @mutable |local_state|::State, payload: @[u8; 80]) -> 
     }
 }
 
-machine reconcile(editor: @mutable |local_state|::State, bytes: @[u8; 80]) -> bool {
+machine reconcile(editor: @mutable |local_state|::State, bytes: @[u8; 80], reported_revision: u64) -> bool {
     mutable record: |op|::Record;
     record.length = 6;
     record.bytes[0] = bytes[0];
@@ -124,8 +135,7 @@ machine reconcile(editor: @mutable |local_state|::State, bytes: @[u8; 80]) -> bo
     record.bytes[3] = bytes[3];
     record.bytes[4] = bytes[4];
     record.bytes[5] = bytes[5];
-    storage(editor, |op|::StorageResult::Read { revision: 28, reported: 6, record: record }) in |op|::Command::Poll
-        && confirmed(editor)
+    storage(editor, |op|::StorageResult::Read { revision: reported_revision, reported: 6, record: record }) in |op|::Command::Poll
 }
 
 machine confirmed(editor: @|local_state|::State) -> bool {
