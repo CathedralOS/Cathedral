@@ -959,6 +959,9 @@ Named Store destinations now write through the backing Buffer, including
 through an alias. Ten method results cover Integer, Buffer and String inputs,
 bit preservation, the original expression result and a rejected Package.
 [Named field stores](tools/acpi-method-canary/README.md#named-buffer-field-store-destinations)
+The runtime also constructs inline literal Package graphs with stable member
+identities, nested data, omitted elements and constant VarPackage counts.
+[Runtime package checks](tools/acpi-method-canary/README.md#inline-package-operands)
 
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an
