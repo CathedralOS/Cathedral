@@ -258,3 +258,20 @@ DefinitionBlock ("", "SSDT", 2, "CATH", "ROUTEROW", 1) {
     Method (RROW, 1) { Return (DerefOf (Index (\_SB.PCI0._PRT, Arg0))) }
 }
 ~~~
+
+### Computed buffer-field declarations
+
+Table initialization evaluates the source, position and optional width of
+CreateBitField, CreateByteField, CreateWordField, CreateDWordField,
+CreateQWordField and CreateField. The resulting name survives initialization
+and references the selected backing buffer. A declaration inside a taken If
+uses the same operands and namespace rules.
+
+In a 169-byte DSDT, a method increments a counter each time a position or
+width is needed. The table creates a byte field at byte one and a variable
+field spanning eight bits from bit 12. A store through the byte field changes
+its backing to `11 65 33 44 00 00 00 00`. Cathedral and ACPIExec report
+three calls, Integer 0x65 for the byte field, and the one-byte Buffer `36`
+for the variable field. Both DSDT widths give the same results. An out-of-range
+position rejects the table and discards the counter increment.
+[Native checks](../module_buffer_fields.omg)

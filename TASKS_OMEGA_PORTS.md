@@ -418,6 +418,9 @@ Table-level OperationRegion operands now use the method evaluator. Computed
 addresses, lengths, and the pinned indexed-buffer-field initializer match
 ACPICA's descriptors. [Computed offsets and lengths](source/platform/libraries/acpi/aml/operation-regions.PORT.md#computed-offsets-and-lengths)
 
+Table-scope CreateField and fixed-width buffer fields now evaluate their
+operand expressions and retain the resulting names. [Backing and bit-range checks](tools/acpi-method-canary/upstream/README.md#computed-buffer-field-declarations)
+
 ACPI-005 now evaluates computed BankField selectors during table initialization.
 The top-level and conditional fixtures retain each field across later methods.
 [Bank selector metadata and upstream comparison](source/platform/libraries/acpi/aml/field-indirect.PORT.md#computed-bank-selectors-during-table-initialization)
