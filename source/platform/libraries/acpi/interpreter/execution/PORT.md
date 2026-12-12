@@ -240,3 +240,14 @@ consume an available signal in that case as specified in ACPI 6.6 §19.6.149.
 The pinned interpreter also accepts a local reference from RefOf, where ACPICA
 reports AE_AML_OPERAND_TYPE. The hosted method canary checks both integer
 widths, including counter saturation, type rejection and cleanup.
+
+## Notify operand evaluation
+
+Notify resolves its SuperName without invoking a method or accessing a field.
+Its value is an Integer TermArg. The receiver can be a Device, Processor or
+ThermalZone. In the 173-byte iASL fixture, ACPICA reports three notifications
+with value 0x80 and the value method runs three times. Cathedral reaches the
+host service boundary on the same three receivers. An alias identifies the
+original device. A missing name, incorrect receiver type and noninteger value
+have distinct outcomes. Module initialization discards its staged namespace
+on a service fault. Host notification delivery requires an adapter.

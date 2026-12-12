@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// 173-byte iASL DSDT. NEXT records evaluation before each notification.
+use {aml}/model.omg;
+use {execution}/execution_model.omg as exec;
+use {integers}/integers.omg;
+use {pipeline}/program.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+use table_regions.omg as table;
+// The final nine bytes repeat Notify (DEV0, NEXT ()) at module scope.
+const METHOD_BYTES: u64 = 137;
+const BODY: [u8; 146] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x00, 0x5b, 0x82, 0x13, 0x44, 0x45, 0x56,
+    0x30, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x43, 0x41, 0x54, 0x30, 0x30,
+    0x30, 0x31, 0x00, 0x5b, 0x83, 0x0b, 0x43, 0x50, 0x55, 0x30, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x5b, 0x85, 0x05, 0x54, 0x48, 0x4d, 0x30, 0x06,
+    0x44, 0x45, 0x56, 0x30, 0x41, 0x4c, 0x49, 0x41, 0x14, 0x0e, 0x4e, 0x45,
+    0x58, 0x54, 0x00, 0x75, 0x43, 0x4e, 0x54, 0x30, 0xa4, 0x0a, 0x80, 0x14,
+    0x11, 0x44, 0x4e, 0x4f, 0x54, 0x00, 0x86, 0x41, 0x4c, 0x49, 0x41, 0x4e,
+    0x45, 0x58, 0x54, 0xa4, 0x01, 0x14, 0x11, 0x50, 0x4e, 0x4f, 0x54, 0x00,
+    0x86, 0x43, 0x50, 0x55, 0x30, 0x4e, 0x45, 0x58, 0x54, 0xa4, 0x01, 0x14,
+    0x11, 0x54, 0x4e, 0x4f, 0x54, 0x00, 0x86, 0x54, 0x48, 0x4d, 0x30, 0x4e,
+    0x45, 0x58, 0x54, 0xa4, 0x01, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00,
+    0xa4, 0x43, 0x4e, 0x54, 0x30,
+    0x86, 0x44, 0x45, 0x56, 0x30, 0x4e, 0x45, 0x58, 0x54
+];
+const DNOT: u32 = 0x544f4e44;
+const PNOT: u32 = 0x544f4e50;
+const TNOT: u32 = 0x544f4e54;
+const READ: u32 = 0x44414552;
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    mutable ready: |program|::Prepared = |program|::prepare_program(input, METHOD_BYTES, 1, 256, 256);
+    let st: @mutable |program|::Program = @mutable ready.program;
+    let device: bool = |methods|::error(|methods|::call(st, size, DNOT), |exec|::ExecutionOutcome::UnresolvedService);
+    let processor: bool = |methods|::error(|methods|::call(st, size, PNOT), |exec|::ExecutionOutcome::UnresolvedService);
+    let zone: bool = |methods|::error(|methods|::call(st, size, TNOT), |exec|::ExecutionOutcome::UnresolvedService);
+    let calls: bool = |methods|::number(|methods|::call(st, size, READ), 3);
+    // A Package in the notification-value position has the same width as NEXT.
+    input[83] = 0x12; input[84] = 3; input[85] = 1; input[86] = 1;
+    let invalid_value: bool = altered(input, size, |exec|::ExecutionOutcome::UnsupportedValue, 0);
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    // The source method must return before the retiring operator checks the object.
+    input[79] = 0x43; input[80] = 0x4e; input[81] = 0x54; input[82] = 0x30;
+    let invalid_object: bool = altered(input, size, |exec|::ExecutionOutcome::UnsupportedValue, 1);
+    input[79] = 0x58;
+    let absent: bool = altered(input, size, |exec|::ExecutionOutcome::MissingObject, 0);
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    ready.outcome == |model|::Outcome::Success && device && processor && zone && calls && invalid_value && invalid_object && absent
+        && |table|::rejected(input, BODY.length, size, |exec|::ExecutionOutcome::UnresolvedService)
+}
+machine altered(input: [u8; 1024], size: |integers|::IntegerSize, expected: |exec|::ExecutionOutcome, count: u64) -> bool {
+    mutable ready: |program|::Prepared = |program|::prepare_program(input, METHOD_BYTES, 1, 256, 256);
+    let st: @mutable |program|::Program = @mutable ready.program;
+    let status: bool = |methods|::error(|methods|::call(st, size, DNOT), expected);
+    ready.outcome == |model|::Outcome::Success && status && |methods|::number(|methods|::call(st, size, READ), count)
+}

@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Resolve an AML SuperName without invoking a named method or reading a field.
+use {aml}/model.omg;
+use {aml}/object_queries.omg;
+use execution_model.omg as exec;
+use execution_names.omg;
+use generic_values.omg;
+use operands.omg;
+
+public machine expects_location(
+    frame: @|exec|::Frame,
+    token: u64
+) -> bool {
+    let op: |exec|::Operation = |operands|::current_operation(frame);
+    // ReferenceTypeOpcode expressions supply their object through normal retirement.
+    (op.opcode == 0x86 || (op.opcode >= 0x5b24 && op.opcode <= 0x5b26)) && op.count == 0 && token != 0x71 && token != 0x83 && token != 0x88
+}
+
+public machine location(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |exec|::Frame,
+    token: |model|::Read
+) -> |exec|::ExecutionOutcome {
+    let parsed: |exec|::TargetResult = |execution_names|::parse_target(input, @store.space, frame);
+    transition {
+        token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
+        parsed.outcome != |exec|::ExecutionOutcome::Success -> parsed.outcome,
+        _ -> {
+            let result: |exec|::ExecutionOutcome = match parsed.target {
+                |exec|::Target::Named { object_id } -> |operands|::contribute_operand(frame, |exec|::Operand::Object { object_id: object_id }),
+                |exec|::Target::Local { local_index } ->
+                    match local_index < 8 {
+                        true -> {
+                            let operand: |exec|::Operand = |generic_values|::binding_operand(frame.locals[local_index]);
+                            |operands|::contribute_operand(frame, operand)
+                        },
+                        false -> |exec|::ExecutionOutcome::InvalidTarget
+                    },
+                |exec|::Target::Argument { argument_index } ->
+                    match argument_index < 7 {
+                        true -> {
+                            let operand: |exec|::Operand = |generic_values|::binding_operand(frame.arguments[argument_index]);
+                            |operands|::contribute_operand(frame, operand)
+                        },
+                        false -> |exec|::ExecutionOutcome::InvalidTarget
+                    },
+                _ -> |exec|::ExecutionOutcome::InvalidTarget
+            };
+            transition result == |exec|::ExecutionOutcome::Success {
+                true -> {
+                    frame.pc = parsed.next;
+                    result
+                },
+                false -> result
+            }
+        }
+    }
+}
+
+public machine object(
+    store: @|model|::ObjectStore,
+    operand: |exec|::Operand
+) -> |exec|::ValueResult {
+    mutable result: |exec|::ValueResult;
+    transition operand {
+        |exec|::Operand::Object { object_id } -> {
+            let found: |model|::ReferenceState = |object_queries|::resolve_object(@store.space, object_id, 64);
+            transition {
+                found.outcome != |model|::Outcome::Success -> {
+                    result.outcome = |execution_names|::decode_outcome(found.outcome);
+                    result
+                },
+                found.object >= store.space.object_count || found.object >= 64 -> {
+                    result.outcome = |exec|::ExecutionOutcome::InvalidState;
+                    result
+                },
+                _ -> {
+                    result.outcome = |exec|::ExecutionOutcome::Success;
+                    result.has_object = true;
+                    result.object = found.object;
+                    result.value = store.space.objects[found.object].value;
+                    result
+                }
+            }
+        },
+        |exec|::Operand::Uninitialized -> {
+            result.outcome = |exec|::ExecutionOutcome::Uninitialized;
+            result
+        },
+        _ -> {
+            result.outcome = |exec|::ExecutionOutcome::UnsupportedValue;
+            result
+        }
+    }
+}
