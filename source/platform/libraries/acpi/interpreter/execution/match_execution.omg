@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 section 19.6.81. Each MatchObject chooses the type to which the
+// current package element is converted for that one comparison.
+use {aml}/model.omg;
+use {aml}/bytes.omg;
+use {aml}/object_references.omg as references;
+use {aml}/implicit_conversions.omg as conversions;
+use {aml}/object_comparison.omg as comparison;
+use {integer_helpers}/integers.omg;
+use execution_model.omg as execution;
+use execution_names.omg;
+use operands.omg;
+use generic_values.omg;
+use named_store.omg;
+use implicit_integer_operand.omg;
+use relation_execution.omg;
+
+data Criterion [copy] {
+    code: u64;
+    target: |conversions|::ConversionTarget;
+    value: |conversions|::ImplicitResult;
+}
+data Prepared [copy] {
+    case Failure(status: |execution|::ExecutionOutcome);
+    case Ready(criterion: Criterion);
+}
+data Test [copy] {
+    case Error(status: |execution|::ExecutionOutcome);
+    case Result(yes: bool);
+}
+public machine expects_code(
+    frame: @|execution|::Frame
+) -> bool {
+    let op: |execution|::Operation = |operands|::current_operation(frame);
+    op.opcode == 0x89 && (op.count == 1 || op.count == 3)
+}
+public machine read_code(
+    input: @[u8; 1024],
+    frame: @mutable |execution|::Frame
+) -> |execution|::ExecutionOutcome {
+    let raw: |model|::Read = |bytes|::read_le(input, frame.end, frame.pc, 1);
+    transition {
+        raw.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(raw.outcome),
+        raw.value > 5 -> |execution|::ExecutionOutcome::BadEncoding,
+        _ -> {
+            let status: |execution|::ExecutionOutcome = |operands|::contribute_integer(frame, raw.value);
+            transition status {
+                |execution|::ExecutionOutcome::Success -> {
+                    frame.pc = raw.next;
+                    status
+                },
+                _ -> status
+            }
+        }
+    }
+}
+public machine retire(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    let source: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[0]);
+    transition {
+        source.outcome != |execution|::ExecutionOutcome::Success -> source.outcome,
+        source.value in |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+        _ ->
+            match source.value {
+                |model|::Value::Package { first, count } -> select(input, store, frame, source.object, count, op),
+                _ -> |execution|::ExecutionOutcome::UnsupportedValue
+            }
+    }
+}
+machine select(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    package: u64,
+    count: u64,
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    let first: Prepared = prepare(input, store, frame, op.operands[1], op.operands[2]);
+    transition first {
+        Prepared::Failure { status } -> status,
+        Prepared::Ready { criterion as low } ->
+            match prepare(input, store, frame, op.operands[3], op.operands[4]) {
+                Prepared::Failure { status } -> status,
+                Prepared::Ready { criterion as high } -> {
+                    let start: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        frame.size,
+                        op.operands[5]
+                    );
+                    transition {
+                        start.outcome != |execution|::ExecutionOutcome::Success -> start.outcome,
+                        count > 64 -> |execution|::ExecutionOutcome::Capacity,
+                        start.slot.number >= count -> |execution|::ExecutionOutcome::Bounds,
+                        _ -> {
+                            let found: |model|::ReferenceState = |references|::package_element(@store.space, package, start.slot.number, 64);
+                            transition found.outcome {
+                                |model|::Outcome::Success -> walk(input, store, frame, @low, @high, found.object, start.slot.number, count),
+                                _ -> |generic_values|::object_outcome(found.outcome)
+                            }
+                        }
+                    }
+                }
+            }
+    }
+}
+machine prepare(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    operator: |execution|::Operand,
+    object: |execution|::Operand
+) -> Prepared {
+    let arg: |execution|::ValueResult = |generic_values|::read_value(store, object);
+    let code: u64 = match operator {
+        |execution|::Operand::Integer { number } -> number,
+        _ -> 6
+    };
+    transition {
+        code > 5 -> Prepared::Failure { status: |execution|::ExecutionOutcome::BadEncoding },
+        arg.outcome != |execution|::ExecutionOutcome::Success -> Prepared::Failure { status: arg.outcome },
+        arg.value in |model|::Value::Uninitialized -> Prepared::Failure { status: |execution|::ExecutionOutcome::Uninitialized },
+        _ ->
+            match arg.value {
+                |model|::Value::Integer { number } -> criterion(input, store, frame, code, arg, |conversions|::ConversionTarget::Integer),
+                |model|::Value::String { string_storage } -> criterion(input, store, frame, code, arg, |conversions|::ConversionTarget::String),
+                |model|::Value::Buffer { buffer_storage } -> criterion(input, store, frame, code, arg, |conversions|::ConversionTarget::Buffer),
+                _ -> Prepared::Failure { status: |execution|::ExecutionOutcome::UnsupportedValue }
+            }
+    }
+}
+machine criterion(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    code: u64,
+    arg: |execution|::ValueResult,
+    target: |conversions|::ConversionTarget
+) -> Prepared {
+    let value: |conversions|::ImplicitResult = |relation_execution|::convert(input, store, frame, arg, target);
+    match value {
+        |conversions|::ImplicitResult::Failure { reason } -> Prepared::Failure { status: |named_store|::conversion_outcome(reason) },
+        _ -> Prepared::Ready {
+                criterion: Criterion { code: code, target: target, value: value }
+            }
+    }
+}
+machine walk(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    first: @Criterion,
+    second: @Criterion,
+    id: u64,
+    index: u64,
+    count: u64
+) -> |execution|::ExecutionOutcome
+    requires index <= count && count <= 64
+    terminates by count - index
+{
+    transition {
+        index == count -> {
+            let mask: u64 = |integers|::integer_mask(frame.size);
+            |operands|::contribute_integer(frame, mask)
+        },
+        id >= 64 || id >= store.space.object_count -> |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let result: Test = element(input, store, frame, first, second, id, 64);
+            transition result {
+                Test::Error { status } -> status,
+                Test::Result { yes } ->
+                    match yes {
+                        true -> |operands|::contribute_integer(frame, index),
+                        false -> walk(input, store, frame, first, second, store.space.objects[id].next, index + 1, count)
+                    }
+            }
+        }
+    }
+}
+machine element(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    first: @Criterion,
+    second: @Criterion,
+    id: u64,
+    budget: u64
+) -> Test
+    terminates by budget
+{
+    let arg: |execution|::ValueResult = |generic_values|::read_value(store, |execution|::Operand::Object { object_id: id });
+    transition {
+        budget == 0 -> Test::Error { status: |execution|::ExecutionOutcome::WorkLimit },
+        arg.outcome != |execution|::ExecutionOutcome::Success -> Test::Error { status: arg.outcome },
+        _ ->
+            match arg.value {
+                |model|::Value::NameReference { name, scope } -> {
+                    let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, name, scope);
+                    transition found.outcome {
+                        |model|::Outcome::Success -> element(input, store, frame, first, second, found.object, budget - 1),
+                        |model|::Outcome::MissingObject -> Test::Result { yes: false },
+                        _ -> Test::Error { status: |generic_values|::object_outcome(found.outcome) }
+                    }
+                },
+                |model|::Value::Integer { number } -> both(input, store, frame, arg, first, second),
+                |model|::Value::String { string_storage } -> both(input, store, frame, arg, first, second),
+                |model|::Value::Buffer { buffer_storage } -> both(input, store, frame, arg, first, second),
+                |model|::Value::FieldUnit { binding, declaration, field } -> Test::Error { status: |execution|::ExecutionOutcome::UnresolvedRegion },
+                |model|::Value::VariableBufferField { backing_object, bit_offset, bit_length } ->
+                    Test::Error { status: |execution|::ExecutionOutcome::UnsupportedValue },
+                |model|::Value::BufferField { backing_object, bit_offset, bit_length } ->
+                    Test::Error { status: |execution|::ExecutionOutcome::UnsupportedValue },
+                _ -> Test::Result { yes: false }
+            }
+    }
+}
+machine both(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    arg: |execution|::ValueResult,
+    first: @Criterion,
+    second: @Criterion
+) -> Test {
+    Test::Result {
+        yes: test(input, store, frame, arg, first) && test(input, store, frame, arg, second)
+    }
+}
+machine test(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    arg: |execution|::ValueResult,
+    criterion: @Criterion
+) -> bool {
+    transition criterion.code == 0 {
+        true -> true,
+        false -> {
+            let candidate: |conversions|::ImplicitResult = |relation_execution|::convert(input, store, frame, arg, criterion.target);
+            match |comparison|::compare_converted(candidate, criterion.value) {
+                |comparison|::ObjectComparison::Less -> criterion.code == 2 || criterion.code == 3,
+                |comparison|::ObjectComparison::Equal -> criterion.code == 1 || criterion.code == 2 || criterion.code == 4,
+                |comparison|::ObjectComparison::Greater -> criterion.code == 4 || criterion.code == 5,
+                _ -> false
+            }
+        }
+    }
+}
