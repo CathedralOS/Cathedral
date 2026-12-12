@@ -17,6 +17,10 @@ also checks three captured q35 interrupt-link resource buffers against IOAPIC
 observations. The canary also queries all 128 decoded q35 firmware routing rows by slot and pin.
 The fixed ObjectStore decoder still reports capacity for a table that large.
 
+The pinned three-row link-device DSDT exercises whole-package decoding from
+a loaded namespace. Its two link resources decode to IRQs 11 and 10, and the
+direct route selects GSI 19. [Native fixture](../../../../../tools/edu-register-canary/README.md#resolve-link-resources-from-an-aml-namespace)
+
 ## Upstream and specifications
 
 The source is [rust-osdev/acpi, pci_routing.rs at

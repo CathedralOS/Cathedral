@@ -99,6 +99,24 @@ a truncated template and an absent descriptor. Selection accepts a caller-owned 
 rows. Guest integration still needs to evaluate firmware AML, supply those rows
 and route the selected GSI to an interrupt waiter.
 
+### Resolve link resources from an AML namespace
+
+The 200-byte DSDT in the pinned Rust test
+`package_name_references.rs::prt_source_name_is_resolved_to_a_link_object`
+exercises three routes. Assemble that test's ASL using iASL -oa, then run
+
+~~~sh
+build/edu-register-canary/omega-program links < /tmp/prt-links.aml
+~~~
+
+The canary loads the complete table, decodes the named _PRT Package from its
+object store and follows each selected link to its own _CRS Buffer. Device
+1 INTA resolves through the absolute LNKA name to IRQ 11. Device 2 INTB
+finds LNKB in the parent scope and selects IRQ 10. Device 3 INTC supplies
+GSI 19 directly. Each link returns exactly one IRQ. The check rejects a
+truncated DSDT and checksum-correct variants changing any of the three IRQs.
+[Native check](pinned_link_objects.omg)
+
 ### Check the raw routing package
 
 The disassembly identifies `\_SB.PCI0.PRTA` as the static package returned
