@@ -1,0 +1,45 @@
+use {aml}/model.omg;
+use {aml}/loader.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+
+// ACPICA 20250404 emits If (Zero) for the two External declarations.
+const TERMS:[u8;52]=[
+    0xa0, 0x12, 0x00, 0x15, 0x5c, 0x4d, 0x49, 0x53, 0x53, 0x06, 0x00, 0x15,
+    0x5c, 0x48, 0x4f, 0x4f, 0x4b, 0x08, 0x02, 0x08, 0x52, 0x45, 0x41, 0x4c,
+    0x0a, 0x2a, 0x14, 0x0d, 0x43, 0x41, 0x4c, 0x4c, 0x00, 0xa4, 0x48, 0x4f,
+    0x4f, 0x4b, 0x01, 0x01, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4,
+    0x52, 0x45, 0x41, 0x4c
+];
+public machine check()->bool {
+    mutable input:[u8;1024];copy(@mutable input,0);
+    let base:|model|::Namespace=|namespace|::empty();
+    let loaded:|model|::LoadState=|loader|::load(@input,52,1,base,64,64);
+    let real:|model|::PathResult=|namespace|::child(|names|::root(),0x4c414552);
+    let found:|model|::Lookup=|namespace|::get(loaded.space,real.value);
+    let correct:bool=match |namespace|::object_at(loaded.space,found.object).value {
+        |model|::Value::Integer {number}->number==42,_ -> false
+    };
+    let device:|model|::External=loaded.externals[0];
+    let method:|model|::External=loaded.externals[1];
+    let absent:|model|::Lookup=|namespace|::get(loaded.space,device.path);
+    let exhausted:|model|::LoadState=|loader|::load(@input,52,1,base,2,64);
+    input[18]=8;
+    let bad_arity:|model|::LoadState=|loader|::load(@input,52,1,base,64,64);
+    input[18]=2;input[11]=0xa3;
+    let executable:|model|::LoadState=|loader|::load(@input,52,1,base,64,64);
+    input[11]=0x15;input[2]=1;
+    let dynamic:|model|::LoadState=|loader|::load(@input,52,1,base,64,64);
+    loaded.outcome==|model|::Outcome::Success && loaded.external_count==2 && !loaded.scanning_externals
+        && correct && found.outcome==|model|::Outcome::Success && absent.outcome==|model|::Outcome::MissingObject
+        && device.object_type==6 && device.argument_count==0 && device.path.segments[0]==0x5353494d
+        && method.object_type==8 && method.argument_count==2 && method.path.segments[0]==0x4b4f4f48
+        && rejected(exhausted,|model|::Outcome::WorkLimit) && rejected(bad_arity,|model|::Outcome::BadEncoding)
+        && rejected(executable,|model|::Outcome::UnsupportedSyntax) && rejected(dynamic,|model|::Outcome::UnsupportedSyntax)
+}
+machine rejected(state:|model|::LoadState,want:|model|::Outcome)->bool {
+    state.outcome==want && state.external_count==0 && state.space.object_count==0 && state.space.count==1
+}
+machine copy(input:@mutable [u8;1024],i:u64) requires i<=52 terminates by 52-i {
+    transition i<52 {true->{input[i]=TERMS[i];copy(input,i+1)},false->{}}
+}

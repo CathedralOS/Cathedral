@@ -6,6 +6,7 @@ use bytes.omg;
 use names.omg;
 use static_data.omg;
 use static_fields.omg;
+use external_metadata.omg;
 use opcodes.omg;
 
 data Level [copy] {
@@ -224,17 +225,10 @@ machine external_block(
     current: Level,
     at: u64
 ) -> |model|::Outcome {
-    let pkg: |model|::Envelope = |bytes|::envelope_slice(input, current.end, at);
-    transition {
-        pkg.outcome != |model|::Outcome::Success -> pkg.outcome,
-        _ -> {
-            let predicate: |model|::Read = |bytes|::read_le_slice(input, pkg.end, pkg.body, 1);
-            transition {
-                predicate.outcome != |model|::Outcome::Success -> predicate.outcome,
-                predicate.value != 0 -> |model|::Outcome::UnsupportedSyntax,
-                _ -> enter(cursor, current.scope, predicate.next, pkg.end, true)
-            }
-        }
+    let pkg: |model|::Envelope = |external_metadata|::block(input, current.end, at);
+    transition pkg.outcome {
+        |model|::Outcome::Success -> enter(cursor, current.scope, pkg.body, pkg.end, true),
+        _ -> pkg.outcome
     }
 }
 
@@ -254,7 +248,7 @@ machine external(
             let fields: |model|::Read = |bytes|::read_le_slice(input, current.end, name.next, 2);
             transition {
                 fields.outcome != |model|::Outcome::Success -> fields.outcome,
-                (fields.value & 255) > 16 || (fields.value >> 8) > 7 -> |model|::Outcome::BadEncoding,
+                !|external_metadata|::valid(fields.value & 255, fields.value >> 8) -> |model|::Outcome::BadEncoding,
                 _ -> {
                     cursor.pc = fields.next;
                     |model|::Outcome::Success
