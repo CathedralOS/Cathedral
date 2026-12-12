@@ -1,35 +1,19 @@
-use {aml}/byte_storage.omg;
-use {aml}/object_conversions.omg;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Modified do_mid composition from rust-osdev/acpi 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5,
 // src/aml/mod.rs:2137. Copyright 2018 Isaac Woods. Primary bounds and conversion
 // rules follow ACPI 6.6 19.6.86 and 19.3.5. No provider or field access.
+use byte_result.omg;
+use {aml}/byte_storage.omg;
+use {aml}/object_conversions.omg;
 use {aml}/model.omg;
 use {aml}/object_references.omg;
 use {aml}/object_mid.omg;
 use {aml}/implicit_conversions.omg;
 use execution_model.omg;
 use named_store.omg;
-use generic_target_bridge.omg;
-use generic_targets.omg;
-use generic_target_values.omg;
-use generic_target_model.omg;
-use operands.omg;
 use {integer_helpers}/integers.omg;
 use {integer_helpers}/conversions.omg;
 
-// Preparation contains detached bytes. All mutation below is staged until
-// allocation, target conversion and parent contribution have succeeded.
-data MidPrepared [copy] {
-    outcome: |execution_model|::ExecutionOutcome;
-    string: bool;
-    length: u64;
-    bytes: [u8; 256];
-}
-data MidStage [copy] {
-    store: |model|::ObjectStore;
-    frame: |execution_model|::Frame;
-}
 public machine retire_mid(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
@@ -68,88 +52,10 @@ public machine retire_mid(
         requested: u64,
         target: |execution_model|::Target
     ) -> |execution_model|::ExecutionOutcome {
-        let prepared: MidPrepared = mid_source(input, frame.source_length, frame.body.unit, store, frame.size, source, index, requested);
+        let prepared: |byte_result|::Prepared = mid_source(input, frame.source_length, frame.body.unit, store, frame.size, source, index, requested);
         transition prepared.outcome == |execution_model|::ExecutionOutcome::Success {
-            true -> check_target(input, store, frame, prepared, target),
+            true -> |byte_result|::commit(input, store, frame, prepared, target, false),
             _ -> (prepared.outcome)
-        }
-    }
-    machine check_target(
-        input: @[u8; 1024],
-        store: @mutable |model|::ObjectStore,
-        frame: @mutable |execution_model|::Frame,
-        prepared: MidPrepared,
-        target: |execution_model|::Target
-    ) -> |execution_model|::ExecutionOutcome {
-        let admitted: |execution_model|::ExecutionOutcome = mid_original_target(store, frame, target);
-        transition admitted == |execution_model|::ExecutionOutcome::Success {
-            true -> stage(input, store, frame, prepared, target),
-            _ -> (admitted)
-        }
-    }
-    machine stage(
-        input: @[u8; 1024],
-        store: @mutable |model|::ObjectStore,
-        frame: @mutable |execution_model|::Frame,
-        prepared: MidPrepared,
-        target: |execution_model|::Target
-    ) -> |execution_model|::ExecutionOutcome {
-        mutable staged: MidStage = MidStage { store: store, frame: frame };
-        let result: |execution_model|::ExecutionOutcome = mid_apply(input, @mutable staged, prepared, target);
-        transition result == |execution_model|::ExecutionOutcome::Success {
-            true -> publish(store, frame, staged),
-            _ -> (result)
-        }
-    }
-    machine publish(
-        store: @mutable |model|::ObjectStore,
-        frame: @mutable |execution_model|::Frame,
-        staged: MidStage
-    ) -> |execution_model|::ExecutionOutcome {
-        $store = staged.store;
-        $frame = staged.frame;
-        |execution_model|::ExecutionOutcome::Success
-    }
-}
-// Allocation must not make an originally invalid target identity valid. The
-// fresh result changes no existing object or binding, so the canonical bridge
-// will select the same action after this preflight and private allocation.
-machine mid_original_target(
-    store: @|model|::ObjectStore,
-    frame: @|execution_model|::Frame,
-    target: |execution_model|::Target
-) -> |execution_model|::ExecutionOutcome {
-    let selected: |generic_target_model|::TargetSelection = |generic_targets|::select_target(frame, target);
-    let action: |generic_target_model|::TargetAction = |generic_target_values|::classify_target(
-        store,
-        selected,
-        |execution_model|::Operand::Uninitialized,
-        false
-    );
-    transition action {
-        |generic_target_model|::TargetAction::Failure { outcome } -> (outcome),
-        |generic_target_model|::TargetAction::CopyTo { object_id, result_binding } -> existing(store, object_id),
-        |generic_target_model|::TargetAction::StoreNamed { object_id } -> existing(store, object_id),
-        |generic_target_model|::TargetAction::Replace { binding } -> check_binding(store, binding),
-        |generic_target_model|::TargetAction::NoWrite -> (|execution_model|::ExecutionOutcome::Success)
-    }
-    machine check_binding(
-        store: @|model|::ObjectStore,
-        binding: |execution_model|::Binding
-    ) -> |execution_model|::ExecutionOutcome {
-        transition binding {
-            |execution_model|::Binding::Cell { cell_id } -> existing(store, cell_id),
-            _ -> (|execution_model|::ExecutionOutcome::Success)
-        }
-    }
-    machine existing(
-        store: @|model|::ObjectStore,
-        id: u64
-    ) -> |execution_model|::ExecutionOutcome {
-        let count: u64 = store.space.object_count;
-        transition count <= 64 && id < count && id < 64 {
-            true -> (|execution_model|::ExecutionOutcome::Success),
-            _ -> (|execution_model|::ExecutionOutcome::MissingObject)
         }
     }
 }
@@ -262,10 +168,15 @@ machine mid_source(
     operand: |execution_model|::Operand,
     index: u64,
     requested: u64
-) -> MidPrepared {
+) -> |byte_result|::Prepared {
     transition operand {
         |execution_model|::Operand::Uninitialized ->
-            (MidPrepared { outcome: |execution_model|::ExecutionOutcome::Uninitialized, string: false, length: 0, bytes: |byte_storage|::empty_bytes() }),
+            (|byte_result|::Prepared {
+                outcome: |execution_model|::ExecutionOutcome::Uninitialized,
+                string: false,
+                length: 0,
+                bytes: |byte_storage|::empty_bytes()
+            }),
         |execution_model|::Operand::Integer { number } -> scalar(size, number, index, requested),
         |execution_model|::Operand::Object { object_id } -> object(input, length, unit, store, size, object_id, index, requested)
     }
@@ -278,7 +189,7 @@ machine mid_source(
         id: u64,
         index: u64,
         requested: u64
-    ) -> MidPrepared {
+    ) -> |byte_result|::Prepared {
         let found: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, id, 64);
         transition found.outcome == |model|::Outcome::Success && found.object < 64 {
             true -> value(input, length, unit, store, size, found.object, index, requested),
@@ -287,9 +198,9 @@ machine mid_source(
     }
     machine failed(
         outcome: |model|::Outcome
-    ) -> MidPrepared {
+    ) -> |byte_result|::Prepared {
         let error: |execution_model|::ExecutionOutcome = mid_reference_error(outcome);
-        MidPrepared {
+        |byte_result|::Prepared {
             outcome: error,
             string: false,
             length: 0,
@@ -305,13 +216,18 @@ machine mid_source(
         id: u64,
         index: u64,
         requested: u64
-    ) -> MidPrepared
+    ) -> |byte_result|::Prepared
         requires id < 64
     {
         transition store.space.objects[id].value {
             |model|::Value::Integer { number } -> scalar(size, number, index, requested),
             |model|::Value::Uninitialized ->
-                (MidPrepared { outcome: |execution_model|::ExecutionOutcome::Uninitialized, string: false, length: 0, bytes: |byte_storage|::empty_bytes() }),
+                (|byte_result|::Prepared {
+                    outcome: |execution_model|::ExecutionOutcome::Uninitialized,
+                    string: false,
+                    length: 0,
+                    bytes: |byte_storage|::empty_bytes()
+                }),
             _ -> bytes(input, length, unit, store, id, index, requested)
         }
     }
@@ -323,21 +239,21 @@ machine mid_source(
         id: u64,
         index: u64,
         requested: u64
-    ) -> MidPrepared {
+    ) -> |byte_result|::Prepared {
         let portion: |object_mid|::Portion = |object_mid|::extract(input, input_length, unit, store, id, index, requested);
         transition portion {
             |object_mid|::Portion::Buffer { length, bytes } ->
-                (MidPrepared { outcome: |execution_model|::ExecutionOutcome::Success, string: false, length: length, bytes: bytes }),
+                (|byte_result|::Prepared { outcome: |execution_model|::ExecutionOutcome::Success, string: false, length: length, bytes: bytes }),
             |object_mid|::Portion::String { length, bytes } ->
-                (MidPrepared { outcome: |execution_model|::ExecutionOutcome::Success, string: true, length: length, bytes: bytes }),
+                (|byte_result|::Prepared { outcome: |execution_model|::ExecutionOutcome::Success, string: true, length: length, bytes: bytes }),
             |object_mid|::Portion::Failure { reason } -> failed_conversion(reason)
         }
     }
     machine failed_conversion(
         reason: |object_conversions|::ConversionFailure
-    ) -> MidPrepared {
+    ) -> |byte_result|::Prepared {
         let error: |execution_model|::ExecutionOutcome = |named_store|::conversion_outcome(reason);
-        MidPrepared {
+        |byte_result|::Prepared {
             outcome: error,
             string: false,
             length: 0,
@@ -350,11 +266,11 @@ machine mid_source(
         number: u64,
         index: u64,
         requested: u64
-    ) -> MidPrepared {
+    ) -> |byte_result|::Prepared {
         let normalized: u64 = |integers|::normalize(size, number);
         mutable bytes: [u8; 256];
         let encoded: |integers|::IntegerResult = |conversions|::integer_to_buffer(size, normalized, @mutable bytes);
-        mutable prepared: MidPrepared = MidPrepared {
+        mutable prepared: |byte_result|::Prepared = |byte_result|::Prepared {
             outcome: |execution_model|::ExecutionOutcome::Success,
             string: false,
             length: 0,
@@ -364,68 +280,13 @@ machine mid_source(
         prepared.length = copied.value;
         transition encoded.error == 0 && copied.error == 0 {
             true -> (prepared),
-            _ -> (MidPrepared { outcome: |execution_model|::ExecutionOutcome::Capacity, string: false, length: 0, bytes: |byte_storage|::empty_bytes() })
+            _ ->
+                (|byte_result|::Prepared {
+                    outcome: |execution_model|::ExecutionOutcome::Capacity,
+                    string: false,
+                    length: 0,
+                    bytes: |byte_storage|::empty_bytes()
+                })
         }
-    }
-}
-machine mid_apply(
-    input: @[u8; 1024],
-    staged: @mutable MidStage,
-    prepared: MidPrepared,
-    target: |execution_model|::Target
-) -> |execution_model|::ExecutionOutcome {
-    let id: u64 = staged.store.space.object_count;
-    transition id < 64 && staged.store.space.count <= 32 && prepared.length <= 256 {
-        true -> allocate(input, staged, prepared, target, id),
-        _ -> (|execution_model|::ExecutionOutcome::Capacity)
-    }
-    machine allocate(
-        input: @[u8; 1024],
-        staged: @mutable MidStage,
-        prepared: MidPrepared,
-        target: |execution_model|::Target,
-        id: u64
-    ) -> |execution_model|::ExecutionOutcome
-        requires id < 64
-    {
-        let value: |model|::Value = mid_value(prepared.string, id);
-        staged.store.space.objects[id] = |model|::Object { value: value, has_next: false, next: 0 };
-        staged.store.bytes.blocks[id] = |model|::ByteBlock {
-            initialized: true,
-            length: prepared.length,
-            bytes: prepared.bytes
-        };
-        staged.store.space.object_count = id + 1;
-        let written: |execution_model|::ExecutionOutcome = |generic_target_bridge|::write_generic_target(
-            input,
-            @mutable staged.store,
-            @mutable staged.frame,
-            target,
-            |execution_model|::Operand::Object { object_id: id },
-            false
-        );
-        transition written == |execution_model|::ExecutionOutcome::Success {
-            true -> contribute(staged, id),
-            _ -> (written)
-        }
-    }
-    machine contribute(
-        staged: @mutable MidStage,
-        id: u64
-    ) -> |execution_model|::ExecutionOutcome {
-        let result: |execution_model|::ExecutionOutcome = |operands|::contribute_operand(
-            @mutable staged.frame,
-            |execution_model|::Operand::Object { object_id: id }
-        );
-        result
-    }
-}
-machine mid_value(
-    string: bool,
-    id: u64
-) -> |model|::Value {
-    transition string {
-        true -> (|model|::Value::String { string_storage: |model|::StringStorage::Owned { string_owner: id } }),
-        _ -> (|model|::Value::Buffer { buffer_storage: |model|::BufferStorage::Owned { buffer_owner: id } })
     }
 }

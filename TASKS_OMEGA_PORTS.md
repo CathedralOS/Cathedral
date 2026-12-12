@@ -472,6 +472,11 @@ attenuation, complete transfer/page footprints, mediated versus placed lifetimes
 and teardown/rejection obligations. This is a specification milestone; no grants,
 provider integration or adapter execution tests are claimed.
 
+The native method canary also runs AML `ToBuffer` on Integer, String and Buffer
+operands and checks named-target replacement and failed Package conversion.
+The [fixture and ACPICA results](tools/acpi-method-canary/README.md#explicit-buffer-conversion)
+record the bytes and retained target.
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf
