@@ -24,7 +24,7 @@ For a user-installed LLVM toolchain, append its binary directory after the Omega
 ### Choosing a hosted check
 
 On Linux x86-64, give `--hosted` the absolute repository and compiler paths,
-a suite, and `psi`, `native` or `both`. Supply an optional final path to
+a suite, and `psi`, `native`, `cached` or `both`. Supply an optional final path to
 Omega's `source/library` if it lives outside the sibling Omega checkout.
 
 | Suite | Coverage |
@@ -48,6 +48,34 @@ suite. `psi_ms` includes compilation and interpretation. `native_build_ms`
 measures compilation. `native_run_us` includes starting the child and waiting
 for it to exit. Only count a successful command. The same assertions run
 on each backend. The harness does not compare console output or boot a guest.
+
+### Reusing a hosted build
+
+Use `cached` for repeated native checks in a trusted local checkout.
+Every invocation runs the assertions. Only compilation can be skipped.
+
+```sh
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors cached
+build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" all cached
+```
+
+The first run builds the measurement tools if needed, compiles the test and
+writes a record beside the executable. On a hit, look for
+`hosted: verified native build`. Each suite has its own record.
+`native_check_ms` covers tool preparation, input checks and verification
+of any saved executable. A miss also reports `native_build_ms` and
+`native_record_ms`. The latter includes checking inputs again. A failed
+measurement forces a build. A failed build stops the run.
+
+The [cache](harness/hosted_cache.omg) uses the same
+[content records](harness/build_record.omg) as the kernel image.
+It covers the current suites' local Omega packages under `source/` and
+`tools/`, the compiler and measuring executables, the bundled Omega
+sources, `packages.tsv` and the test binary. The packager follows literal
+`location:` paths in `build.omg`. Use a fresh `native` or `both` run for
+new dependency mechanisms or changes to the external toolchain or host
+environment. Keep one writer per output directory. Local build records
+provide no assurance against malicious changes to the checkout.
 
 ### Reading boot times
 
@@ -149,7 +177,12 @@ If F5 builds with no QEMU window, check the terminal: pre-object-program images 
 - `cathedral-harness --boot ... omega-matrix-test`: runs [profiles/omega-matrix.json](profiles/omega-matrix.json) exercising the standalone Independent Omega Matrix (`source/distribution/lab/matrix-composition/`) with three admitted peers over launch-established Matrix connectors (`endpoint_count = 0`), scoped service acquisition, interrupted handoffs, exact `BUSY`/`NO_MEMORY` budget rollback probes across 16 rounds, and subtree reclamation.
 - `cathedral-harness --boot ... omega-matrix-upstream-test` runs [the upstream profile](profiles/omega-matrix-upstream.json). The [supervisor](../../source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios) runs standard, compact, stalled and restored environments in one boot. [Restart checks](../../source/distribution/lab/matrix-composition/README.md#testing-in-one-boot) retry retired handles while each replacement is live. Success requires all four reclamation messages in order and a clean supervisor exit.
 - `cathedral-harness --boot ... database-recovery-test`: runs [profiles/matrix-database-recovery.json](profiles/matrix-database-recovery.json) on a 32 MiB guarded CoW volume exercising live stall-watchdog grant restoration, uncertain `CREATE` reconciliation without duplication, precommit and lost-reply storage replacement with live interactive sibling survival, and exact revision verification.
-- `cathedral-harness --boot ... notes-test` and `notes-recovery-test`: run [profiles/notes.json](profiles/notes.json) / [profiles/notes-recovery.json](profiles/notes-recovery.json) across two cold boots on a 32 MiB guarded CoW volume via `qemu-runner --run-notes-db-test`, verifying physical typing, F1 save/F2 reload, focus isolation, exact bitmap glyphs, live watchdog storage replacement & lost-reply reconciliation (in `notes-recovery-test`), `volume-cli verify-guards`, and `volume-cli verify-notes 4 2` (exact text, revision history, and quota across 20 records).
+- `notes-test` and `notes-recovery-test` each run two boots on a guarded
+  32 MiB CoW volume. The [Notes profile](profiles/notes.json) checks typing,
+  F1 save, F2 reload, focus isolation and exact bitmap glyphs. The
+  [recovery profile](profiles/notes-recovery.json) also requires live
+  storage replacement and lost-reply reconciliation. Both check disk guards,
+  the two private notes, exact text, final revisions 4 and 2, history and quota.
 - `cathedral-harness --boot ... update-test`: runs [profiles/update.json](profiles/update.json) across two cold boots on a 32 MiB guarded CoW volume with two separately compiled native app ELFs (`native-v1`, `native-v2`) exercising failed candidate admission refusal, immutable v2 installation and atomic `CHBATCH1` `LaunchRef`/`ReleaseMeta` publication while v1 runs, unauthorized child `UPDATE_NOTIFY`/`UPDATE_STATUS` refusal, owner-authorized non-blocking `UPDATE_NOTIFY`/`UPDATE_PREPARE`/`UPDATE_STATUS` with checkpoint-and-restart vs explicit deferral, non-blocking timeout + late-reply drain + forged reply rejection + exit-on-prepare preservation + empty-slot `PEER_CLOSED`, nested Matrix subtree teardown, cold-reboot persistence, and `volume-cli verify-guards`.
 - `cathedral-harness --boot ... ipc-test`: runs [profiles/channels.json](profiles/channels.json) (channels, endpoint transfers, atomic initial-bundle rejection, ancestor CPU cap, sponsored channels, and recursive supervisor budgets).
 - `cathedral-harness --boot ... admission-test`: runs [profiles/admission.json](profiles/admission.json) (recursive executable pools, load rollback, account funding, sibling survival).

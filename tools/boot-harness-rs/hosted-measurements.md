@@ -108,4 +108,67 @@ Across the two sets, eight smoke boots and 21 desktop boots passed.
 The largest remaining desktop interval is the scenario itself, including
 setting up the user and checking Notes. Keep the full suite for persistence.
 For a change confined to a save decision, run the policy assertions first.
+
+## Rechecking unchanged native suites
+
+This follow-up uses Cathedral [#903](https://github.com/CathedralOS/Cathedral/pull/903)
+with the [hosted cache](README.md#reusing-a-hosted-build). The compiler,
+QEMU and OVMF hashes match the setup above. The host was a Linux 6.18.64
+AMD EPYC 7763 machine with four CPUs of quota and a 32 GiB memory limit.
+
+Prime `--hosted <repo> <compiler> all cached <library>` and confirm four
+verified builds on a second run. With no guest running, time `all native`
+once and `all cached` three times, keeping the same paths and files.
+Check each run's exit status and each suite's execution time. A hit skips
+the build and still launches the test.
+
+| Suite | Fresh build | Median input and output check |
+| --- | ---: | ---: |
+| Policy | 3.497 s | 1.524 s |
+| Session | 15.080 s | 1.534 s |
+| Colors | 16.743 s | 1.569 s |
+| Notes | 16.662 s | 1.570 s |
+
+The whole command took 51.994 s with fresh builds and 6.178 s
+(6.128–6.369 s) on a hit, including the four process launches. An edit
+to an input requires compilation and another measurement before the
+result can be reused. For a single fresh build, `native` avoids both
+measurements.
+
+To test invalidation in a disposable copy, prime Colors, then introduce a
+syntax error in [the shared transport](../hosted-session/kernel/transport.omg).
+The compiler rejected the change and the harness stopped. Restoring the
+source and replacing the Colors executable with Notes forced a rebuild
+and the Colors assertions ran. A missing compiler also failed. Editing the
+transport during compilation prevented publication of a new record.
+
+### Installed app comparison
+
+The [five installed app scenarios](../../source/distribution/lab/omega-harnesses/README.md)
+share a single kernel and controlled providers. In three warm
+`omega-apps-test` runs, the median kernel image check took 1.772 s,
+staging took 7.137 s and QEMU launch through the final marker took
+10.133 s (9.982–10.143 s). Every run required the Colors pass line before
+Notes and a clean exit. Each fixture checked its budgets after every case.
+
+A separate `desktop-colors` run with the same compiler and firmware took
+487.263 s including 394.275 s to prepare the desktop profile. Several
+components needed their first build and the host was also compiling test
+tools. The three QEMU runs accounted for 65.159 s. Both result lines showed
+`315ca8`, including the cold reopen, and the disk guards passed. Earlier
+frame mismatches during polling were transient.
+
+The two-boot `notes-test` and `notes-recovery-test` commands took
+62.600 s and 106.973 s respectively, including 29.084 s and 59.913 s
+of staging. These were individual runs with a warm kernel. Both checked
+the two private notes after reboot, their history and quota, and intact
+guards. The recovery variant also required the error state, replacement
+of the stalled storage provider and reconciliation before continuing.
+
+Choose hosted checks for protocol and app changes. Choose the supervised
+guest to catch mistakes in native admission, channel custody, shared
+images and cleanup. Keep the multi-boot desktop run for persistence,
+actual screen contents and input across the full stack. The workloads
+and initial build states differ, so dividing these times would give a
+misleading speedup.
 They check the command sequence and count writes without desktop setup.
