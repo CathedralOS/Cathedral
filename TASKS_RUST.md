@@ -10948,6 +10948,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   slot/pin queries matched ACPICA. A ring-3 driver still
   needs a supervisor-only BAR mapping after the page-table switch, a routed
   interrupt waiter, retirement and a fresh lease on relaunch.
+  The borrowed-RAM implementation of the installed work callback is blocked
+  by [lifetime-qualified static callback selection](tools/edu-register-canary/README.md#borrowed-state-in-the-installed-interrupt-work-callback).
+  The reduced Linux program and both passing controls isolate this dependency
+  independently of PCI, page tables and interrupt delivery.
 
 An intermittent ATA timeout is recorded in the implementation map and remains
 undiagnosed. Retain logs and distinguish a reproduced transport failure from a

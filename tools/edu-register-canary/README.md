@@ -302,3 +302,55 @@ idle. It saves the old words, stages CPU 0 and masked level-triggered vector
 81, reads both words back, then restores and verifies the original entry and
 IOREGSEL. Each selector or data transfer uses one aligned 32-bit external
 access. The firmware retains its IDT throughout the test.
+
+## Borrowed state in the installed interrupt work callback
+
+The kernel's exclusive interrupt work owns the scheduler RAM. A register driver
+also needs the bounded EDU register grant to remain live across syscalls. One
+implementation borrows the existing RAM run and retains the grant beside that
+borrow. Its static callback takes a state type parameterized by the RAM
+lifetime. Stock Omega resolves a direct call on this type but rejects passing
+that same method as a static callback.
+
+This Linux program isolates the compiler dependency using one borrowed integer.
+Save it as `main.omg`.
+
+```omega
+data State<'ram> { ram: @'ram mutable u64; }
+trait Work<T> { machine run(state: @mutable T) -> u64; }
+Worker<'ram> satisfies Work<State<'ram>> {
+    machine run(state: @mutable State<'ram>) -> u64 { $state.ram }
+}
+machine call<T, const Run: Work<T>::run>(state: @mutable T) -> u64 { Run(state) }
+machine enter<'ram>(ram: @'ram mutable u64) -> u64 {
+    mutable state: State<'ram> = State { ram: ram };
+    call::<State<'ram>, Worker::<'ram>::run>(@mutable state)
+}
+public machine entry() crashes? Trap {
+    mutable ram: u64 = 42;
+    transition enter(@mutable ram) == 42 { true -> {}, false -> {crash Trap;} }
+}
+```
+
+Use this `build.omg` in the same directory.
+
+```omega
+use main.omg;
+machine build(builder: @mutable BuildPlan) {
+    builder.product = BuildProduct::Application { name: "borrowed_work_callback" };
+    Build::bind(builder, linux_x86_64::ProgramEntry, |main|::entry);
+}
+```
+
+Both Omega `f57df1e5d5c` (the guest compiler) and `3b822fb2e60` reject
+`omega --check --target linux_x86_64 build.omg` at the call inside `enter`.
+The diagnostic is “a static callback application needs an exact named machine
+and its static arguments.” Writing `Worker::run` without the lifetime gives
+“must satisfy the exact requirement of Run” instead.
+
+Two control programs compiled and exited with zero on both revisions. The first
+calls `Worker::<'ram>::run(@mutable state)` directly inside `enter`. The second
+keeps the callback registration and uses a state with an owned `u64` and a
+monomorphic worker. The completion condition for the borrowed form is for the
+program above to compile and return zero with the static registration intact.
+Firmware register and routing tests can run independently.
