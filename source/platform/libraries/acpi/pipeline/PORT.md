@@ -134,3 +134,30 @@ object. ACPICA 20250404 also returned 42 and 49 for the method and alias and
 reported AE_NOT_FOUND inside the failing method. The Cathedral suite checks
 both DSDT Integer widths. Native host methods require the firmware identity
 policy and an adapter. [Executable fixture](../../../../../tools/acpi-method-canary/optional_evaluation.omg)
+
+## Device initialization
+
+The opt-in `device_initialization::initialize` stage runs after module loading.
+It calls the root and system-bus initializers, then visits device, processor
+and thermal levels in a bounded snapshot. All calls share one method-step
+budget of at most 1,024. A present device gets its optional initializer.
+An absent, functioning bridge admits its children. An absent, nonfunctioning
+device prunes the subtree. An omitted device status defaults to present.
+Power resource status describes whether power is on. It is independent of
+device presence. [ACPI 6.6 §6.5.1](https://uefi.org/specs/ACPI/6.6/06_Device_Configuration.html#ini-init)
+and [§7.2.4](https://uefi.org/specs/ACPI/6.6/07_Power_and_Performance_Mgmt.html#sta-power-resource-status)
+
+The first failure records its path, outcome, method offset and consumed steps.
+Earlier AML effects remain in the Program. A second attempt on that Program
+reports `AlreadyStarted`. Invalid input bounds or a mismatched DSDT width
+are rejected before the stage starts. Region reads stop at the existing
+service boundary. The live kernel has no automatic invocation of this stage.
+
+In a 365-byte DSDT, the root, bus and four device initializers wrote the trace
+`0x123469` under ACPICA 20250404. Pinned Rust wrote `0x1239`. Its combined
+present-and-functioning condition skips the present-only device and the child
+of the functioning bridge. A second, 212-byte DSDT gave `0x134` under both
+reference interpreters for a processor, thermal zone and device. Its power
+resource initializer did not run. The 160-byte region fixture stops at
+`\\DEV0._STA` and retains the root initializer's change.
+[Cathedral fixtures](../../../../../tools/acpi-method-canary/device_initialization.omg)
