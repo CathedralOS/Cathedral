@@ -62,7 +62,7 @@ The initial profile is **1024 initialized input bytes, 16 path segments or paren
 
 All records are ordinary initialized data, not validated authority types. Namespace inputs should come from `empty`, explicit seeding, or previous successful namespace operations. The public indexed `entry_at`/`object_at` kernels use physical-capacity guards and return defaults outside those capacities; consumers must use checked lookup and require an object ID below `object_count` before interpreting a slot. They are not namespace-validation certificates. `Span { unit, start, end }` retains byte offsets, never an address or live borrow. The caller must retain the matching immutable input and assign distinct unit IDs when combining definition blocks. A span, region space code or namespace ID grants no right to access hardware or invoke a handler. No layout policy or native ABI claim applies to these semantic cases.
 
-`namespace::empty` creates only root. `predefined_scopes` also creates `_GPE`, `_SB_`, `_SI_`, `_PR_`, `_TZ_`. `firmware_namespace` additionally installs the predefined Integer `_REV` with value 2. The Global Lock requires a synchronization provider, and `_OS` and `_OSI` require the host identity policy.
+`namespace::empty` creates only root. `predefined_scopes` also creates `_GPE`, `_SB_`, `_SI_`, `_PR_`, `_TZ_`. `firmware_namespace` additionally installs the predefined Integer `_REV` with value 2 and the predefined Mutex `_GL`. Global Lock ownership requires a synchronization provider, and `_OS` and `_OSI` require the host identity policy.
 
 ## Interpreter handoff
 

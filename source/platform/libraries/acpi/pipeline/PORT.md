@@ -192,9 +192,10 @@ read. The failed append preserves the counter, source ranges and object count.
 ## Initial firmware namespace
 
 The hosted DSDT runner calls `prepare_firmware`. It starts with the root,
-the five standard scopes and the predefined Integer `\_REV` with value 2.
-This consumes seven of the 32 namespace entries and one of the 64 object
-slots. A secondary table uses the same objects. An attempted Alias with
+the five standard scopes, the predefined Integer `\_REV` with value 2
+and the predefined Mutex `\_GL`. This consumes eight of the 32 namespace
+entries and two of the 64 object slots. A secondary table uses the same
+objects. An attempted Alias with
 `\_REV` as its destination fails with `NameCollision` and rolls back. The isolated `prepare` and
 `prepare_with_debug_output` entry points start with only the root.
 
@@ -205,3 +206,10 @@ implementation-specific Revision opcode has its own definition. A
 The pinned Rust interpreter and ACPICA both report 2. ACPICA also reports
 object type 1. The OS identity strings and the host Global Lock have
 separate policy and adapter requirements.
+
+ACPI 6.6 §5.7.1 assigns the Global Lock AML type Mutex (9). The namespace
+retains a distinct Global Lock value so aliases identify the same firmware
+object. ACPICA and the pinned Rust interpreter return type 9 through both
+names in an 89-byte DSDT. Obtaining
+ownership also requires the shared FACS handshake and the host mutex.
+[Global Lock contract](../ADAPTER.md#facs-global-lock-exchange) · [Executable checks](../../../../../tools/acpi-method-canary/predefined_lock.omg)

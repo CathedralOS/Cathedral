@@ -80,4 +80,4 @@ a table. Additional cases cover an integer selector, an unsupported package
 selector, a missing sixth argument and module rollback.
 [LoadTable fixture](../../../../../tools/acpi-method-canary/load_table.omg)
 
-Firmware preparation reserves seven namespace entries and one object slot for the root, standard scopes and the predefined revision. [Starting namespace](PORT.md#initial-firmware-namespace)
+Firmware preparation reserves eight namespace entries and two object slots for the root, standard scopes, predefined revision and Global Lock identity. [Starting namespace](PORT.md#initial-firmware-namespace)
