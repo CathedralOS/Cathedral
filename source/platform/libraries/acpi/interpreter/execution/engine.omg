@@ -706,36 +706,24 @@ public machine run_module_term(
     budget: u64
 ) -> ModuleTerm {
     mutable runtime: |runtime_model|::Runtime;
-    let token: |model|::Read = |bytes|::opcode(input, end, at);
-    transition {
-        end > length || length > 1024 || at >= end || budget > 1024 || !scope.absolute || scope.parents != 0 || !|names|::path_valid(scope) || space.space.count > 32 || space.space.object_count > 64 ->
-            ModuleTerm {
-                outcome: |execution_model|::ExecutionOutcome::InvalidState,
-                next: at,
-                offset: at,
-                steps: 0
-            },
-        token.outcome != |model|::Outcome::Success || !module_opcode(token.value) ->
-            ModuleTerm {
-                outcome: |execution_model|::ExecutionOutcome::UnsupportedOpcode,
-                next: at,
-                offset: at,
-                steps: 0
-            },
-        _ -> {
-            runtime.length = length;
-            runtime.unit = unit;
-            runtime.count = 1;
+    let start: |execution_model|::ExecutionOutcome = begin_module_term(
+        input,
+        length,
+        unit,
+        @space.space,
+        scope,
+        at,
+        end,
+        locals,
+        size,
+        budget,
+        @mutable runtime
+    );
+    transition start != |execution_model|::ExecutionOutcome::Success {
+        true -> ModuleTerm { outcome: start, next: at, offset: at, steps: 0 },
+        false -> {
             let entries: u64 = space.space.count;
-            runtime.frames[0].namespace_base = entries;
-            runtime.frames[0].locals = $locals;
-            runtime.frames[0].scope = scope;
-            runtime.frames[0].body = |model|::Span { unit: unit, start: at, end: end };
-            runtime.frames[0].source_length = length;
-            runtime.frames[0].size = size;
-            runtime.frames[0].pc = at;
-            runtime.frames[0].end = end;
-            let result: ModuleTerm = module_scan(input, space, definitions, @mutable runtime, at, end, budget);
+            let result: ModuleTerm = resume_module_term(input, space, definitions, @mutable runtime, at, end, budget, false);
             |namespace|::retire_created(@mutable space.space, entries);
             match result.outcome == |execution_model|::ExecutionOutcome::Success {
                 true -> {
@@ -748,14 +736,53 @@ public machine run_module_term(
         }
     }
 }
-machine module_scan(
+// Initialize the same statement frame for standalone execution and the table
+// loader. The latter resumes it after installing persistent declarations.
+public machine begin_module_term(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    space: @|model|::Namespace,
+    scope: |model|::Path,
+    at: u64,
+    end: u64,
+    locals: @[|execution_model|::Binding; 8],
+    size: |integers|::IntegerSize,
+    budget: u64,
+    runtime: @mutable |runtime_model|::Runtime
+) -> |execution_model|::ExecutionOutcome {
+    let token: |model|::Read = |bytes|::opcode(input, end, at);
+    transition {
+        end > length || length > 1024 || at >= end || budget > 1024 || !scope.absolute || scope.parents != 0 || !|names|::path_valid(scope) || space.count > 32 || space.object_count > 64 ->
+            |execution_model|::ExecutionOutcome::InvalidState,
+        token.outcome != |model|::Outcome::Success || !module_opcode(token.value) -> |execution_model|::ExecutionOutcome::UnsupportedOpcode,
+        _ -> {
+            mutable fresh: |runtime_model|::Runtime;
+            fresh.length = length;
+            fresh.unit = unit;
+            fresh.count = 1;
+            fresh.frames[0].namespace_base = space.count;
+            fresh.frames[0].locals = $locals;
+            fresh.frames[0].scope = scope;
+            fresh.frames[0].body = |model|::Span { unit: unit, start: at, end: end };
+            fresh.frames[0].source_length = length;
+            fresh.frames[0].size = size;
+            fresh.frames[0].pc = at;
+            fresh.frames[0].end = end;
+            $runtime = fresh;
+            |execution_model|::ExecutionOutcome::Success
+        }
+    }
+}
+public machine resume_module_term(
     input: @[u8; 1024],
     space: @mutable |model|::ObjectStore,
     definitions: @[|model|::MethodDefinition; 64],
     runtime: @mutable |runtime_model|::Runtime,
     at: u64,
     end: u64,
-    remaining: u64
+    remaining: u64,
+    pause_for_loader: bool
 ) -> ModuleTerm
     terminates by remaining
 {
@@ -790,6 +817,13 @@ machine module_scan(
                 offset: pc,
                 steps: runtime.steps
             },
+        pause_for_loader && persistent_declaration(input, runtime) ->
+            ModuleTerm {
+                outcome: |execution_model|::ExecutionOutcome::Success,
+                next: pc,
+                offset: pc,
+                steps: runtime.steps
+            },
         runtime.count == 1 && runtime.frames[0].block_count > 0 && runtime.frames[0].operation_count == 0 && pc < runtime.frames[0].end && !block_statement(input, runtime.frames[0].end, pc) ->
             ModuleTerm {
                 outcome: |execution_model|::ExecutionOutcome::UnsupportedOpcode,
@@ -799,7 +833,7 @@ machine module_scan(
             },
         _ -> {
             let result: |execution_model|::ExecutionOutcome = execution_run_turn(input, space, definitions, runtime, 0, 1);
-            module_scan(input, space, definitions, runtime, at, end, remaining - 1)
+            resume_module_term(input, space, definitions, runtime, at, end, remaining - 1, pause_for_loader)
         }
     }
 }
@@ -813,4 +847,22 @@ machine block_statement(
 ) -> bool {
     let token: |model|::Read = |bytes|::opcode(input, end, at);
     token.outcome == |model|::Outcome::Success && (module_opcode(token.value) || token.value == 0xa3 || token.value == 0xa5 || token.value == 0x9f)
+}
+
+// Only the table's root frame yields declarations. Called methods own their
+// temporary names. Scoped containers require a separate loader scope frame.
+public machine persistent_declaration(
+    input: @[u8; 1024],
+    runtime: @|runtime_model|::Runtime
+) -> bool {
+    let frame: @|execution_model|::Frame = @runtime.frames[0];
+    transition runtime.count == 1 && frame.block_count > 0 && frame.operation_count == 0 && frame.pc < frame.end {
+        false -> false,
+        true -> {
+            let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
+            let op: u64 = token.value;
+            token.outcome == |model|::Outcome::Success && (op == 0x06 || op == 0x08 || op == 0x14 || op == 0x15 || op == 0x5b01 || op == 0x5b02
+                || op == 0x5b13 || op == 0x5b80 || op == 0x5b81 || op == 0x5b86 || op == 0x5b87 || (op >= 0x8a && op <= 0x8d) || op == 0x8f)
+        }
+    }
 }
