@@ -10,23 +10,57 @@ use generic_target_values.omg;
 use generic_values.omg;
 use generic_targets.omg;
 use operands.omg;
+use generic_target_bridge.omg as writer;
 
 public machine retire(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
-    target: |execution|::Target
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    let conditional: bool = op.opcode == 0x5b12;
+    transition {
+        conditional && op.first_target in |execution|::Target::MissingName -> |operands|::contribute_integer(frame, 0),
+        conditional && op.second_target in |execution|::Target::Null -> |operands|::contribute_integer(frame, 0xffffffffffffffff),
+        conditional && op.first_target in |execution|::Target::Debug -> |execution|::ExecutionOutcome::UnresolvedService,
+        _ -> stage(input, store, frame, op, conditional)
+    }
+}
+machine stage(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation,
+    conditional: bool
 ) -> |execution|::ExecutionOutcome {
     mutable staged: |model|::ObjectStore = $store;
     mutable next: |execution|::Frame = $frame;
-    let selection: |targets|::TargetSelection = |generic_targets|::select_target(frame, target);
-    let status: |execution|::ExecutionOutcome = match selection {
-        |targets|::TargetSelection::Named { object_id } -> publish(@mutable staged, @mutable next, object_id),
+    let selection: |targets|::TargetSelection = |generic_targets|::select_target(frame, op.first_target);
+    let retained: |execution|::OperandResult = match selection {
+        |targets|::TargetSelection::Named { object_id } -> reference(@mutable staged, object_id),
         |targets|::TargetSelection::Local { local_index, local_binding } -> slot(input, @mutable staged, @mutable next, selection, local_binding),
         |targets|::TargetSelection::Argument { argument_index, argument_binding } ->
             argument(input, @mutable staged, @mutable next, selection, argument_binding),
-        |targets|::TargetSelection::Failure { outcome } -> outcome,
-        _ -> |execution|::ExecutionOutcome::InvalidTarget
+        |targets|::TargetSelection::Failure { outcome } -> failed(outcome),
+        _ -> failed(|execution|::ExecutionOutcome::InvalidTarget)
+    };
+    let status: |execution|::ExecutionOutcome = match {
+        retained.outcome != |execution|::ExecutionOutcome::Success -> retained.outcome,
+        !conditional -> |operands|::contribute_operand(@mutable next, retained.operand),
+        _ -> {
+            let wrote: |execution|::ExecutionOutcome = |writer|::write_generic_target(
+                input,
+                @mutable staged,
+                @mutable next,
+                op.second_target,
+                retained.operand,
+                false
+            );
+            match wrote == |execution|::ExecutionOutcome::Success {
+                true -> |operands|::contribute_integer(@mutable next, 0xffffffffffffffff),
+                false -> wrote
+            }
+        }
     };
     transition status == |execution|::ExecutionOutcome::Success {
         true -> {
@@ -44,11 +78,11 @@ machine argument(
     frame: @mutable |execution|::Frame,
     selection: |targets|::TargetSelection,
     prior: |execution|::Binding
-) -> |execution|::ExecutionOutcome {
+) -> |execution|::OperandResult {
     transition |generic_target_values|::classify_argument(store, prior) {
-        |targets|::ArgumentAction::CopyReferent { binding, object_id } -> publish(store, frame, object_id),
+        |targets|::ArgumentAction::CopyReferent { binding, object_id } -> reference(store, object_id),
         |targets|::ArgumentAction::Replace { binding } -> slot(input, store, frame, selection, binding),
-        |targets|::ArgumentAction::Failure { outcome } -> outcome
+        |targets|::ArgumentAction::Failure { outcome } -> failed(outcome)
     }
 }
 
@@ -58,13 +92,13 @@ machine slot(
     frame: @mutable |execution|::Frame,
     selection: |targets|::TargetSelection,
     binding: |execution|::Binding
-) -> |execution|::ExecutionOutcome {
+) -> |execution|::OperandResult {
     transition binding {
-        |execution|::Binding::Cell { cell_id } -> publish(store, frame, cell_id),
+        |execution|::Binding::Cell { cell_id } -> reference(store, cell_id),
         _ -> {
             let cell: |model|::Read = |namespace|::allocate_mut(@mutable store.space, |model|::Value::Uninitialized);
             transition cell.outcome == |model|::Outcome::Success {
-                false -> |generic_values|::object_outcome(cell.outcome),
+                false -> failed(|generic_values|::object_outcome(cell.outcome)),
                 true -> {
                     let status: |execution|::ExecutionOutcome = match binding {
                         |execution|::Binding::Uninitialized -> |execution|::ExecutionOutcome::Success,
@@ -87,25 +121,36 @@ machine slot(
                         }
                     );
                     transition bound == |execution|::ExecutionOutcome::Success {
-                        true -> publish(store, frame, cell.value),
-                        false -> bound
+                        true -> reference(store, cell.value),
+                        false -> failed(bound)
                     }
                 }
             }
         }
     }
 }
-machine publish(
+machine reference(
     store: @mutable |model|::ObjectStore,
-    frame: @mutable |execution|::Frame,
     id: u64
-) -> |execution|::ExecutionOutcome {
+) -> |execution|::OperandResult {
     let created: |model|::NamespaceResult = |object_references|::allocate_reference(store.space, |model|::ReferenceKind::RefOf, id);
     transition created.outcome == |model|::Outcome::Success {
-        false -> |generic_values|::object_outcome(created.outcome),
+        false -> failed(|generic_values|::object_outcome(created.outcome)),
         true -> {
             store.space = created.space;
-            |operands|::contribute_operand(frame, |execution|::Operand::Object { object_id: created.object })
+            |execution|::OperandResult {
+                outcome: |execution|::ExecutionOutcome::Success,
+                operand: |execution|::Operand::Object { object_id: created.object }
+            }
         }
+    }
+}
+
+machine failed(
+    outcome: |execution|::ExecutionOutcome
+) -> |execution|::OperandResult {
+    |execution|::OperandResult {
+        outcome: outcome,
+        operand: |execution|::Operand::Uninitialized
     }
 }

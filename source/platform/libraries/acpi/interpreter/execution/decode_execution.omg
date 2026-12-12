@@ -13,17 +13,23 @@ use generic_values.omg;
 use control.omg;
 use {integer_helpers}/integers.omg;
 use object_type_execution.omg;
+use namespace_locations.omg;
 use byte_literals.omg;
 public machine decode_target(
     input: @[u8; 1024],
     space: @|model|::ObjectStore,
     frame: @mutable |execution_model|::Frame
 ) -> |execution_model|::ExecutionOutcome {
-    let parsed: |execution_model|::TargetResult = |execution_names|::parse_target(input, @space.space, frame);
     let operation: |execution_model|::Operation = |operands|::current_operation(frame);
+    let conditional_source: bool = operation.opcode == 0x5b12 && operation.count == 0;
+    let parsed: |execution_model|::TargetResult = match conditional_source {
+        true -> conditional_location(input, space, frame),
+        false -> |execution_names|::parse_target(input, @space.space, frame)
+    };
     let allowed: bool = target_allowed(operation.opcode, parsed.target);
     transition {
-        parsed.outcome != |execution_model|::ExecutionOutcome::Success -> (parsed.outcome),
+        parsed.outcome != |execution_model|::ExecutionOutcome::Success -> parsed.outcome,
+        conditional_source && parsed.target in |execution_model|::Target::Null -> |execution_model|::ExecutionOutcome::InvalidTarget,
         !allowed -> (|execution_model|::ExecutionOutcome::InvalidTarget),
         parsed.next <= frame.pc || parsed.next > frame.end -> (|execution_model|::ExecutionOutcome::Truncated),
         _ -> contribute(frame, parsed)
@@ -35,6 +41,47 @@ public machine decode_target(
         let result: |execution_model|::ExecutionOutcome = |operands|::contribute_target(frame, parsed.target);
         let committed: |execution_model|::ExecutionOutcome = decode_commit_cursor(frame, parsed.next, result);
         committed
+    }
+}
+// Existence also includes namespace levels with no data object. A nearer
+// level shadows an outer value, just as it does for ObjectType.
+machine conditional_location(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame
+) -> |execution_model|::TargetResult {
+    let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
+    let code: u64 = token.value;
+    transition token.outcome == |model|::Outcome::Success && (|names|::lead_char(code) || code == 0x5c || code == 0x5e || code == 0x2e || code == 0x2f) {
+        false -> |execution_names|::parse_target(input, @store.space, frame),
+        true -> {
+            let name: |model|::PathResult = |names|::namestring(input, frame.end, frame.pc);
+            transition name.outcome == |model|::Outcome::Success {
+                false ->
+                    |execution_model|::TargetResult {
+                        outcome: |execution_names|::decode_outcome(name.outcome),
+                        target: |execution_model|::Target::Null,
+                        next: 0
+                    },
+                true -> {
+                    let found: |model|::Lookup = |namespace_locations|::locate(@store.space, name.value, frame.scope);
+                    let result: |execution_model|::Target = match {
+                        found.outcome == |model|::Outcome::MissingLevel || found.path.count == 0 -> |execution_model|::Target::MissingName,
+                        found.index < 32 && found.index < store.space.count && !store.space.entries[found.index].has_object ->
+                            |execution_model|::Target::NamespaceLevel,
+                        _ -> |execution_model|::Target::Named { object_id: found.object }
+                    };
+                    let status: |execution_model|::ExecutionOutcome = match {
+                        found.outcome == |model|::Outcome::MissingLevel -> |execution_model|::ExecutionOutcome::Success,
+                        found.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(found.outcome),
+                        found.index >= 32 || found.index >= store.space.count || (result in |execution_model|::Target::Named && (found.object >= 64 || found.object >= store.space.object_count)) ->
+                            |execution_model|::ExecutionOutcome::InvalidState,
+                        _ -> |execution_model|::ExecutionOutcome::Success
+                    };
+                    |execution_model|::TargetResult { outcome: status, target: result, next: name.next }
+                }
+            }
+        }
     }
 }
 machine target_allowed(

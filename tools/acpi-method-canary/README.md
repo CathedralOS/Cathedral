@@ -237,3 +237,20 @@ the named reference to the Arg method also changed the caller's integer to
 0x44. The native run checks all seven observations and failed allocation
 when only one slot is available for a new cell and its reference.
 [Method fixture](reference_of.omg)
+
+## CondRefOf
+
+The [conditional reference fixture](conditional_reference.omg) runs unoptimized
+AML from iASL 20250404. ACPIExec returned Ones for an existing integer, Debug
+and the system bus, and Zero for the root and a missing external. A missed
+lookup preserved a Local initialized to 0x33. Dereferencing successful writes
+to a Local returned 0x2A for the named source, 0x40 after mutating its alias,
+0x55 for the Local source and 0x66 for the argument source.
+
+Cathedral checks both four-byte and eight-byte Ones. Its initially empty
+namespace reports the system bus missing until the fixture adds the scope.
+Omitting the destination consumes no object slots. The fixture also checks
+rollback when the frame cell fits but allocating its reference would exceed
+the 64-object limit. A reference to a typeless level with a destination
+requires an object representation. Publishing a Debug reference requires
+the unresolved debug service.
