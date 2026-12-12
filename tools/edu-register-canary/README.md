@@ -392,7 +392,9 @@ calls `Worker::<'ram>::run(@mutable state)` directly inside `enter`. The second
 keeps the callback registration and uses a state with an owned `u64` and a
 monomorphic worker. The completion condition for the borrowed form is for the
 program above to compile and return zero with the static registration intact.
-Firmware register and routing tests can run independently.
+A release build of Omega `bc8c9a65642` produced the same diagnostic on the
+lifetime-qualified registration. Both controls compiled and exited zero on
+that revision as well. Firmware register and routing tests can run independently.
 
 ## Cache type of the kernel’s EDU register page
 
