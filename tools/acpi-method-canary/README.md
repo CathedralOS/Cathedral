@@ -489,6 +489,22 @@ A Package source fails. Cathedral checks the selected range at declaration,
 including an unused bit field starting at Ones that ACPICA allowed in the
 fixture. All declarations use the bounded in-memory Buffer store.
 
+## OperationRegion and Field inside methods
+
+OperationRegion evaluates its base and length in the active method. Field
+binds each name to that region’s object identity. A method can also declare
+fields over a module-level region. The fixture calls the same method twice
+with different arguments. Its base-producing method runs once per call, and
+ObjectType reports 10 for the region and 5 for a field. ACPIExec 20250404 and
+Cathedral both return zero from MAIN. [Method fixture](method_regions.omg)
+
+Revisiting a Field statement in a loop reuses that invocation’s two
+descriptors. A two-field declaration reaching the 64-object limit commits
+neither field. Absolute names retire on method exit. The descriptor check
+retains a 64-bit base of 0x100000030 and length 0x21. An attempted read or
+write returns UnresolvedRegion. ACPIExec’s simulated handler returned zero
+for the read and 0xA5 after the write.
+
 ## Relational operands
 
 The method fixture exercises LEqual, LLess, LGreater and their negated

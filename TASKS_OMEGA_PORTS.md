@@ -434,6 +434,10 @@ Methods can declare temporary BufferFields from evaluated source, index and
 width operands. Names retire on return, error and work exhaustion. The caller
 retains its own fields across a nested invocation. [Method-local field checks](tools/acpi-method-canary/README.md#fields-declared-inside-a-method)
 
+Executable OperationRegion evaluates base and length, and method-local Field
+installs descriptors over temporary or previously declared regions. The first
+attempted region read or write reports UnresolvedRegion. [Method and lifetime checks](tools/acpi-method-canary/README.md#operationregion-and-field-inside-methods)
+
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
 External fixture provenance remains explicit; no firmware dumps or externally

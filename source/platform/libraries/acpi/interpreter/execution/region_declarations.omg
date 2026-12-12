@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Executable declarations retain only AML metadata in the current invocation.
+use {aml}/bytes.omg;
+use {aml}/names.omg;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/field_namespace.omg;
+use execution_model.omg as execution;
+use execution_names.omg;
+use operands.omg;
+use implicit_integer_operand.omg;
+
+machine begin(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    token: |model|::Read
+) -> |execution|::ExecutionOutcome {
+    transition {
+        frame.operation_count != 0 -> |execution|::ExecutionOutcome::BadEncoding,
+        token.value == 0x5b80 -> {
+            let name: |model|::PathResult = |names|::declared(@input[..], frame.end, token.next, frame.scope);
+            transition name.outcome == |model|::Outcome::Success {
+                false -> status(name.outcome),
+                true -> {
+                    let region_space: |model|::Read = |bytes|::read_le(input, frame.end, name.next, 1);
+                    transition region_space.outcome == |model|::Outcome::Success {
+                        false -> status(region_space.outcome),
+                        true -> {
+                            mutable op: |execution|::Operation;
+                            op.opcode = token.value;
+                            op.value_arity = 2;
+                            op.predicate = token.next;
+                            let result: |execution|::ExecutionOutcome = |operands|::push_operation(frame, op);
+                            match result == |execution|::ExecutionOutcome::Success {
+                                true -> {
+                                    frame.pc = region_space.next;
+                                },
+                                false -> {
+                                }
+                            };
+                            result
+                        }
+                    }
+                }
+            }
+        },
+        _ -> {
+            let fields: |model|::Read = |field_namespace|::declare_fields(
+                input,
+                frame.end,
+                frame.pc,
+                frame.body.unit,
+                frame.scope,
+                128,
+                @mutable store.space,
+                |field_namespace|::FieldNames::Method { first_entry: frame.namespace_base }
+            );
+            transition fields.outcome == |model|::Outcome::Success {
+                true -> {
+                    frame.cache_count = 0;
+                    frame.pc = fields.next;
+                    |execution|::ExecutionOutcome::Success
+                },
+                false -> status(fields.outcome)
+            }
+        }
+    }
+}
+
+machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    let base: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+        input,
+        frame.source_length,
+        frame.body.unit,
+        store,
+        frame.size,
+        op.operands[0]
+    );
+    transition base.outcome == |execution|::ExecutionOutcome::Success {
+        false -> base.outcome,
+        true -> {
+            let length: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                frame.size,
+                op.operands[1]
+            );
+            transition length.outcome == |execution|::ExecutionOutcome::Success {
+                false -> length.outcome,
+                true -> {
+                    let name: |model|::PathResult = |names|::declared(@input[..], frame.end, op.predicate, frame.scope);
+                    let region_space: |model|::Read = |bytes|::read_le(input, frame.end, name.next, 1);
+                    transition {
+                        name.outcome != |model|::Outcome::Success -> status(name.outcome),
+                        region_space.outcome != |model|::Outcome::Success -> status(region_space.outcome),
+                        _ -> {
+                            mutable candidate: |model|::Namespace = store.space;
+                            let region: |model|::Value = |model|::Value::OperationRegion {
+                                space: (region_space.value & 255) as u8,
+                                base: base.slot.number,
+                                length: length.slot.number,
+                                scope: frame.scope
+                            };
+                            let allocation: |model|::Read = |namespace|::allocate_mut(@mutable candidate, region);
+                            let bound: |model|::Outcome = match allocation.outcome == |model|::Outcome::Success {
+                                true -> |namespace|::bind_created(@mutable candidate, frame.scope, name.value, allocation.value),
+                                false -> allocation.outcome
+                            };
+                            match bound == |model|::Outcome::Success {
+                                true -> {
+                                    store.space = candidate;
+                                    frame.cache_count = 0;
+                                },
+                                false -> {
+                                }
+                            };
+                            status(bound)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine status(
+    result: |model|::Outcome
+) -> |execution|::ExecutionOutcome {
+    transition result {
+        |model|::Outcome::MissingLevel -> |execution|::ExecutionOutcome::MissingObject,
+        |model|::Outcome::NameCollision -> |execution|::ExecutionOutcome::InvalidTarget,
+        |model|::Outcome::InvalidState -> |execution|::ExecutionOutcome::InvalidState,
+        |model|::Outcome::UnsupportedSyntax -> |execution|::ExecutionOutcome::UnsupportedValue,
+        |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
+        _ -> |execution_names|::decode_outcome(result)
+    }
+}
