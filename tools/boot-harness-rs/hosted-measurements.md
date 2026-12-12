@@ -116,8 +116,10 @@ with the [hosted cache](README.md#reusing-a-hosted-build). The compiler,
 QEMU and OVMF hashes match the setup above. The host was a Linux 6.18.64
 AMD EPYC 7763 machine with four CPUs of quota and a 32 GiB memory limit.
 
-Prime `--hosted <repo> <compiler> all cached <library>` and confirm four
-verified builds on a second run. With no guest running, time `all native`
+At that revision `all` included four suites. Current builds also run
+[Chooser](../hosted-chooser/README.md). Prime
+`--hosted <repo> <compiler> all cached <library>` and confirm a verified
+build for every suite on a second run. With no guest running, time `all native`
 once and `all cached` three times, keeping the same paths and files.
 Check each run's exit status and each suite's execution time. A hit skips
 the build and still launches the test.
@@ -192,4 +194,26 @@ removed Colors from the Notes build inputs. The Notes receipt's hash and
 timestamp stayed fixed during the failing and restored runs. Both fixtures
 still ran on every successful boot. The change saves work after an edit to
 one fixture. Warm guest execution time remained about the same.
+
+### Chooser catalogue replay
+
+Use [`--hosted ... chooser both`](../hosted-chooser/README.md) for a fresh
+run, then prime `chooser cached`. Repeat the latter three times without
+editing. Time a warm [`omega-chooser-test`](../../source/distribution/lab/omega-harnesses/README.md#chooser-catalogue)
+with QEMU TCG, OVMF and 256 MiB on the same machine. Both paths start
+six pickers against the same directory rows and reply headers.
+
+With Omega `a2c7dfc721a`, the median cached command took 1.578 s
+(1.480–1.671 s). The median input and executable check took 1.569 s.
+The median native child ran in 586 µs including process launch.
+The guest command took 16.167 s, including 10.802 s from QEMU launch
+to the marker. Only the guest checks native IPC, sealed page transfer,
+owner replies, image bytes and cleanup.
+
+As a control, change the malformed cursor in
+[`first_reply`](../../source/distribution/lab/omega-harnesses/chooser-cases/catalogue.omg)
+from 52 to 51. Both builds must pick up the change. The host now sees a
+valid page in the wrong-cursor case. The installed picker requests the
+continuation and the fixture fails at suite 2 step 41, round 5.
+Restore 52 and require both runs to pass.
 They check the command sequence and count writes without desktop setup.

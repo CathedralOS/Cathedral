@@ -1,0 +1,99 @@
+// A full ENTRIES page. Each failure changes exactly one property.
+use {omega}/language/core/math/nat.omg;
+use {omega}/language/core/collections/byte_observation.omg as bytes;
+
+public const CASES: u64 = 6u64;
+public const VALID: u64 = 0u64;
+const NONZERO_PADDING: u64 = 1u64;
+const INVALID_UTF8: u64 = 2u64;
+const DUPLICATE_ID: u64 = 3u64;
+const OVERSIZE: u64 = 4u64;
+const WRONG_CURSOR: u64 = 5u64;
+
+public machine name(
+    fault: u64
+) -> @[u8] {
+    transition {
+        fault == VALID -> "valid catalogue",
+        fault == NONZERO_PADDING -> "name padding",
+        fault == INVALID_UTF8 -> "invalid UTF-8",
+        fault == DUPLICATE_ID -> "duplicate ID",
+        fault == OVERSIZE -> "oversized count",
+        fault == WRONG_CURSOR -> "wrong cursor",
+        _ -> "unknown case"
+    }
+}
+
+public machine first_reply(
+    fault: u64
+) -> [u64; 8] {
+    let count: u64 = match fault == OVERSIZE {
+        true -> 52u64,
+        false -> 51u64
+    };
+    let cursor: u64 = match fault == WRONG_CURSOR {
+        true -> 52u64,
+        false -> 51u64
+    };
+    [0u64, count, cursor, 0u64, 0u64, 0u64, 0u64, 0u64]
+}
+
+// Each 80-byte row has two integers, a 32-byte name and a 32-byte MIME type.
+// The host reads these words directly. The installed peer seals them in a page.
+public machine fill(
+    words: @mutable [u64; 510],
+    fault: u64
+) {
+    rows(words, 0u64);
+    match {
+        fault == NONZERO_PADDING -> {
+            words[3] = 0x7800u64;
+        },
+        fault == INVALID_UTF8 -> {
+            words[2] = 0x80a0edu64;
+        },
+        fault == DUPLICATE_ID -> {
+            words[10] = 1u64;
+        },
+        _ -> {
+        }
+    };
+}
+
+machine rows(
+    words: @mutable [u64; 510],
+    index: u64
+)
+    requires index <= 51u64
+    terminates by index -> |nat|::Nat::IncreasingTo(51u64)
+{
+    transition index < 51u64 {
+        true -> row(words, index),
+        _ -> {
+        }
+    }
+    machine row(
+        words: @mutable [u64; 510],
+        index: u64
+    )
+        requires index < 51u64
+        terminates by index -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        let offset: u64 = index * 10u64;
+        let mime: [u8; 24] = "application/x-executable";
+        words[offset] = index + 1u64;
+        words[offset + 1u64] = 1u64;
+        words[offset + 2u64] = match index == 0u64 {
+            true -> |bytes|::load_u64_le("Template", 0u64),
+            false -> |bytes|::load_u32_le("User", 0u64) as u64
+        };
+        words[offset + 3u64] = 0u64;
+        words[offset + 4u64] = 0u64;
+        words[offset + 5u64] = 0u64;
+        words[offset + 6u64] = |bytes|::load_u64_le(@mime[..], 0u64);
+        words[offset + 7u64] = |bytes|::load_u64_le(@mime[..], 8u64);
+        words[offset + 8u64] = |bytes|::load_u64_le(@mime[..], 16u64);
+        words[offset + 9u64] = 0u64;
+        rows(words, index + 1u64)
+    }
+}

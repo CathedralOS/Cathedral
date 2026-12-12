@@ -64,7 +64,10 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-
 
 The fixture admits a fresh picker with startup argument 1 in each round.
 It holds the first directory reply while checking owner LOSS and HEALTH.
-On a valid [51-row page](chooser/catalogue.omg), the picker must request
+The [hosted test](../../../../tools/hosted-chooser/README.md) uses the
+same [catalogue data](chooser-cases/catalogue.omg). Here the fixture
+[seals the page](chooser/catalogue.omg) before transfer.
+On a valid 51-row page, the picker must request
 the continuation at cursor 51, receive end of directory, skip Template and
 request exactly one launch of User (object 2) on Enter. The fixture answers
 that request itself.
