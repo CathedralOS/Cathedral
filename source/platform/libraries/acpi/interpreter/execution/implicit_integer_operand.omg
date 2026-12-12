@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Integer operand conversion extracted from the Mid composition adapted from
+// rust-osdev/acpi 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, copyright 2018 Isaac Woods.
+use {aml}/model.omg;
+use {aml}/implicit_conversions.omg;
+use {aml}/object_conversions.omg;
+use {aml}/object_references.omg;
+use {integer_helpers}/integers.omg;
+use execution_model.omg;
+use named_store.omg;
+public machine convert_operand(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    size: |integers|::IntegerSize,
+    operand: |execution_model|::Operand
+) -> |execution_model|::SlotResult {
+    transition operand {
+        |execution_model|::Operand::Uninitialized ->
+            (|execution_model|::SlotResult {
+                outcome: |execution_model|::ExecutionOutcome::Uninitialized,
+                slot: |execution_model|::Slot { initialized: false, number: 0 }
+            }),
+        |execution_model|::Operand::Integer { number } -> scalar(size, number),
+        |execution_model|::Operand::Object { object_id } -> object(input, length, unit, store, size, object_id)
+    }
+    machine scalar(
+        size: |integers|::IntegerSize,
+        number: u64
+    ) -> |execution_model|::SlotResult {
+        let value: u64 = |integers|::normalize(size, number);
+        |execution_model|::SlotResult {
+            outcome: |execution_model|::ExecutionOutcome::Success,
+            slot: |execution_model|::Slot { initialized: true, number: value }
+        }
+    }
+    machine object(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        size: |integers|::IntegerSize,
+        id: u64
+    ) -> |execution_model|::SlotResult {
+        let found: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, id, 64);
+        transition found.outcome == |model|::Outcome::Success {
+            true -> convert(input, length, unit, store, size, found.object),
+            _ -> failed(found.outcome)
+        }
+    }
+    machine failed(
+        outcome: |model|::Outcome
+    ) -> |execution_model|::SlotResult {
+        let error: |execution_model|::ExecutionOutcome = reference_error(outcome);
+        |execution_model|::SlotResult {
+            outcome: error,
+            slot: |execution_model|::Slot { initialized: false, number: 0 }
+        }
+    }
+    machine convert(
+        input: @[u8; 1024],
+        length: u64,
+        unit: u64,
+        store: @|model|::ObjectStore,
+        size: |integers|::IntegerSize,
+        id: u64
+    ) -> |execution_model|::SlotResult {
+        let converted: |implicit_conversions|::ImplicitResult = |implicit_conversions|::convert(
+            input,
+            length,
+            unit,
+            store,
+            id,
+            size,
+            |implicit_conversions|::ConversionTarget::Integer
+        );
+        transition converted {
+            |implicit_conversions|::ImplicitResult::Integer { number } ->
+                (|execution_model|::SlotResult {
+                    outcome: |execution_model|::ExecutionOutcome::Success,
+                    slot: |execution_model|::Slot { initialized: true, number: number }
+                }),
+            |implicit_conversions|::ImplicitResult::Failure { reason } -> failed_conversion(reason),
+            _ ->
+                (|execution_model|::SlotResult {
+                    outcome: |execution_model|::ExecutionOutcome::InvalidState,
+                    slot: |execution_model|::Slot { initialized: false, number: 0 }
+                })
+        }
+    }
+    machine failed_conversion(
+        reason: |object_conversions|::ConversionFailure
+    ) -> |execution_model|::SlotResult {
+        let error: |execution_model|::ExecutionOutcome = |named_store|::conversion_outcome(reason);
+        |execution_model|::SlotResult {
+            outcome: error,
+            slot: |execution_model|::Slot { initialized: false, number: 0 }
+        }
+    }
+}
+public machine reference_error(
+    outcome: |model|::Outcome
+) -> |execution_model|::ExecutionOutcome {
+    transition outcome {
+        |model|::Outcome::ReferenceCycle -> (|execution_model|::ExecutionOutcome::ReferenceCycle),
+        |model|::Outcome::WorkLimit -> (|execution_model|::ExecutionOutcome::WorkLimit),
+        _ -> (|execution_model|::ExecutionOutcome::InvalidState)
+    }
+}

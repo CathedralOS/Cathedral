@@ -483,6 +483,9 @@ record the bytes and retained target.
 The same interpreter runs `ToDecimalString` and `ToHexString` against the
 [pinned numeric formats and ACPICA fixtures](tools/acpi-method-canary/README.md#explicit-numeric-string-conversion),
 including bounded expansion and a named target.
+The [ToString fixture](tools/acpi-method-canary/README.md#bounded-tostring-conversion)
+checks source and length coercion, early NUL, zero length and target preservation
+after an invalid ASCII byte.
 
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and

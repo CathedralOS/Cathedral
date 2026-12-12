@@ -122,3 +122,29 @@ returned `42` for DINT(0x10000002A).
 
 ACPICA returned 324 characters for HOVF. Cathedral’s 256-byte result limit
 rejects this expansion, and HGET confirms the original target survives.
+
+## Bounded ToString conversion
+
+ACPICA 20250404 assembled this independent 169-byte AML payload with `iasl -oa`.
+
+```asl
+DefinitionBlock ("", "SSDT", 2, "CATH", "BUFTEXT", 1) {
+    Name (DEST, 0x22)
+    Name (DATA, Buffer () { 0x41, 0x42, 0, 0xFE })
+    Method (TEXT, 2) { Return (ToString (Arg0, Arg1)) }
+    Method (TNAM, 1) { ToString (DATA, Arg0, DEST) Return (DEST) }
+    Method (TINT, 0) { Return (TEXT (0x44434241, 3)) }
+    Method (TSTR, 0) { Return (TEXT ("ABCD", 2)) }
+    Method (TMAX, 0) { Return (TNAM (Ones)) }
+    Method (TZER, 0) { Return (TNAM (Zero)) }
+    Method (TLEN, 0) { Return (TNAM ("1")) }
+    Method (TERR, 0) { ToString (Buffer () { 0xFE }, One, DEST) Return (DEST) }
+    Method (TGET, 0) { Return (DEST) }
+}
+```
+
+ACPICA and Cathedral returned `ABC`, `AB`, `AB`, an empty String and `A`
+for TINT through TLEN. The tests exercise source and length conversions,
+maximum length, early NUL and replacement of an Integer target with a String.
+ACPICA returned the byte 0xFE for TERR. Cathedral’s bounded ASCII profile
+returns Encoding and TGET confirms that DEST still contains `A`.
