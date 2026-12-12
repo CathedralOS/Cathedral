@@ -22,8 +22,11 @@ storage uncertainty while stopping on transport loss elsewhere. Descend into:
 
 The standalone executable starts at [native/main.omg](native/main.omg). Its
 [process entrance](process/main.omg) establishes installed authority, runs the
-app and releases custody. [application.omg](process/application.omg) alternates
-completed work with app decisions; [operations.omg](process/operations.omg)
+app and releases custody. [application.omg](process/application.omg) supplies
+native services to the [resumable driver](process/driver/application.omg).
+The [host test](../../../../tools/hosted-colors/README.md) uses the same driver
+and [owner replies](process/driver/owner.omg) on a two-task kernel session.
+[operations.omg](process/operations.omg)
 dispatches those decisions to service acquisition, storage, presentation and
 waiting. Follow that dispatch into:
 

@@ -32,6 +32,29 @@ standard.
 
 ## Open questions
 
+### May a host issue the native kernel gate to a Cathedral process?
+
+Running the installed Colors startup, wait and cleanup code unchanged on
+Linux requires a provider for the caller's gate. The
+[isolation contract](wiki/spec/execution/isolation.md) requires hardware
+separation for independent programs. [Matrix delegation](wiki/spec/execution/components_and_matrices.md)
+sets their authority ceiling. Neither assigns issuance to a foreign host.
+The [runtime](source/platform/libraries/user-runtime/kernel.omg) gives the
+three `KernelIssued` domains no source construction routes. The
+[runtime build](source/platform/libraries/user-runtime/build.omg) binds the
+native tables, and [Colors](source/distribution/applications/colors/native/build.omg)
+selects that provider. A shared gate also carries no mutable hosted session.
+
+I recommend keeping native issuance exclusive to installed startup. Allow
+source-level hosts to own a separate process state and test at service
+boundaries, as in the [Colors test](tools/hosted-colors/README.md). This
+preserves the native ABI and leaves gate-dependent paths to guest tests.
+If unchanged clients must run under a host, the alternative is a separately
+admitted launcher with an explicit contract for binding each process to its
+table, authenticating calls, isolating mappings and retiring authority.
+That extends the trusted computing base and needs a compatibility rule for
+which client images the host can accept.
+
 ### Which actions should the seat offer after the live root Matrix exits?
 
 The [session loop](source/distribution/desktop/shell/process/session.omg)

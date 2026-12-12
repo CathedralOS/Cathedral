@@ -1,0 +1,49 @@
+use {protocol}/main.omg as protocol;
+use {app}/state.omg as local_state;
+use {app}/operations.omg;
+use {session}/session.omg;
+use scenario.omg;
+use transport.omg;
+use owner.omg;
+
+public machine publish(host: @mutable |scenario|::Host, state: @|local_state|::State,
+    object: u64, revision: u64, realm: u64, bytes: [u8; 6]) -> |operations|::Completion {
+    transition {
+        object != 19 || revision != 27 || realm != 0 || host.writes != 0
+            || host.mode in |scenario|::Case::Reopen -> |scenario|::failed(host),
+        !|transport|::send(@mutable host.kernel, 0, |transport|::WRITE, @bytes[..])
+            || !|transport|::park(@mutable host.kernel, true) -> |scenario|::failed(host),
+        _ -> peer(host, state)
+    }
+}
+
+machine peer(host: @mutable |scenario|::Host, state: @|local_state|::State) -> |operations|::Completion {
+    let msg: |session|::SyscallOutcome = |transport|::receive(@mutable host.kernel, 1, |transport|::WRITE);
+    host.writes = host.writes +| 1;
+    transition {
+        !msg.ok || msg.copyout_len != 6 || msg.copyout[0] != 77 || msg.copyout[1] != 67
+            || msg.copyout[2] != 48 || msg.copyout[3] != 49 || msg.copyout[4] != 0 || msg.copyout[5] != 0 ->
+            |scenario|::failed(host),
+        host.mode in |scenario|::Case::Toggle -> commit(host, @msg.copyout),
+        _ -> hold(host, state)
+    }
+}
+
+machine commit(host: @mutable |scenario|::Host, bytes: @[u8; 80]) -> |operations|::Completion {
+    host.stored = |scenario|::Document { revision: 28, bytes: [bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]] };
+    transition |transport|::finish_reply(@mutable host.kernel, true, 0) {
+        true -> |scenario|::reply(|operations|::Reply::Saved { status: 0, object: 19, revision: 28 }),
+        false -> |scenario|::failed(host)
+    }
+}
+
+machine hold(host: @mutable |scenario|::Host, state: @|local_state|::State) -> |operations|::Completion {
+    let connected: bool = host.mode in |scenario|::Case::Reject;
+    transition {
+        !|owner|::query(@mutable host.kernel, state, |protocol|::LOSS, |protocol|::BUSY) -> |scenario|::failed(host),
+        !|owner|::query(@mutable host.kernel, state, |protocol|::HEALTH, 0) -> |scenario|::failed(host),
+        !connected && !|transport|::detach(@mutable host.kernel) -> |scenario|::failed(host),
+        !|transport|::finish_reply(@mutable host.kernel, connected, |protocol|::IO_ERROR) -> |scenario|::failed(host),
+        _ -> |scenario|::reply(|operations|::Reply::Saved { status: |protocol|::IO_ERROR, object: 0, revision: 0 })
+    }
+}

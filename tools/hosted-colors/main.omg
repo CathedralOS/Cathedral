@@ -1,0 +1,101 @@
+use {omega}/language/core/authority/process_authority.omg as auth;
+use {system}/console.omg;
+use {driver}/application.omg as driver;
+use {app}/operations.omg;
+use {app}/state.omg as local_state;
+use scenario.omg;
+use storage.omg;
+use display.omg;
+use transport.omg;
+use owner.omg;
+
+machine entry() reaches |auth|::StandardOutput crashes? Trap terminates? {
+    let amber: |scenario|::Document = |scenario|::Document { revision: 27, bytes: [77u8, 67u8, 48u8, 49u8, 0u8, 1u8] };
+    mutable disk: |scenario|::Document = amber;
+    check(run(|scenario|::Case::Toggle, @mutable disk), "toggle amber to blue");
+    check(run(|scenario|::Case::Reopen, @mutable disk), "reopen saved blue");
+    |console|::Console::write_line("PASS: Colors d18b35 -> 315ca8 -> 315ca8");
+    disk = amber;
+    check(run(|scenario|::Case::Reject, @mutable disk), "owner during stalled save");
+    check(run(|scenario|::Case::Disconnect, @mutable disk), "owner closed before failure");
+    |console|::Console::write_line("PASS: Colors held save, owner queries and disconnect");
+}
+
+machine check(ok: bool, message: @[u8]) reaches |auth|::StandardOutput crashes? Trap terminates? {
+    transition ok {
+        true -> {},
+        false -> { |console|::Console::write_line(message); crash Trap; }
+    }
+}
+
+machine run(mode: |scenario|::Case, disk: @mutable |scenario|::Document) -> bool {
+    mutable host: |scenario|::Host;
+    host.mode = mode;
+    host.stored = $disk;
+    mutable process: |driver|::Process;
+    |driver|::start(@mutable process);
+    let task: |scenario|::Task = |scenario|::Task { slot: 0 };
+    let ok: bool = |transport|::start(@mutable host.kernel) && drive(@task, @mutable host, @mutable process, 40);
+    $disk = host.stored;
+    ok && |transport|::finish(@mutable host.kernel)
+}
+
+machine drive(task: @|scenario|::Task, host: @mutable |scenario|::Host, process: @mutable |driver|::Process,
+    remaining: u64) -> bool terminates by remaining {
+    transition {
+        host.failed || !|transport|::running(@host.kernel, task.slot) -> false,
+        !|driver|::running(process) -> finished(host),
+        remaining == 0 || host.closed -> false,
+        _ -> {
+            let event: |operations|::Completion = execute(host, @process.state, process.pending);
+            |driver|::complete(process, @event);
+            transition { _ -> drive(task, host, process, remaining - 1) }
+        }
+    }
+}
+
+machine finished(host: @|scenario|::Host) -> bool {
+    let frames: u64 = match host.mode {
+        |scenario|::Case::Reopen -> 1,
+        |scenario|::Case::Toggle -> 2,
+        _ -> 3
+    };
+    let mutations: u64 = match host.mode { |scenario|::Case::Reopen -> 0, _ -> 1 };
+    host.closed && host.frames == frames && host.waits == frames && host.surfaces == 4
+        && host.checked_loss == (host.mode in |scenario|::Case::Reject) && host.writes == mutations
+}
+
+machine execute(host: @mutable |scenario|::Host, state: @|local_state|::State,
+    command: |operations|::Command) -> |operations|::Completion {
+    transition command {
+        |operations|::Command::AcquireInteraction -> |scenario|::reply(|operations|::Reply::Complete),
+        |operations|::Command::AcquireStorage -> |scenario|::reply(|operations|::Reply::Complete),
+        |operations|::Command::BindStorage -> |scenario|::reply(|operations|::Reply::Bound { status: 0, realm: 43 }),
+        |operations|::Command::List { realm } -> match realm == 43 {
+            true -> |scenario|::reply(|operations|::Reply::Listed { status: 0, count: 1, object: 19 }),
+            false -> |scenario|::failed(host)
+        },
+        |operations|::Command::Read { object } -> match object == 19 {
+            true -> |scenario|::reply(|operations|::Reply::Read {
+                status: 0, revision: host.stored.revision, length: 6, bytes: host.stored.bytes }),
+            false -> |scenario|::failed(host)
+        },
+        |operations|::Command::Publish { object, revision, realm, bytes } ->
+            |storage|::publish(host, state, object, revision, realm, bytes),
+        |operations|::Command::Poll -> |display|::poll(host),
+        |operations|::Command::Wait -> |display|::wait(host, state),
+        |operations|::Command::Control { report } -> match host.mode in |scenario|::Case::Reject
+            && !host.checked_loss && |owner|::confirm_loss(@mutable host.kernel, report) {
+            true -> {
+                host.checked_loss = true;
+                |scenario|::reply(|operations|::Reply::Complete)
+            },
+            false -> |scenario|::failed(host)
+        },
+        |operations|::Command::CreateSurface { epoch, rank } -> |display|::create(host, epoch, rank),
+        |operations|::Command::Image { epoch, surface, x, y, asset } -> |display|::image(host, epoch, surface, asset),
+        |operations|::Command::Rectangles { epoch, revision, background, indicator } ->
+            |display|::present(host, state, epoch, revision, background, indicator),
+        _ -> |scenario|::failed(host)
+    }
+}

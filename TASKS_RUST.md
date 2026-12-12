@@ -13,6 +13,16 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 
 ### Hosted session replay
 
+The [hosted Colors test](tools/hosted-colors/README.md) shares the installed
+process driver and owner response code. Both Psi and native execution with
+Omega `e1d91b054fd` passed toggle, close, reopen, stalled save, owner queries,
+owner disconnect and collection. The installed Colors shared library built
+for Linux x86-64. The session suite passed again on both backends after
+extending teardown to every bootstrap grant. Native source layout found 785
+Omega edges and zero Rust edges. The host does not exercise native startup,
+object mapping, the compositor or a physical disk. Track the decision on
+unchanged clients in [owner questions](OWNER_QUESTIONS.md).
+
 [The two-task runner](tools/hosted-session/README.md) passed on Linux x86-64
 in Psi and native execution with Omega `e1d91b054fd`. It checks scheduler
 choices, receive deadlines and ties, closure, capability transfer and grant
