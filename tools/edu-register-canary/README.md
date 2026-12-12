@@ -633,6 +633,21 @@ then rejected the placement of installed handler `MachineId(21)` because
 the function padding differed. This compiler produced no full kernel EFI
 image for a ring-3 boot.
 
+### Reading the EDU ID inside a firmware callback
+
+The firmware probe lends the already opened, 0x68-byte EDU register view to
+a statically selected callback as a second argument. The callback's work
+state borrows a RAM word where it writes the full 32-bit value from BAR0
+offset zero. The caller requires a successful read, the expected low 16 bits
+and equality with a second read from the original view before exercising
+liveness, interrupt status and acknowledgement. The method declares the RAM
+lifetime, so this arrangement also builds on Omega `f9741def776`.
+[Register callback](firmware/register_sample.omg) · [Caller](firmware/guest_registers.omg)
+
+The kernel interrupt contract takes a shared interrupt context and one
+exclusive work-state argument. The firmware probe exercises a different
+call signature. The ring-3 lease and wake-up still need their own guest run.
+
 ### Full kernel boots after the AML changes
 
 The standard UEFI kernel booted from clean build directories with stock

@@ -11195,6 +11195,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   view inside that record, the firmware source checks, but native compilation
   still needs to establish the placed read's backing.
   [Compiler results and runnable two-borrow control](tools/edu-register-canary/README.md#lifetime-qualified-work-on-omega-2bc3a70c706)
+  The firmware probe now passes the original view separately to a static
+  callback, which writes the device ID into borrowed RAM. The caller checks
+  it against a second register read.
+  [Firmware register callback](tools/edu-register-canary/README.md#reading-the-edu-id-inside-a-firmware-callback)
   An owned RAM run can enter a static callback. The hosted control passed
   on the guest compiler and on Omega `bc8c9a65642`. An implementation that
   reopens the EDU view during each syscall needs a profile-provider invocation
