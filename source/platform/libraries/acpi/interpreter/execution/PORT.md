@@ -392,7 +392,8 @@ may belong to the calling method and may span two OperationRegions.
 The logical access width determines the aligned byte offset written to the
 index register for each datum. For a ByteAcc indexed field behind a declared
 WordAcc data register, the index can advance one byte at a time. The existing Bank/Index protocol planner checks each required offset
-against the selector field width. It tracks the data masks, update rule, partial Preserve reads and
+against the selector field width. It also validates both register declarations
+and reports their individual failures. It tracks the data masks, update rule, partial Preserve reads and
 requested lock as metadata. Executing the method stops at UnresolvedRegion.
 [ACPI 6.6 §19.6.64](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#indexfield-declare-index-data-fields)
 
@@ -409,3 +410,7 @@ Rust implementation starts at `bit_index / 8` for this case. The fixture
 also checks both integer widths, a retired private alias, register
 addresses in two spaces and a selector too narrow for the second datum.
 [Native request and mask checks](../../../../../../tools/acpi-method-canary/index_requests.omg)
+
+The same binding accepts BankField requests. It emits Select and ReadDatum
+for a read. For a partial Preserve write it emits Select, ReadDatum, Select,
+WriteDatum. Each operation retains the original bank value. [Canonical bank and index action semantics](../../field_protocol/PORT.md)

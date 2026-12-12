@@ -4,6 +4,8 @@
 use {aml}/operation_regions.omg as regions;
 use {pipeline}/module_initialization.omg as init;
 use {pipeline}/linear_field_location.omg as linear;
+use {pipeline}/indirect_field_request.omg as indirect;
+use {field_protocol}/model.omg as protocol;
 use {execution}/engine.omg;
 use {execution}/execution_model.omg as exec;
 use {execution}/field_request.omg as requests;
@@ -57,10 +59,11 @@ machine width(size: |integers|::IntegerSize) -> bool {
         };
     mutable private: |init|::Initialized = |fixture|::load(@PRIVATE[..], size);
     let entries: u64 = private.program.store.space.count;
-    let read: |engine|::ExecutionResult = |methods|::call(@mutable private.program, size, 0x44414552);
-    let write: |engine|::ExecutionResult = |methods|::call(@mutable private.program, size, 0x54495257);
+    let read_result: |engine|::ExecutionResult = |methods|::call(@mutable private.program, size, 0x44414552);
+    let store_result: |engine|::ExecutionResult = |methods|::call(@mutable private.program, size, 0x54495257);
     original.outcome in |init|::InitializationOutcome::Loaded && private.outcome in |init|::InitializationOutcome::Loaded && pinned
-        && local(read,size,3,false) && local(write,size,4,true) && private.program.store.space.count == entries
+        && sequence(@first.field_request,size,0,2,false) && sequence(@read_result.field_request,size,3,2,true)
+        && sequence(@store_result.field_request,size,4,4,false) && local(read_result,size,3,false) && local(store_result,size,4,true) && private.program.store.space.count == entries
 }
 machine local(result: |engine|::ExecutionResult, size: |integers|::IntegerSize, expected: u64, write: bool) -> bool {
     result.outcome == |exec|::ExecutionOutcome::UnresolvedRegion && !result.has_value && match result.field_request {
@@ -77,6 +80,22 @@ machine local(result: |engine|::ExecutionResult, size: |integers|::IntegerSize, 
 machine bytes(register: |requests|::Register, size: |integers|::IntegerSize, low: u64, high: u64, width: u64) -> bool {
     match |linear|::transfer(register.region,@register.field,size) {
         |linear|::Location::Located { region, first, last, geometry } -> first == low && last == high && geometry.width == width && geometry.count == 1,
+        _ -> false
+    }
+}
+
+machine sequence(request: @|requests|::Request, size: |integers|::IntegerSize, bank: u64, count: u64, read: bool) -> bool {
+    match |indirect|::plan(request,size) {
+        |protocol|::ProtocolResult::Ready {recipe} -> recipe.count == count && recipe.bank_value == bank
+            && match recipe.actions[0] { |protocol|::Action::Select {value} -> value == bank, _ -> false }
+            && match count == 4 {
+                true -> recipe.actions[1] in |protocol|::Action::ReadDatum && recipe.actions[3] in |protocol|::Action::WriteDatum
+                    && match recipe.actions[2] { |protocol|::Action::Select {value} -> value == bank, _ -> false },
+                false -> match read {
+                    true -> recipe.actions[1] in |protocol|::Action::ReadDatum,
+                    false -> recipe.actions[1] in |protocol|::Action::WriteDatum
+                }
+            },
         _ -> false
     }
 }
