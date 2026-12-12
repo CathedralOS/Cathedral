@@ -11169,10 +11169,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   selected register page in the EDU test. [Boot record](source/kernel/boot/uefi/handoff/README.md).
   The ring-3 driver still needs a live register lease, a routed interrupt
   waiter, retirement and a fresh lease on relaunch.
-  The borrowed-RAM implementation of the installed work callback is blocked
-  by [lifetime-qualified static callback selection](tools/edu-register-canary/README.md#borrowed-state-in-the-installed-interrupt-work-callback).
-  The reduced Linux program and both passing controls isolate this dependency
-  independently of PCI, page tables and interrupt delivery.
+  Omega `2bc3a70c706` builds and runs lifetime-qualified static callbacks
+  with one or two borrowed RAM words. With an already opened EDU register
+  view inside that record, the firmware source checks, but native compilation
+  still needs to establish the placed read's backing.
+  [Compiler results and runnable two-borrow control](tools/edu-register-canary/README.md#lifetime-qualified-work-on-omega-2bc3a70c706)
   An owned RAM run can enter a static callback. The hosted control passed
   on the guest compiler and on Omega `bc8c9a65642`. An implementation that
   reopens the EDU view during each syscall needs a profile-provider invocation
