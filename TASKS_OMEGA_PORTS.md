@@ -440,6 +440,9 @@ SMBus Fields expose the slave address and protocol for all seven accessors.
 Buffer Stores retain the input bytes while waiting for the controller.
 [SMBus commands and reference checks](source/platform/libraries/acpi/pipeline/PORT.md#smbus-field-protocols-and-buffers)
 
+Resource-template concatenation preserves embedded 0x79 payload bytes and removes
+validated EndTags. [Pinned interpreter and ACPICA results](source/platform/libraries/acpi/resource_composition/PORT.md#endtags-in-complete-aml-methods)
+
 GenericSerialBus Fields expose the protocol, command byte and optional read
 length for all ten ACPI accessors. [Command calculation and reference results](source/platform/libraries/acpi/pipeline/PORT.md#genericserialbus-protocols-and-command-values)
 
