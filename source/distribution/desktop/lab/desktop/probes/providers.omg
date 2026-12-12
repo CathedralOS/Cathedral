@@ -117,73 +117,50 @@ public machine exercise(
     {
         let display_cancel_status: u64 = blocks? |task|::cancel(gate, session.display_task);
         let display_exit: |task|::Exit = blocks? |task|::wait(gate, session.display_task);
-        let tick: |time|::Tick = |time|::read(gate, clock);
-        transition display_cancel_status == 0u64 {
-            true -> blocks? check_root_retired(gate, clock, session, tick),
-            _ -> (false)
+        let cancelled: bool = match display_exit {
+            |task|::Exit::Cancelled -> true,
+            _ -> false
+        };
+        let root: |task|::Completion = |task|::try_wait(gate, session.root);
+        let retained: bool = match root {
+            |task|::Completion::Pending -> true,
+            _ -> false
+        };
+        // The owner can still reach the original root and its two stored apps
+        // while the display endpoint is closed. The cycle retires them explicitly.
+        let nested: bool = blocks? app_health(gate, session, true);
+        let sibling: bool = blocks? app_health(gate, session, false);
+        transition {
+            display_cancel_status != 0u64 -> failed(gate, "display cancel failed\n"),
+            !cancelled -> failed(gate, "display exit was not cancellation\n"),
+            !retained -> failed(gate, "root exited with the display\n"),
+            !nested -> failed(gate, "nested app unavailable after display loss\n"),
+            !sibling -> failed(gate, "sibling unavailable after display loss\n"),
+            _ -> true
         }
     }
-
-    machine check_root_retired(
+    machine failed(
         gate: @|kernel|::Gate,
-        clock: u64,
+        msg: @[u8]
+    ) -> bool
+        reaches none
+    {
+        |protocol|::write_line(gate, msg);
+        false
+    }
+    machine app_health(
+        gate: @|kernel|::Gate,
         session: @mutable |admission|::Session,
-        tick: |time|::Tick
+        nested: bool
     ) -> bool
         reaches none
         blocks?
         terminates?
     {
-        transition tick {
-            |time|::Tick::Read { value } -> blocks? do_check_retired(gate, clock, session, |time|::after(value, 1000u64)),
-            |time|::Tick::Failed { code } -> (false)
-        }
-    }
-
-    machine do_check_retired(
-        gate: @|kernel|::Gate,
-        clock: u64,
-        session: @mutable |admission|::Session,
-        deadline: u64
-    ) -> bool
-        reaches none
-        blocks?
-        terminates?
-    {
-        let pixel_request_words: [u64; 8] = [
-            |matrix|::READ_PIXEL,
-            140u64,
-            190u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64,
-            0u64
-        ];
-        let pixel_reply: |control|::PacketResult = blocks? |control|::exchange(gate, @mutable session.matrix, clock, @pixel_request_words, deadline);
-        let root_exit: |task|::Exit = blocks? |task|::wait(gate, session.root);
-        is_peer_closed(pixel_reply) && is_returned_1(root_exit)
-    }
-
-    machine is_peer_closed(
-        reply_result: |control|::PacketResult
-    ) -> bool
-        reaches none
-    {
-        transition reply_result {
-            |control|::PacketResult::Failed { code } -> (code == |kernel|::PEER_CLOSED),
-            _ -> (false)
-        }
-    }
-
-    machine is_returned_1(
-        e: |task|::Exit
-    ) -> bool
-        reaches none
-    {
-        transition e {
-            |task|::Exit::Returned { status } -> (status == 1u64),
-            _ -> (false)
+        let answer: |control|::PacketResult = blocks? |setup|::app_call(gate, @mutable session.matrix, session.clock, nested, |matrix|::HEALTH);
+        match answer {
+            |control|::PacketResult::Ok { words } -> words[0] == 0u64 && words[4] == 1u64,
+            _ -> false
         }
     }
 
@@ -417,8 +394,8 @@ public machine exercise(
     ) -> u64
         reaches none
     {
-        let msg: [u8; 138] = "Cathedral matrix desktop: input loss preserved route selection; display loss retired root; explicit tree recovery restored persisted apps\n";
-        |protocol|::write_line(gate, @msg[..]);
+        let msg: @[u8] = "Cathedral matrix desktop: input loss preserved route selection; display loss preserved live apps; explicit tree recovery restored persisted apps\n";
+        |protocol|::write_line(gate, msg);
         0u64
     }
 }

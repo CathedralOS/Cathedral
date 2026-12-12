@@ -1,28 +1,140 @@
 // CPU-capped pressure peer for matrix-desktop --pressure runs (replaces Rust role 3).
 use {runtime}/entry.omg;
+use {runtime}/main.omg as runtime;
+use {runtime}/server/main.omg as server;
+use {runtime}/server/owner.omg;
+use {runtime}/services/main.omg as services;
 use {runtime}/kernel.omg;
 use {runtime}/time.omg;
 
 public ProgramProvider satisfies |entry|::Program {
-    machine run(gate: @|kernel|::Gate, first: u64, second: u64) -> u64
-    reaches none blocks? terminates? {
+    machine run(
+        gate: @|kernel|::Gate,
+        first: u64,
+        second: u64
+    ) -> u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let clock: u64 = |kernel|::Kernel::clock(gate);
-        blocks? spin(gate, clock, 0u64)
+        transition second == 3 {
+            true -> blocks? spin(gate, clock, 0),
+            false -> blocks? connect(gate, clock)
+        }
     }
 }
 
-machine spin(gate: @|kernel|::Gate, clock: u64, counter: u64) -> u64
-requires counter <= 255u64
-reaches none blocks? terminates? {
+// A stored child must complete its funded broker and owner handshakes before
+// consuming its nested Matrix's CPU allowance.
+machine connect(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let startup: |runtime|::Startup = |runtime|::start(gate);
+    let tick: |time|::Tick = |time|::read(gate, clock);
+    transition startup {
+        |runtime|::Startup::Ready { environment } ->
+            match tick {
+                |time|::Tick::Read { value } -> blocks? attached(gate, @environment, clock, |time|::after(value, 1000)),
+                _ -> (1u64)
+            },
+        _ -> (1u64)
+    }
+}
+machine attached(
+    gate: @|kernel|::Gate,
+    env: @|runtime|::Environment,
+    clock: u64,
+    deadline: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    mutable control: |server|::Server;
+    mutable parent: |services|::Services;
+    let status: u64 = blocks? |owner|::open(gate, @mutable control, deadline);
+    transition status == 0 {
+        true -> {
+            let opened: u64 = blocks? |services|::open(gate, @mutable parent, env, deadline);
+            transition opened == 0 {
+                true -> {
+                    let ready: u64 = blocks? |services|::interaction(gate, @mutable parent, clock, 1, 1);
+                    transition ready == 0 {
+                        true -> blocks? active(gate, clock),
+                        false -> (ready)
+                    }
+                },
+                false -> (opened)
+            }
+        },
+        false -> (status)
+    }
+}
+
+machine active(
+    gate: @|kernel|::Gate,
+    clock: u64
+) -> u64
+    reaches none
+    blocks?
+    terminates?
+{
+    let message: @[u8] = "Cathedral pressure peer: capped spinner active\n";
+    mutable line: [u8; 256];
+    let length: u64 = copy(message, @mutable line, 0);
+    let sent: u64 = |kernel|::Kernel::write_bytes(gate, @line, length);
+    blocks? spin(gate, clock, 0)
+    machine copy(
+        message: @[u8],
+        line: @mutable [u8; 256],
+        at: u64
+    ) -> u64
+        requires at <= 256
+        ensures result <= 256
+        terminates by 256 - at
+    {
+        transition at < message.length && at < 256 {
+            true -> {
+                line[at] = message[at];
+                copy(message, line, at + 1)
+            },
+            false -> (at)
+        }
+    }
+}
+
+machine spin(
+    gate: @|kernel|::Gate,
+    clock: u64,
+    counter: u64
+) -> u64
+    requires counter <= 255u64
+    reaches none
+    blocks?
+    terminates?
+{
     let next: u64 = (counter + 1u64) & 255u64;
     transition next == 0u64 {
         true -> blocks? tick_read(gate, clock, next),
         _ -> blocks? spin(gate, clock, next)
     }
 
-    machine tick_read(gate: @|kernel|::Gate, clock: u64, next: u64) -> u64
-    requires next <= 255u64
-    reaches none blocks? terminates? {
+    machine tick_read(
+        gate: @|kernel|::Gate,
+        clock: u64,
+        next: u64
+    ) -> u64
+        requires next <= 255u64
+        reaches none
+        blocks?
+        terminates?
+    {
         let ignored: |time|::Tick = |time|::read(gate, clock);
         blocks? spin(gate, clock, next)
     }

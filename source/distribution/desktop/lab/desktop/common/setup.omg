@@ -315,51 +315,91 @@ public machine launch_inner(
         [
             |matrix|::RUN_PAGES,
             0u64,
-            |protocol|::matrix_pages(cfg),
-            |protocol|::matrix_readers(cfg),
+            |protocol|::MATRIX_PRIVATE_PAGES,
+            |protocol|::MATRIX_READER_PAGES,
             0u64,
             0u64,
             0u64,
             0u64
         ]
     );
-    let images: u64 = pick_images(pressure);
     let cpu: u64 = pick_cpu(pressure);
-    let run: [u64; 8] = match cfg.notes {
-        true -> [
-                |matrix|::RUN_OBJECT,
-                0u64,
-                |protocol|::STORED_MATRIX,
-                |protocol|::STORED_MATRIX,
-                0u64,
-                |protocol|::inner_channels(cfg),
-                3u64,
-                cpu
-            ],
-        false -> [
-                |matrix|::RUN,
-                0u64,
-                0u64,
-                0u64,
-                |protocol|::inner_channels(cfg),
-                2u64,
-                images,
-                cpu
-            ]
-    };
+    let run: [u64; 8] = [
+        |matrix|::RUN_OBJECT,
+        0u64,
+        |protocol|::STORED_MATRIX,
+        |protocol|::STORED_MATRIX,
+        0u64,
+        |protocol|::inner_channels(cfg),
+        3u64,
+        cpu
+    ];
     let o2: bool = blocks? |control|::owner(gate, matrix, clock, run);
-    o1 && o2
+    transition o1 && o2 {
+        true -> blocks? await_inner(gate, matrix, clock),
+        false -> false
+    }
 
-    machine pick_images(
-        p: bool
-    ) -> u64
+    // Stored admission publishes the task before its owner-control handshake
+    // completes. Wait for the child to answer before staging its first launch.
+    machine await_inner(
+        gate: @|kernel|::Gate,
+        matrix: @mutable |conn|::Peer,
+        clock: u64
+    ) -> bool
         reaches none
+        blocks?
+        terminates?
     {
-        transition p {
-            true -> (7u64),
-            _ -> (3u64)
+        transition |time|::read(gate, clock) {
+            |time|::Tick::Read { value } -> blocks? health(gate, matrix, clock, |time|::after(value, |protocol|::STARTUP_TIMEOUT)),
+            _ -> false
         }
     }
+    machine health(
+        gate: @|kernel|::Gate,
+        matrix: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        let request: [u64; 8] = |protocol|::route([|matrix|::HEALTH, 0, 0, 0, 0, 0, 0, 0], 0);
+        let reply: |control|::PacketResult = blocks? |control|::exchange(gate, matrix, clock, @request, deadline);
+        transition reply {
+            |control|::PacketResult::Ok { words } ->
+                match |protocol|::words_all_zero(@words) {
+                    true -> true,
+                    false -> blocks? pending_health(gate, matrix, clock, deadline)
+                },
+            _ -> false
+        }
+    }
+    machine pending_health(
+        gate: @|kernel|::Gate,
+        matrix: @mutable |conn|::Peer,
+        clock: u64,
+        deadline: u64
+    ) -> bool
+        reaches none
+        blocks?
+        terminates?
+    {
+        transition |time|::read(gate, clock) {
+            |time|::Tick::Read { value } ->
+                match |time|::reached(value, deadline) {
+                    true -> false,
+                    false -> {
+                        let ignored: u64 = blocks? |control|::idle(gate, matrix, |time|::after(value, 1));
+                        blocks? health(gate, matrix, clock, deadline)
+                    }
+                },
+            _ -> false
+        }
+    }
+
     machine pick_cpu(
         p: bool
     ) -> u64
@@ -384,7 +424,7 @@ public machine stalls_peer_start(
 {
     let s0: bool = blocks? maybe_stop_spinner(gate, matrix, clock, pressure);
     let s1: bool = blocks? inner_ok(gate, matrix, clock, [|matrix|::RUN_PAGES, 1u64, 4u64, 4u64, 0u64, 0u64, 0u64, 0u64]);
-    let s2: bool = blocks? inner_ok(gate, matrix, clock, [|matrix|::RUN, 1u64, 1u64, 2u64, 3u64, 0u64, 0u64, 0u64]);
+    let s2: bool = blocks? inner_ok(gate, matrix, clock, [|matrix|::RUN_OBJECT_UNBOUND, 1u64, |protocol|::STORED_APP, 0u64, 2u64, 3u64, 0u64, 0u64]);
     let s3: bool = blocks? inner_ok(gate, matrix, clock, [|matrix|::SURFACE_LIMIT, 1u64, 4u64, 0u64, 0u64, 0u64, 0u64, 0u64]);
     let s4: bool = blocks? inner_ok(gate, matrix, clock, [|matrix|::PLACE, 1u64, 24u64, 175u64, 200u64, 40u64, |matrix|::KEY_MASK, 0u64]);
     let s5: bool = blocks? pixel(gate, matrix, clock, 140u64, 320u64, |protocol|::RIGHT);
@@ -475,13 +515,24 @@ public machine stalls_peer_stop(
         blocks?
         terminates?
     {
-        let r: |control|::PacketResult = blocks? inner_call(
-            gate,
-            @mutable session.matrix,
-            session.clock,
-            [|matrix|::RUN, 1u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64]
-        );
-        is_status0(r)
+        blocks? start_spinner(gate, @mutable session.matrix, session.clock)
+    }
+}
+
+machine start_spinner(
+    gate: @|kernel|::Gate,
+    matrix: @mutable |conn|::Peer,
+    clock: u64
+) -> bool
+    reaches none
+    blocks?
+    terminates?
+{
+    let pages: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route([|matrix|::RUN_PAGES, 1, 4, 4, 0, 0, 0, 0], 0));
+    transition pages {
+        true ->
+            blocks? |control|::owner(gate, matrix, clock, |protocol|::route([|matrix|::RUN_OBJECT_UNBOUND, 1, |protocol|::STORED_SPINNER, 0, 0, 2, 0, 0], 0)),
+        false -> false
     }
 }
 
@@ -505,38 +556,19 @@ public machine inner(
         clock,
         |protocol|::route([|matrix|::RUN_PAGES, 0u64, |protocol|::app_pages(cfg), |protocol|::app_readers(cfg), 0u64, 0u64, 0u64, 0u64], 0u64)
     );
-    let run: [u64; 8] = match cfg.notes {
-        true -> [
-                |matrix|::RUN_OBJECT,
-                0u64,
-                |protocol|::STORED_NOTES,
-                |protocol|::STORED_NOTES,
-                0u64,
-                |protocol|::APP_CHANNELS,
-                0u64,
-                0u64
-            ],
-        false -> [
-                |matrix|::RUN,
-                0u64,
-                1u64,
-                0u64,
-                |protocol|::APP_CHANNELS,
-                0u64,
-                0u64,
-                0u64
-            ]
-    };
+    let run: [u64; 8] = [
+        |matrix|::RUN_OBJECT,
+        0u64,
+        |protocol|::STORED_APP,
+        |protocol|::STORED_APP,
+        0u64,
+        |protocol|::APP_CHANNELS,
+        0u64,
+        0u64
+    ];
     let o2: bool = blocks? |control|::owner(gate, matrix, clock, |protocol|::route(run, 0u64));
     let o3: bool = blocks? maybe_spinner(gate, matrix, clock, pressure);
-    let o4: bool = cfg.notes || (blocks? |control|::owner(gate, matrix, clock, [|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]));
-    let o5: bool = cfg.notes || (blocks? |control|::owner(
-        gate,
-        matrix,
-        clock,
-        |protocol|::route([|matrix|::STORAGE_GRANT, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)
-    ));
-    let o6: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::SURFACE_LIMIT, 0u64, |protocol|::inner_surfaces(cfg), 0u64, 0u64, 0u64, 0u64, 0u64]);
+    let o6: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::SURFACE_LIMIT, 0u64, |protocol|::MATRIX_SURFACES, 0u64, 0u64, 0u64, 0u64, 0u64]);
     let o7: bool = blocks? |control|::owner(gate, matrix, clock, [|matrix|::PLACE, 0u64, 110u64, 140u64, 280u64, 220u64, |protocol|::keys_mask(cfg), 0u64]);
     let o8: bool = blocks? |control|::owner(
         gate,
@@ -552,7 +584,23 @@ public machine inner(
         clock,
         |protocol|::route([|matrix|::PLACE, 0u64, 24u64, 40u64, 200u64, 130u64, child_keys, 0u64], 0u64)
     );
-    m0 && l1 && o1 && o2 && o3 && o4 && o5 && o6 && o7 && o8 && o9 && o10
+    transition {
+        !m0 || !l1 -> failure(gate, "inner Matrix launch failed\n"),
+        !o1 -> failure(gate, "nested app page offer failed\n"),
+        !o2 -> failure(gate, "nested app launch failed\n"),
+        !o3 -> failure(gate, "stored spinner launch failed\n"),
+        _ -> (o6 && o7 && o8 && o9 && o10)
+    }
+
+    machine failure(
+        gate: @|kernel|::Gate,
+        message: @[u8]
+    ) -> bool
+        reaches none
+    {
+        |protocol|::write_line(gate, message);
+        false
+    }
 
     machine maybe_spinner(
         gate: @|kernel|::Gate,
@@ -565,7 +613,7 @@ public machine inner(
         terminates?
     {
         transition p {
-            true -> blocks? |control|::owner(gate, matrix, clock, |protocol|::route([|matrix|::RUN, 1u64, 2u64, 0u64, 0u64, 0u64, 0u64, 0u64], 0u64)),
+            true -> blocks? start_spinner(gate, matrix, clock),
             _ -> (true)
         }
     }
@@ -640,25 +688,18 @@ public machine setup_before_inner(
                 0u64
             ]
         );
-        let bad_words: [u64; 8] = match cfg.notes {
-            true -> [
-                    |matrix|::RUN_OBJECT_UNBOUND,
-                    1u64,
-                    |protocol|::STORED_NOTES,
-                    1u64,
-                    1u64,
-                    |protocol|::APP_CHANNELS,
-                    0u64,
-                    0u64
-                ],
-            false -> [|matrix|::RUN, 0u64, 0u64, 0u64, 6u64, 1u64, 64u64, 0u64]
-        };
+        let bad_words: [u64; 8] = [
+            |matrix|::RUN_OBJECT_UNBOUND,
+            1u64,
+            |protocol|::STORED_APP,
+            1u64,
+            1u64,
+            |protocol|::APP_CHANNELS,
+            0u64,
+            0u64
+        ];
         let bad: |control|::PacketResult = blocks? |control|::request(gate, @mutable session.matrix, session.clock, @bad_words);
-        let code: u64 = match cfg.notes {
-            true -> |kernel|::DENIED,
-            false -> |kernel|::BAD_HANDLE
-        };
-        let bad_ok: bool = rejected(bad, code);
+        let bad_ok: bool = rejected(bad, |kernel|::DENIED);
         let o1: bool = blocks? |control|::owner(
             gate,
             @mutable session.matrix,
@@ -674,28 +715,16 @@ public machine setup_before_inner(
                 0u64
             ]
         );
-        let run: [u64; 8] = match cfg.notes {
-            true -> [
-                    |matrix|::RUN_OBJECT_UNBOUND,
-                    1u64,
-                    |protocol|::STORED_NOTES,
-                    0u64,
-                    1u64,
-                    |protocol|::APP_CHANNELS,
-                    0u64,
-                    0u64
-                ],
-            false -> [
-                    |matrix|::RUN,
-                    1u64,
-                    1u64,
-                    1u64,
-                    |protocol|::APP_CHANNELS,
-                    0u64,
-                    0u64,
-                    0u64
-                ]
-        };
+        let run: [u64; 8] = [
+            |matrix|::RUN_OBJECT_UNBOUND,
+            1u64,
+            |protocol|::STORED_APP,
+            0u64,
+            1u64,
+            |protocol|::APP_CHANNELS,
+            0u64,
+            0u64
+        ];
         let o2: bool = blocks? |control|::owner(gate, @mutable session.matrix, session.clock, run);
         let o3: bool = blocks? |control|::owner(
             gate,
@@ -771,32 +800,7 @@ public machine setup_plain(
 {
     let ok1: bool = blocks? setup_before_inner(gate, clock, cfg, session);
     let ok2: bool = blocks? inner(gate, @mutable session.matrix, session.clock, cfg, session.pressure);
-    maybe_announce_pressure(gate, session.pressure);
     ok1 && ok2
-}
-
-public machine maybe_announce_pressure(
-    gate: @|kernel|::Gate,
-    pressure: bool
-)
-    reaches none
-{
-    transition pressure {
-        true -> announce(gate),
-        _ -> done()
-    }
-    machine announce(
-        gate: @|kernel|::Gate
-    )
-        reaches none
-    {
-        let msg: [u8; 48] = "Cathedral matrix desktop: capped spinner active\n";
-        |protocol|::write_line(gate, @msg[..]);
-    }
-    machine done()
-        reaches none
-    {
-    }
 }
 
 public machine finish_and_supervise(

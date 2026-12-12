@@ -67,14 +67,8 @@ public machine start_session(
     session.has_input = false;
     session.pressure = false;
     session.database_fresh = false;
-    session.inner_scope = match cfg.notes {
-        true -> |protocol|::STORED_MATRIX,
-        false -> 0u64
-    };
-    session.nested_app_scope = match cfg.notes {
-        true -> |protocol|::STORED_NOTES,
-        false -> 0u64
-    };
+    session.inner_scope = |protocol|::STORED_MATRIX;
+    session.nested_app_scope = |protocol|::STORED_APP;
     session.storage.active = false;
     session.storage.child = 0u64;
     session.storage_watch = Watchdog {
@@ -238,8 +232,7 @@ public machine start_session(
         terminates?
     {
         let fund_st: u64 = fund_root(gate, cfg);
-        let has_pressure: bool = |task|::image_at(gate, 2u64) < |kernel|::ERROR_BASE;
-        session.pressure = has_pressure;
+        session.pressure = cfg.pressure;
         transition fund_st == 0u64 {
             true -> blocks? spawn_root(gate, clock, session, disp_ctrl, disp_send, disp_recv, c1.sender, c1.receiver, c2.sender, c2.receiver),
             _ -> (fund_st)
@@ -364,16 +357,9 @@ machine fund_root(
     let img0: u64 = |task|::image_at(gate, 0u64);
     let img1: u64 = |task|::image_at(gate, 1u64);
     let img2: u64 = |task|::image_at(gate, 2u64);
-    let images_ok: bool = match cfg.notes {
-        true -> img0 >= |kernel|::ERROR_BASE && img1 >= |kernel|::ERROR_BASE && img2 >= |kernel|::ERROR_BASE,
-        false -> img0 < |kernel|::ERROR_BASE && img1 < |kernel|::ERROR_BASE
-    };
-    let expected_slots: u64 = match cfg.notes {
-        true -> |protocol|::STORED_ROOT_CAPACITY,
-        false -> |protocol|::ROOT_CAPACITY
-    };
-    transition cap == expected_slots && cap <= 5u64 && root < |kernel|::ERROR_BASE && images_ok {
-        true -> apply_funding(gate, cfg, root, cap, img0, img1, img2),
+    let images_ok: bool = img0 >= |kernel|::ERROR_BASE && img1 >= |kernel|::ERROR_BASE && img2 >= |kernel|::ERROR_BASE;
+    transition cap == |protocol|::ROOT_CAPACITY && root < |kernel|::ERROR_BASE && images_ok {
+        true -> apply_funding(gate, cfg, root, cap),
         _ -> (|kernel|::IO_ERROR)
     }
 
@@ -381,10 +367,7 @@ machine fund_root(
         gate: @|kernel|::Gate,
         cfg: @|protocol|::LabConfig,
         root: u64,
-        cap: u64,
-        img0: u64,
-        img1: u64,
-        img2: u64
+        cap: u64
     ) -> u64
         requires cap <= 5u64
         reaches none
@@ -401,37 +384,6 @@ machine fund_root(
         let s3: u64 = |task|::assign_frames(gate, root, frames);
         transition {
             s1 != 0u64 || s2 != 0u64 || s3 != 0u64 -> (|kernel|::IO_ERROR),
-            cfg.notes -> (0u64),
-            _ -> lend_images(gate, root, img0, img1, img2)
-        }
-    }
-
-    machine lend_images(
-        gate: @|kernel|::Gate,
-        root: u64,
-        img0: u64,
-        img1: u64,
-        img2: u64
-    ) -> u64
-        reaches none
-    {
-        let s4: u64 = |task|::allow_image(gate, root, img0);
-        let s5: u64 = |task|::allow_image(gate, root, img1);
-        transition s4 == 0u64 && s5 == 0u64 {
-            true -> maybe_allow_third(gate, root, img2),
-            _ -> (|kernel|::IO_ERROR)
-        }
-    }
-
-    machine maybe_allow_third(
-        gate: @|kernel|::Gate,
-        root: u64,
-        img2: u64
-    ) -> u64
-        reaches none
-    {
-        transition img2 < |kernel|::ERROR_BASE {
-            true -> |task|::allow_image(gate, root, img2),
             _ -> (0u64)
         }
     }

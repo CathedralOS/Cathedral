@@ -149,7 +149,7 @@ reaches none {
                                                                         true -> "tools/boot-harness-rs/profiles/pointer.json",
                                                                         false -> match |u|::bytes_eq(mode, "session-test") {
                                                                             true -> "tools/boot-harness-rs/profiles/session.json",
-                                                                            false -> match |u|::bytes_eq(mode, "matrix-desktop-test") || |u|::bytes_eq(mode, "matrix-database-test") {
+                                                                            false -> match (|u|::bytes_eq(mode, "matrix-desktop-test") || |u|::bytes_eq(mode, "matrix-desktop-pressure-test")) || |u|::bytes_eq(mode, "matrix-database-test") {
                                                                                 true -> "tools/boot-harness-rs/profiles/matrix-desktop.json",
                                                                                 false -> match |u|::bytes_eq(mode, "notes-test") {
                                                                                     true -> "tools/boot-harness-rs/profiles/notes.json",
@@ -209,7 +209,7 @@ reaches none {
         || |u|::bytes_eq(mode, "compositor-test")
         || |u|::bytes_eq(mode, "pointer-test")
         || |u|::bytes_eq(mode, "session-test")
-        || |u|::bytes_eq(mode, "matrix-desktop-test")
+        || (|u|::bytes_eq(mode, "matrix-desktop-test") || |u|::bytes_eq(mode, "matrix-desktop-pressure-test"))
         || |u|::bytes_eq(mode, "matrix-database-test")
         || |u|::bytes_eq(mode, "notes-test")
         || |u|::bytes_eq(mode, "notes-recovery-test")
@@ -549,7 +549,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
       + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
     transition is_valid_boot_mode(mode) {
         true -> blocks? run_boot(repo, compiler, target, mode, timeout_ms, memory_mib, qemu_exe, ovmf_path, lib_root, llvm_dir),
-        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, interactive-stage, ipc-test, admission-test, matrix-test, matrix-storage-test, compositor-test, pointer-test, session-test, matrix-desktop-test, omega-desktop, or desktop*)")
+        false -> |u|::fail("boot: unsupported mode (use build-only, smoke, interactive, interactive-stage, ipc-test, admission-test, matrix-test, matrix-storage-test, compositor-test, pointer-test, session-test, matrix-desktop-test, matrix-desktop-pressure-test, omega-desktop, or desktop*)")
     }
 
     machine run_boot(
@@ -591,27 +591,34 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataQuery + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-        transition |u|::bytes_eq(mode, "omega-desktop") {
+        let pressure: bool = |u|::bytes_eq(mode,"matrix-desktop-pressure-test");
+        transition |u|::bytes_eq(mode, "omega-desktop") || pressure {
             true -> {
                 mutable dc_bin: |u|::PathBuf;
                 mutable base_p: |u|::PathBuf;
                 let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 4, @mutable dc_bin))
-                    && |u|::p_join(repo, "source/distribution/profile.json", @mutable base_p)
-                    && |u|::p_join(out_dir, "omega-desktop.json", dst)
+                    && |u|::p_join(repo, match pressure { true -> "tools/boot-harness-rs/profiles/matrix-desktop.json", false -> "source/distribution/profile.json" }, @mutable base_p)
+                    && |u|::p_join(out_dir, match pressure {true -> "matrix-desktop-pressure.json",false -> "omega-desktop.json"}, dst)
                     && (blocks? |u|::ensure_dir(out_dir));
                 transition ok_p {
-                    true -> blocks? run_dc(repo, |u|::pslice(@dc_bin), |u|::pslice(@base_p), @dst.bytes[0..|u|::clamp_u64(dst.len, |u|::PATH_CAP)]),
+                    true -> blocks? run_dc(repo, pressure, |u|::pslice(@dc_bin), |u|::pslice(@base_p), @dst.bytes[0..|u|::clamp_u64(dst.len, |u|::PATH_CAP)]),
                     false -> false
                 }
             },
             false -> |u|::p_join(repo, profile_rel_for_mode(mode), dst)
         }
-        machine run_dc<'b>(repo: @[u8], dc_bin: @[u8], src_p: @'b [u8], dst_p: @'b [u8]) -> bool
+        machine run_dc<'b>(repo: @[u8], pressure:bool, dc_bin: @[u8], src_p: @'b [u8], dst_p: @'b [u8]) -> bool
         blocks? terminates?
         reaches |launch_auth|::ProgramLaunch {
             let env: [@'b [u8]; 0] = [];
             let av: [@'b [u8]; 2] = [src_p, dst_p];
-            blocks? |u|::spawn_inherit(dc_bin, @av[..], repo, @env[..]) == 0
+            transition pressure {
+                true -> {
+                    let args:[@'b [u8];4]=["--apply-pressure","matrix-desktop",src_p,dst_p];
+                    blocks? |u|::spawn_inherit(dc_bin,@args[..],repo,@env[..])==0
+                },
+                false -> { blocks? |u|::spawn_inherit(dc_bin,@av[..],repo,@env[..])==0 }
+            }
         }
     }
 
@@ -734,8 +741,8 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                             repo, compiler, target, qr_bin, mode, out_dir, timeout_ms,
                             memory_mib, qemu_exe, lib_root, oa, staged, disk_arg
                         ),
-                        false -> match |u|::bytes_eq(mode, "matrix-desktop-test") {
-                            true -> blocks? run_matrix_desktop(repo, qr_bin, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
+                        false -> match (|u|::bytes_eq(mode, "matrix-desktop-test") || |u|::bytes_eq(mode, "matrix-desktop-pressure-test")) {
+                            true -> blocks? run_matrix_desktop(repo, qr_bin, mode, out_dir, timeout_ms, memory_mib, qemu_exe, oa, staged.has_disk, disk_arg),
                             false -> match |u|::bytes_eq(mode, "matrix-database-test") {
                                 true -> blocks? run_matrix_db_suite(
                                     repo, compiler, target, qr_bin, out_dir, timeout_ms,
@@ -1347,7 +1354,7 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     }
 
     machine run_matrix_desktop<'a>(
-        repo: @[u8], qr_bin: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
+        repo: @[u8], qr_bin: @[u8], mode: @[u8], out_dir: @'a [u8], timeout_ms: @'a [u8],
         memory_mib: @'a [u8], qemu_exe: @'a [u8], oa: @'a OvmfArgs, has_disk: bool, disk_arg: @'a [u8]
     ) -> i32
     requires oa.count == 2 || oa.count == 4
@@ -1355,13 +1362,14 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
     reaches |proc_auth|::StandardError + |launch_auth|::ProgramLaunch
           + |fs_auth|::FilesystemContentRead + |fs_auth|::FilesystemContentWrite
           + |fs_auth|::FilesystemMetadataMutation + |fs_auth|::FilesystemNamespaceMutation {
-        let pre1: [@'a [u8]; 5] = ["--run-matrix-desktop-test", "boot1", "0", out_dir, timeout_ms];
+        let pressure: @'a [u8] = match |u|::bytes_eq(mode,"matrix-desktop-pressure-test") {true -> "1", false -> "0"};
+        let pre1: [@'a [u8]; 5] = ["--run-matrix-desktop-test", "boot1", pressure, out_dir, timeout_ms];
         let rc1: i32 = blocks? spawn_with_qemu(qr_bin, @pre1[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo);
         transition rc1 == 0 {
             true -> {
                 transition blocks? preserve_first_boot_serial(out_dir) {
                     true -> {
-                        let pre2: [@'a [u8]; 5] = ["--run-matrix-desktop-test", "boot2", "0", out_dir, timeout_ms];
+                        let pre2: [@'a [u8]; 5] = ["--run-matrix-desktop-test", "boot2", pressure, out_dir, timeout_ms];
                         blocks? spawn_with_qemu(qr_bin, @pre2[..], memory_mib, qemu_exe, oa, has_disk, disk_arg, false, repo)
                     },
                     false -> |u|::fail("boot: failed copying matrix-desktop first-boot serial.log")
@@ -1465,18 +1473,23 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
           + |fs_auth|::FilesystemNamespaceMutation {
         mutable vcli: |u|::PathBuf;
         mutable exp_p: |u|::PathBuf;
+        mutable seed: |u|::PathBuf;
+        mutable slab: |u|::PathBuf;
         let ok_p: bool = (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 26, @mutable vcli))
+            && (blocks? |reg|::ensure_tool(repo, compiler, target, lib_root, 27, @mutable slab))
+            && |u|::p_join(out_dir, "colors-seed.raw", @mutable seed)
+            && (blocks? |u|::copy_file(|u|::pslice(@staged.disk_path), |u|::pslice(@seed)))
             && |u|::p_join(out_dir, "expected.raw", @mutable exp_p);
         transition ok_p {
             true -> blocks? run_two(
-                repo, qr_bin, |u|::pslice(@vcli), out_dir, timeout_ms, memory_mib, qemu_exe, oa,
+                repo, qr_bin, |u|::pslice(@vcli), |u|::pslice(@slab), |u|::pslice(@seed), out_dir, timeout_ms, memory_mib, qemu_exe, oa,
                 staged.has_disk, |u|::pslice(@staged.disk_path), disk_arg, |u|::pslice(@exp_p)
             ),
             false -> |u|::fail("boot: failed preparing matrix-database-test paths or volume-cli")
         }
 
         machine run_two<'b>(
-            repo: @[u8], qr_bin: @[u8], vcli: @[u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
+            repo: @[u8], qr_bin: @[u8], vcli: @[u8], slab: @[u8], seed: @'b [u8], out_dir: @'b [u8], timeout_ms: @'b [u8],
             memory_mib: @'b [u8], qemu_exe: @'b [u8], oa: @'b OvmfArgs,
             has_disk: bool, disk_p: @'b [u8], disk_arg: @'b [u8], exp_p: @'b [u8]
         ) -> i32
@@ -1500,8 +1513,8 @@ reaches |proc_auth|::StandardOutput + |proc_auth|::StandardError + |launch_auth|
                                     let rcg: i32 = blocks? |u|::spawn_inherit(vcli, @av_g[..], repo, @env[..]);
                                     transition rcg == 0 {
                                         true -> {
-                                            let av_c: [@'b [u8]; 6] = ["verify-colors", disk_p, "4096", "33554432", "2", "2"];
-                                            blocks? |u|::spawn_inherit(vcli, @av_c[..], repo, @env[..])
+                                            let av_c: [@'b [u8]; 7] = ["engines", "volume", "verify-stored-colors", seed, disk_p, "4096", "33554432"];
+                                            blocks? |u|::spawn_inherit(slab, @av_c[..], repo, @env[..])
                                         },
                                         false -> rcg
                                     }
@@ -3510,7 +3523,7 @@ reaches none {
         && is_valid_boot_mode("compositor-test")
         && is_valid_boot_mode("pointer-test")
         && is_valid_boot_mode("session-test")
-        && is_valid_boot_mode("matrix-desktop-test")
+        && is_valid_boot_mode("matrix-desktop-test") && is_valid_boot_mode("matrix-desktop-pressure-test")
         && is_valid_boot_mode("matrix-database-test")
         && is_valid_boot_mode("notes-test")
         && is_valid_boot_mode("notes-recovery-test")
