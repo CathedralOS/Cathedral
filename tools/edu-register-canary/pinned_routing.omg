@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Link suffixes observed by evaluating the pinned pc-bios DSDT with ACPICA
+// 20250404, one routing row per query. The firmware bytes are supplied by stdin.
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {aml}/bytes.omg;
+use {aml}/namespace.omg;
+use {aml}/static_declarations.omg as declarations;
+use {tables}/sdt.omg;
+use {tables}/headers.omg;
+use {routing}/model.omg as routing;
+use {routing}/literal.omg;
+
+const LINKS: [u8; 128] = "DABCSBCDBCDACDABDABCABCDBCDACDABDABCABCDBCDACDABDABCABCDBCDACDABDABCABCDBCDACDABDABCABCDBCDACDABDABCABCDBCDACDABDABCABCDBCDACDAB";
+const DEVICES: [u8; 5] = "ABCDS";
+
+machine check(input: @[u8]) -> bool {
+    let table: |headers|::SdtResult = |sdt|::parse(input, |headers|::SIGNATURE_DSDT);
+    transition table.error == |headers|::ERROR_OK && table.value.length == input.length {
+        false -> false,
+        true -> {
+            let sb: |model|::Path = |namespace|::child(|names|::root(), 0x5f42535f).value;
+            let pci: |model|::Path = |namespace|::child(sb, 0x30494350).value;
+            let prt: |model|::Path = |namespace|::child(pci, 0x5452505f).value;
+            let span: |model|::Envelope = |declarations|::find_name(input, 36, input.length, prt, 4096);
+            mutable space: |model|::Namespace = |namespace|::add_level(|namespace|::empty(), sb, |model|::LevelKind::Scope).space;
+            transition span.outcome == |model|::Outcome::Success && span.body < span.end && span.end <= input.length && device(input, @mutable space, pci) && links(input, @mutable space, sb, 0) {
+                true -> rows(@input[span.body..span.end], @space, pci, 0),
+                false -> false
+            }
+        }
+    }
+}
+machine links(input: @[u8], space: @mutable |model|::Namespace, sb: |model|::Path, at: u64) -> bool
+    requires at <= 5
+    terminates by 5 - at
+{
+    transition at < 5 {
+        false -> true,
+        true -> {
+            let name: u32 = 0x004b4e4c | ((DEVICES[at] as u32) << 24);
+            let path: |model|::Path = |namespace|::child(sb, name).value;
+            transition device(input, space, path) {
+                true -> links(input, space, sb, at + 1),
+                false -> false
+            }
+        }
+    }
+}
+machine device(input: @[u8], space: @mutable |model|::Namespace, path: |model|::Path) -> bool {
+    let binding: |model|::Envelope = |declarations|::binding(input, 36, input.length, path, 4096);
+    let op: |model|::Read = |bytes|::opcode_slice(input, binding.end, binding.body);
+    transition binding.outcome == |model|::Outcome::Success && op.outcome == |model|::Outcome::Success && op.value == 0x5b82 {
+        false -> false,
+        true -> {
+            let added: |model|::NamespaceResult = |namespace|::add_level($space, path, |model|::LevelKind::Device);
+            $space = added.space;
+            added.outcome == |model|::Outcome::Success
+        }
+    }
+}
+machine rows(package: @[u8], space: @|model|::Namespace, scope: |model|::Path, at: u64) -> bool
+    requires at <= 128
+    terminates by 128 - at
+{
+    transition at < 128 {
+        false -> true,
+        true -> {
+            let row: |routing|::Selection = |literal|::select(package, space, scope, (at / 4) as u16, (at % 4) as u8);
+            let name: u32 = 0x004b4e4c | ((LINKS[at] as u32) << 24);
+            let correct: bool = match row.target {
+                |routing|::Target::Link { path, source_index } ->
+                    path.absolute && path.count == 2 && path.segments[0] == 0x5f42535f && path.segments[1] == name && source_index == 0,
+                _ -> false
+            };
+            transition row.outcome == |model|::Outcome::Success && row.row == at && correct {
+                true -> rows(package, space, scope, at + 1),
+                false -> false
+            }
+        }
+    }
+}
