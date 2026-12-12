@@ -425,6 +425,8 @@ Device initialization runs the root and system-bus methods before the device wal
 
 Named evaluation now distinguishes an absent object from a method that fails during execution. [Program outcomes and comparisons](source/platform/libraries/acpi/pipeline/PORT.md#optional-named-evaluation)
 
+Four original uACPI README examples now have a pinned MIT source, compiled fixtures and three-way results. [Provenance and observations](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
+
 The namespace cursor traverses levels in NameSeg byte order and supports
 skipping a subtree. Five complete visit sequences match the pinned Rust
 traversal. [Cursor semantics and checks](source/platform/libraries/acpi/aml/PORT.md#namespace-level-traversal)
