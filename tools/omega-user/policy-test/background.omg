@@ -1,17 +1,119 @@
 use {background}/main.omg as background;
 use {background}/model.omg;
+use {protocol}/main.omg as protocol;
 use assertion.omg;
 
-// A Background with a live view must still verify that storage was denied.
-public machine scope() crashes? Trap {
-    mutable session: |model|::Session;
-    let acquire: |model|::Command = |background|::advance(@mutable session, |model|::Event::Complete);
+machine original() -> |model|::View {
+    |model|::View { epoch: 77, width: 640, height: 480 }
+}
+
+machine replacement() -> |model|::View {
+    |model|::View { epoch: 78, width: 320, height: 200 }
+}
+
+// Drive the real app from acquisition through its first surface request.
+machine start(s: @mutable |model|::Session) crashes? Trap {
+    let acquire: |model|::Command = |background|::advance(s, |model|::Event::Complete);
     |assertion|::require(acquire in |model|::Command::AcquireInteraction);
-    let poll: |model|::Command = |background|::advance(@mutable session, |model|::Event::Complete);
+    let poll: |model|::Command = |background|::advance(s, |model|::Event::Complete);
     |assertion|::require(poll in |model|::Command::Poll);
-    let view: |model|::View = |model|::View { epoch: 4u64, width: 640u64, height: 480u64 };
-    let probe: |model|::Command = |background|::advance(@mutable session, |model|::Event::View { view: view });
+    let probe: |model|::Command = |background|::advance(s, |model|::Event::View { view: original() });
     |assertion|::require(probe in |model|::Command::ProbeStorage);
-    let denied: |model|::Command = |background|::advance(@mutable session, |model|::Event::StorageDenied);
-    |assertion|::require(denied in |model|::Command::ReportScope && session.view.epoch == 4u64);
+    let denied: |model|::Command = |background|::advance(s, |model|::Event::StorageDenied);
+    |assertion|::require(denied in |model|::Command::ReportScope && s.view.epoch == 77);
+    let create: |model|::Command = |background|::advance(s, |model|::Event::Complete);
+    require_create(create, 77);
+}
+
+machine require_create(command: |model|::Command, expected: u64) crashes? Trap {
+    let ok: bool = match command {
+        |model|::Command::CreateSurface { epoch } -> epoch == expected,
+        _ -> false
+    };
+    |assertion|::require(ok);
+}
+
+machine surface(s: @mutable |model|::Session, expected: |model|::View, id: u64) crashes? Trap {
+    let command: |model|::Command = |background|::advance(s, |model|::Event::Surface { handle: id });
+    let ok: bool = match command {
+        |model|::Command::Paint { view, surface, color } ->
+            view.epoch == expected.epoch && view.width == expected.width && view.height == expected.height
+            && surface == id && color == 0x101827,
+        _ -> false
+    };
+    |assertion|::require(ok);
+}
+
+machine park(s: @mutable |model|::Session, event: |model|::Event) crashes? Trap {
+    let idle: bool = match |background|::advance(s, event) {
+        |model|::Command::Wait { ticks } -> ticks == 100,
+        _ -> false
+    };
+    |assertion|::require(idle);
+}
+
+machine wake(s: @mutable |model|::Session) crashes? Trap {
+    let poll: |model|::Command = |background|::advance(s, |model|::Event::Wake);
+    |assertion|::require(poll in |model|::Command::Poll);
+}
+
+machine resize(s: @mutable |model|::Session) crashes? Trap {
+    let create: |model|::Command = |background|::advance(s, |model|::Event::View { view: replacement() });
+    require_create(create, 78);
+    surface(s, replacement(), 12);
+    park(s, |model|::Event::Complete);
+    wake(s);
+    // Repeating the same grant must leave the existing surface alone.
+    park(s, |model|::Event::View { view: replacement() });
+}
+
+public machine scope() crashes? Trap {
+    mutable s: |model|::Session;
+    start(@mutable s);
+    surface(@mutable s, original(), 11);
+    park(@mutable s, |model|::Event::Complete);
+    wake(@mutable s);
+    resize(@mutable s);
+}
+
+machine refuse(s: @mutable |model|::Session) crashes? Trap {
+    let failure: |model|::Failure = |model|::Failure::Provider { code: |protocol|::DENIED };
+    let poll: |model|::Command = |background|::advance(s, |model|::Event::Failed { failure: failure });
+    |assertion|::require(poll in |model|::Command::Poll);
+}
+
+public machine refused_create() crashes? Trap {
+    mutable s: |model|::Session;
+    start(@mutable s);
+    refuse(@mutable s);
+    resize(@mutable s);
+}
+
+public machine refused_paint() crashes? Trap {
+    mutable s: |model|::Session;
+    start(@mutable s);
+    surface(@mutable s, original(), 11);
+    refuse(@mutable s);
+    park(@mutable s, |model|::Event::NoView);
+    wake(@mutable s);
+    resize(@mutable s);
+}
+
+// Only a changed grant justifies another attempt. A provider refusal
+// under the same grant must retain its original code and stop the app.
+public machine unchanged_grant() crashes? Trap {
+    mutable s: |model|::Session;
+    start(@mutable s);
+    surface(@mutable s, original(), 11);
+    refuse(@mutable s);
+    let failed: bool = match |background|::advance(@mutable s, |model|::Event::View { view: original() }) {
+        |model|::Command::Fail { failure } -> match failure {
+            |model|::Failure::Provider { code } -> code == |protocol|::DENIED,
+            _ -> false
+        },
+        _ -> false
+    };
+    |assertion|::require(failed);
+    let stopped: |model|::Command = |background|::advance(@mutable s, |model|::Event::Complete);
+    |assertion|::require(stopped in |model|::Command::Exit);
 }
