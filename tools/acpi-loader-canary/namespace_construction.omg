@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+
+public machine check() -> bool {
+    level(|model|::LevelKind::Scope) && level(|model|::LevelKind::Device) && level(|model|::LevelKind::Processor)
+        && level(|model|::LevelKind::PowerResource) && level(|model|::LevelKind::ThermalZone) && level(|model|::LevelKind::MethodLocals)
+        && segment(0x5f42535f) && segment(0x395f3041) && segment(0x5a5a5a5a) && aliases() && invalid()
+}
+machine level(kind: |model|::LevelKind) -> bool {
+    let root: |model|::Path = |names|::root();
+    let path: |model|::Path = |namespace|::child(root, 0x544e5545).value;
+    let added: |model|::NamespaceResult = |namespace|::add_level(|namespace|::empty(), path, kind);
+    let hit: |model|::Lookup = |namespace|::level(added.space, path);
+    let row: |model|::Entry = |namespace|::entry_at(added.space, hit.index);
+    added.outcome == |model|::Outcome::Success && hit.outcome == |model|::Outcome::Success && added.space.count == 2 && added.space.object_count == 0
+        && row.has_level && row.level == kind && !row.has_object && !row.alias
+}
+machine segment(value: u32) -> bool {
+    let raw: |model|::Path = |names|::from_name_seg(value);
+    let resolved: |model|::PathResult = |names|::resolve(raw, |names|::root());
+    raw.count == 1 && !raw.absolute && raw.parents == 0 && raw.segments[0] == value && |names|::search_rules_apply(raw)
+        && resolved.outcome == |model|::Outcome::Success && resolved.value.absolute && resolved.value.segments[0] == value
+}
+machine aliases() -> bool {
+    let root: |model|::Path = |names|::root();
+    let source: |model|::Path = |namespace|::child(root, 0x30435253).value;
+    let alias: |model|::Path = |namespace|::child(root, 0x30524c41).value;
+    let stored: |model|::NamespaceResult = |namespace|::insert(|namespace|::empty(), source, |model|::Value::Integer { number: 23 });
+    let linked: |model|::NamespaceResult = |namespace|::alias(stored.space, source, alias);
+    let direct: |model|::Lookup = |namespace|::get(linked.space, source);
+    let indirect: |model|::Lookup = |namespace|::get(linked.space, alias);
+    stored.outcome == |model|::Outcome::Success && linked.outcome == |model|::Outcome::Success && linked.space.object_count == 1
+        && direct.outcome == |model|::Outcome::Success && indirect.outcome == |model|::Outcome::Success && direct.object == indirect.object
+        && !|namespace|::entry_at(linked.space, direct.index).alias && |namespace|::entry_at(linked.space, indirect.index).alias
+}
+machine invalid() -> bool {
+    let bad: u32 = 0x41414130;
+    let relative: |model|::Path = |names|::from_name_seg(0x30435253);
+    !|names|::path_valid(|names|::from_name_seg(bad))
+        && |namespace|::child(|names|::root(), bad).outcome == |model|::Outcome::InvalidName
+        && |namespace|::child(relative, bad).outcome == |model|::Outcome::NotAbsolute
+}
