@@ -78,6 +78,8 @@ translation must retain the origin of every imported dependency or fixture.
   and observed allocation/concurrency/unsafe/host-I/O indicators.
 - [test-scenarios.json](test-scenarios.json): **66 Rust tests, three ignored**,
   **19 ASL/AML assets**, hashes, named ASL methods and provenance exceptions.
+  The [native upstream fixture results](../../../../tools/acpi-method-canary/upstream/README.md)
+  identify the assembled TermLists that have run through the public Program API.
 
 The lexical index binds complete file hashes but does not expand macros or
 pretend to be a Rust semantic parser. Symbol partition labels describe work;

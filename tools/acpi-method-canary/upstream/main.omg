@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {aml}/model.omg;
+use {pipeline}/program.omg;
+use {execution}/engine.omg;
+use {execution}/execution_model.omg as execution;
+use {integers}/integers.omg;
+use {tables}/sdt.omg;
+use {tables}/headers.omg;
+use {omega}/language/core/authority/process_authority.omg as proc_auth;
+use {omega}/language/core/process/process_exit.omg as proc_exit;
+use {system}/arguments.omg as args;
+use {system}/console.omg;
+use {system}/filesystem.omg as fs;
+use report.omg;
+
+public machine entry()
+    blocks?
+    reaches |proc_auth|::ProcessArguments + |proc_auth|::StandardInput + |proc_auth|::StandardOutput + |proc_exit|::ProcessExit
+    terminates?
+{
+    let width: u64 = argument_width();
+    let code: i32 = match width == 32 || width == 64 {
+        true -> {
+            mutable table: [u8; 1061];
+            blocks? read(@mutable table, 0, width)
+        },
+        false -> {
+            |console|::Console::write_line("usage: upstream-method <32|64> < table.aml");
+            2
+        }
+    };
+    |proc_exit|::ProcessExit::exit_process(code);
+}
+
+machine argument_width(
+) -> u64
+    reaches |proc_auth|::ProcessArguments
+{
+    mutable bytes: [u8; 3];
+    let extra: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(2, @mutable bytes[..]);
+    transition extra in |args|::ArgumentRead::End {
+        false -> 0,
+        true ->
+            match |args|::ProcessArgumentReader::read_argument(1, @mutable bytes[..]) {
+                |args|::ArgumentRead::Ok { length } ->
+                    match {
+                        length == 2 && bytes[0] == 51 && bytes[1] == 50 -> 32,
+                        length == 2 && bytes[0] == 54 && bytes[1] == 52 -> 64,
+                        _ -> 0
+                    },
+                _ -> 0
+            }
+    }
+}
+
+// One sentinel byte distinguishes the largest accepted input from trailing bytes.
+machine read(
+    table: @mutable [u8; 1061],
+    at: u64,
+    width: u64
+) -> i32
+    requires at <= 1061
+    blocks?
+    reaches |proc_auth|::StandardInput + |proc_auth|::StandardOutput
+    terminates?
+{
+    transition at < 1061 {
+        false -> fail("table exceeds the 1024-byte TermList limit"),
+        true ->
+            match blocks? |console|::Console::read_stdin_bytes(@mutable table[at..1061]) {
+                |fs|::IoResult::Ok { count } ->
+                    match {
+                        count == 0 -> run(@table[0..at], width),
+                        count <= 1061 - at -> blocks? read(table, at + count, width),
+                        _ -> fail("invalid read length")
+                    },
+                _ -> fail("could not read table")
+            }
+    }
+}
+
+machine run(
+    table: @[u8],
+    width: u64
+) -> i32
+    reaches |proc_auth|::StandardOutput
+{
+    let dsdt: bool = table.length >= 4 && table[0] == 68;
+    let signature: |headers|::Signature = match dsdt {
+        true -> |headers|::SIGNATURE_DSDT,
+        false -> |headers|::SIGNATURE_SSDT
+    };
+    let parsed: |headers|::SdtResult = |sdt|::parse(table, signature);
+    transition {
+        parsed.error != 0 || (parsed.value.length as u64) != table.length || table.length < 36 || table.length > 1060 ->
+            fail("invalid DSDT or SSDT header, length, or checksum"),
+        dsdt && ((parsed.value.revision < 2) != (width == 32)) -> fail("width disagrees with the DSDT revision"),
+        _ -> execute(@table[36..table.length], width)
+    }
+}
+
+machine execute(
+    terms: @[u8],
+    width: u64
+) -> i32
+    reaches |proc_auth|::StandardOutput
+{
+    mutable input: [u8; 1024];
+    copy(terms, @mutable input, 0);
+    mutable prepared: |program|::Prepared = |program|::prepare_program(input, terms.length, 1, 1024, 1024);
+    transition prepared.outcome == |model|::Outcome::Success {
+        false -> {
+            |report|::load_error(prepared.outcome, prepared.offset);
+            3
+        },
+        true -> {
+            mutable path: |model|::Path;
+            path.absolute = true;
+            path.count = 1;
+            path.segments[0] = 0x4e49414d;
+            mutable args: [|model|::Value; 7];
+            let size: |integers|::IntegerSize = match width == 32 {
+                true -> |integers|::IntegerSize::FourBytes,
+                false -> |integers|::IntegerSize::EightBytes
+            };
+            let result: |engine|::ExecutionResult = |program|::run_program(@mutable prepared.program, path, @args, 0, size, 1024);
+            transition {
+                result.outcome != |execution|::ExecutionOutcome::Success -> {
+                    |report|::method_error(result.outcome, result.fault_offset);
+                    4
+                },
+                !result.has_value || !result.value.initialized -> fail("MAIN did not return an Integer"),
+                _ -> {
+                    |console|::Console::write("MAIN returned ");
+                    |report|::hex(result.value.number);
+                    match result.value.number == 0 {
+                        true -> 0,
+                        false -> 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+machine copy(
+    src: @[u8],
+    dst: @mutable [u8; 1024],
+    i: u64
+)
+    requires i <= 1024
+    terminates by 1024 - i
+{
+    transition i < 1024 && i < src.length {
+        true -> {
+            dst[i] = src[i];
+            copy(src, dst, i + 1)
+        },
+        false -> {
+        }
+    }
+}
+
+machine fail(
+    text: @[u8]
+) -> i32
+    reaches |proc_auth|::StandardOutput
+{
+    |console|::Console::write_line(text);
+    2
+}
