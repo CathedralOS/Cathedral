@@ -11062,6 +11062,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   variants stopped at backing verification, linear state initialization and
   the callback’s invocation contract.
   [Linux and UEFI qualification](tools/edu-register-canary/README.md#callback-qualification-on-omega-a050eb83cf2)
+  Omega `74c37635a2a` checked the stock kernel and reproduced the same three
+  guest placement failures. The five Linux controls also reproduced the
+  callback specialization and backing-path boundaries.
+  [Compiler results and required guest witness](tools/edu-register-canary/README.md#callback-qualification-on-omega-74c37635a2a)
   After the AML namespace and interpreter changes, the complete UEFI kernel
   at `3cecf6470bf9`, `e3ae66419fae` and `42bd2b48fcd9` passed the stock smoke verifier with
   eight timer wakes and Ring-3 fault containment.
