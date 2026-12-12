@@ -172,6 +172,15 @@ GSI 21 in a checksummed DSDT variation. An integer or named Field in the
 same position prevents routing. ACPICA independently returned the local
 resource bytes and found no child `_CRS` on the integer or Field.
 
+An interrupt link can also be an AML Alias. In a q35 DSDT variation,
+`PCI0` contains a link Device `ACTL` with GSI 19, `Alias (ACTL, ALNK)`
+and `Alias (ALNK, GSIF)`. The native route query selected 19 for device 1
+pin 0. ACPICA returned the same eleven resource bytes for
+`GSIF._CRS` and `ACTL._CRS`. A broken or circular local alias prevented
+routing through the outer GSIF. Alias source lookup starts at the declaring
+scope, even when the destination is absolute. Enclosing-scope searches and
+alias chains share one work budget. [Lexical lookup fixtures](static_alias_checks.omg)
+
 ### Reproduce the first row
 
 Start the emulator with local QMP and qtest sockets. `OVMF` is a combined x86-64 OVMF image.

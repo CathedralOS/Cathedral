@@ -16,6 +16,8 @@ data Cursor [copy] {
     level: [Level; 16];
     count: u64;
     pc: u64;
+    remaining: u64;
+    alias_scope: |model|::Path;
     wanted: u64;
     whole: bool;
     seen: bool;
@@ -46,6 +48,7 @@ public machine find_method(
 }
 
 public data DeclarationKind [copy] {
+    case Alias;
     case Name;
     case Method;
     case Device;
@@ -79,6 +82,7 @@ public machine declaration(
     fuel: u64
 ) -> |model|::Envelope {
     let opcode: u64 = match kind {
+        DeclarationKind::Alias -> |opcodes|::OP_Alias as u64,
         DeclarationKind::Name -> 0x08,
         DeclarationKind::Method -> 0x14,
         DeclarationKind::Device -> |opcodes|::OP_Device as u64,
@@ -100,7 +104,37 @@ machine find(
     wanted: u64,
     whole: bool
 ) -> |model|::Envelope {
+    let result: Located = locate(input, start, end, target, fuel, wanted, whole);
+    result.span
+}
+
+// remaining carries the unspent scanner budget across alias and parent lookups.
+public data Located [copy] {
+    span: |model|::Envelope;
+    alias_scope: |model|::Path;
+    remaining: u64;
+}
+public machine locate_binding(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> Located {
+    locate(input, start, end, target, fuel, 0, true)
+}
+machine locate(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64,
+    wanted: u64,
+    whole: bool
+) -> Located {
     mutable cursor: Cursor;
+    cursor.alias_scope = |names|::root();
+    cursor.remaining = fuel;
     cursor.count = 1;
     cursor.wanted = wanted;
     cursor.whole = whole;
@@ -108,10 +142,15 @@ machine find(
     cursor.found = false;
     cursor.pc = start;
     cursor.level[0] = Level { scope: |names|::root(), end: end };
-    transition {
+    let span: |model|::Envelope = match {
         start > end || end > input.length || !target.absolute || !|names|::path_valid(target) || target.count == 0 ->
             failed(|model|::Outcome::InvalidState, start),
         _ -> walk(input, @mutable cursor, target, fuel)
+    };
+    Located {
+        span: span,
+        alias_scope: cursor.alias_scope,
+        remaining: cursor.remaining
     }
 }
 
@@ -123,6 +162,7 @@ machine walk(
 ) -> |model|::Envelope
     terminates by fuel
 {
+    cursor.remaining = fuel;
     let n: u64 = cursor.count;
     transition {
         n == 0 && cursor.found -> |model|::Envelope {
@@ -163,6 +203,7 @@ machine step(
                 op.outcome != |model|::Outcome::Success -> op.outcome,
                 op.value == 0x10 || op.value == 0x14 || (op.value >= |opcodes|::OP_Field as u64 && op.value <= |opcodes|::OP_BankField as u64) ->
                     packaged(input, cursor, current, op, target),
+                op.value == |opcodes|::OP_Alias as u64 -> alias(input, cursor, current, op, target),
                 op.value == 0x08 || op.value == |opcodes|::OP_OpRegion as u64 || op.value == |opcodes|::OP_Mutex as u64 || op.value == |opcodes|::OP_Event as u64 ->
                     named(input, cursor, current, op, target),
                 _ -> |model|::Outcome::UnsupportedSyntax
@@ -284,6 +325,37 @@ machine remember(
     }
 }
 
+// The alias destination is declared relative to this scope. Its source is a
+// reference and can use a different base during enclosing-scope lookup.
+machine alias(
+    input: @[u8],
+    cursor: @mutable Cursor,
+    current: Level,
+    op: |model|::Read,
+    target: |model|::Path
+) -> |model|::Outcome {
+    let source: |model|::PathResult = |names|::namestring_slice(input, current.end, op.next);
+    transition {
+        source.outcome != |model|::Outcome::Success -> source.outcome,
+        source.value.count == 0 -> |model|::Outcome::InvalidName,
+        _ -> {
+            let dest: |model|::PathResult = |names|::namestring_slice(input, current.end, source.next);
+            let path: |model|::PathResult = |names|::resolve(dest.value, current.scope);
+            transition {
+                dest.outcome != |model|::Outcome::Success -> dest.outcome,
+                dest.value.count == 0 -> |model|::Outcome::InvalidName,
+                path.outcome != |model|::Outcome::Success -> path.outcome,
+                _ -> {
+                    cursor.alias_scope = match |names|::path_equal(path.value, target) {
+                        true -> current.scope,
+                        false -> cursor.alias_scope
+                    };
+                    remember(cursor, path.value, target, op.value, op.next, dest.next)
+                }
+            }
+        }
+    }
+}
 machine named(
     input: @[u8],
     cursor: @mutable Cursor,

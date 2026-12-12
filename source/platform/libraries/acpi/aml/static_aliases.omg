@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Resolve a namespace alias without evaluating AML. Keep the resolved path
+// for callers that will look up children of the aliased Device.
+use bytes.omg;
+use names.omg;
+use model.omg;
+use opcodes.omg;
+use static_declarations.omg as declarations;
+
+public data Binding [copy] {
+    span: |model|::Envelope;
+    path: |model|::Path;
+}
+
+public machine resolve(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    target: |model|::Path,
+    fuel: u64
+) -> Binding {
+    search(input, start, end, target, |names|::root(), false, fuel)
+}
+machine search(
+    input: @[u8],
+    start: u64,
+    end: u64,
+    path: |model|::Path,
+    base: |model|::Path,
+    ascend: bool,
+    fuel: u64
+) -> Binding
+    terminates by fuel
+{
+    let found: |declarations|::Located = |declarations|::locate_binding(input, start, end, path, fuel);
+    transition {
+        found.span.outcome == |model|::Outcome::MissingObject && ascend && base.count > 0 && path.count > 1 && path.count <= 16 && found.remaining < fuel -> {
+            let parent: |model|::PathResult = |names|::parent(base);
+            mutable higher: |model|::Path = parent.value;
+            transition parent.outcome == |model|::Outcome::Success && higher.count < 16 {
+                true -> {
+                    higher.segments[higher.count] = path.segments[path.count - 1];
+                    higher.count = higher.count + 1;
+                    search(input, start, end, higher, parent.value, true, found.remaining)
+                },
+                false -> failed(parent.outcome, found.span.offset)
+            }
+        },
+        found.span.outcome != |model|::Outcome::Success -> Binding { span: found.span, path: path },
+        _ -> {
+            let opcode: |model|::Read = |bytes|::opcode_slice(input, found.span.end, found.span.body);
+            transition {
+                opcode.outcome != |model|::Outcome::Success -> failed(opcode.outcome, found.span.body),
+                opcode.value != |opcodes|::OP_Alias as u64 -> Binding { span: found.span, path: path },
+                found.remaining >= fuel -> failed(|model|::Outcome::WorkLimit, found.span.body),
+                _ -> {
+                    let src: |model|::PathResult = |names|::namestring_slice(input, found.span.end, opcode.next);
+                    let next: |model|::PathResult = |names|::resolve(src.value, found.alias_scope);
+                    transition {
+                        src.outcome != |model|::Outcome::Success -> failed(src.outcome, src.offset),
+                        next.outcome != |model|::Outcome::Success -> failed(next.outcome, next.offset),
+                        _ ->
+                            search(
+                                input,
+                                start,
+                                end,
+                                next.value,
+                                found.alias_scope,
+                                !src.value.absolute && src.value.parents == 0 && src.value.count == 1,
+                                found.remaining
+                            )
+                    }
+                }
+            }
+        }
+    }
+}
+machine failed(
+    outcome: |model|::Outcome,
+    at: u64
+) -> Binding {
+    Binding {
+        span: |model|::Envelope { outcome: outcome, body: 0, end: 0, offset: at },
+        path: |names|::root()
+    }
+}
