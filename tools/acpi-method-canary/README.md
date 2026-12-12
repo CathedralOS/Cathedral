@@ -7,7 +7,7 @@ also checks wrong arity on PLUS and exhaustion after one execution step on TEST.
 
 ```sh
 omega --target linux_x86_64 --build-dir build/acpi-method-canary tools/acpi-method-canary/build.omg
-build/acpi-method-canary/omega-program
+(ulimit -s unlimited && build/acpi-method-canary/omega-program)
 ```
 
 ACPICA 20250404 assembled the following definitions inside a revision-2 SSDT

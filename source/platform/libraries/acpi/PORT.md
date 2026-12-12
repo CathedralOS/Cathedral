@@ -27,7 +27,7 @@ and namespace behavior. [Field declaration metadata](aml/fields/PORT.md) adds
 FieldList forms. The [integer executor](interpreter/execution/PORT.md) passes
 79 checked-interpreter pairs; [declaration capture and owned-source execution](pipeline/PORT.md)
 adds 22 pipeline pairs and current parser/field regressions.
-The supplementary [public interpreter probe](../../../../tools/ports/acpi/aml-public-execution/README.md)
+The supplementary [public interpreter probe](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml-public-execution/README.md)
 records 49 finite Rust loader/evaluator observations, including 24 successful
 value/state agreements. Corresponding errors, pin differences and thirty
 explicitly excluded fixture rows remain separately recorded.
@@ -45,13 +45,12 @@ pure algorithms; firmware/physical-address facts convey no mapping authority.
 
 - [rust-osdev/acpi](https://github.com/rust-osdev/acpi), exact commit
   `257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5`, package version 6.1.1.
-- Checkout: repository-root `reference_code/rust-osdev/acpi`.
+- The verification commands below accept a separate checkout of that revision.
 - Manifest spells `MIT/Apache-2.0`; README explicitly grants the dual license.
   Preserve `MIT OR Apache-2.0` for derivative translations and modified-file
   notices. Root licenses retain `Copyright (c) 2018 Isaac Woods`.
-- Exact pin/working bytes and existing retained license copies are checked by
-  `tools/ports/acpi/inventory.py`; license/Cargo/README SHA-256 evidence is in
-  `test-scenarios.json`.
+- The source inventory and fixture records carry SHA-256 digests for the pinned
+  Rust sources, bytecode assets and license evidence. [Source inventory](inventory.json) · [Fixture records](test-scenarios.json)
 - Retained texts: [licenses/rust-osdev/acpi](../../../../licenses/rust-osdev/acpi).
   Root notice: [THIRD_PARTY_NOTICES.md](../../../../THIRD_PARTY_NOTICES.md).
 
@@ -176,17 +175,35 @@ both assertions from the Rust regression. [Named-method verification](../../../.
 
 ## Verification
 
-From Cathedral root:
+From the Cathedral root, set `ACPI_CHECKOUT` to a checkout of the pinned
+rust-osdev/acpi revision. These commands verify the 52 Rust files and all 19
+standalone ASL/AML assets, including the PC BIOS source kept upstream.
 
-```sh
-python3 tools/ports/acpi/inventory.py --check
-python3 tools/ports/inventory.py check --checkout reference_code/rust-osdev/acpi source/platform/libraries/acpi/inventory.json
+```bash
+acpi_inventory="$PWD/source/platform/libraries/acpi"
+(
+  set -eo pipefail
+  cd "${ACPI_CHECKOUT:?set ACPI_CHECKOUT to the pinned rust-osdev/acpi checkout}"
+  test "$(git rev-parse HEAD)" = 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5
+  jq -r '.files | to_entries[] | "\(.value.sha256)  \(.key)"' "$acpi_inventory/inventory.json" | sha256sum --check --strict
+  jq -r '.bytecode_assets[] | "\(.sha256)  \(.path)"' "$acpi_inventory/test-scenarios.json" | sha256sum --check --strict
+)
 ```
 
-Both pass against the exact pin and current source bytes. The first checks the
-partition/scenario metadata and license copies; the second checks Rust anchors
-and hashes. `--require-transcribed` intentionally fails while implementation
-is pending. No compiler binary/revision is attributed to this metadata audit.
+The current Linux method suite runs the AML interpreter at both integer widths.
+The larger native fixtures use an unlimited stack for this process.
+
+```sh
+omega --target linux_x86_64 --build-dir build/acpi-method-canary tools/acpi-method-canary/build.omg
+(ulimit -s unlimited && build/acpi-method-canary/omega-program)
+```
+
+The loader and scalar operator suites have their own Linux build roots. The
+resource canary accepts original byte vectors on standard input, and the public
+method runner accepts assembled firmware tables. [Loader](../../../../tools/acpi-loader-canary/build.omg) · [Operators](../../../../tools/acpi-operator-canary/build.omg) · [Resource vectors](../../../../tools/acpi-resource-canary/README.md) · [Public AML runner](../../../../tools/acpi-method-canary/upstream/README.md)
+
+The original source-anchor and partition audits are available with their
+historical tooling. [ACPI inventory audit](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/inventory.py) · [Source-anchor audit](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/inventory.py)
 
 [Canonical AML reference kernels](aml/object-references.PORT.md) add full and
 transparent unwrap and six reference kinds, with stable-ID allocation, shallow
@@ -200,7 +217,7 @@ String and Buffer cases, a detached 64×256-byte arena, atomic byte copies and
 field operations, stable Index identities and affine Program ownership. Its
 138 checked pairs, 306 existing regression pairs, eight const pairs and 21
 labelled Rust observations pass. The current regression receipts are under
-`tools/ports/acpi/aml/owned-bytes/regressions/`; earlier model-dependent receipts
+[the archived owned-byte regressions](https://github.com/CathedralOS/Cathedral/tree/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/aml/owned-bytes/regressions); earlier model-dependent receipts
 remain historical with their original hashes. Generic opcode dispatch remains
 pending. The source-map count is unchanged: these are partial Object/interpreter
 components and an already translated bit-copy dependency.
@@ -509,7 +526,7 @@ rules. Its source-bound checkpoints passed 43 bytecode and 25 complete-state ret
 pairs. General reference constructors, field evaluation and the wider interpreter remain
 open; these milestones do not complete ACPI-005.
 
-The [canonical interaction suite](../../../../tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
+The [canonical interaction suite](https://github.com/CathedralOS/Cathedral/blob/f44fa2571184605842b40e997c5cc015eda2bc39/tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
 Owned Local sources and seeded RefOf/Index argument redirection. Component
