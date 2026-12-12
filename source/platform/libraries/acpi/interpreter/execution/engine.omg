@@ -7,6 +7,7 @@ use {aml}/names.omg;
 use execution_model.omg;
 use generic_values.omg;
 use operands.omg;
+use field_operands.omg;
 use runtime_model.omg;
 use frames.omg;
 use execution_names.omg;
@@ -455,20 +456,13 @@ machine execution_turn(
     {
         let total: u64 = operation.value_arity + operation.target_arity;
         transition {
-            runtime.frames[index].returned -> complete(runtime, index),
+            runtime.frames[index].returned -> complete_frame(input, space, runtime, index),
             runtime.frames[index].operation_count != 0 && operation.count == total -> retire(input, space, definitions, runtime, index),
             runtime.frames[index].pc == runtime.frames[index].end -> block(runtime, index),
             runtime.frames[index].pc > runtime.frames[index].end -> (|execution_model|::ExecutionOutcome::Truncated),
             runtime.frames[index].operation_count != 0 && operation.count >= operation.value_arity -> target (input, space, definitions, runtime, index),
             _ -> term(input, space, definitions, runtime, index)
         }
-    }
-    machine complete(
-        runtime: @mutable |runtime_model|::Runtime,
-        index: u64
-    ) -> |execution_model|::ExecutionOutcome {
-        let result: |execution_model|::ExecutionOutcome = complete_frame(runtime, index);
-        result
     }
     machine block(
         runtime: @mutable |runtime_model|::Runtime,
@@ -591,71 +585,32 @@ machine invoke_frame(
     }
 }
 machine complete_frame(
+    input: @[u8; 1024],
+    space: @mutable |model|::ObjectStore,
     runtime: @mutable |runtime_model|::Runtime,
     index: u64
-) -> |execution_model|::ExecutionOutcome {
-    transition index < 4 {
-        true -> pop(runtime, index),
-        _ -> (|execution_model|::ExecutionOutcome::InvalidState)
-    }
-    machine pop(
-        runtime: @mutable |runtime_model|::Runtime,
-        index: u64
-    ) -> |execution_model|::ExecutionOutcome
-        requires index < 4
-    {
-        let value: |execution_model|::Operand = runtime.frames[index].return_value;
-        let present: bool = runtime.frames[index].has_return_value;
-        runtime.count = index;
-        transition index == 0 {
-            true -> terminal(runtime, value, present),
-            _ -> caller(runtime, index - 1, value, present)
+) -> |execution_model|::ExecutionOutcome
+    requires index < 4
+{
+    let value: |execution_model|::Operand = runtime.frames[index].return_value;
+    let present: bool = runtime.frames[index].has_return_value;
+    runtime.count = index;
+    transition {
+        index == 0 && present && |field_operands|::identity(space, value) -> |execution_model|::ExecutionOutcome::UnsupportedValue,
+        index == 0 -> {
+            runtime.finished = true;
+            runtime.result = value;
+            runtime.has_result = present;
+            |execution_model|::ExecutionOutcome::Success
+        },
+        _ -> {
+            let caller: u64 = index - 1;
+            transition {
+                present -> |field_operands|::contribute(input, space, @mutable runtime.frames[caller], value),
+                runtime.frames[caller].operation_count == 0 -> |execution_model|::ExecutionOutcome::Success,
+                _ -> |execution_model|::ExecutionOutcome::Uninitialized
+            }
         }
-    }
-    machine terminal(
-        runtime: @mutable |runtime_model|::Runtime,
-        value: |execution_model|::Operand,
-        present: bool
-    ) -> |execution_model|::ExecutionOutcome {
-        runtime.finished = true;
-        runtime.result = value;
-        runtime.has_result = present;
-        |execution_model|::ExecutionOutcome::Success
-    }
-    machine caller(
-        runtime: @mutable |runtime_model|::Runtime,
-        index: u64,
-        value: |execution_model|::Operand,
-        present: bool
-    ) -> |execution_model|::ExecutionOutcome {
-        transition index < 4 {
-            true -> check_value(runtime, index, value, present),
-            _ -> (|execution_model|::ExecutionOutcome::InvalidState)
-        }
-    }
-    machine check_value(
-        runtime: @mutable |runtime_model|::Runtime,
-        index: u64,
-        value: |execution_model|::Operand,
-        present: bool
-    ) -> |execution_model|::ExecutionOutcome
-        requires index < 4
-    {
-        transition {
-            present -> contribute(runtime, index, value),
-            runtime.frames[index].operation_count == 0 -> (|execution_model|::ExecutionOutcome::Success),
-            _ -> (|execution_model|::ExecutionOutcome::Uninitialized)
-        }
-    }
-    machine contribute(
-        runtime: @mutable |runtime_model|::Runtime,
-        index: u64,
-        value: |execution_model|::Operand
-    ) -> |execution_model|::ExecutionOutcome
-        requires index < 4
-    {
-        let result: |execution_model|::ExecutionOutcome = |operands|::contribute_operand(@mutable runtime.frames[index], value);
-        result
     }
 }
 

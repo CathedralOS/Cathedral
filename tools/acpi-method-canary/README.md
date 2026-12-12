@@ -297,11 +297,21 @@ byte field returned 0x35. Writing 0xA7 into the backing Buffer changed the
 next read of the Word alias to 0x56A7. ObjectType still returned 14 in both
 the root and device scopes. [Method fixture](static_buffer_fields.omg)
 
-The direct Integer read supports fields that fit the method's Integer width.
-Explicit DerefOf of a RefOf to a named BufferField remains separate work.
-ACPIExec reports ObjectType 14 for that expression and converts it to an
-Integer when used in Add. Its debugger rejects the bare BufferField return
-with AE_TYPE.
+### Explicit field references
+
+The same 408-byte TermList runs 21 methods under each DSDT Integer width.
+Cathedral and ACPICA 20250404 agree on all 42 outcomes. ObjectType reports
+14 for DerefOf(RefOf(WRD1)) and for a variable-width field. Ordinary method
+arguments and Local stores receive the Word as an Integer and the 12-bit
+field as a two-byte Buffer. A String path also reads the field value.
+DerefOf(Index(BUFF, One)) yields an Integer byte. [Method fixture](field_references.omg)
+
+A method can return a field identity to another AML method. Adding One in
+the caller reads 0x5635 for the Word and 0x342 for the 12-bit field, including
+a chain of two Returns for the Word. Exporting the bare field reports
+UnsupportedValue in Cathedral and AE_TYPE in ACPIExec. A fixed QWord passed
+to a method becomes an eight-byte Buffer at the 32-bit Integer width and an
+Integer at the 64-bit width.
 
 ## Named buffer field Store destinations
 

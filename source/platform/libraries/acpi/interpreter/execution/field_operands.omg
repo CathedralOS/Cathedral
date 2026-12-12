@@ -3,8 +3,10 @@ use {aml}/model.omg;
 use {aml}/buffer_field_values.omg as fields;
 use execution_model.omg as execution;
 use byte_result.omg;
+use operands.omg;
+use named_field_store.omg;
 
-machine buffer(
+machine read(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
@@ -12,6 +14,7 @@ machine buffer(
 ) -> |execution|::ExecutionOutcome {
     let result: |fields|::FieldValueRead = |fields|::read(input, frame.source_length, frame.body.unit, store, id, frame.size);
     transition result {
+        |fields|::FieldValueRead::Integer { number } -> |operands|::contribute_integer(frame, number),
         |fields|::FieldValueRead::Buffer { length, bytes } ->
             match frame.operation_count == 0 {
                 true -> |execution|::ExecutionOutcome::Success,
@@ -26,7 +29,40 @@ machine buffer(
                 |fields|::FieldReadFailure::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
                 |fields|::FieldReadFailure::UnsupportedValue -> |execution|::ExecutionOutcome::UnsupportedValue,
                 _ -> |execution|::ExecutionOutcome::InvalidState
+            }
+    }
+}
+
+// DerefOf(RefOf(Field)) may pass a field identity through several Returns.
+// ObjectType inspects that identity. Value consumers read the backing bytes.
+machine contribute(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operand: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    transition operand {
+        |execution|::Operand::Object { object_id } ->
+            match |named_field_store|::is_field(store, object_id) {
+                true -> {
+                    let parent: |execution|::Operation = |operands|::current_operation(frame);
+                    transition frame.operation_count == 0 || parent.opcode == 0xa4 || parent.opcode == 0x8e {
+                        true -> |operands|::contribute_operand(frame, operand),
+                        false -> read(input, store, frame, object_id)
+                    }
+                },
+                false -> |operands|::contribute_operand(frame, operand)
             },
-        _ -> |execution|::ExecutionOutcome::InvalidState
+        _ -> |operands|::contribute_operand(frame, operand)
+    }
+}
+
+machine identity(
+    store: @|model|::ObjectStore,
+    operand: |execution|::Operand
+) -> bool {
+    match operand {
+        |execution|::Operand::Object { object_id } -> |named_field_store|::is_field(store, object_id),
+        _ -> false
     }
 }

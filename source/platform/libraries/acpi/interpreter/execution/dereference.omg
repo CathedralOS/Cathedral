@@ -8,10 +8,12 @@ use execution_model.omg as execution;
 use generic_values.omg;
 use execution_names.omg;
 use operands.omg;
+use field_operands.omg;
+use named_field_store.omg;
 
 public machine retire(
     input: @[u8; 1024],
-    store: @|model|::ObjectStore,
+    store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
     operand: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
@@ -27,7 +29,7 @@ public machine retire(
                         |string_lookup|::ParsedName::Parsed { path } -> {
                             let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, path, frame.scope);
                             transition found.outcome == |model|::Outcome::Success {
-                                true -> read(input, store, frame, found.object),
+                                true -> read(input, store, frame, found.object, false),
                                 false -> |generic_values|::object_outcome(found.outcome)
                             }
                         },
@@ -36,7 +38,7 @@ public machine retire(
                 },
                 |model|::Value::Reference { kind, object_id } ->
                     match kind == |model|::ReferenceKind::RefOf || kind == |model|::ReferenceKind::Index {
-                        true -> read(input, store, frame, object_id),
+                        true -> read(input, store, frame, object_id, kind == |model|::ReferenceKind::RefOf),
                         false -> |execution|::ExecutionOutcome::UnsupportedValue
                     },
                 _ -> |execution|::ExecutionOutcome::UnsupportedValue
@@ -45,9 +47,10 @@ public machine retire(
 }
 machine read(
     input: @[u8; 1024],
-    store: @|model|::ObjectStore,
+    store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
-    id: u64
+    id: u64,
+    preserve_field: bool
 ) -> |execution|::ExecutionOutcome {
     let resolved: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, id, 64);
     transition {
@@ -55,8 +58,12 @@ machine read(
         resolved.outcome != |model|::Outcome::Success -> |generic_values|::object_outcome(resolved.outcome),
         resolved.object >= 64 -> |execution|::ExecutionOutcome::InvalidState,
         _ ->
-            match store.space.objects[resolved.object].value {
-                |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> read_field(input, store, frame, resolved.object),
+            match |named_field_store|::is_field(store, resolved.object) {
+                true ->
+                    match preserve_field {
+                        true -> |field_operands|::contribute(input, store, frame, |execution|::Operand::Object { object_id: resolved.object }),
+                        false -> |field_operands|::read(input, store, frame, resolved.object)
+                    },
                 _ -> {
                     let value: |execution|::Operand = |execution|::Operand::Object { object_id: resolved.object };
                     let status: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, value);
