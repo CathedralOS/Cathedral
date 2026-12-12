@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Install an independently supplied, header-checked AML TermList before device
+// initialization. The new table can call methods already present in the Program.
+use program.omg;
+use table_sources.omg;
+use module_initialization.omg as initialization;
+use {aml}/model.omg;
+
+public machine append(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    term_budget: u64,
+    value_budget: u64
+) -> |initialization|::LoadResult {
+    transition {
+        !state.loaded || !state.initialized_for_width || term_budget > 1024 || value_budget > 1024 -> failure(|model|::Outcome::InvalidState),
+        _ -> {
+            let admit: |table_sources|::Admission = |table_sources|::admit(@state.sources, @state.source, state.length, state.unit, unit, terms);
+            transition admit {
+                |table_sources|::Admission::Failure { reason } -> failure(reason),
+                |table_sources|::Admission::Existing ->
+                    |initialization|::LoadResult {
+                        outcome: |initialization|::InitializationOutcome::Loaded,
+                        steps: 0,
+                        offset: 0
+                    },
+                |table_sources|::Admission::Append ->
+                    match state.device_initialization_started {
+                        true -> failure(|model|::Outcome::InvalidState),
+                        false -> install(state, unit, terms, term_budget, value_budget)
+                    }
+            }
+        }
+    }
+}
+machine failure(
+    reason: |model|::Outcome
+) -> |initialization|::LoadResult {
+    |initialization|::LoadResult {
+        outcome: |initialization|::InitializationOutcome::NamespaceFailure { reason: reason },
+        steps: 0,
+        offset: 0
+    }
+}
+machine install(
+    state: @mutable |program|::Program,
+    unit: u64,
+    terms: @[u8],
+    term_budget: u64,
+    value_budget: u64
+) -> |initialization|::LoadResult {
+    let start: u64 = state.length;
+    let count: u64 = state.sources.count;
+    transition {
+        start > 1024 || count >= 16 -> failure(|model|::Outcome::Capacity),
+        terms.length > 1024 - start -> failure(|model|::Outcome::Capacity),
+        _ -> {
+            let end: u64 = start + terms.length;
+            mutable image: [u8; 1024] = state.source;
+            copy(@mutable image, start, terms, 0);
+            mutable staged: |program|::Program;
+            staged.loaded = true;
+            staged.initialized_for_width = true;
+            staged.initial_size = state.initial_size;
+            staged.unit = state.unit;
+            staged.length = end;
+            staged.store = state.store;
+            staged.definitions = state.definitions;
+            staged.sources = state.sources;
+            let loaded: |initialization|::LoadResult = |initialization|::load_range(@image, @mutable staged, start, term_budget, value_budget);
+            match loaded.outcome in |initialization|::InitializationOutcome::Loaded {
+                true -> {
+                    staged.source = image;
+                    staged.sources.ranges[count] = |model|::Span { unit: unit, start: start, end: end };
+                    staged.sources.count = count + 1;
+                    $state = staged;
+                },
+                false -> {
+                }
+            };
+            loaded
+        }
+    }
+}
+machine copy(
+    image: @mutable [u8; 1024],
+    start: u64,
+    terms: @[u8],
+    at: u64
+)
+    requires at <= terms.length
+    terminates by terms.length - at
+{
+    transition at < terms.length && start < 1024 && at < 1024 - start {
+        true -> {
+            image[start + at] = terms[at];
+            copy(image, start, terms, at + 1)
+        },
+        false -> {
+        }
+    }
+}

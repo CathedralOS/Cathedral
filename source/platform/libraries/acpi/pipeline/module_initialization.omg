@@ -13,6 +13,7 @@ use {execution}/execution_model.omg as execution;
 use {integer_helpers}/integers.omg;
 use package_field_initializers.omg as members;
 use program.omg;
+use table_sources.omg;
 
 public data InitializationOutcome [copy] {
     case Loaded;
@@ -57,9 +58,7 @@ public machine prepare_with_debug_output(
             result
         },
         _ -> {
-            mutable cursor: Cursor;
             let initial: |model|::Namespace = |namespace|::empty();
-            cursor.load = |loader|::start_state(length, unit, initial, value_budget);
             result.program.source = input;
             result.program.unit = unit;
             result.program.length = length;
@@ -67,17 +66,14 @@ public machine prepare_with_debug_output(
             result.program.store.debug_output = debug_output;
             result.program.initialized_for_width = true;
             result.program.initial_size = size;
-            let status: |model|::Outcome = scan(@input, @mutable result.program, @mutable cursor, term_budget, term_budget);
-            result.steps = cursor.work;
-            result.offset = cursor.load.offset;
-            result.outcome = match {
-                cursor.execution != |execution|::ExecutionOutcome::Success -> InitializationOutcome::ExecutionFailure { reason: cursor.execution },
-                status != |model|::Outcome::Success -> InitializationOutcome::NamespaceFailure { reason: status },
-                _ -> InitializationOutcome::Loaded
-            };
+            let loaded: LoadResult = load_range(@input, @mutable result.program, 0, term_budget, value_budget);
+            result.outcome = loaded.outcome;
+            result.steps = loaded.steps;
+            result.offset = loaded.offset;
             transition result.outcome in InitializationOutcome::Loaded {
                 true -> {
                     result.program.loaded = true;
+                    result.program.sources = |table_sources|::first(unit, length);
                     result
                 },
                 false -> {
@@ -87,6 +83,35 @@ public machine prepare_with_debug_output(
                 }
             }
         }
+    }
+}
+
+public data LoadResult [copy] {
+    outcome: InitializationOutcome;
+    steps: u64;
+    offset: u64;
+}
+machine load_range(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    start: u64,
+    term_budget: u64,
+    value_budget: u64
+) -> LoadResult {
+    mutable cursor: Cursor;
+    cursor.load = |loader|::start_state(state.length, state.unit, state.store.space, value_budget);
+    cursor.load.at = start;
+    cursor.load.offset = start;
+    let status: |model|::Outcome = scan(input, state, @mutable cursor, term_budget, term_budget);
+    let outcome: InitializationOutcome = match {
+        cursor.execution != |execution|::ExecutionOutcome::Success -> InitializationOutcome::ExecutionFailure { reason: cursor.execution },
+        status != |model|::Outcome::Success -> InitializationOutcome::NamespaceFailure { reason: status },
+        _ -> InitializationOutcome::Loaded
+    };
+    LoadResult {
+        outcome: outcome,
+        steps: cursor.work,
+        offset: cursor.load.offset
     }
 }
 

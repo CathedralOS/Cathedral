@@ -33,6 +33,19 @@ hexadecimal digits per byte so embedded control bytes remain visible.
 build/acpi-upstream/omega-program 32 '\_SB.TPD0._CRS' < /tmp/touchpad.aml
 ```
 
+### Loading a DSDT with its SSDTs
+
+Pass `--tables` before the width and concatenate complete, checksummed tables
+on standard input, starting with a DSDT. The option supports up to 16 tables
+and 1,024 AML bytes in total. The runner uses the DSDT revision for the
+integer width and the input order for source identities. An SSDT failure
+stops the query. Method and module diagnostics count from the start of the
+packed TermLists, excluding every 36-byte table header.
+
+```sh
+cat base.aml devices.aml methods.aml | build/acpi-upstream/omega-program --tables 64 '\LAST'
+```
+
 ### Selecting package members
 
 Append up to eight zero-based decimal indices (0 through 63) to a named
@@ -238,7 +251,9 @@ assets. These three exercise namespace structure and table ingestion.
   units. The DSDT field A binds to the 4096-byte region at 0x40000. The SSDT
   field B binds to the 4096-byte region at 0x50000. Both field origins
   survive the second load. Shortening the SSDT by one byte rejects its field
-  and preserves the DSDT. ACPIExec loaded both tables and returned zero for
+  and preserves the DSDT. The public `--tables` runner loads the original
+  combined file and reports the same region bases and lengths for MEM and
+  MEMB. ACPIExec loaded both tables and returned zero for
   both fields using simulated SystemMemory. [Two-table check](../../acpi-loader-canary/pinned_multi_table.omg)
 - The firmware capture assembles into a 4,477-byte DSDT. The native reader
   validates its header, finds the 1,852-byte _SB.PCI0._PRT initializer at

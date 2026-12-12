@@ -1,6 +1,6 @@
 # Bounded Program resource profile
 
-Status: ACPI-006 complete for the current single-source bounded Program profile.
+ACPI-006 covers the bounded Program and its retained source image.
 This records tested resource confinement, not complete AML opcode support.
 ACPI-004 and ACPI-005 remain open. These are Cathedral policy limits, not ACPI
 maxima, compiler evaluator fuel, or grants of scheduler/device authority.
@@ -8,6 +8,7 @@ maxima, compiler evaluator fuel, or grants of scheduler/device authority.
 | Resource | Enforced boundary | Recorded evidence |
 | --- | --- | --- |
 | Input and names | `prepare_program` owns one initialized 1024-byte snapshot; loaders/executors reject oversized lengths, budgets and mismatched method source units/spans. Paths hold at most 16 segments. | Pipeline input capacity/maximum, source ownership/mismatch; executor inverted/truncated/MAX spans; parser name capacity. |
+| Definition blocks | Up to 16 distinct source identities share the 1024-byte AML image. Each append has separate term and value budgets up to 1024. | Cross-table calls, replay, conflicting identities, exact table-count and byte-capacity checks, rollback after a module effect. |
 | Namespace and objects | 32 namespace entries including root; 64 stable objects; 64 byte blocks of 256 bytes. Allocation and binding reject capacity. External arguments stage allocation transactionally. | Loader capacity/rollback, last object slot; generic copy allocation failures; external argument late-capacity/backing failures; complete-state Store bridges. |
 | Depth and traversal | Eight parser Package/Scope frames, four method frames, eight control blocks, 16 pending expressions; reference/package walks inspect at most 64 IDs. | Parser values/load depth and reference cycles; executor recursive/block/expression depth; shared/cyclic/full-arena result graphs. |
 | Method work | One Runtime counter shared across nested calls, with caller budget at most 1024 turns. Per-turn lookup, object and byte helpers are independently bounded. Loading and value parsing have separate bounded budgets. | Executor zero/oversized/loop budgets and Store-before-exhaustion; nested-call implementation; loader/value exhaustion and rollback. |
