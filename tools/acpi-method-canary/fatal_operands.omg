@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {execution}/decode_execution.omg as decode;
+use {execution}/execution_model.omg as exec;
+use {execution}/operands.omg;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+use table_regions.omg as table;
+
+const BODY: [u8; 52] = [
+    0x08, 0x43, 0x4e, 0x54, 0x30, 0x00, 0x14, 0x0f, 0x4e, 0x45, 0x58, 0x54,
+    0x00, 0x75, 0x43, 0x4e, 0x54, 0x30, 0xa4, 0x0b, 0xcd, 0xab, 0x14, 0x11,
+    0x4f, 0x45, 0x4d, 0x30, 0x00, 0x5b, 0x32, 0x82, 0x90, 0x78, 0x56, 0x34,
+    0x4e, 0x45, 0x58, 0x54, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44, 0x00, 0xa4,
+    0x43, 0x4e, 0x54, 0x30
+];
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@BODY[..], @mutable input, 0);
+    mutable loaded: |program|::Prepared = |program|::prepare_program(input, BODY.length, 1, 128, 128);
+    let state: @mutable |program|::Program = @mutable loaded.program;
+    let failed: bool = |methods|::error(|methods|::call(state, size, 0x304d454f), |exec|::ExecutionOutcome::UnresolvedService);
+    let called: bool = |methods|::number(|methods|::call(state, size, 0x44414552), 1);
+    mutable code: [u8; 1024];
+    code[0] = 0x5b; code[1] = 0x32; code[2] = 0x82;
+    code[3] = 0x90; code[4] = 0x78; code[5] = 0x56; code[6] = 0x34;
+    mutable frame: |exec|::Frame;
+    frame.end = 8;
+    frame.source_length = 8;
+    frame.size = size;
+    let decoded: |exec|::ExecutionOutcome = |decode|::decode_term(@code, @state.store, @mutable frame);
+    let pending: |exec|::Operation = |operands|::current_operation(@frame);
+    let tag: bool = match pending.operands[0] { |exec|::Operand::Integer { number } -> (number == 0x82), _ -> false };
+    let detail: bool = match pending.operands[1] { |exec|::Operand::Integer { number } -> (number == 0x34567890), _ -> false };
+    let header: bool = decoded == |exec|::ExecutionOutcome::Success && tag && detail && pending.count == 2 && frame.pc == 7;
+    let trunc: bool = |table|::rejected(code, 2, size, |exec|::ExecutionOutcome::Truncated)
+        && |table|::rejected(code, 6, size, |exec|::ExecutionOutcome::Truncated) && |table|::rejected(code, 7, size, |exec|::ExecutionOutcome::Truncated);
+    let complete: bool = |table|::rejected(code, 8, size, |exec|::ExecutionOutcome::UnresolvedService);
+    code[7] = 0x12; code[8] = 3; code[9] = 1; code[10] = 1;
+    loaded.outcome == |model|::Outcome::Success && failed && called && header && trunc && complete
+        && |table|::rejected(code, 11, size, |exec|::ExecutionOutcome::UnsupportedValue)
+}

@@ -421,6 +421,8 @@ Name and entry construction now shares the same segment and alias representation
 
 The module loader installs checked secondary definition blocks transactionally and retains source ranges across tables. [Cross-table calls, budgets and rollback](source/platform/libraries/acpi/pipeline/PORT.md#loading-secondary-definition-blocks)
 
+Fatal evaluates its argument before requesting the host service. The recording Rust handler and the two-width Cathedral fixture verify operand order and argument side effects. [Fatal service boundary](source/platform/libraries/acpi/interpreter/execution/PORT.md#service-boundary-and-integration)
+
 Device initialization runs the root and system-bus methods before the device walk and preserves children of functioning bridges. [Ordering, status rules and reference traces](source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
 
 Named evaluation now distinguishes an absent object from a method that fails during execution. [Program outcomes and comparisons](source/platform/libraries/acpi/pipeline/PORT.md#optional-named-evaluation)
