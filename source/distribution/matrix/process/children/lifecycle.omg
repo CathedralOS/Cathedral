@@ -1,3 +1,4 @@
+use {kernel_contracts}/user.omg as abi;
 use {omega}/language/core/math/nat.omg;
 use {shared}/bounds.omg;
 use {runtime}/admission/main.omg as admission_main;
@@ -36,6 +37,22 @@ use {policy}/children/launch/resources/funding.omg;
 
 // Ticks allowed for a child to finish each startup handshake, matching the Rust host.
 public const HANDSHAKE_TICKS: u64 = 300u64;
+// Give a CPU-capped child time to execute its startup handshake. Stop waiting
+// after ten ordinary windows even if the owner selected a very small quota.
+public machine control_window(
+    limit_us: u64
+) -> u32 {
+    transition {
+        limit_us == 0 || limit_us >= |abi|::CPU_REFILL_PERIOD_US -> (HANDSHAKE_TICKS as u32),
+        limit_us <= |abi|::CPU_REFILL_PERIOD_US / 10 -> ((HANDSHAKE_TICKS * 10u64) as u32),
+        _ -> {
+            let limit: u32 = limit_us as u32;
+            let work: u32 = (HANDSHAKE_TICKS * |abi|::CPU_REFILL_PERIOD_US) as u32;
+            (work + limit - 1u32) / limit
+        }
+    }
+}
+
 // Frames funded per child slot and minimum per launch; stays below the kernel's
 // per-slot bootstrap budget so a parent keeps frames for itself.
 public const SLOT_FRAMES: u64 = 256u64;
@@ -1339,7 +1356,7 @@ machine opening_slot(
             refresh_listener_deadline(gate, context, slot);
         }
         // Children open owner control before their broker connection; grant the
-        // broker handshake its own full HANDSHAKE_TICKS window once control is up.
+        // broker handshake its own startup window once control is up.
         machine refresh_listener_deadline(
             gate: @|kernel|::Gate,
             context: @mutable |shared_state|::State,
@@ -1373,7 +1390,7 @@ machine opening_slot(
             )
                 requires slot <= 4u64
             {
-                context.slots[slot].listener.opening.deadline = |time|::after(now, HANDSHAKE_TICKS);
+                context.slots[slot].listener.opening.deadline = |time|::after(now, context.control_window[slot] as u64);
             }
             machine done() {
             }
