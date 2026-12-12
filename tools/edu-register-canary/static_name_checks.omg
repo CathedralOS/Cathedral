@@ -82,7 +82,7 @@ public machine check(
         && rejected(invalid_tail, |model|::Outcome::BadEncoding) && rejected(short_work, |model|::Outcome::WorkLimit) && rejected(
         missing,
         |model|::Outcome::MissingObject
-    ) && rejected(invalid, |model|::Outcome::InvalidState) && damaged() && nesting() && device_kind() && power_and_thermal() && integer_literals()
+    ) && rejected(invalid, |model|::Outcome::InvalidState) && damaged() && nesting() && device_kind() && power_and_thermal() && integer_literals() && indirect_fields()
 }
 
 machine damaged(
@@ -265,4 +265,39 @@ machine integer_literals() -> bool {
 }
 machine literal(value: |model|::Read, bits: u64, next: u64) -> bool {
     value.outcome == |model|::Outcome::Success && value.value == bits && value.next == next
+}
+
+// The two declarations and trailing Name are the TermList suffix from an
+// iASL-compiled SSDT with backing IDX0/DAT0 and RG00/BSEL objects.
+machine indirect_fields() -> bool {
+    mutable terms: [u8; 42] = [
+        0x5b, 0x86, 15, 73, 68, 88, 48, 68, 65, 84, 48, 1, 73, 88, 48, 48, 8,
+        0x5b, 0x87, 16, 82, 71, 48, 48, 66, 83, 69, 76, 1, 1, 66, 78, 48, 48, 8,
+        8, 84, 65, 73, 76, 0x0a, 42
+    ];
+    mutable path: |model|::Path;
+    path.absolute = true;
+    path.count = 1;
+    path.segments[0] = 0x30305849; // IX00
+    let index_field: |model|::Envelope = |static_declarations|::binding(@terms[..], 0, 42, path, 16);
+    let wrong: |model|::Envelope = |static_declarations|::find_name(@terms[..], 0, 42, path, 16);
+    path.segments[0] = 0x30304e42; // BN00
+    let bank_field: |model|::Envelope = |static_declarations|::binding(@terms[..], 0, 42, path, 16);
+    let truncated: |model|::Envelope = |static_declarations|::binding(@terms[..], 0, 34, path, 16);
+    path.segments[0] = 0x4c494154; // TAIL
+    let tail: |model|::Envelope = |static_declarations|::find_name(@terms[..], 0, 42, path, 16);
+    terms[30] = 84;
+    terms[31] = 65;
+    terms[32] = 73;
+    terms[33] = 76;
+    let collision: |model|::Envelope = |static_declarations|::binding(@terms[..], 0, 42, path, 16);
+    terms[28] = 0x60; // Local0 requires runtime evaluation for BankValue.
+    let dynamic: |model|::Envelope = |static_declarations|::binding(@terms[..], 0, 42, path, 16);
+    index_field.outcome == |model|::Outcome::Success && index_field.body == 0 && index_field.end == 17
+        && rejected(wrong, |model|::Outcome::MissingObject)
+        && bank_field.outcome == |model|::Outcome::Success && bank_field.body == 17 && bank_field.end == 35
+        && rejected(truncated, |model|::Outcome::BadEncoding)
+        && tail.outcome == |model|::Outcome::Success && tail.body == 40 && tail.end == 42
+        && rejected(collision, |model|::Outcome::NameCollision)
+        && rejected(dynamic, |model|::Outcome::UnsupportedSyntax)
 }

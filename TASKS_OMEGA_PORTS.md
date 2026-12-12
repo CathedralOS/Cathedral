@@ -581,6 +581,13 @@ PowerResource header and the initializer of its child Name. ACPICA returns 7
 for that child. Truncated headers and a request for the wrong container kind
 are refused. [Static AML namespace coverage](source/platform/libraries/acpi/aml/PORT.md)
 
+Static namespace lookup also walks named members of IndexField and constant-bank
+BankField packages. On three iASL-compiled extensions of the captured q35 DSDT,
+unrelated field names preserved the slot 1 route to GSI 21. A local GSIF in
+either declaration hid the outer interrupt-link Device. Both the native scanner
+and ACPICA 20250404 found the trailing TAIL integer. Dynamic BankValue terms
+still require evaluation.
+
 ACPI-004 native verification covers bounded NameString decoding, relative path resolution, alias identity on rebinding and rollback on missing levels. See the [native verification commands](source/platform/libraries/acpi/aml/PORT.md#native-namestring-and-namespace-verification).
 
 ACPI-004 partial evidence: [static AML syntax and namespace](source/platform/libraries/acpi/aml/PORT.md)
