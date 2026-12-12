@@ -50,7 +50,7 @@ none are erased by an omission overlay.
 | `IntegerSize`, `from_revision` | `integers.omg` | Revision <2 selects 32 bits; otherwise 64. Closed semantic cases replace Rust discriminants. |
 | `do_binary_maths` arithmetic | `binary` | Add/subtract/multiply, quotient and remainder, shifts, AND/NAND/OR/NOR/XOR; object conversion and target stores pending. |
 | `do_unary_maths`, `do_logical_op` | `find_set_left/right`, `bitwise_not`, `logical_not`, `logical` | Integer-only operations; mixed types and buffer/string comparisons pending. |
-| `do_from_bcd`, `do_to_bcd` | `bcd.omg` | Checked pure BCD conversions; context/op retirement pending. |
+| `do_from_bcd`, `do_to_bcd` | `bcd.omg` | Checked pure BCD conversions. [Method retirement and target checks](bcd-methods.PORT.md). |
 | `copy_bits` | `buffer_fields.omg::copy_bits` | Arbitrary bit offsets, partial-byte preservation, source zero extension. Preflight destination range; fixed capacity and disjoint borrows. |
 | `read_buffer_field`, `to_integer` | `field_to_integer`, `buffer_to_integer` | Pure bit extraction and little-endian integer result; no shared object resolution. String parsing is supplied by the separate [string/number helpers](string_numbers.PORT.md); generic Object dispatch remains pending. |
 | `do_to_buffer`, `Object::to_buffer` | `integer_to_buffer`, `string_to_buffer` | Four/eight integer bytes. The primary String conversion includes the terminator except for an empty String. The helper's `explicit=false` branch reproduces pinned `Object::to_buffer` bytes without the terminator; it is a compatibility choice, not the primary implicit-conversion rule. Buffer identity is caller-owned, not an object clone API. |
