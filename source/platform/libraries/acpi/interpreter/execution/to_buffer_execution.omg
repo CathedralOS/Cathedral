@@ -18,12 +18,25 @@ public machine retire(
     operand: |execution|::Operand,
     target: |execution|::Target
 ) -> |execution|::ExecutionOutcome {
+    let prepared: |byte_result|::Prepared = prepare(input, store, frame, operand);
+    transition prepared.outcome == |execution|::ExecutionOutcome::Success {
+        true -> |byte_result|::explicit(input, store, frame, target, false, prepared.length, prepared.bytes),
+        false -> prepared.outcome
+    }
+}
+
+public machine prepare(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    operand: |execution|::Operand
+) -> |byte_result|::Prepared {
     transition operand {
-        |execution|::Operand::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+        |execution|::Operand::Uninitialized -> failed(|execution|::ExecutionOutcome::Uninitialized),
         |execution|::Operand::Integer { number } -> {
             mutable bytes: [u8; 256] = |byte_storage|::empty_bytes();
             let result: |integers|::IntegerResult = |conversions|::integer_to_buffer(frame.size, number, @mutable bytes);
-            |byte_result|::explicit(input, store, frame, target, false, result.value, bytes)
+            buffer(result.value, bytes)
         },
         |execution|::Operand::Object { object_id } -> {
             let resolved: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, object_id, 64);
@@ -39,15 +52,37 @@ public machine retire(
                         |convert|::BufferRule::ExplicitTerminated
                     );
                     transition result {
-                        |convert|::ConversionResult::Bytes { length, bytes } -> |byte_result|::explicit(input, store, frame, target, false, length, bytes),
-                        |convert|::ConversionResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
-                        _ -> |execution|::ExecutionOutcome::InvalidState
+                        |convert|::ConversionResult::Bytes { length, bytes } -> buffer(length, bytes),
+                        |convert|::ConversionResult::Failure { reason } -> failed(|named_store|::conversion_outcome(reason)),
+                        _ -> failed(|execution|::ExecutionOutcome::InvalidState)
                     }
                 },
-                |model|::Outcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
-                |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
-                _ -> |execution|::ExecutionOutcome::InvalidState
+                |model|::Outcome::ReferenceCycle -> failed(|execution|::ExecutionOutcome::ReferenceCycle),
+                |model|::Outcome::WorkLimit -> failed(|execution|::ExecutionOutcome::WorkLimit),
+                _ -> failed(|execution|::ExecutionOutcome::InvalidState)
             }
         }
+    }
+}
+
+machine buffer(
+    length: u64,
+    bytes: [u8; 256]
+) -> |byte_result|::Prepared {
+    |byte_result|::Prepared {
+        outcome: |execution|::ExecutionOutcome::Success,
+        string: false,
+        length: length,
+        bytes: bytes
+    }
+}
+machine failed(
+    reason: |execution|::ExecutionOutcome
+) -> |byte_result|::Prepared {
+    |byte_result|::Prepared {
+        outcome: reason,
+        string: false,
+        length: 0,
+        bytes: |byte_storage|::empty_bytes()
     }
 }

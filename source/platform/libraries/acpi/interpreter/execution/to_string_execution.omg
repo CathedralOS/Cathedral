@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 ToString converts the source to Buffer and length to Integer
+// before applying the NUL/length bound and publishing the String.
+use {aml}/model.omg;
+use {aml}/object_to_string.omg;
+use byte_result.omg;
+use execution_model.omg as execution;
+use implicit_integer_operand.omg;
+use named_store.omg;
+use to_buffer_execution.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    source: |execution|::Operand,
+    length: |execution|::Operand,
+    target: |execution|::Target
+) -> |execution|::ExecutionOutcome {
+    let buffer: |byte_result|::Prepared = |to_buffer_execution|::prepare(input, store, frame, source);
+    transition buffer.outcome == |execution|::ExecutionOutcome::Success {
+        true -> {
+            let limit: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                frame.size,
+                length
+            );
+            transition limit.outcome == |execution|::ExecutionOutcome::Success {
+                true -> {
+                    let text: |object_to_string|::StringResult = |object_to_string|::from_bytes(@buffer.bytes, buffer.length, limit.slot.number);
+                    transition text {
+                        |object_to_string|::StringResult::String { length as count, bytes } ->
+                            |byte_result|::explicit(input, store, frame, target, true, count, bytes),
+                        |object_to_string|::StringResult::Failure { reason } -> |named_store|::conversion_outcome(reason)
+                    }
+                },
+                false -> limit.outcome
+            }
+        },
+        false -> buffer.outcome
+    }
+}
