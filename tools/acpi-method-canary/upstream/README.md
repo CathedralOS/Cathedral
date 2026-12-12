@@ -523,6 +523,12 @@ methods in loaded tables retain the declaring name.
 ### Timer reads and debugger stops
 
 A Timer read with `--service-request` prints `Timer 100-nanosecond ticks`.
+With `--debugger`, `--service-request` prints the value of a pending write
+to Debug. Integer values appear in hexadecimal. Strings and Buffers have
+distinct labels followed by their bytes in hexadecimal. For example, a
+write of `Buffer(){0x11,0,0xfe,0x55}` prints `Debug Buffer 1100fe55`.
+A method that first needs a Timer or region read reports that earlier request.
+
 To observe BreakPoint, pass `--debugger` before the table or width argument.
 For example, `upstream-method --debugger --tables 64 '\MAIN' --service-request`
 prints `BreakPoint` when the method reaches the statement. The switch selects
