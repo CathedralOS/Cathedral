@@ -50,6 +50,19 @@ their Matrix connectors and require collection and budget recovery after
 every case. A warm QEMU TCG run with Omega `a2c7dfc721a` took 24.90 s.
 The harness requires all three app markers in order before the clean exit.
 
+[`omega-chooser-test`](source/distribution/lab/omega-harnesses/README.md#chooser-catalogue)
+runs six picker cases in one guest. Adding a fourth pair to the shared
+profile failed startup planning because eight launches exceed the seven
+grant limit. The separate fixture uses one launch. A 51-row page led to
+one continuation and one request for User. Invalid name padding, invalid
+UTF-8, a duplicate ID, count overflow and a wrong final cursor produced
+neither. A local control that fixed the oversized count failed as expected
+at suite 2 step 41, round 4. The restored suite passed twice on QEMU TCG
+with OVMF and Omega `a2c7dfc721a`. The warm command took 15.27 s including
+10.43 s from launch to marker. Both harness and runner self-tests,
+formatting, boundary and layout checks passed with 832 Omega edges and zero
+Rust edges.
+
 [Background](source/distribution/lab/omega-harnesses/background/main.omg)
 receives interaction alone. The runtime refuses storage, and the app
 answers owner requests during held polls. The fixture replaces the

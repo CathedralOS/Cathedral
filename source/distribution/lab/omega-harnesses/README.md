@@ -51,14 +51,44 @@ the storage connection open and returns an explicit error. Use
 `desktop-colors`, `notes-test` and `notes-recovery-test` for cold
 persistence, live provider replacement and the desktop display.
 
+## Chooser catalogue
+
+Run `omega-chooser-test` to check the installed [Chooser](../../applications/chooser/README.md).
+Four fixture and app pairs would need eight launch grants in the shared
+suite. The planner allows seven. This [profile](../../../../tools/boot-harness-rs/profiles/omega-chooser.json)
+starts the [Chooser fixture](chooser/main.omg) directly with one launch.
+
+```sh
+build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-chooser-test 120000 256 /usr/bin/qemu-system-x86_64 -
+```
+
+The fixture admits a fresh picker with startup argument 1 in each round.
+It holds the first directory reply while checking owner LOSS and HEALTH.
+On a valid [51-row page](chooser/catalogue.omg), the picker must request
+the continuation at cursor 51, receive end of directory, skip Template and
+request exactly one launch of User (object 2) on Enter. The fixture answers
+that request itself.
+
+Five more rounds change one property each. The fixture supplies nonzero
+name padding, a UTF-8 surrogate, a duplicate object ID, a count of 52 or
+a cursor past the last ID. Each must stop at the first page and issue no
+launch request. In every round the fixture checks image data and padding,
+queries LOSS during the image transfer, waits for a new poll, then cancels
+the picker and checks that the budgets recover.
+
+Look for `Omega chooser catalogue/control/images PASS` followed by
+`Returned(0)` in `build/boot-harness-rs/omega-chooser-test/serial.log`.
+On failure, suite 2 reports the step and the zero-based round.
+
 ## Rebuilding one fixture
 
 The [Colors wrapper](native-colors/build.omg) selects the provider in
 [`colors/`](colors/build.omg) and the [Notes wrapper](native-notes/build.omg)
 selects the provider in [`notes/`](notes/build.omg). The
 [Background wrapper](native-background/build.omg) selects the provider in
-[`background/`](background/build.omg). All three use
-[shared admission and test helpers](support/build.omg). The other five
+[`background/`](background/build.omg) and the [Chooser wrapper](native-chooser/build.omg)
+selects [`chooser/`](chooser/build.omg). All four use
+[shared admission and test helpers](support/build.omg). The other four
 [lab providers](process/main.omg) can change independently of these apps.
 
 After a warm run, change a Colors assertion and repeat `omega-apps-test`.
@@ -66,4 +96,4 @@ The harness should compile only the Colors fixture and still execute all three
 apps. Check `inputs.tsv` and `receipt.json` under
 `build/omega-component/distribution/lab/omega-harnesses/native-notes/`.
 The inputs should include `notes/` and `support/`, and the receipt should
-keep its modification time. An edit under `support/` invalidates all three fixtures.
+keep its modification time. An edit under `support/` invalidates all four fixtures.

@@ -1,0 +1,155 @@
+// A full ENTRIES page. Each failure changes exactly one property.
+use {omega}/language/core/math/nat.omg;
+use {runtime}/kernel.omg;
+use {support}/common.omg;
+
+public const CASES: u64 = 6u64;
+public const VALID: u64 = 0u64;
+const NONZERO_PADDING: u64 = 1u64;
+const INVALID_UTF8: u64 = 2u64;
+const DUPLICATE_ID: u64 = 3u64;
+const OVERSIZE: u64 = 4u64;
+const WRONG_CURSOR: u64 = 5u64;
+
+public machine first_reply(
+    fault: u64
+) -> [u64; 8] {
+    let count: u64 = match fault == OVERSIZE {
+        true -> 52u64,
+        false -> 51u64
+    };
+    let cursor: u64 = match fault == WRONG_CURSOR {
+        true -> 52u64,
+        false -> 51u64
+    };
+    [0u64, count, cursor, 0u64, 0u64, 0u64, 0u64, 0u64]
+}
+
+public machine page(
+    gate: @|kernel|::Gate,
+    fault: u64
+) -> u64
+    reaches none
+    blocks?
+{
+    mutable catalogue_page: [u8; 4096];
+    fill_rows(@mutable catalogue_page, 0u64);
+    apply_fault(@mutable catalogue_page, fault);
+    let h: u64 = blocks? |kernel|::Kernel::memory_allocate(gate, 1u64);
+    transition h != 0u64 && h < |kernel|::ERROR_BASE {
+        true -> blocks? write_and_freeze(gate, h, @catalogue_page),
+        _ -> (h)
+    }
+    machine fill_rows(
+        catalogue_page: @mutable [u8; 4096],
+        catalogue_row_index: u64
+    )
+        requires catalogue_row_index <= 51u64
+        terminates by catalogue_row_index -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        transition catalogue_row_index < 51u64 {
+            true -> fill_one(catalogue_page, catalogue_row_index),
+            _ -> done()
+        }
+    }
+    machine fill_one(
+        catalogue_page: @mutable [u8; 4096],
+        catalogue_row_index: u64
+    )
+        requires catalogue_row_index < 51u64
+        terminates by catalogue_row_index -> |nat|::Nat::IncreasingTo(51u64)
+    {
+        let row_byte_offset: u64 = catalogue_row_index * 80u64;
+        |common|::write_u64_le(catalogue_page, row_byte_offset, catalogue_row_index + 1u64);
+        |common|::write_u64_le(catalogue_page, row_byte_offset + 8u64, 1u64);
+        write_name(catalogue_page, row_byte_offset + 16u64, catalogue_row_index == 0u64);
+        let mime: [u8; 24] = "application/x-executable";
+        |common|::copy_into_page(catalogue_page, row_byte_offset + 48u64, @mime[..]);
+        fill_rows(catalogue_page, catalogue_row_index + 1u64)
+    }
+    machine write_name(
+        catalogue_page: @mutable [u8; 4096],
+        offset: u64,
+        is_template: bool
+    )
+        requires offset <= 4064u64
+    {
+        transition is_template {
+            true -> write_tpl(catalogue_page, offset),
+            _ -> write_usr(catalogue_page, offset)
+        }
+        machine write_tpl(
+            catalogue_page: @mutable [u8; 4096],
+            offset: u64
+        )
+            requires offset <= 4064u64
+        {
+            let name: [u8; 8] = "Template";
+            |common|::copy_into_page(catalogue_page, offset, @name[..]);
+        }
+        machine write_usr(
+            catalogue_page: @mutable [u8; 4096],
+            offset: u64
+        )
+            requires offset <= 4064u64
+        {
+            let name: [u8; 4] = "User";
+            |common|::copy_into_page(catalogue_page, offset, @name[..]);
+        }
+    }
+    machine apply_fault(
+        catalogue_page: @mutable [u8; 4096],
+        fault: u64
+    ) {
+        transition {
+            fault == NONZERO_PADDING -> corrupt_padding(catalogue_page),
+            fault == INVALID_UTF8 -> encode_surrogate(catalogue_page),
+            fault == DUPLICATE_ID -> repeat_id(catalogue_page),
+            _ -> done()
+        }
+        machine corrupt_padding(
+            catalogue_page: @mutable [u8; 4096]
+        ) {
+            catalogue_page[25u64] = 120u8;
+        }
+        machine encode_surrogate(
+            catalogue_page: @mutable [u8; 4096]
+        ) {
+            catalogue_page[16u64] = 0xedu8;
+            catalogue_page[17u64] = 0xa0u8;
+            catalogue_page[18u64] = 0x80u8;
+        }
+        machine repeat_id(
+            catalogue_page: @mutable [u8; 4096]
+        ) {
+            |common|::write_u64_le(catalogue_page, 80u64, 1u64);
+        }
+    }
+    machine write_and_freeze(
+        gate: @|kernel|::Gate,
+        h: u64,
+        catalogue_page: @[u8; 4096]
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let w: u64 = blocks? |kernel|::Kernel::private_write_bytes(gate, h, 0u64, catalogue_page, 4096u64);
+        let f: u64 = blocks? |kernel|::Kernel::object_freeze(gate, h);
+        transition w == 0u64 && f == 0u64 {
+            true -> (h),
+            _ -> blocks? fail_rel(gate, h)
+        }
+    }
+    machine fail_rel(
+        gate: @|kernel|::Gate,
+        h: u64
+    ) -> u64
+        reaches none
+        blocks?
+    {
+        let object_release_status: u64 = blocks? |kernel|::Kernel::memory_release(gate, h);
+        |kernel|::IO_ERROR
+    }
+    machine done() {
+    }
+}
