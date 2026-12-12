@@ -159,3 +159,43 @@ It checks zero-filled buffers, a longer buffer initializer and validated
 surplus package members. MAIN returns 0x30312 in Cathedral and ACPIExec.
 The declaration-only loader retains its width-independent profile.
 [Fixtures](../module_sized_data.omg)
+
+### Remaining pinned tables
+
+The inventory records an observed verification scope for each of the 19 ASL
+assets. These three exercise namespace structure and table ingestion.
+
+- The named runner and ACPIExec 20250404 read five values from scopes.asl.
+  Both returned 320 for _SB.X, zero for _SB.Y, 15 for _SB.PCI0.Y and its
+  alias _SB.FOO.MY_Y, and 413 for the root name Z.
+- iASL assembled multi_table.asl into two consecutive 64-byte tables. The
+  native loader processes their original 28-byte TermLists in separate source
+  units. The DSDT field A binds to the 4096-byte region at 0x40000. The SSDT
+  field B binds to the 4096-byte region at 0x50000. Both field origins
+  survive the second load. Shortening the SSDT by one byte rejects its field
+  and preserves the DSDT. ACPIExec loaded both tables and returned zero for
+  both fields using simulated SystemMemory. [Two-table check](../../acpi-loader-canary/pinned_multi_table.omg)
+- The firmware capture assembles into a 4,477-byte DSDT. The native reader
+  validates its header, finds the 1,852-byte _SB.PCI0._PRT initializer at
+  full-table bytes 0x600 through 0xd3b, and resolves all 128 device/pin
+  combinations to the same five link devices and source index zero as
+  ACPIExec. The input exceeds the module interpreter's 1024-byte TermList
+  limit. The capture stays in the pinned checkout pending redistribution
+  review. [Full-table check](../../edu-register-canary/pinned_routing.omg)
+
+~~~sh
+iasl -oa -p /tmp/pc-bios "$ACPI_PIN/tests/pc-bios_acpi-dsdt.asl"
+omega --target linux_x86_64 --build-dir build/edu-register-canary tools/edu-register-canary/build.omg
+build/edu-register-canary/omega-program prt < /tmp/pc-bios.aml
+~~~
+
+The debugger's bulk return buffer is smaller than the complete routing
+package. To obtain the independent results, load this auxiliary SSDT
+alongside the original DSDT and evaluate RROW for indices 0 to 127.
+
+~~~asl
+DefinitionBlock ("", "SSDT", 2, "CATH", "ROUTEROW", 1) {
+    External (\_SB.PCI0._PRT, PkgObj)
+    Method (RROW, 1) { Return (DerefOf (Index (\_SB.PCI0._PRT, Arg0))) }
+}
+~~~

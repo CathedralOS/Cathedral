@@ -429,6 +429,11 @@ VarPackage declarations. The pinned package.asl reproduces both package
 sizes and all 15 members around a Store to the size object.
 [Original table and bounds](tools/acpi-method-canary/upstream/README.md#named-sizes-in-module-declarations)
 
+All 19 pinned AML assets have recorded verification outcomes. The original
+multi-table fixture loads both source units transactionally and the full
+PC BIOS routing table matches ACPIExec on all 128 rows.
+[Coverage and limits](tools/acpi-method-canary/upstream/README.md#remaining-pinned-tables)
+
 For ACPI-004 the bounded loader now applies namespace search rules to the
 source of an Alias, with [nested-scope checks](source/platform/libraries/acpi/aml/PORT.md#alias-source-lookup).
 The canonical loader retains iASL's constant-false External declarations as

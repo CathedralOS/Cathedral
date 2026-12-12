@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// DSDT and SSDT TermLists assembled from rust-osdev/acpi tests/multi_table.asl
+// at 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5. Copyright 2018 Isaac Woods.
+use {aml}/model.omg;
+use {aml}/loader.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+const FIRST: [u8; 28] = [
+    0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x5f, 0x00, 0x0c, 0x00, 0x00, 0x04, 0x00,
+    0x0b, 0x00, 0x10, 0x5b, 0x81, 0x0b, 0x4d, 0x45, 0x4d, 0x5f, 0x01, 0x41,
+    0x5f, 0x5f, 0x5f, 0x08
+];
+const SECOND: [u8; 28] = [
+    0x5b, 0x80, 0x4d, 0x45, 0x4d, 0x42, 0x00, 0x0c, 0x00, 0x00, 0x05, 0x00,
+    0x0b, 0x00, 0x10, 0x5b, 0x81, 0x0b, 0x4d, 0x45, 0x4d, 0x42, 0x01, 0x42,
+    0x5f, 0x5f, 0x5f, 0x08
+];
+
+public machine check() -> bool {
+    mutable bytes: [u8; 1024];
+    mutable defs: |model|::MethodDefinitions;
+    let root: |model|::Namespace = |namespace|::empty();
+    copy(@FIRST[..], @mutable bytes, 0);
+    let dsdt: |model|::ObservedLoad = |loader|::load_with_definitions(@bytes, FIRST.length, 71, root, defs, 4, 16);
+    copy(@SECOND[..], @mutable bytes, 0);
+    let ssdt: |model|::ObservedLoad = |loader|::load_with_definitions(@bytes, SECOND.length, 72, dsdt.load.space, dsdt.definitions, 4, 16);
+    let cut: |model|::ObservedLoad = |loader|::load_with_definitions(@bytes, SECOND.length - 1, 72, dsdt.load.space, dsdt.definitions, 4, 16);
+    let before: bool = field(@dsdt.load.space, 0x5f4d454d, 0x5f5f5f41, 0x40000, 71);
+    let after: bool = field(@ssdt.load.space, 0x5f4d454d, 0x5f5f5f41, 0x40000, 71) && field(@ssdt.load.space, 0x424d454d, 0x5f5f5f42, 0x50000, 72);
+    let rollback: bool = field(@cut.load.space, 0x5f4d454d, 0x5f5f5f41, 0x40000, 71) && cut.load.space.count == dsdt.load.space.count && cut.load.space.object_count == dsdt.load.space.object_count;
+    dsdt.load.outcome == |model|::Outcome::Success && ssdt.load.outcome == |model|::Outcome::Success && cut.load.outcome == |model|::Outcome::BadEncoding && cut.load.offset == 17 && before && after && rollback
+}
+machine field(table: @|model|::Namespace, region_name: u32, field_name: u32, address: u64, unit: u64) -> bool {
+    let path: |model|::Path = |names|::root();
+    let region: |model|::Lookup = |namespace|::get($table, |namespace|::child(path, region_name).value);
+    let found_field: |model|::Lookup = |namespace|::get($table, |namespace|::child(path, field_name).value);
+    let region_id: u64 = region.object;
+    let field_id: u64 = found_field.object;
+    transition region.outcome == |model|::Outcome::Success && found_field.outcome == |model|::Outcome::Success && region_id < 64 && field_id < 64
+        && region_id < table.object_count && field_id < table.object_count {
+        false -> false,
+        true -> {
+            let location: bool = match table.objects[region_id].value {
+                |model|::Value::OperationRegion { space, base, length, scope } -> space == 0 && base == address && length == 0x1000,
+                _ -> false
+            };
+            let linked: bool = match table.objects[field_id].value {
+                |model|::Value::FieldUnit { binding, declaration, field } ->
+                    match binding {
+                        |model|::FieldBinding::Region { region_object } -> region_object == region_id && declaration.source.unit == unit && field.source.unit == unit
+                            && field.bit_offset == 0 && field.bit_length == 8,
+                        _ -> false
+                    },
+                _ -> false
+            };
+            location && linked
+        }
+    }
+}
+machine copy(src: @[u8], dst: @mutable [u8; 1024], at: u64)
+    requires at <= 1024
+    terminates by 1024 - at
+{
+    transition at < src.length && at < 1024 {
+        true -> { dst[at] = src[at]; copy(src, dst, at + 1) },
+        false -> {}
+    }
+}
