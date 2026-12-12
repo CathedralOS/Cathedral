@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Both 84-byte DSDTs from rust-osdev/acpi tests/name_search.rs, 257aa561.
+// Each binds the field under AMW0 to the root SystemMemory region.
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {aml}/names.omg;
+use {aml}/loader.omg;
+use pinned_multi_table.omg as fixture;
+const RELATIVE: [u8; 48] = [
+    0x10, 0x2f, 0x5c, 0x00, 0x5b, 0x82, 0x2a, 0x41, 0x4d, 0x57, 0x30, 0x08,
+    0x5f, 0x48, 0x49, 0x44, 0x0c, 0x41, 0xd0, 0x0c, 0x14, 0x5b, 0x80, 0x5c,
+    0x52, 0x41, 0x4d, 0x58, 0x00, 0x0b, 0x00, 0x10, 0x0b, 0x00, 0x01, 0x5b,
+    0x81, 0x0b, 0x52, 0x41, 0x4d, 0x58, 0x01, 0x57, 0x46, 0x55, 0x4e, 0x20
+];
+const ABSOLUTE: [u8; 48] = [
+    0x10, 0x2f, 0x5c, 0x00, 0x5b, 0x80, 0x52, 0x41, 0x4d, 0x58, 0x00, 0x0b,
+    0x00, 0x10, 0x0b, 0x00, 0x01, 0x5b, 0x82, 0x1d, 0x41, 0x4d, 0x57, 0x30,
+    0x08, 0x5f, 0x48, 0x49, 0x44, 0x0c, 0x41, 0xd0, 0x0c, 0x14, 0x5b, 0x81,
+    0x0c, 0x5c, 0x52, 0x41, 0x4d, 0x58, 0x01, 0x57, 0x46, 0x55, 0x4e, 0x20
+];
+public machine check() -> bool {
+    binding(@RELATIVE[..], false) && binding(@ABSOLUTE[..], true)
+}
+machine binding(terms: @[u8], absolute: bool) -> bool {
+    mutable input: [u8; 1024];
+    |fixture|::copy(terms, @mutable input, 0);
+    let loaded: |model|::LoadState = |loader|::load(@input, terms.length, 1, |namespace|::empty(), 128, 128);
+    let root: |model|::Path = |names|::root();
+    let ram: |model|::Path = |namespace|::child(root, 0x584d4152).value;
+    let device: |model|::Path = |namespace|::child(root, 0x30574d41).value;
+    let member: |model|::Path = |namespace|::child(device, 0x4e554657).value;
+    let region: |model|::Lookup = |namespace|::get(loaded.space, ram);
+    let field: |model|::Lookup = |namespace|::get(loaded.space, member);
+    let geometry: bool = match |namespace|::object_at(loaded.space, region.object).value {
+        |model|::Value::OperationRegion { space, base, length, scope } -> space == 0 && base == 0x1000 && length == 0x100,
+        _ -> false
+    };
+    let bound: bool = match |namespace|::object_at(loaded.space, field.object).value {
+        |model|::Value::FieldUnit { binding, declaration, field as bits } ->
+            match binding {
+                |model|::FieldBinding::Region { region_object } -> region_object == region.object && bits.bit_offset == 0 && bits.bit_length == 32
+                    && |names|::path_equal(declaration.scope, device) && declaration.primary_name.absolute == absolute,
+                _ -> false
+            },
+        _ -> false
+    };
+    loaded.outcome == |model|::Outcome::Success && region.outcome == |model|::Outcome::Success && field.outcome == |model|::Outcome::Success && geometry && bound
+}

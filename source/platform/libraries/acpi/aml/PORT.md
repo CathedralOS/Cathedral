@@ -510,3 +510,18 @@ The success masks, token classes, values and consumed lengths come from
 the pinned Rust MethodContext::opcode running on those streams. This
 lexical coverage applies independently of whether a method can execute
 a recognized instruction. [Loader cases](../../../../../tools/acpi-loader-canary/wire_tokens.omg)
+
+## Pinned namespace regression tests
+
+The relative-path API tests exercise five namespace operations, both upward
+searches and scope-first resolution. The absolute controls insert and read
+the Integer 7 and resolve `_STA` under `\_SB.DEV0`.
+[Native path checks](../../../../../tools/acpi-operator-canary/pinned_paths.omg)
+
+The two original `tests/name_search.rs` DSDTs each contain 84 bytes. One
+declares `\RAMX` inside the device and uses the relative name `RAMX` in
+its Field declaration. The other declares the region at the root and
+names `\RAMX` explicitly in the device. Both install `\AMW0.WFUN` as a
+32-bit field at bit zero of the same SystemMemory range, base 0x1000 and
+length 0x100. The native loader checks the region object ID directly.
+[Field bindings](../../../../../tools/acpi-loader-canary/pinned_name_search.omg) · [Fixture hashes](../test-scenarios.json)
