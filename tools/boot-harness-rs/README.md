@@ -51,6 +51,9 @@ on each backend. The harness does not compare console output or boot a guest.
 
 ### Reading boot times
 
+See the [host and guest comparison](hosted-measurements.md) for example
+runs, input identities and the effect of speeding up receipt hashing.
+
 Save stderr with the run log. Every `boot` timing line uses a monotonic
 clock. The harness reports `host_tools_ms` for the kernel builder and QEMU
 runner, `kernel_image_ms` for checking or building the EFI image and

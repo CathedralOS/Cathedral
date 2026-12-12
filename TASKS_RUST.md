@@ -13,6 +13,18 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 
 ### Hosted session replay
 
+Use [`--hosted`](tools/boot-harness-rs/README.md#choosing-a-hosted-check)
+for policy, session, Colors or Notes checks on Linux x86-64. The
+[host and guest comparison](tools/boot-harness-rs/hosted-measurements.md)
+records the tool versions, warm ranges and guest evidence. With Omega
+[a2c7dfc721a](https://github.com/CathedralOS/Omega/pull/13498), the kernel
+passed smoke and the three-boot desktop suite confirmed the same amber,
+blue and reopened blue as hosted Colors. All seven desktop runs verified
+cold persistence and disk guards. The packager change in #747 reduced the
+median warm smoke time from 8.98 to 4.32 seconds and the desktop time from
+163.41 to 85.47 seconds on that host. Keep native gate issuance open in
+[owner questions](OWNER_QUESTIONS.md#may-a-host-issue-the-native-kernel-gate-to-a-cathedral-process).
+
 Colors and Notes now test a committed write with a missing reply by closing
 the storage peer's actual reply endpoint. Colors waits for either owner or
 storage traffic. Notes loses its owner first and parks on the storage

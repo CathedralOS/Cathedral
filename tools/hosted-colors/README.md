@@ -62,7 +62,7 @@ keeps a shared read-only gate in the installed adapter and a mutable session
 in the host. It needs no new authority or language feature.
 
 A second experiment passed the adapter as a static callback across packages.
-Omega `e1d91b054fd` rejected even the following smaller case. In a package
+Omega `e1d91b054fd` and `a2c7dfc721a` both rejected this reduced case. In a package
 named `lane_driver`, put these declarations in `wait.omg`.
 
 ```omega
