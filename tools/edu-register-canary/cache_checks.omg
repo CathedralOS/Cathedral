@@ -1,0 +1,38 @@
+use {arch}/isa/x86_64/memory/mtrr.omg;
+
+public machine check() -> bool {
+    mutable map: |mtrr|::VariableMap;
+    let page: u64 = 0x81000000;
+    map.default_type = 0x800;
+    map.count = 1;
+    map.ranges[0] = |mtrr|::Range {base: 6, mask: 0xfffff00800};
+    let default_uc: bool = |mtrr|::uncacheable_page(@map, page);
+    map.ranges[0].base = page | 6;
+    let covered_wb: bool = !|mtrr|::uncacheable_page(@map, page);
+    map.default_type = 0x806;
+    map.count = 2;
+    map.ranges[1] = |mtrr|::Range {base: page, mask: 0xfffff00800};
+    let overlap: bool = |mtrr|::uncacheable_page(@map, page + 0xff000) && !|mtrr|::uncacheable_page(@map, page + 0x100000);
+    map.ranges[1].mask = 0xfffff00000;
+    let disabled_range: bool = !|mtrr|::uncacheable_page(@map, page);
+    map.count = 33;
+    let bounded: bool = !|mtrr|::uncacheable_page(@map, page);
+    map.default_type = 6;
+    captured() && default_uc && covered_wb && overlap && disabled_range && bounded && |mtrr|::uncacheable_page(@map, page)
+        && !|mtrr|::uncacheable_page(@map, 0x100000000) && !|mtrr|::uncacheable_page(@map, 0x90000) && !|mtrr|::uncacheable_page(@map, page + 4)
+}
+
+// Migration state from the running q35/Haswell CPU after the W^X CR3 switch.
+// The EDU BAR begins at 0x81000000. Ordinary RAM lies below 0x80000000.
+machine captured() -> bool {
+    mutable cpu: |mtrr|::VariableMap;
+    cpu.count = 8;
+    cpu.default_type = 0xc06;
+    cpu.ranges[0] = |mtrr|::Range {base: 0x80000000, mask: 0xff80000800};
+    cpu.ranges[1] = |mtrr|::Range {base: 0x800000000, mask: 0xf800000800};
+    let bar: bool = |mtrr|::uncacheable_page(@cpu, 0x81000000);
+    let last: bool = |mtrr|::uncacheable_page(@cpu, 0xfffff000);
+    let ram: bool = !|mtrr|::uncacheable_page(@cpu, 0x0178a000);
+    cpu.ranges[0].mask = 0xff80000000;
+    bar && last && ram && !|mtrr|::uncacheable_page(@cpu, 0x81000000)
+}

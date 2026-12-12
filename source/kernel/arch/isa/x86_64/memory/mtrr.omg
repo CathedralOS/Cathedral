@@ -1,0 +1,46 @@
+// Intel SDM vol. 3A, MTRR fixed and variable range precedence. This
+// conservative query checks one low-4-GiB PCI page above the fixed ranges.
+// The caller supplies architectural MSR values from one CPU.
+public data Range [copy] {
+    base: u64;
+    mask: u64;
+}
+public data VariableMap [copy] {
+    default_type: u64;
+    count: u64;
+    ranges: [Range; 32];
+}
+
+public machine uncacheable_page(
+    map: @VariableMap,
+    page: u64
+) -> bool {
+    transition {
+        page < 0x100000 || page > 0xfffff000 || (page & 4095) != 0 -> false,
+        (map.default_type & 0x800) == 0 -> true,
+        map.count > 32 -> false,
+        _ -> check(map, page, 0, false)
+    }
+}
+machine check(
+    map: @VariableMap,
+    page: u64,
+    i: u64,
+    other_match: bool
+) -> bool
+    requires i <= 32 && map.count <= 32
+    terminates by 32 - i
+{
+    transition {
+        i >= map.count || i >= 32 -> !other_match && (map.default_type & 255) == 0,
+        _ -> {
+            let range: Range = map.ranges[i];
+            let mask: u64 = range.mask & 0x000ffffffffff000;
+            let hit: bool = (range.mask & 0x800) != 0 && ((range.base ^ page) & mask) == 0;
+            transition hit && (range.base & 255) == 0 {
+                true -> true,
+                false -> check(map, page, i + 1, other_match || hit)
+            }
+        }
+    }
+}
