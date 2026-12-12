@@ -377,3 +377,9 @@ normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
 Owned Local sources and seeded RefOf/Index argument redirection. Component
 receipts retain their original source identities.
+
+The bounded Program executes AML Concatenate (0x73) with immediate and
+transparent-reference operands, the ACPI Table 19.31 descriptions, the
+configured integer width and transactional result storage. Firmware-provider
+field evaluation and the aggregate ACPI-005 port remain open.
+[Execution fixtures](../../../../../tools/acpi-method-canary/README.md#concatenate)

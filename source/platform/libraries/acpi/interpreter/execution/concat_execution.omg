@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 Concatenate applies the conversion selected by the first operand.
+use {aml}/implicit_conversions.omg as convert;
+use {aml}/model.omg;
+use {aml}/object_concat.omg as concat;
+use {aml}/object_concat_described.omg as described;
+use {aml}/object_conversions.omg;
+use {aml}/object_references.omg;
+use execution_model.omg as execution;
+use byte_result.omg;
+use named_store.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operation: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    let first: |execution|::OperandResult = resolve(store, operation.operands[0]);
+    transition first.outcome == |execution|::ExecutionOutcome::Success {
+        true -> {
+            let kind: |convert|::ConversionTarget = target_kind(store, first.operand);
+            let left: |convert|::ImplicitResult = convert_value(input, store, frame, first.operand, kind);
+            transition left {
+                |convert|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+                _ -> finish(input, store, frame, operation, left, kind)
+            }
+        },
+        false -> first.outcome
+    }
+}
+machine finish(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operation: |execution|::Operation,
+    left: |convert|::ImplicitResult,
+    kind: |convert|::ConversionTarget
+) -> |execution|::ExecutionOutcome {
+    let second: |execution|::OperandResult = resolve(store, operation.operands[1]);
+    transition second.outcome == |execution|::ExecutionOutcome::Success {
+        true -> {
+            let right: |convert|::ImplicitResult = convert_value(input, store, frame, second.operand, kind);
+            transition right {
+                |convert|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+                _ -> {
+                    let value: |concat|::Concatenated = |concat|::append_converted_operands(left, right, frame.size);
+                    transition value {
+                        |concat|::Concatenated::String { length, bytes } -> commit(input, store, frame, operation.first_target, true, length, bytes),
+                        |concat|::Concatenated::Buffer { length, bytes } -> commit(input, store, frame, operation.first_target, false, length, bytes),
+                        |concat|::Concatenated::Failure { reason } -> |named_store|::conversion_outcome(reason)
+                    }
+                }
+            }
+        },
+        false -> second.outcome
+    }
+}
+machine commit(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    target: |execution|::Target,
+    string: bool,
+    length: u64,
+    bytes: [u8; 256]
+) -> |execution|::ExecutionOutcome {
+    let prepared: |byte_result|::Prepared = |byte_result|::Prepared {
+        outcome: |execution|::ExecutionOutcome::Success,
+        string: string,
+        length: length,
+        bytes: bytes
+    };
+    |byte_result|::commit(input, store, frame, prepared, target, false)
+}
+machine target_kind(
+    store: @|model|::ObjectStore,
+    operand: |execution|::Operand
+) -> |convert|::ConversionTarget {
+    transition operand {
+        |execution|::Operand::Object { object_id } ->
+            match object_id < 64 {
+                true -> |described|::target_kind(store.space.objects[object_id].value),
+                false -> |convert|::ConversionTarget::Integer
+            },
+        _ -> |convert|::ConversionTarget::Integer
+    }
+}
+machine convert_value(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    operand: |execution|::Operand,
+    kind: |convert|::ConversionTarget
+) -> |convert|::ImplicitResult {
+    transition operand {
+        |execution|::Operand::Integer { number } -> |convert|::from_integer(frame.size, number, kind),
+        |execution|::Operand::Object { object_id } ->
+            |described|::convert_operand(input, frame.source_length, frame.body.unit, store, object_id, frame.size, kind),
+        _ -> |convert|::ImplicitResult::Failure {
+                reason: |object_conversions|::ConversionFailure::InvalidState
+            }
+    }
+}
+machine resolve(
+    store: @|model|::ObjectStore,
+    operand: |execution|::Operand
+) -> |execution|::OperandResult {
+    transition operand {
+        |execution|::Operand::Integer { number } -> |execution|::OperandResult {
+                outcome: |execution|::ExecutionOutcome::Success,
+                operand: operand
+            },
+        |execution|::Operand::Uninitialized -> |execution|::OperandResult {
+                outcome: |execution|::ExecutionOutcome::Uninitialized,
+                operand: operand
+            },
+        |execution|::Operand::Object { object_id } -> {
+            let ref_state: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, object_id, 64);
+            let outcome: |execution|::ExecutionOutcome = match ref_state.outcome {
+                |model|::Outcome::Success -> |execution|::ExecutionOutcome::Success,
+                |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
+                |model|::Outcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
+                _ -> |execution|::ExecutionOutcome::InvalidState
+            };
+            |execution|::OperandResult {
+                outcome: outcome,
+                operand: |execution|::Operand::Object { object_id: ref_state.object }
+            }
+        }
+    }
+}

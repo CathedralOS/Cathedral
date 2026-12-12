@@ -922,6 +922,10 @@ binding rules. Its source-bound checkpoints passed 43 bytecode and 25 complete-s
 retirement pairs. General reference constructors, field evaluation and the wider
 interpreter remain open; these milestones do not complete ACPI-005.
 
+The bounded interpreter now executes Concatenate (0x73) on immediate and
+object operands. It commits the target after conversion and the 256-byte
+size check. [ACPICA comparisons and rollback fixture](tools/acpi-method-canary/README.md#concatenate).
+
 The [canonical interaction suite](tools/ports/acpi/interpreter/component-integration/README.md) passed 14 additional behavior/control pairs at both Integer widths with
 normal Field installation, ObjectType and ToInteger combined. It covers type
 replacement, Field metadata without region access, Field-target rejection,
