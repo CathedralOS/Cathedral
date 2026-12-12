@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Bounded adaptation of AmlName::normalize and normalize_absolute from
+// rust-osdev/acpi 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, copyright 2018 Isaac Woods.
+use model.omg;
+use names.omg;
+
+public data Component [copy] {
+    case Root;
+    case Prefix;
+    case Segment(value: u32);
+}
+
+public machine is_absolute(
+    parts: @[Component]
+) -> bool {
+    parts.length > 0 && parts[0] in Component::Root
+}
+public machine is_normal(
+    parts: @[Component]
+) -> bool {
+    transition parts.length <= 1024 {
+        true -> without_prefix(parts, 0),
+        false -> false
+    }
+}
+machine without_prefix(
+    parts: @[Component],
+    at: u64
+) -> bool
+    requires at <= parts.length
+    terminates by parts.length - at
+{
+    transition at < parts.length {
+        true ->
+            match parts[at] in Component::Prefix {
+                true -> false,
+                false -> without_prefix(parts, at + 1)
+            },
+        false -> true
+    }
+}
+
+public machine normalize(
+    parts: @[Component]
+) -> |model|::PathResult {
+    mutable path: |model|::Path;
+    transition parts.length <= 1024 {
+        true -> walk(parts, path, 0),
+        false -> failed(|model|::Outcome::WorkLimit, 0)
+    }
+}
+
+public machine normalize_absolute(
+    parts: @[Component]
+) -> |model|::PathResult {
+    transition is_absolute(parts) {
+        true -> normalize(parts),
+        false -> failed(|model|::Outcome::NotAbsolute, 0)
+    }
+}
+
+machine walk(
+    parts: @[Component],
+    path: |model|::Path,
+    at: u64
+) -> |model|::PathResult
+    requires at <= parts.length && path.count <= 16
+    terminates by parts.length - at
+{
+    transition at == parts.length {
+        true -> |model|::PathResult {
+                outcome: |model|::Outcome::Success,
+                value: path,
+                next: at,
+                offset: at
+            },
+        false -> {
+            mutable next: |model|::Path = path;
+            transition parts[at] {
+                Component::Root ->
+                    match at == 0 {
+                        true -> {
+                            next.absolute = true;
+                            walk(parts, next, at + 1)
+                        },
+                        false -> failed(|model|::Outcome::InvalidName, at)
+                    },
+                Component::Prefix ->
+                    match path.count > 0 {
+                        true -> {
+                            let last: u64 = path.count - 1;
+                            next.segments[last] = 0;
+                            next.count = last;
+                            walk(parts, next, at + 1)
+                        },
+                        false -> failed(|model|::Outcome::InvalidName, at)
+                    },
+                Component::Segment { value } ->
+                    match {
+                        !|names|::segment_valid(value) -> failed(|model|::Outcome::InvalidName, at),
+                        path.count >= 16 -> failed(|model|::Outcome::Depth, at),
+                        _ -> {
+                            next.segments[path.count] = value;
+                            next.count = path.count + 1;
+                            walk(parts, next, at + 1)
+                        }
+                    }
+            }
+        }
+    }
+}
+machine failed(
+    reason: |model|::Outcome,
+    at: u64
+) -> |model|::PathResult {
+    mutable empty: |model|::Path;
+    |model|::PathResult { outcome: reason, value: empty, next: 0, offset: at }
+}

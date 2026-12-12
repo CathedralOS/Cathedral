@@ -410,6 +410,10 @@ eight-slot direct-buffer profile is explicit; asynchronous DMA is not modeled.
   integrate—the attenuation from discovered regions to separately granted
   physical/MMIO/I/O capabilities.
 
+ACPI-004 normalizes ordered AML name components and shares the one-segment
+search predicate across namespace, interpreter and routing lookups.
+[242 pinned Rust path results](source/platform/libraries/acpi/aml/PORT.md#component-path-normalization)
+
 The AML region descriptor preserves the declaring scope, 64-bit base and length,
 and all 256 region-space bytes. The pinned interpreter comparison covers every
 ID. [OperationRegion source map and verification](source/platform/libraries/acpi/aml/operation-regions.PORT.md)

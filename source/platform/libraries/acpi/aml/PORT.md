@@ -426,3 +426,22 @@ path representation. A single relative segment searches ancestor levels.
 Other well-formed names pass through as in the source pin. The static loader
 shares the ancestor walk and retains its existing ability to reopen an entry
 or create a local scope.
+
+## Component path normalization
+
+The component API accepts Root, Prefix and four-byte Segment values.
+Normalize appends segments and pops the preceding segment for each Prefix.
+A Prefix without a preceding segment fails at that component. Absolute
+normalization requires an initial Root. Binary AML NameStrings that begin
+with parent prefixes still use the existing scope-aware resolver.
+
+This port adapts AmlName from rust-osdev/acpi at
+`257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5` under MIT OR Apache-2.0.
+It accepts at most 1,024 components and 16 segments at any step, checks segment
+bytes, and rejects a Root after the first component. The native loader
+checks all 242 sequences of up to four AAAA, BBBB and Prefix components
+with and without an initial Root. Each normalized path or underflow result
+matches the pinned Rust implementation. Separate controls check the 16th and
+17th segments, misplaced Root, invalid NameSeg and input work limit. Namespace
+and routing callers share the single-unqualified-segment search predicate.
+[Component operations](path_components.omg) · [Oracle values and controls](../../../../../tools/acpi-loader-canary/component_names.omg)
