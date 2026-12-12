@@ -3,8 +3,7 @@
 Status: **tested in the recorded isolated worktree**. This extends the
 normal Field milestone at Git revision `24aed04`, with its tested source retained
 at `e74cc3e`; it does not complete ACPI-004
-or execute any field access. Dynamic BankValue TermArgs remain ordinary
-interpreter implementation work.
+or execute any field access. The execution-aware loader now handles BankValue expressions at table and method scope.
 
 ## Source and representation
 
@@ -116,3 +115,22 @@ with named Store, ObjectType and ToInteger (210.575 seconds). The
 [canonical receipt](../../../../../tools/ports/acpi/aml/field-bindings/integrated-verification.json)
 passes exact current-input verification. The 100 loader and three comparator
 pairs remain source-bound to `e74cc3e`; they were not rerun on the combined tree.
+
+## Computed bank selectors during table initialization
+
+The module interpreter evaluates BankValue at the active DSDT Integer width
+and installs all fields in the declaration with that value. It uses the same
+operand stack for a declaration at the table root or inside an executed If.
+The table's FieldList budget applies in both places. Method-local declarations
+retain their invocation lifetime. A field read that needs a handler reports
+UnresolvedRegion.
+
+In a 179-byte DSDT assembled by iASL 20250404, a method increments a counter
+and returns its argument. The first BankField calls it with 0x100000023
+and declares two consecutive byte fields. The second calls it with 0x24
+inside If and declares a third field. The pinned Rust interpreter and Cathedral
+both report two calls and ObjectType 5 for the conditional field. ACPIExec
+20250404 reports five calls and the same type. Cathedral stores the first
+selector as 0x23 at 32 bits and 0x100000023 at 64 bits. Invalid flags discard
+the table, including the counter updates.
+[Native fixture](../../../../../tools/acpi-method-canary/module_bank_fields.omg)
