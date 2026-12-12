@@ -7,6 +7,7 @@ use {aml}/external_metadata.omg;
 use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {execution}/engine.omg;
+use {execution}/runtime_model.omg;
 use {execution}/execution_model.omg as execution;
 use {integer_helpers}/integers.omg;
 use package_field_initializers.omg as members;
@@ -113,11 +114,18 @@ machine declare(
     state: @mutable |program|::Program,
     cursor: @mutable Cursor
 ) -> |model|::Outcome {
-    cursor.load.space = state.store.space;
-    let mask: u64 = |integers|::integer_mask(state.initial_size);
-    let status: |model|::Outcome = |loader|::load_initialized_step(input, @mutable cursor.load, @mutable state.definitions, mask);
-    state.store.space = cursor.load.space;
     cursor.work = cursor.work +% 1;
+    load_one(input, state, @mutable cursor.load)
+}
+machine load_one(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    load: @mutable |model|::LoadState
+) -> |model|::Outcome {
+    load.space = state.store.space;
+    let mask: u64 = |integers|::integer_mask(state.initial_size);
+    let status: |model|::Outcome = |loader|::load_initialized_step(input, load, @mutable state.definitions, mask);
+    state.store.space = load.space;
     status
 }
 machine execute(
@@ -130,24 +138,83 @@ machine execute(
     transition initialized == |model|::Outcome::Success {
         false -> initialized,
         true -> {
-            let term: |engine|::ModuleTerm = |engine|::run_module_term(
+            mutable runtime: |runtime_model|::Runtime;
+            let start: u64 = cursor.load.at;
+            let end: u64 = cursor.load.end;
+            cursor.execution = |engine|::begin_module_term(
                 input,
                 state.length,
                 state.unit,
-                @mutable state.store,
-                @state.definitions.entries,
+                @state.store.space,
                 cursor.load.scope,
-                cursor.load.at,
-                cursor.load.end,
-                @mutable cursor.locals,
+                start,
+                end,
+                @cursor.locals,
                 state.initial_size,
-                remaining
+                remaining,
+                @mutable runtime
             );
-            cursor.execution = term.outcome;
-            cursor.load.at = term.next;
-            cursor.load.offset = term.offset;
-            cursor.work = cursor.work +% term.steps;
+            transition cursor.execution == |execution|::ExecutionOutcome::Success {
+                false -> {
+                    cursor.load.offset = start;
+                    |model|::Outcome::Success
+                },
+                true -> {
+                    let status: |model|::Outcome = resume(input, state, cursor, @mutable runtime, start, end, remaining, remaining);
+                    cursor.work = cursor.work +% runtime.steps;
+                    cursor.locals = runtime.frames[0].locals;
+                    status
+                }
+            }
+        }
+    }
+}
+// Pause only at a complete declaration in an executed block of the table
+// frame. The loader sees the block's exact extent and retains its definitions.
+machine resume(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    runtime: @mutable |runtime_model|::Runtime,
+    start: u64,
+    end: u64,
+    budget: u64,
+    turns: u64
+) -> |model|::Outcome
+    terminates by turns
+{
+    let fuel: u64 = match runtime.steps <= budget {
+        true -> budget - runtime.steps,
+        false -> 0
+    };
+    let term: |engine|::ModuleTerm = |engine|::resume_module_term(input, @mutable state.store, @state.definitions.entries, runtime, start, end, fuel, true);
+    cursor.load.offset = term.offset;
+    cursor.load.at = term.next;
+    cursor.execution = term.outcome;
+    transition {
+        term.outcome != |execution|::ExecutionOutcome::Success || !|engine|::persistent_declaration(input, runtime) -> |model|::Outcome::Success,
+        turns == 0 || runtime.steps >= budget || runtime.steps >= 1024 -> {
+            cursor.execution = |execution|::ExecutionOutcome::WorkLimit;
             |model|::Outcome::Success
+        },
+        _ -> {
+            cursor.load.end = runtime.frames[0].end;
+            let status: |model|::Outcome = load_one(input, state, @mutable cursor.load);
+            cursor.load.end = end;
+            runtime.steps = runtime.steps +% 1;
+            transition status == |model|::Outcome::Success {
+                false -> status,
+                true -> {
+                    runtime.frames[0].pc = cursor.load.at;
+                    runtime.frames[0].cache_count = 0;
+                    runtime.frames[0].namespace_base = state.store.space.count;
+                    let initialized: |model|::Outcome = capture(input, state);
+                    transition initialized == |model|::Outcome::Success {
+                        false -> initialized,
+                        true -> resume(input, state, cursor, runtime, start, end, budget, turns - 1)
+                    }
+                }
+            }
         }
     }
 }

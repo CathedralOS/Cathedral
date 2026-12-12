@@ -428,6 +428,11 @@ Module If/Else and While now share the same bounded interpreter as method
 control flow. The pinned while.asl fixture matches ACPIExec across four
 module variables. [Control-flow observations](tools/acpi-method-canary/upstream/README.md#module-control-flow)
 
+Executed conditional blocks now retain ordinary namespace declarations and
+method definitions. A field and method declared in a taken branch reproduce
+ACPICA's buffer bytes and result at both Integer widths.
+[Conditional checks](tools/acpi-method-canary/upstream/README.md#persistent-declarations-in-conditional-blocks)
+
 The width-aware module loader snapshots named Integer sizes for Buffer and
 VarPackage declarations. The pinned package.asl reproduces both package
 sizes and all 15 members around a Store to the size object.

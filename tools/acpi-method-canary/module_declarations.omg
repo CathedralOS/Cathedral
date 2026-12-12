@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// iASL 20250404, conditional declarations followed by a call to the new method.
+use {pipeline}/module_initialization.omg as init;
+use {integers}/integers.omg;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use method_regions.omg as methods;
+use module_terms.omg as terms;
+
+const CONDITIONAL: [u8; 110] = [
+    0x08, 0x46, 0x4c, 0x41, 0x47, 0x01, 0x08, 0x43, 0x4e, 0x54, 0x30, 0x00,
+    0xa0, 0x4d, 0x04, 0x46, 0x4c, 0x41, 0x47, 0x08, 0x4c, 0x49, 0x56, 0x45,
+    0x0a, 0x2a, 0x06, 0x4c, 0x49, 0x56, 0x45, 0x43, 0x4f, 0x50, 0x59, 0x08,
+    0x42, 0x55, 0x46, 0x46, 0x11, 0x07, 0x0a, 0x04, 0x01, 0x02, 0x03, 0x04,
+    0x8c, 0x42, 0x55, 0x46, 0x46, 0x01, 0x46, 0x4c, 0x44, 0x30, 0x70, 0x0a,
+    0x55, 0x46, 0x4c, 0x44, 0x30, 0x72, 0x4c, 0x49, 0x56, 0x45, 0x46, 0x4c,
+    0x44, 0x30, 0x43, 0x4e, 0x54, 0x30, 0x14, 0x0b, 0x52, 0x45, 0x41, 0x44,
+    0x00, 0xa4, 0x43, 0x4e, 0x54, 0x30, 0xa1, 0x07, 0x08, 0x44, 0x45, 0x41,
+    0x44, 0x01, 0x14, 0x0b, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x52, 0x45,
+    0x41, 0x44
+];
+const MAIN: u32 = 0x4e49414d;
+const READ: u32 = 0x44414552;
+const DEAD: u32 = 0x44414544;
+public machine check() -> bool {
+    mutable input: [u8; 1024];
+    |terms|::copy(@CONDITIONAL[..], @mutable input, 0);
+    let both: bool = width(input, |integers|::IntegerSize::FourBytes) && width(input, |integers|::IntegerSize::EightBytes);
+    input[5] = 0;
+    let other: |init|::Initialized = |init|::prepare(input, CONDITIONAL.length, 1, |integers|::IntegerSize::EightBytes, 256, 128);
+    let dead: |model|::Lookup = |namespace|::locate(other.program.store.space, |methods|::path(DEAD));
+    let read: |model|::Lookup = |namespace|::locate(other.program.store.space, |methods|::path(READ));
+    both && other.outcome in |init|::InitializationOutcome::Loaded && dead.outcome == |model|::Outcome::Success && read.outcome != |model|::Outcome::Success && truncated()
+}
+machine width(input: [u8; 1024], size: |integers|::IntegerSize) -> bool {
+    mutable table: |init|::Initialized = |init|::prepare(input, CONDITIONAL.length, 1, size, 256, 128);
+    let absent: |model|::Lookup = |namespace|::locate(table.program.store.space, |methods|::path(DEAD));
+    let value: bool = |methods|::number(|methods|::call(@mutable table.program, size, MAIN), 0x7f);
+    let steps: u64 = table.steps;
+    transition steps > 0 && steps <= 256 {
+        false -> false,
+        true -> {
+            let exact: |init|::Initialized = |init|::prepare(input, CONDITIONAL.length, 1, size, steps, 128);
+            let short: |init|::Initialized = |init|::prepare(input, CONDITIONAL.length, 1, size, steps - 1, 128);
+            table.outcome in |init|::InitializationOutcome::Loaded && value && absent.outcome != |model|::Outcome::Success
+                && exact.outcome in |init|::InitializationOutcome::Loaded && exact.steps == steps
+                && !short.program.loaded && short.program.store.space.count == 0 && short.steps == steps - 1
+        }
+    }
+}
+machine truncated() -> bool {
+    // The following Noops lie outside the If package. They cannot complete Name.
+    mutable input: [u8; 1024];
+    let bytes: [u8; 8] = [0xa0, 4, 1, 0x08, 0x54, 0xa3, 0xa3, 0xa3];
+    |terms|::copy(@bytes[..], @mutable input, 0);
+    let table: |init|::Initialized = |init|::prepare(input, bytes.length, 1, |integers|::IntegerSize::EightBytes, 128, 128);
+    transition table.outcome {
+        |init|::InitializationOutcome::NamespaceFailure { reason } -> (reason == |model|::Outcome::Truncated && !table.program.loaded && table.program.store.space.count == 0),
+        _ -> false
+    }
+}

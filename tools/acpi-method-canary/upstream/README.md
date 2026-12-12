@@ -142,9 +142,23 @@ Z were 5, 5, 5 and 0 in both Cathedral and ACPIExec 20250404.
 The independent native fixture combines an iASL External block, If/Else, a
 method call inside a branch, an arithmetic destination and CopyObject through
 a module local. Both engines returned 0x24. An appended infinite loop exhausts
-one 256-turn table budget and discards the earlier writes. Executed control
-blocks currently admit executable terms. A namespace declaration inside such
-a block stops initialization at its opcode. [Initialization checks](../module_terms.omg)
+one 256-turn table budget and discards the earlier writes. [Initialization checks](../module_terms.omg)
+
+### Persistent declarations in conditional blocks
+
+An executed module If, Else or While can install Name, Alias, Method,
+External, Mutex, Event, OperationRegion, Field, IndexField, BankField and
+buffer-field declarations through the table loader. Each installation consumes
+one turn of the table budget. A method called from inside the block keeps its
+invocation-local names. Nested scoped containers are tracked separately.
+
+In a 146-byte DSDT assembled with iASL 20250404, the taken branch declares
+an integer, alias, four-byte buffer, byte field and method. The buffer becomes
+`01 55 03 04`, both integer names read 42, and both the branch's method and
+the table's MAIN return 127. Changing the flag to zero takes the Else
+declaration and skips the method. The canary covers exact and exhausted fuel
+and a Name truncated by its enclosing If package.
+[Conditional cases](../module_declarations.omg)
 
 ### Named sizes in module declarations
 
