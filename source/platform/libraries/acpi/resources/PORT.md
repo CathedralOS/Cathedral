@@ -161,3 +161,13 @@ source syntax and checksum rules. Regenerate the corpus and rerun all actual
 Omega positives and body controls. Preserve explicit unsupported other-family semantics rather than treating
 their envelopes as completed parsers. This remains a bounded resource-parser
 component, not completion of AML execution or the broad ACPI task board.
+
+
+## Native pinned resource lists
+
+The five Rust tests in the pinned resource module pass on its native test
+runner. Cathedral's native resource canary accepts each original vector and
+checks the semantic values in order, including the unsupported-descriptor
+span in the two skip cases. A removed last byte, an appended byte and an
+altered descriptor field were rejected for each vector.
+[Inputs, sizes and command](../../../../../tools/acpi-resource-canary/README.md)
