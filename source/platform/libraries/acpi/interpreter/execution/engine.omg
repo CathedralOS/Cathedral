@@ -13,6 +13,7 @@ use operator_specs.omg;
 use field_operands.omg;
 use runtime_model.omg;
 use mutex_operations.omg;
+use private_sync.omg;
 use table_requests.omg;
 use table_buffer.omg;
 use frames.omg;
@@ -647,9 +648,34 @@ machine invoke_frame(
             runtime.length
         );
         let index: u64 = runtime.count;
-        transition started.outcome == |execution_model|::ExecutionOutcome::Success && index < 4 {
-            true -> push(runtime, index, started.frame, namespace_count),
-            _ -> (started.outcome)
+        transition {
+            started.outcome == |execution_model|::ExecutionOutcome::Success && index < 4 -> push(runtime, index, started.frame, namespace_count),
+            started.outcome == |execution_model|::ExecutionOutcome::UnresolvedSynchronization && index < 4 && id < 64 && runtime.local_methods.entries[id].present && |private_sync|::visible(runtime, 1u64 <<% id, 0) -> {
+                let declaration: |model|::MethodDefinition = runtime.local_methods.entries[id];
+                let child: |execution_model|::FrameResult = |frames|::bind_arguments(
+                    declaration.scope,
+                    @arguments,
+                    operation.value_arity,
+                    runtime.frames[caller].size,
+                    declaration.body,
+                    runtime.length
+                );
+                transition child.outcome == |execution_model|::ExecutionOutcome::Success {
+                    false -> child.outcome,
+                    true -> {
+                        let gate: |execution_model|::ExecutionOutcome = |private_sync|::enter(@mutable runtime.locks, id, declaration.flags >> 4);
+                        match gate == |execution_model|::ExecutionOutcome::Success {
+                            true -> {
+                                mutable frame: |execution_model|::Frame = child.frame;
+                                frame.method_gate = |execution_model|::MethodGate::Held { object: id };
+                                push(runtime, index, frame, namespace_count)
+                            },
+                            false -> gate
+                        }
+                    }
+                }
+            },
+            _ -> started.outcome
         }
     }
     machine push(
@@ -677,11 +703,16 @@ machine complete_frame(
     let value: |execution_model|::Operand = runtime.frames[index].return_value;
     let present: bool = runtime.frames[index].has_return_value;
     let field_identity: bool = index == 0 && present && |field_operands|::identity(space, value);
+    let released: |execution_model|::ExecutionOutcome = match runtime.frames[index].method_gate {
+        |execution_model|::MethodGate::Held { object } -> |private_sync|::release(@mutable runtime.locks, object),
+        _ -> |execution_model|::ExecutionOutcome::Success
+    };
     |namespace|::retire_created(@mutable space.space, runtime.frames[index].namespace_base);
     runtime.count = index;
     transition {
+        released != |execution_model|::ExecutionOutcome::Success -> released,
         index == 0 && runtime.locks.count != 0 -> |execution_model|::ExecutionOutcome::InvalidState,
-        |mutex_operations|::holds_private(@runtime.locks, runtime.frames[index].private_mutexes, 0) -> |execution_model|::ExecutionOutcome::InvalidState,
+        |private_sync|::holds_private(@runtime.locks, runtime.frames[index].private_synchronizers, 0) -> |execution_model|::ExecutionOutcome::InvalidState,
         field_identity -> |execution_model|::ExecutionOutcome::UnsupportedValue,
         index == 0 -> {
             runtime.finished = true;

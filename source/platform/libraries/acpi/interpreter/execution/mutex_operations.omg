@@ -8,6 +8,7 @@ use execution_names.omg;
 use runtime_model.omg;
 use supername_operands.omg;
 use operands.omg;
+use private_sync.omg;
 
 public machine retire(
     input: @[u8; 1024],
@@ -35,30 +36,15 @@ public machine retire(
                 |model|::Value::GlobalLock -> |exec|::ExecutionOutcome::UnresolvedSynchronization,
                 |model|::Value::Mutex { sync_level } -> {
                     let bit: u64 = 1u64 <<% found.object;
-                    let local: bool = visible(runtime, bit, 0);
+                    let local: bool = |private_sync|::visible(runtime, bit, 0);
                     transition {
                         !local -> |exec|::ExecutionOutcome::UnresolvedSynchronization,
-                        op.opcode == 0x5b27 -> release(@mutable runtime.locks, found.object),
+                        op.opcode == 0x5b27 -> |private_sync|::release(@mutable runtime.locks, found.object),
                         _ -> acquire(runtime, index, found.object, sync_level, timeout.next)
                     }
                 },
                 _ -> |exec|::ExecutionOutcome::UnsupportedValue
             }
-    }
-}
-
-machine visible(
-    runtime: @|runtime_model|::Runtime,
-    bit: u64,
-    at: u64
-) -> bool
-    requires at <= 4
-    terminates by 4 - at
-{
-    transition {
-        at >= 4 || at >= runtime.count -> false,
-        (runtime.frames[at].private_mutexes & bit) != 0 -> true,
-        _ -> visible(runtime, bit, at + 1)
     }
 }
 
@@ -71,17 +57,15 @@ machine acquire(
 ) -> |exec|::ExecutionOutcome
     requires index < 4
 {
-    let count: u64 = runtime.locks.count;
-    transition {
-        count >= 64 -> |exec|::ExecutionOutcome::Capacity,
-        count > 0 && runtime.locks.levels[count - 1] > level -> |exec|::ExecutionOutcome::InvalidState,
-        _ -> {
+    mutable locks: |runtime_model|::HeldMutexes = runtime.locks;
+    let entered: |exec|::ExecutionOutcome = |private_sync|::enter(@mutable locks, id, level);
+    transition entered == |exec|::ExecutionOutcome::Success {
+        false -> entered,
+        true -> {
             let status: |exec|::ExecutionOutcome = |operands|::contribute_integer(@mutable runtime.frames[index], 0);
             match status == |exec|::ExecutionOutcome::Success {
                 true -> {
-                    runtime.locks.objects[count] = id;
-                    runtime.locks.levels[count] = level;
-                    runtime.locks.count = count + 1;
+                    runtime.locks = locks;
                     runtime.frames[index].pc = next;
                 },
                 false -> {
@@ -89,35 +73,5 @@ machine acquire(
             };
             status
         }
-    }
-}
-
-machine release(
-    locks: @mutable |runtime_model|::HeldMutexes,
-    id: u64
-) -> |exec|::ExecutionOutcome {
-    let count: u64 = locks.count;
-    transition {
-        count == 0 || count > 64 -> |exec|::ExecutionOutcome::InvalidState,
-        locks.objects[count - 1] != id -> |exec|::ExecutionOutcome::InvalidState,
-        _ -> {
-            locks.count = count - 1;
-            |exec|::ExecutionOutcome::Success
-        }
-    }
-}
-
-public machine holds_private(
-    locks: @|runtime_model|::HeldMutexes,
-    private_ids: u64,
-    at: u64
-) -> bool
-    requires at <= 64
-    terminates by 64 - at
-{
-    transition {
-        at >= locks.count || at >= 64 -> false,
-        (private_ids & (1u64 <<% locks.objects[at])) != 0 -> true,
-        _ -> holds_private(locks, private_ids, at + 1)
     }
 }
