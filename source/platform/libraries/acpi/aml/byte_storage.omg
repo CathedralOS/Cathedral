@@ -651,32 +651,56 @@ public machine make_byte_index(
     backing: u64,
     index: u64
 ) -> ByteResult {
+    allocate_byte_index(input, length, unit, store, backing, index, |model|::ReferenceKind::RefOf)
+}
+// An executable Index reference reads its selected byte when dereferenced.
+public machine byte_index_reference(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    backing: u64,
+    index: u64
+) -> ByteResult {
+    allocate_byte_index(input, length, unit, store, backing, index, |model|::ReferenceKind::Index)
+}
+machine allocate_byte_index(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    backing: u64,
+    index: u64,
+    kind: |model|::ReferenceKind
+) -> ByteResult {
     let snapshot: ByteRead = read_bytes(input, length, unit, store, backing);
     transition snapshot.outcome == ByteOutcome::Success {
-        true -> bounds(store, snapshot, index),
+        true -> bounds(store, snapshot, index, kind),
         _ -> (ByteResult { outcome: snapshot.outcome, object: 0, length: 0, value: 0 })
     }
     machine bounds(
         store: @mutable |model|::ObjectStore,
         snapshot: ByteRead,
-        index: u64
+        index: u64,
+        kind: |model|::ReferenceKind
     ) -> ByteResult {
         let count: u64 = snapshot.length;
         transition index < count && index < 256 {
-            true -> reserve(store, snapshot.object, index),
+            true -> reserve(store, snapshot.object, index, kind),
             _ -> (ByteResult { outcome: ByteOutcome::Bounds, object: 0, length: 0, value: 0 })
         }
     }
     machine reserve(
         store: @mutable |model|::ObjectStore,
         backing: u64,
-        index: u64
+        index: u64,
+        kind: |model|::ReferenceKind
     ) -> ByteResult
         requires index < 256
     {
         let at: u64 = store.space.object_count;
         transition at <= 62 {
-            true -> commit(store, at, backing, index),
+            true -> commit(store, at, backing, index, kind),
             _ -> (ByteResult { outcome: ByteOutcome::Capacity, object: 0, length: 0, value: 0 })
         }
     }
@@ -684,19 +708,21 @@ public machine make_byte_index(
         store: @mutable |model|::ObjectStore,
         at: u64,
         backing: u64,
-        index: u64
+        index: u64,
+        kind: |model|::ReferenceKind
     ) -> ByteResult
         requires at <= 62 && index < 256
     {
         let reference: u64 = at + 1;
-        write_index(store, at, backing, index, reference)
+        write_index(store, at, backing, index, reference, kind)
     }
     machine write_index(
         store: @mutable |model|::ObjectStore,
         at: u64,
         backing: u64,
         index: u64,
-        reference: u64
+        reference: u64,
+        kind: |model|::ReferenceKind
     ) -> ByteResult
         requires at <= 62 && reference < 64 && index < 256
     {
@@ -710,7 +736,7 @@ public machine make_byte_index(
             next: 0
         };
         store.space.objects[reference] = |model|::Object {
-            value: |model|::Value::Reference { kind: |model|::ReferenceKind::RefOf, object_id: at },
+            value: |model|::Value::Reference { kind: kind, object_id: at },
             has_next: false,
             next: 0
         };
