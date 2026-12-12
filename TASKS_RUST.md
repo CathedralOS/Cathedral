@@ -10824,6 +10824,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   was refused, the child received DENIED before its grant, and a grant from
   source one made its private text readable. Object one on source zero still
   held the ELF. The same slot then passed the bound launch and funding probes.
+  The cursor and drawing fixtures also boot with an empty executable catalogue.
+  Each reads Matrix and its rendering client from two installed objects, with
+  storage withheld from the rendering client. On q35, cursor verified all 20
+  moves (13,260–34,300 µs). Drawing passed nested clipping and images, missing
+  and stale resources, reacquisition, retirement, custody and remote upload.
 - [x] **Choose the next kernel/device milestone.** Extend the existing
   [UART driver lifecycle witness](source/distribution/lab/devices/process/supervisor.omg)
   with a second userspace driver for the QEMU EDU PCI function. Its liveness
