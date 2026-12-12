@@ -414,6 +414,10 @@ ACPI-004 normalizes ordered AML name components and shares the one-segment
 search predicate across namespace, interpreter and routing lookups.
 [242 pinned Rust path results](source/platform/libraries/acpi/aml/PORT.md#component-path-normalization)
 
+Two original uACPI local-reference examples now have permanent module and method
+checks, alongside direct-increment and double-dereference controls.
+[Cathedral, Rust and ACPICA results](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
+
 The native method suite runs four original upstream MAIN tables for Buffer comparisons, conversions, logical negation and nested Packages. The hosted runner can select members of a returned Package through eight indices. [Test inputs and result checks](tools/acpi-method-canary/upstream/README.md#root-main-methods)
 
 The static loader distinguishes recognized opcodes from reserved encodings. Its lexer matches 768 pinned Rust token streams and the empty stream. [Opcode coverage](source/platform/libraries/acpi/aml/PORT.md#opcode-vocabulary)

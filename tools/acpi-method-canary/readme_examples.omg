@@ -9,6 +9,7 @@ use {integers}/integers.omg;
 use {pipeline}/module_initialization.omg as init;
 use method_regions.omg as methods;
 use module_terms.omg as terms;
+use pci_addresses.omg as fixture;
 const EXPRESSIONS: [u8; 47] = [
     0x14, 0x1b, 0x54, 0x45, 0x53, 0x54, 0x00, 0x70, 0x0a, 0x0a, 0x60, 0x70,
     0x12, 0x07, 0x01, 0x77, 0x60, 0x0a, 0x05, 0x00, 0x61, 0xa4, 0x83, 0x88,
@@ -46,9 +47,29 @@ const RETAINED_MEMBER: [u8; 35] = [
     0x0b, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x53, 0x41, 0x56, 0x45
 ];
 
+const INC_REFERENCE: [u8; 10] = [
+    0x70, 0x0a, 0x7b, 0x60, 0x70, 0x71, 0x60, 0x61, 0x75, 0x61
+];
+const NESTED_REFERENCE: [u8; 29] = [
+    0x14, 0x1c, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x70, 0x0a, 0x7b, 0x60, 0x70,
+    0x71, 0x60, 0x61, 0x70, 0x71, 0x61, 0x62, 0x70, 0x83, 0x62, 0x63, 0xa4,
+    0x92, 0x93, 0x63, 0x0a, 0x7b
+];
+const EXPLICIT_DEREF: [u8; 30] = [
+    0x14, 0x1d, 0x4d, 0x41, 0x49, 0x4e, 0x00, 0x70, 0x0a, 0x7b, 0x60, 0x70,
+    0x71, 0x60, 0x61, 0x70, 0x71, 0x61, 0x62, 0x70, 0x83, 0x62, 0x63, 0xa4,
+    0x92, 0x93, 0x83, 0x63, 0x0a, 0x7b
+];
+const DIRECT_INCREMENT: [u8; 31] = [
+    0x08, 0x53, 0x41, 0x56, 0x45, 0x0a, 0x00, 0x70, 0x0a, 0x7b, 0x60, 0x75,
+    0x60, 0x70, 0x60, 0x53, 0x41, 0x56, 0x45, 0x14, 0x0b, 0x4d, 0x41, 0x49,
+    0x4e, 0x00, 0xa4, 0x53, 0x41, 0x56, 0x45
+];
+
 public machine check() -> bool {
     run(@EXPRESSIONS[..], 0, true) && run(@REBIND[..], 0xffffffff, false)
         && run(@CAST[..], 0xffffffff, false) && run(@MUTABILITY[..], 0, false) && module_package() && run(@RETAINED_MEMBER[..], 1, false)
+        && local_references(|integers|::IntegerSize::FourBytes) && local_references(|integers|::IntegerSize::EightBytes)
 }
 machine run(body: @[u8], expected: u64, expression: bool) -> bool {
     mutable input: [u8; 1024];
@@ -75,4 +96,21 @@ machine module_package() -> bool {
             |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |exec|::ExecutionOutcome::UnresolvedService,
             _ -> false
         }
+}
+
+// A single DerefOf leaves another explicit reference for LEqual. The module
+// increment case fails during initialization because its Local holds a reference.
+machine local_references(size: |integers|::IntegerSize) -> bool {
+    let increment: |init|::Initialized = |fixture|::load(@INC_REFERENCE[..], size);
+    mutable nested: |init|::Initialized = |fixture|::load(@NESTED_REFERENCE[..], size);
+    let result: |engine|::ExecutionResult = |methods|::call(@mutable nested.program, size, 0x4e49414d);
+    mutable explicit: |init|::Initialized = |fixture|::load(@EXPLICIT_DEREF[..], size);
+    mutable direct: |init|::Initialized = |fixture|::load(@DIRECT_INCREMENT[..], size);
+    !increment.program.loaded && increment.offset == 10 && match increment.outcome {
+        |init|::InitializationOutcome::ExecutionFailure { reason } -> reason == |exec|::ExecutionOutcome::UnsupportedValue,
+        _ -> false
+    } && nested.outcome in |init|::InitializationOutcome::Loaded
+        && |methods|::error(result, |exec|::ExecutionOutcome::UnsupportedValue) && result.fault_offset == 29
+        && explicit.outcome in |init|::InitializationOutcome::Loaded && |methods|::number(|methods|::call(@mutable explicit.program, size, 0x4e49414d), 0)
+        && direct.outcome in |init|::InitializationOutcome::Loaded && |methods|::number(|methods|::call(@mutable direct.program, size, 0x4e49414d), 124)
 }
