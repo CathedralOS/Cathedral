@@ -322,3 +322,12 @@ whose two-byte result writes one byte to a Buffer. The 32-bit and 64-bit
 Cathedral and ACPICA runs agree. The pinned Rust interpreter rejects these
 computed stores with StoreToInvalidReferenceType.
 [Native method fixtures](../../../../../../tools/acpi-method-canary/indexed_results.omg)
+
+Index and CondRefOf can also use a package element as their reference
+destination. Replacing the original value is visible through the stored
+reference on a later call. With a missing CondRefOf source the index
+expression still executes once and the existing destination survives.
+ACPICA and Cathedral agree on the values 7 and 17, the counter increment,
+and the errors for byte destinations and out-of-range package slots. The
+pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
+[Reference target fixture](../../../../../../tools/acpi-method-canary/indexed_references.omg)
