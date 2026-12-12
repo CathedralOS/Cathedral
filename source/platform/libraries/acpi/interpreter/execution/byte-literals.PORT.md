@@ -87,3 +87,16 @@ cursor only after the parent accepts the operand. A discarded literal advances
 the cursor after preflight and consumes no object slot. The
 [native method canary](../../../../../../tools/acpi-method-canary/README.md)
 checks the returned bytes and the failure paths.
+
+## Revision in method operands
+
+RevisionOp now reads the same interpreter revision in static declarations,
+Package initializers and executing methods. Cathedral already used 2 for
+static data. A direct Return and an Add operand previously stopped with
+UnsupportedOpcode. An 85-byte DSDT checks the declaration, return, addition
+and package element at both integer widths. The expected sequence is 2, 2,
+3, 2. Pinned Rust reports 1, 1, 2, 1. ACPICA 20250404 reports 0x20250404
+for the three revision reads and 0x20250405 for the addition. The DSDT
+header revision continues to select the integer width independently.
+[AML RevisionOp encoding](https://uefi.org/specs/ACPI/6.6/20_AML_Specification.html#revisionop)
+and [method fixture](../../../../../../tools/acpi-method-canary/revision.omg)

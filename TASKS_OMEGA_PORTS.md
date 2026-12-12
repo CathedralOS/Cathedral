@@ -647,6 +647,8 @@ The object metadata query now preserves raw reference types, while the AML Objec
 
 The FACS Global Lock word transitions match 40 observations from the pinned implementation. Atomic FACS access and firmware notification require the provider. [Exchange contract](source/platform/libraries/acpi/ADAPTER.md#facs-global-lock-exchange)
 
+Revision now has the same value in declarations, package elements and executing methods. [Revision checks](source/platform/libraries/acpi/interpreter/execution/byte-literals.PORT.md#revision-in-method-operands)
+
 Seventeen complete conversion, Mid and SizeOf methods match ACPICA at both DSDT Integer widths. [Conversion comparisons](source/platform/libraries/acpi/interpreter/PORT.md#full-method-conversion-comparisons)
 
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
