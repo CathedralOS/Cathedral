@@ -5,6 +5,8 @@ use program.omg;
 use table_sources.omg;
 use module_initialization.omg as initialization;
 use {aml}/model.omg;
+use {execution}/table_buffer.omg;
+use {execution}/execution_model.omg as exec;
 
 public machine append(
     state: @mutable |program|::Program,
@@ -32,6 +34,35 @@ public machine append(
                     }
             }
         }
+    }
+}
+// Install the SSDT held by an existing AML Buffer. The caller supplies the
+// source identity, just as for a separately supplied TermList.
+public machine append_buffer(
+    state: @mutable |program|::Program,
+    unit: u64,
+    object: u64,
+    term_budget: u64,
+    value_budget: u64
+) -> |initialization|::LoadResult {
+    let block: |table_buffer|::DefinitionBlock = |table_buffer|::read(@state.source, state.length, state.unit, @state.store, object);
+    transition block {
+        |table_buffer|::DefinitionBlock::Failure { reason } -> input_failure(reason),
+        |table_buffer|::DefinitionBlock::HeaderError { error } -> input_failure(|table_buffer|::header_outcome(error)),
+        |table_buffer|::DefinitionBlock::Valid { bytes, length } ->
+            match length >= 36 && length <= 256 {
+                true -> append(state, unit, @bytes[36..length], term_budget, value_budget),
+                false -> failure(|model|::Outcome::InvalidState)
+            }
+    }
+}
+machine input_failure(
+    reason: |exec|::ExecutionOutcome
+) -> |initialization|::LoadResult {
+    |initialization|::LoadResult {
+        outcome: |initialization|::InitializationOutcome::ExecutionFailure { reason: reason },
+        steps: 0,
+        offset: 0
     }
 }
 machine failure(

@@ -271,6 +271,14 @@ missing region and tests the target selection, side effects, source grammar and
 type checks at both integer widths. Installing caller-supplied tables before
 initialization is available through [secondary definition blocks](../../pipeline/PORT.md#loading-secondary-definition-blocks).
 
+A Buffer operand to Load is checked against the SSDT signature, header
+length and checksum before requesting installation. Truncated tables
+report Truncated and malformed headers report BadEncoding. ACPICA rejects
+the checksum and overlong declarations, and accepts a DSDT signature in
+the same Buffer. Cathedral requires an SSDT under ACPI 6.6 §19.6.77.
+An initialized Program can install a supplied Buffer through
+[append_buffer](../../pipeline/PORT.md#loading-a-definition-block-from-an-aml-buffer).
+
 ## Method-private mutexes
 
 Acquire and Release resolve their SuperName to a mutex identity. Acquire

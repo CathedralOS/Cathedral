@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 §19.6.77. A Buffer may extend beyond the declared SSDT.
+// Copy its logical bytes before installing names that could change the source.
+use {aml}/byte_storage.omg;
+use {aml}/model.omg;
+use {tables}/sdt.omg;
+use {tables}/headers.omg;
+use execution_model.omg as exec;
+use generic_values.omg;
+
+public data DefinitionBlock [copy] {
+    case Failure(reason: |exec|::ExecutionOutcome);
+    case HeaderError(error: u8);
+    case Valid(bytes: [u8; 256], length: u64);
+}
+
+public machine read(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @|model|::ObjectStore,
+    id: u64
+) -> DefinitionBlock {
+    let image: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, store, id);
+    transition {
+        image.outcome != |byte_storage|::ByteOutcome::Success -> DefinitionBlock::Failure { reason: |generic_values|::bytes_outcome(image.outcome) },
+        image.kind != |byte_storage|::ByteKind::Buffer -> DefinitionBlock::Failure { reason: |exec|::ExecutionOutcome::UnsupportedValue },
+        image.length > 256 -> DefinitionBlock::Failure { reason: |exec|::ExecutionOutcome::Capacity },
+        _ -> {
+            let header: |headers|::SdtResult = |sdt|::parse(@image.bytes[0..image.length], |headers|::SIGNATURE_SSDT);
+            transition header.error == |headers|::ERROR_OK {
+                true -> DefinitionBlock::Valid { bytes: image.bytes, length: header.value.length as u64 },
+                false -> DefinitionBlock::HeaderError { error: header.error }
+            }
+        }
+    }
+}
+public machine header_outcome(
+    error: u8
+) -> |exec|::ExecutionOutcome {
+    transition error == |headers|::ERROR_TRUNCATED {
+        true -> |exec|::ExecutionOutcome::Truncated,
+        false -> |exec|::ExecutionOutcome::BadEncoding
+    }
+}

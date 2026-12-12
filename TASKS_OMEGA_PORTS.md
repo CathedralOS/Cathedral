@@ -1172,6 +1172,8 @@ replacement, Field metadata without region access, Field-target rejection,
 Owned Local sources and seeded RefOf/Index argument redirection. Component
 receipts retain their original source identities.
 
+An initialized Program can install a checked SSDT from an AML Buffer. The loader retains only the declared TermList. [Limits and fixture](source/platform/libraries/acpi/pipeline/PORT.md#loading-a-definition-block-from-an-aml-buffer)
+
 ## Phase 5 — only after the corpus above is healthy
 
 - [ ] Port selected pure pieces and tests from APIC, xHCI, USB, PS/2, VGA, and
