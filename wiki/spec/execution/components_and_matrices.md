@@ -10,12 +10,18 @@ The [installation and activation contract](updates.md) separates installing new
 executables from replacing live instances. A matrix owns its children's update
 policy within its parent's grant; installing a package adds no lifecycle power.
 
-## A matrix is an ordinary program
+## Ordinary programs can act as a matrix
 
-A matrix is an ordinary program that hosts children and restricts what they can
-do. Its parent sets its authority ceiling; the matrix chooses what slice of that
-authority to grant each child. Hosting a matrix uses the same authority boundary
-as hosting any other program.
+A matrix is a role that one or more ordinary programs perform together. They
+coordinate the environment for their children and choose what authority to
+delegate within their own grants. Each program has the same authority boundary
+as any other program. Membership in the suite confers no rights.
+
+At boot, the startup grants determine which programs have exclusive access to
+hardware. A parent may run the same programs as a nested matrix wherever it
+can supply their required interfaces and grants. Only the grants for that
+launch apply. A program that needs direct device access still requires the
+corresponding grant even if it normally runs at boot.
 
 The [program isolation contract](isolation.md) requires hardware address-space
 separation for independently isolated programs; neither platform providers nor
@@ -35,6 +41,20 @@ The [memory-budget contract](../resources/memory_budgets.md) illustrates this:
 backing budgets partition the parent's allowance, the kernel enforces direct
 grants, and a matrix may withhold direct grants to interpose its own allocator.
 Ancestors never have to forward each allocation hop by hop.
+
+## Native gate issuance and hosted execution
+
+Only the Cathedral kernel, through installed native process startup, may
+issue the native kernel gate. This applies at boot and at every depth of
+the tree. Startup can pass a read-only table of syscall entry points from
+the executable. The table identifies how to call the kernel. The kernel
+identifies the calling task and checks the authority for each operation.
+
+A parent can substitute services at the child's supplied interfaces while
+the child keeps its own native gate. Neither a parent nor a foreign host
+may issue a replacement native gate. A host running Cathedral code outside
+the kernel must provide a distinct runtime or test adapter. In a virtual
+machine the guest kernel remains the issuer.
 
 ## Supplied interfaces do not reveal upstream construction
 
