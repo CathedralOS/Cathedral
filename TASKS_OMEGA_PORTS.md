@@ -1001,6 +1001,9 @@ CondRefOf (0x5B12) tests named and frame locations. A missing name leaves
 the destination intact. A successful lookup can retain a reference that follows
 subsequent writes to the original object. [ACPICA and native controls](tools/acpi-method-canary/README.md#condrefof)
 
+SizeOf now evaluates reference expressions, including the unchanged pinned
+upstream package_sizeof regression. [SizeOf methods](tools/acpi-method-canary/README.md#sizeof-reference-expressions)
+
 ObjectType now accepts RefOf, DerefOf and Index as operands. The native
 interpreter agrees with ACPICA on byte-field and package-element types,
 destination publication and an out-of-bounds index.

@@ -72,6 +72,25 @@ size conversions, an initializer containing AML opcode bytes, and a nested
 method with an observable side effect. The 257-byte result exceeds Cathedral's
 256-byte per-object limit and returned Capacity. ACPIExec returned 257 bytes.
 
+## SizeOf reference expressions
+
+The 60-byte TermList assembled by iASL 20250404 with `-oa` from the pinned
+upstream package regression now runs unchanged. MAIN reads sizes 3 and 1
+from a three-element package and its first nested package and returns zero.
+[Original regression for issue 282](https://github.com/rust-osdev/acpi/blob/257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5/tests/package_sizeof.asl)
+
+SizeOf accepts Index, RefOf and DerefOf wherever its object operand is
+expected. Its Index target and index expression run once. The canary returns
+11 after saving the selected five-byte Buffer in a Local, querying it twice
+and incrementing a counter once. An out-of-range Index propagates its bounds
+error. Byte fields and declared BufferField identities return UnsupportedValue.
+[Native methods](size_references.omg)
+
+ACPI 6.6 defines sizes for Buffers, Strings, Packages and references to them.
+An indexed Integer remains outside that set in Cathedral. ACPIExec 20250404
+reports 4 or 8 for this case according to the DSDT revision.
+[ACPI 6.6 SizeOf](https://uefi.org/specs/ACPI/6.6/19_ASL_Reference.html#sizeof-get-data-object-size)
+
 ## Explicit Buffer conversion
 
 A 117-byte AML payload exercises opcode 0x96 through the same public
