@@ -938,7 +938,7 @@ machine scoped(
         package: |model|::Envelope,
         kind: |model|::LevelKind
     ) -> |model|::Outcome {
-        let name: |model|::PathResult = scoped_name(input, package.end, package.body, value.scope, kind);
+        let name: |model|::PathResult = scoped_name(input, package.end, package.body, value.scope, kind, @value.space);
         transition name.outcome == |model|::Outcome::Success {
             true -> dispatch_kind(input, value, package, name, kind),
             _ -> call_fail_1(value, name.outcome, name.offset)
@@ -1242,17 +1242,46 @@ machine push(
     }
 }
 
+// Scope reopens the nearest existing namespace entry. The static loader
+// retains its local level-creation behavior when no such entry exists.
+machine reopening_scope(
+    space: @|model|::Namespace,
+    scope: |model|::Path,
+    raw: |model|::PathResult,
+    fallback: |model|::PathResult
+) -> |model|::PathResult
+    terminates by scope.count
+{
+    let candidate: |model|::PathResult = |names|::resolve(raw.value, scope);
+    let found: |model|::Lookup = |namespace|::locate($space, candidate.value);
+    let parent: |model|::PathResult = |names|::parent(scope);
+    transition {
+        candidate.outcome == |model|::Outcome::Success && found.outcome == |model|::Outcome::Success ->
+            |model|::PathResult {
+                outcome: candidate.outcome,
+                value: found.path,
+                next: raw.next,
+                offset: raw.offset
+            },
+        parent.outcome == |model|::Outcome::Success && parent.value.count < scope.count -> reopening_scope(space, parent.value, raw, fallback),
+        _ -> fallback
+    }
+}
+
 machine scoped_name(
     input: @[u8; 1024],
     end: u64,
     at: u64,
     scope: |model|::Path,
-    kind: |model|::LevelKind
+    kind: |model|::LevelKind,
+    space: @|model|::Namespace
 ) -> |model|::PathResult {
     let raw: |model|::PathResult = |names|::namestring(input, end, at);
-    transition raw.outcome == |model|::Outcome::Success {
-        true -> full(raw, scope, kind),
-        _ -> (raw)
+    transition {
+        raw.outcome != |model|::Outcome::Success -> raw,
+        kind == |model|::LevelKind::Scope && !raw.value.absolute && raw.value.parents == 0 && raw.value.count == 1 ->
+            reopening_scope(space, scope, raw, full(raw, scope, kind)),
+        _ -> full(raw, scope, kind)
     }
     machine full(
         raw: |model|::PathResult,

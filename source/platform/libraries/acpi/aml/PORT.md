@@ -78,7 +78,7 @@ The grammar review uses the [primary ACPI 6.5 Errata A AML grammar](https://uefi
 | Extra Package elements | `mod.rs` Package retirement asserts end; VarPackage completion subtracts supplied count from declared count | Recoverable `BadEncoding` |
 | Alias collision | `namespace.rs::create_alias` inserts before returning NameCollision | Checks collision before mutation |
 | Rebinding names / opening levels | `namespace.rs::insert` replaces; `add_level` creates/reopens and preserves existing kind | Preserved as explicit pin-compatible namespace operations, even though ACPI 6.6 describes load-time name collisions as fatal |
-| Scope declaration | `mod.rs` Scope resolves against current scope then calls `add_level` | Preserves that pin behavior, including root Scope; this is not a claim of full spec Scope interpreter semantics |
+| Scope declaration | `mod.rs` Scope resolves against current scope then calls `add_level` | A bare NameSeg reopens the nearest existing entry. Without an existing entry the loader retains the pin’s local level creation. Root and explicitly qualified Scope use their resolved paths |
 | Missing root object | `get_level_for_path` asserts that path is not root | Recoverable missing object |
 | Strings / Mutex / External metadata | Pin strings use UTF-8 conversion; sync byte and External fields are permissive | ASCII strings, reserved mutex sync bits and External type/argument metadata checked before installation |
 | Lazy reference limits | Pin `MAX_NAME_PATH_INDIRECTIONS` is 8 and exhaustion yields NameResolutionLoop | Caller-selected budget through 64; repeated IDs produce ReferenceCycle, budget exhaustion WorkLimit |
@@ -320,3 +320,13 @@ retains the source object ID. The [native loader fixture](../../../../../tools/a
 uses an ACPICA 20250404 SSDT with nested Devices. ACPICA returned 0x11 for
 the inherited source, 0x22 for the shadowing source and 0x11 for the explicit
 grandparent. Removing the root name makes the load fail atomically.
+
+### Reopening an existing scope
+
+The [native loader canary](../../../../../tools/acpi-loader-canary/scope_reopen.omg)
+loads a 131-byte term list assembled with ACPICA 20250404 and `iasl -oa`.
+A Device reopens its enclosing hub by a bare NameSeg. A nested Device defines
+a nearer hub and reopens that one. Two explicit parent prefixes select the
+outer hub again. ACPICA and Cathedral read 0x11 from the outer VAL0, 0x22
+from the inner VAL0 and 0x33 from the outer VAL1. The loader also checks that
+reopening the outer hub leaves the Device without a local hub entry.
