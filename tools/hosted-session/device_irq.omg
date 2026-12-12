@@ -2,6 +2,7 @@
 // zero. IRQ routing must follow the leased device across teardown and reuse.
 use {hosted}/fixture.omg;
 use {session}/session.omg;
+use {session}/lifecycle.omg;
 use {session}/memory_devices.omg;
 use {tasks}/devices.omg;
 use {scheduler}/scheduler.omg as scheduler;
@@ -54,7 +55,14 @@ machine register_route(s: @mutable |session|::Session) -> bool {
     let write: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 1, |user|::DEVICE_WRITE8, 102, 7, 165, false, false, false, 10);
     let release: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_RELEASE, 100, 0, 0, false, false, false, 10);
     let stale: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_READ8, 100, 3, 0, false, false, false, 10);
-    read.outcome.ok && match read.action {|memory_devices|::DeviceAction::ReadReg {device_id, offset} -> device_id == 2 && offset == 3, _ -> false}
+    |lifecycle|::lifecycle_withdraw_task(s, 1);
+    |lifecycle|::lifecycle_withdraw_task(s, 1);
+    |lifecycle|::lifecycle_withdraw_task(s, 0);
+    let queued_once: bool = match s.tasks[1].retired_device {
+        |session|::RetiredDevice::Reset {device_id} -> device_id == 0, _ -> false
+    };
+    queued_once && s.devices.grants[1].name == 0 && (s.tasks[0].retired_device in |session|::RetiredDevice::None)
+        && read.outcome.ok && match read.action {|memory_devices|::DeviceAction::ReadReg {device_id, offset} -> device_id == 2 && offset == 3, _ -> false}
         && !wrong.outcome.ok && wrong.outcome.value == |user|::BAD_HANDLE && wrong.action in |memory_devices|::DeviceAction::None
         && write.outcome.ok && match write.action {|memory_devices|::DeviceAction::WriteReg {device_id, offset, value} -> device_id == 0 && offset == 7 && value == 165, _ -> false}
         && release.outcome.ok && match release.action {|memory_devices|::DeviceAction::ResetDevice {device_id} -> device_id == 2, _ -> false}

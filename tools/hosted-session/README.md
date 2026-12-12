@@ -42,3 +42,13 @@ entry, interrupts and preemption still need the guest tests. See the
 The [Colors](../hosted-colors/README.md) and [Notes](../hosted-notes/README.md)
 tests reuse the [four-channel service transport](kernel/transport.omg).
 Notes also exercises a three-task fixture for nested Matrix close decisions.
+
+The device replay withdraws a COM2 owner twice, checks the reset still names
+the device from its live lease, and checks that explicit release leaves no
+second reset for retirement. [Device replay](device_irq.omg)
+
+The QEMU UART profile ends its fifth driver incarnation with a fault. That
+driver leaves SCR at `0xee`, IER at `0x01` and MCR at `0x18`. After the
+supervisor returned zero, all three registers read zero and LCR read `0x03`.
+Booting the same user bundle on the parent kernel left all three dirty values
+in place. [Guest lifecycle fixture](../../source/distribution/lab/devices/process/supervisor.omg)
