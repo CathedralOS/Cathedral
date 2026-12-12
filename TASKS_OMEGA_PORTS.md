@@ -516,6 +516,9 @@ work budget covers surplus initializer validation. [Runtime count cases](tools/a
 Arithmetic writes now update named BufferField backing, including both Divide destinations.
 [Increment, Decrement and arithmetic target cases](tools/acpi-method-canary/README.md#arithmetic-writes-to-named-fields)
 
+Runtime Buffer size expressions share the same bounded TermArg evaluation as VarPackage.
+[Buffer construction and ACPICA observations](tools/acpi-method-canary/README.md#runtime-buffer-sizes)
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf

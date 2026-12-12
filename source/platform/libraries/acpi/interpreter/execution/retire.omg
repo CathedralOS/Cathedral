@@ -22,6 +22,7 @@ use dereference.omg;
 use reference_of.omg;
 use index_execution.omg;
 use package_literals.omg;
+use byte_literals.omg;
 use indexed_store.omg;
 use relation_execution.omg;
 use match_execution.omg;
@@ -40,7 +41,8 @@ public machine retire_operation(
     operation: |execution_model|::Operation
 ) -> |execution_model|::ExecutionOutcome {
     transition operation.opcode {
-        0x13 -> |package_literals|::variable(input, space, frame, operation),
+        0x11 -> sized_object(input, space, frame, operation),
+        0x13 -> sized_object(input, space, frame, operation),
         0xa4 -> returned(input, space, frame, operation.operands[0]),
         0xa0 -> branch(input, space, frame, operation.opcode, operation.body_end, operation.parent_end, operation.predicate, operation.operands[0]),
         0xa2 -> branch(input, space, frame, operation.opcode, operation.body_end, operation.parent_end, operation.predicate, operation.operands[0]),
@@ -558,5 +560,45 @@ machine scalar_operand(
     transition integer.outcome == |execution_model|::ExecutionOutcome::UnsupportedValue {
         true -> |implicit_integer_operand|::convert_operand(input, frame.source_length, frame.body.unit, store, frame.size, operand),
         false -> integer
+    }
+}
+
+// Both AML constructors consume a count TermArg inside a PkgLength envelope.
+// Only the enclosing window owns the initializer bytes after that argument.
+machine sized_object(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    op: |execution_model|::Operation
+) -> |execution_model|::ExecutionOutcome {
+    transition {
+        frame.end != op.body_end || frame.pc > frame.end || op.predicate >= frame.pc || op.parent_end < frame.end || op.parent_end > frame.source_length ->
+            |execution_model|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let converted: |execution_model|::SlotResult = |implicit_integer_operand|::convert_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                frame.size,
+                op.operands[0]
+            );
+            transition converted.outcome {
+                |execution_model|::ExecutionOutcome::Success -> {
+                    let status: |execution_model|::ExecutionOutcome = match op.opcode {
+                        0x11 -> |byte_literals|::sized_buffer(input, store, frame, converted.slot.number, op.predicate),
+                        _ -> |package_literals|::sized(input, store, frame, converted.slot.number, op.predicate)
+                    };
+                    transition status {
+                        |execution_model|::ExecutionOutcome::Success -> {
+                            frame.end = op.parent_end;
+                            status
+                        },
+                        _ -> status
+                    }
+                },
+                _ -> converted.outcome
+            }
+        }
     }
 }

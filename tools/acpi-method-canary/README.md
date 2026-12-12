@@ -58,6 +58,20 @@ checks insufficient result-byte and result-object quotas, a String missing
 its terminator within the active frame, a rejected parent operand, a full
 object store and a discarded literal.
 
+## Runtime Buffer sizes
+
+AML methods can construct a Buffer using a Local, argument, named value,
+arithmetic expression or method return for its size. Size evaluation stops
+at the package boundary. The remaining initializer bytes may contain any
+byte value. A larger size pads the initializer with zeros, and a smaller
+size retains every supplied byte. [Method fixture](dynamic_buffers.omg)
+
+Twelve of thirteen methods at each DSDT Integer width agreed with ACPIExec
+20250404. The 275-byte fixture includes zero-length Buffers, String and Buffer
+size conversions, an initializer containing AML opcode bytes, and a nested
+method with an observable side effect. The 257-byte result exceeds Cathedral's
+256-byte per-object limit and returned Capacity. ACPIExec returned 257 bytes.
+
 ## Explicit Buffer conversion
 
 A 117-byte AML payload exercises opcode 0x96 through the same public

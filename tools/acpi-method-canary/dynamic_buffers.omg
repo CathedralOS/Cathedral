@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+use {pipeline}/program.omg;
+use {aml}/model.omg;
+use {aml}/byte_storage.omg;
+use objects.omg;
+use {execution}/decode_execution.omg;
+use {integers}/integers.omg;
+use {execution}/execution_model.omg as execution;
+use {execution}/engine.omg;
+
+// iASL 20250404 -oa. Every Buffer contains a runtime size TermArg.
+const TERMS:[u8;275]=[
+    0x08, 0x53, 0x49, 0x44, 0x45, 0x00, 0x08, 0x4e, 0x55, 0x4d, 0x30, 0x0a,
+    0x04, 0x14, 0x0c, 0x42, 0x41, 0x52, 0x47, 0x01, 0xa4, 0x11, 0x04, 0x68,
+    0x41, 0x42, 0x14, 0x0d, 0x4c, 0x4f, 0x4e, 0x47, 0x00, 0xa4, 0x42, 0x41,
+    0x52, 0x47, 0x0a, 0x04, 0x14, 0x0c, 0x53, 0x48, 0x52, 0x54, 0x00, 0xa4,
+    0x42, 0x41, 0x52, 0x47, 0x01, 0x14, 0x0c, 0x5a, 0x56, 0x41, 0x4c, 0x00,
+    0xa4, 0x42, 0x41, 0x52, 0x47, 0x00, 0x14, 0x0f, 0x4e, 0x41, 0x4d, 0x44,
+    0x00, 0xa4, 0x11, 0x07, 0x4e, 0x55, 0x4d, 0x30, 0x5b, 0xa4, 0x14, 0x0f,
+    0x42, 0x4c, 0x4f, 0x43, 0x00, 0x70, 0x0a, 0x03, 0x60, 0xa4, 0x11, 0x03,
+    0x60, 0x12, 0x14, 0x0f, 0x42, 0x54, 0x58, 0x54, 0x00, 0xa4, 0x42, 0x41,
+    0x52, 0x47, 0x0d, 0x30, 0x34, 0x00, 0x14, 0x0f, 0x42, 0x42, 0x55, 0x46,
+    0x00, 0xa4, 0x42, 0x41, 0x52, 0x47, 0x11, 0x03, 0x01, 0x03, 0x14, 0x22,
+    0x42, 0x53, 0x49, 0x5a, 0x00, 0x70, 0x00, 0x53, 0x49, 0x44, 0x45, 0x70,
+    0x11, 0x0a, 0x72, 0x01, 0x0a, 0x02, 0x53, 0x49, 0x44, 0x45, 0x7f, 0x60,
+    0xa4, 0x72, 0x87, 0x60, 0x53, 0x49, 0x44, 0x45, 0x00, 0x14, 0x0e, 0x4e,
+    0x55, 0x4d, 0x31, 0x00, 0x75, 0x53, 0x49, 0x44, 0x45, 0xa4, 0x0a, 0x03,
+    0x14, 0x1e, 0x42, 0x43, 0x41, 0x4c, 0x00, 0x70, 0x00, 0x53, 0x49, 0x44,
+    0x45, 0x70, 0x11, 0x06, 0x4e, 0x55, 0x4d, 0x31, 0xff, 0x60, 0xa4, 0x72,
+    0x87, 0x60, 0x53, 0x49, 0x44, 0x45, 0x00, 0x14, 0x0d, 0x45, 0x4d, 0x50,
+    0x54, 0x00, 0x70, 0x00, 0x60, 0xa4, 0x11, 0x02, 0x60, 0x14, 0x0e, 0x46,
+    0x55, 0x4c, 0x4c, 0x00, 0xa4, 0x42, 0x41, 0x52, 0x47, 0x0b, 0x01, 0x01,
+    0x14, 0x10, 0x42, 0x41, 0x44, 0x50, 0x00, 0xa4, 0x42, 0x41, 0x52, 0x47,
+    0x12, 0x04, 0x01, 0x0a, 0x01, 0x14, 0x11, 0x49, 0x4e, 0x44, 0x45, 0x00,
+    0xa4, 0x83, 0x88, 0x42, 0x41, 0x52, 0x47, 0x0a, 0x04, 0x01, 0x00
+];
+const METHODS:[u32;13]=[
+    0x474e4f4c /* LONG */,
+    0x54524853 /* SHRT */,
+    0x4c41565a /* ZVAL */,
+    0x444d414e /* NAMD */,
+    0x434f4c42 /* BLOC */,
+    0x54585442 /* BTXT */,
+    0x46554242 /* BBUF */,
+    0x5a495342 /* BSIZ */,
+    0x4c414342 /* BCAL */,
+    0x54504d45 /* EMPT */,
+    0x4c4c5546 /* FULL */,
+    0x50444142 /* BADP */,
+    0x45444e49 /* INDE */
+];
+public machine check(
+) -> bool {
+    mutable input: [u8; 1024];
+    copy(@mutable input, 0);
+    let prepared: |program|::Prepared = |program|::prepare_program(input, TERMS.length, 1, 64, 64);
+    prepared.outcome == |model|::Outcome::Success && cases(@input, |integers|::IntegerSize::FourBytes, 0) && cases(
+        @input,
+        |integers|::IntegerSize::EightBytes,
+        0
+    ) && bounds()
+}
+machine cases(
+    input: @[u8;1024],
+    size: |integers|::IntegerSize,
+    i: u64
+) -> bool
+    requires i <= 13
+    terminates by 13 - i
+{
+    transition i < 13 {
+        true -> match one(input,size,i) {
+            true -> cases(input,size,i+1),
+            false -> false
+        },
+        false -> true
+    }
+}
+machine one(
+    input: @[u8;1024],
+    size: |integers|::IntegerSize,
+    i: u64
+) -> bool
+    requires i < 13
+{
+    mutable fresh: |program|::Prepared=|program|::prepare_program($input,TERMS.length,1,64,64);
+    mutable path: |model|::Path;
+    path.absolute = true;
+    path.count = 1;
+    path.segments[0] = METHODS[i];
+    mutable args: [|model|::Value; 7];
+    let r: |engine|::ExecutionResult = |program|::run_program_limited(@mutable fresh.program, path, @args, 0, size, 128, 1, 256);
+    let long:[u8;4]=[0x41,0x42,0,0];
+    let two:[u8;2]=[0x41,0x42];
+    let terms:[u8;4]=[0x5b,0xa4,0,0];
+    let local:[u8;3]=[0x12,0,0];
+    let three:[u8;3]=[0x41,0x42,0];
+    let kind:|byte_storage|::ByteKind=|byte_storage|::ByteKind::Buffer;
+    transition i {
+        0 -> |objects|::bytes(@fresh.program,r,kind,@long[..]),
+        1 -> |objects|::bytes(@fresh.program,r,kind,@two[..]),
+        2 -> |objects|::bytes(@fresh.program,r,kind,@two[..]),
+        3 -> |objects|::bytes(@fresh.program,r,kind,@terms[..]),
+        4 -> |objects|::bytes(@fresh.program,r,kind,@local[..]),
+        5 -> |objects|::bytes(@fresh.program,r,kind,@long[..]),
+        6 -> |objects|::bytes(@fresh.program,r,kind,@three[..]),
+        7 -> number(r,6),
+        8 -> number(r,4),
+        9 -> |objects|::bytes(@fresh.program,r,kind,""),
+        10 -> (r.outcome==|execution|::ExecutionOutcome::Capacity && !r.has_value),
+        11 -> (r.outcome==|execution|::ExecutionOutcome::UnsupportedValue && !r.has_value),
+        _ -> number(r,0x42)
+    }
+}
+machine number(r:|engine|::ExecutionResult,n:u64)->bool {
+    r.outcome==|execution|::ExecutionOutcome::Success && r.has_value && r.value.initialized && r.value.number==n
+}
+machine copy(
+    out: @mutable [u8; 1024],
+    i: u64
+)
+    requires i <= 275
+    terminates by 275 - i
+{
+    transition i < TERMS.length {
+        true -> {
+            out[i] = TERMS[i];
+            copy(out, i + 1)
+        },
+        false -> {
+        }
+    }
+}
+
+
+// A count must never execute outside the retained source. PkgLength excludes
+// the following term even when it could complete a truncated integer size.
+machine bounds()->bool {
+    mutable input:[u8;1024];input[0]=0x11;input[1]=4;input[2]=0x60;input[3]=0x5b;input[4]=0xa4;
+    mutable frame:|execution|::Frame;frame.end=5;frame.source_length=4;frame.body.unit=1;
+    mutable store:|model|::ObjectStore;
+    let invalid:|execution|::ExecutionOutcome=|decode_execution|::decode_stored_term(@input,@mutable store,1,@mutable frame);
+    frame.source_length=5;input[1]=2;input[2]=0x0a;
+    let cut:|execution|::ExecutionOutcome=|decode_execution|::decode_stored_term(@input,@mutable store,1,@mutable frame);
+    frame.source_length=4;input[0]=0x13;input[1]=4;input[2]=0x60;
+    let package:|execution|::ExecutionOutcome=|decode_execution|::decode_stored_term(@input,@mutable store,1,@mutable frame);
+    invalid==|execution|::ExecutionOutcome::InvalidState && cut==|execution|::ExecutionOutcome::Truncated && package==invalid
+      && frame.operation_count==0 && frame.pc==0 && store.space.object_count==0
+}

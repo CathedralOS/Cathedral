@@ -70,32 +70,32 @@ public machine preflight_byte_literal(
                 (|model|::ValueRead { outcome: parsed.outcome, value: |model|::Value::Uninitialized, next: 0, offset: parsed.offset }),
             next <= at || next > end ->
                 (|model|::ValueRead { outcome: |model|::Outcome::InvalidState, value: |model|::Value::Uninitialized, next: 0, offset: at }),
-            _ -> validate(input, length, unit, at, size, parsed)
+            _ -> validate_literal(input, length, unit, at, size, parsed)
         }
     }
-    machine validate(
-        input: @[u8; 1024],
-        length: u64,
-        unit: u64,
-        at: u64,
-        size: |integers|::IntegerSize,
-        parsed: |model|::ValueRead
-    ) -> |model|::ValueRead {
-        let value: |model|::Value = literal_width(parsed.value, size);
-        // Reuse the canonical byte validator. This detached local is neither a
-        // caller object nor a published stable identity, and it cannot escape.
-        mutable temporary: |model|::ObjectStore;
-        temporary.space.object_count = 1;
-        temporary.space.objects[0].value = value;
-        let bytes: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, @temporary, 0);
-        transition bytes.outcome {
-            |byte_storage|::ByteOutcome::Success -> (|model|::ValueRead { outcome: |model|::Outcome::Success, value: value, next: parsed.next, offset: 0 }),
-            |byte_storage|::ByteOutcome::Capacity ->
-                (|model|::ValueRead { outcome: |model|::Outcome::Capacity, value: |model|::Value::Uninitialized, next: 0, offset: at }),
-            |byte_storage|::ByteOutcome::Encoding ->
-                (|model|::ValueRead { outcome: |model|::Outcome::BadEncoding, value: |model|::Value::Uninitialized, next: 0, offset: at }),
-            _ -> (|model|::ValueRead { outcome: |model|::Outcome::InvalidState, value: |model|::Value::Uninitialized, next: 0, offset: at })
-        }
+}
+machine validate_literal(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    at: u64,
+    size: |integers|::IntegerSize,
+    parsed: |model|::ValueRead
+) -> |model|::ValueRead {
+    let value: |model|::Value = literal_width(parsed.value, size);
+    // Reuse the canonical byte validator. This detached local is neither a
+    // caller object nor a published stable identity, and it cannot escape.
+    mutable temporary: |model|::ObjectStore;
+    temporary.space.object_count = 1;
+    temporary.space.objects[0].value = value;
+    let bytes: |byte_storage|::ByteRead = |byte_storage|::read_bytes(input, length, unit, @temporary, 0);
+    transition bytes.outcome {
+        |byte_storage|::ByteOutcome::Success -> (|model|::ValueRead { outcome: |model|::Outcome::Success, value: value, next: parsed.next, offset: 0 }),
+        |byte_storage|::ByteOutcome::Capacity ->
+            (|model|::ValueRead { outcome: |model|::Outcome::Capacity, value: |model|::Value::Uninitialized, next: 0, offset: at }),
+        |byte_storage|::ByteOutcome::Encoding ->
+            (|model|::ValueRead { outcome: |model|::Outcome::BadEncoding, value: |model|::Value::Uninitialized, next: 0, offset: at }),
+        _ -> (|model|::ValueRead { outcome: |model|::Outcome::InvalidState, value: |model|::Value::Uninitialized, next: 0, offset: at })
     }
 }
 machine literal_width(
@@ -136,8 +136,39 @@ public machine contribute(
     frame: @mutable |execution_model|::Frame
 ) -> |execution_model|::ExecutionOutcome {
     let parsed: |model|::ValueRead = preflight_byte_literal(input, frame.source_length, unit, frame.body.unit, frame.end, frame.pc, frame.size);
+    transition unit != frame.body.unit {
+        true -> |execution_model|::ExecutionOutcome::SourceUnit,
+        false -> publish(store, frame, parsed)
+    }
+}
+machine sized_buffer(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    count: u64,
+    start: u64
+) -> |execution_model|::ExecutionOutcome {
+    let value: |model|::Value = |model|::Value::Buffer {
+        buffer_storage: |model|::BufferStorage::Source {
+            declared_size: count,
+            buffer_initializer: |model|::Span { unit: frame.body.unit, start: frame.pc, end: frame.end }
+        }
+    };
+    let raw: |model|::ValueRead = |model|::ValueRead {
+        outcome: |model|::Outcome::Success,
+        value: value,
+        next: frame.end,
+        offset: 0
+    };
+    let checked: |model|::ValueRead = validate_literal(input, frame.source_length, frame.body.unit, start, frame.size, raw);
+    publish(store, frame, checked)
+}
+machine publish(
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    parsed: |model|::ValueRead
+) -> |execution_model|::ExecutionOutcome {
     transition {
-        unit != frame.body.unit -> |execution_model|::ExecutionOutcome::SourceUnit,
         parsed.outcome == |model|::Outcome::InvalidState -> |execution_model|::ExecutionOutcome::InvalidState,
         parsed.outcome == |model|::Outcome::UnsupportedSyntax -> |execution_model|::ExecutionOutcome::UnsupportedOpcode,
         parsed.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(parsed.outcome),
