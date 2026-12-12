@@ -24,14 +24,38 @@ for an invalid invocation, input table or return type, 3 for a namespace
 load failure and 4 for a method execution failure. Table initialization and each method call have separate 1024-turn budgets. The interpreter retains
 its ordinary object and returned-graph limits.
 
-An optional absolute ASL path selects a zero-argument method or a named Integer, String or Buffer. In this mode
-success returns exit 0 for any admitted Integer, String or Buffer. The
+An optional absolute ASL path selects a zero-argument method or a named object.
+In this mode a successful query returns exit 0. The
 output gives the canonical path and type. String and Buffer data use two
 hexadecimal digits per byte so embedded control bytes remain visible.
 
 ```sh
 build/acpi-upstream/omega-program 32 '\_SB.TPD0._CRS' < /tmp/touchpad.aml
 ```
+
+### Selecting package members
+
+Append up to eight zero-based decimal indices (0 through 63) to a named
+package query. A Package reports its member count. Each index descends
+one level. A selected name reports the absolute namespace path resolved
+in its declaration scope. An uninitialized member is reported explicitly.
+Invalid index syntax exits with 2. A missing member or an index into a
+scalar exits with 4.
+
+~~~sh
+build/acpi-upstream/omega-program 64 '\_SB.LEDS.LED0' 1 3 1 0 < /tmp/leds.aml
+~~~
+
+In the pinned Rhino table the result is `Name \_SB_.LEDS`. The sibling key at
+indices 1, 3, 0 reads "gpios". Supply the original ASL from
+`tests/package_name_references.rs` in the pinned checkout. The same query
+on `\_SB.OWNR.PKG0` at index zero in the forward-reference table finds
+`\_SB_.LATE`, which was declared after the package.
+
+Both original `tests/name_search.rs` tables load. The query for `\RAMX`
+reports the SystemMemory range at 0x1000, length 0x100. The first table
+declares it inside AMW0 using a root-qualified path, and the second
+declares it from the root and refers to it from a field inside AMW0.
 
 ### Named methods in pinned fixtures
 
