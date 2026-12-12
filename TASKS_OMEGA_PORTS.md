@@ -424,6 +424,8 @@ PCI_Config regions expose their scope-local AML address properties with individu
 
 Normal SystemMemory and x86 SystemIO fields expose their checked native address interval and bit masks. Three pinned Rust handler tests provide the word, byte and partial-word reference cases. [Results and range limits](source/platform/libraries/acpi/pipeline/PORT.md#systemmemory-and-systemio-field-addresses)
 
+An unresolved integer Store into a named normal Field retains its declaring OperationRegion and operand. The original method-local region test reports the supplied base even after the method drops its private namespace. [Reference results](source/platform/libraries/acpi/interpreter/execution/PORT.md#normal-field-requests-at-the-region-boundary)
+
 The DSDT runner seeds the standard scopes, predefined revision and typed Global Lock before table loading. [Namespace bounds and reference results](source/platform/libraries/acpi/pipeline/PORT.md#initial-firmware-namespace)
 
 The four upstream namespace-path tests and two name-search DSDTs have source-level mappings. [Native assertions and original fixture results](source/platform/libraries/acpi/aml/PORT.md#pinned-namespace-regression-tests)

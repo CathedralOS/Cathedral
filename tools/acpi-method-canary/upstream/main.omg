@@ -17,6 +17,8 @@ use {aml}/table_locations.omg;
 use {integers}/string_numbers.omg;
 use {omega}/language/core/collections/byte_observation.omg;
 use {execution}/engine.omg;
+use {execution}/field_request.omg;
+use {aml}/field_model.omg;
 use {execution}/execution_model.omg as execution;
 use {integers}/integers.omg;
 use {tables}/sdt.omg;
@@ -29,7 +31,7 @@ use {system}/filesystem.omg as fs;
 use report.omg;
 use package_query.omg;
 
-data FieldQuery [copy] {case None; case Address; case Field; case Linear;}
+data FieldQuery [copy] {case None; case Address; case Field; case Linear; case Request;}
 data InputMode [copy] {case Single; case Installed; case Catalog; case Reserved; case Nvs;}
 data Query [copy] {
     width: u64;
@@ -53,7 +55,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--tables | --catalog | --region-reserved <base> | --region-nvs <base>] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field | --linear-field | --field-request]] < table.aml");
             2
         }
     };
@@ -142,6 +144,7 @@ machine field_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> FieldQuer
             argument_matches(arg, length, "--pci-address", 0) -> FieldQuery::Address,
             argument_matches(arg, length, "--pci-field", 0) -> FieldQuery::Field,
             argument_matches(arg, length, "--linear-field", 0) -> FieldQuery::Linear,
+            argument_matches(arg, length, "--field-request", 0) -> FieldQuery::Request,
             _ -> FieldQuery::None
         },
         _ -> FieldQuery::None
@@ -321,6 +324,7 @@ machine evaluate(
         query.field_query == FieldQuery::Address -> show_address(query.path, |pci_region_address|::identify(state, id, 1024)),
         query.field_query == FieldQuery::Field -> pci_field(state, query.path, id),
         query.field_query == FieldQuery::Linear -> linear_field(state, query.path, id),
+        query.field_query == FieldQuery::Request -> method(state, query, size),
         named && id < 64 -> {
             let value: |model|::Value = state.store.space.objects[id].value;
             match query.indices.count == 0 && !display_value(value) || value in |model|::Value::Method {
@@ -331,19 +335,27 @@ machine evaluate(
         _ -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
     }
 }
+data FieldReport [copy] { case Geometry; case Read; case Store; }
 machine linear_field(state: @|program|::Program, path: |model|::Path, id: u64) -> i32 reaches |proc_auth|::StandardOutput {
     |report|::label(path, true);
-    transition |linear|::locate(state, id) {
+    show_linear(|linear|::locate(state, id), FieldReport::Geometry)
+}
+machine show_linear(location: |linear|::Location, profile: FieldReport) -> i32 reaches |proc_auth|::StandardOutput {
+    transition location {
         |linear|::Location::Located { region, first, last, geometry } -> {
-            match region.space in |regions|::Space::SystemIO {
-                true -> |console|::Console::write_line("SystemIO"),
-                false -> |console|::Console::write_line("SystemMemory")
+            match {
+                profile != FieldReport::Geometry -> {},
+                region.space in |regions|::Space::SystemIO -> |console|::Console::write_line("SystemIO"),
+                _ -> |console|::Console::write_line("SystemMemory")
             };
             |console|::Console::write("first byte "); |report|::hex(first);
             |console|::Console::write("last byte "); |report|::hex(last);
             |console|::Console::write("access width "); |report|::hex(geometry.width);
             |console|::Console::write("access count "); |report|::hex(geometry.count);
-            |console|::Console::write("partial Preserve reads "); |report|::hex(geometry.preserve_reads);
+            match profile != FieldReport::Read {
+                true -> { |console|::Console::write("partial Preserve reads "); |report|::hex(geometry.preserve_reads); },
+                false -> {}
+            };
             0
         },
         |linear|::Location::InvalidState -> fail_field("InvalidState"),
@@ -454,6 +466,7 @@ machine method(
     mutable args: [|model|::Value; 7];
     let result: |engine|::ExecutionResult = |program|::run_program(state, query.path, @args, 0, size, 1024);
     transition {
+        query.field_query == FieldQuery::Request -> field_fault(result, query.path, size),
         result.outcome != |execution|::ExecutionOutcome::Success -> {
             |report|::label(query.path, query.named);
             |report|::method_error(result.outcome, result.fault_offset);
@@ -468,6 +481,34 @@ machine method(
                 true -> 0,
                 false -> 1
             }
+        }
+    }
+}
+
+machine field_fault(result: |engine|::ExecutionResult, path: |model|::Path, size: |integers|::IntegerSize) -> i32 reaches |proc_auth|::StandardOutput {
+    |report|::label(path, true);
+    transition result.outcome == |execution|::ExecutionOutcome::Success {
+        true -> { |console|::Console::write_line("method completed without a field request"); 4 },
+        false -> {
+            |report|::method_error(result.outcome, result.fault_offset);
+            match result.field_request {
+                |field_request|::Request::Normal { region, field, access } -> {
+                    match access {
+                        |field_request|::Access::Read -> |console|::Console::write_line("Read field"),
+                        |field_request|::Access::Store { value } -> { |console|::Console::write("Store integer "); |report|::hex(value); }
+                    };
+                    _ = |report|::region(|regions|::Description::Region { descriptor: region });
+                    match region.space in |regions|::Space::SystemIO || region.space in |regions|::Space::SystemMemory {
+                        true -> {
+                            let profile: FieldReport = match access in |field_request|::Access::Read { true -> FieldReport::Read, false -> FieldReport::Store };
+                            _ = show_linear(|linear|::describe(region, |field_model|::DeclarationKind::Field, @field, size), profile);
+                        },
+                        false -> {}
+                    };
+                },
+                _ -> {}
+            };
+            4
         }
     }
 }

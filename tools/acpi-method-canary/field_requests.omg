@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Original test_region_in_method from rust-osdev/acpi tests/operation_region.rs,
+// revision 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5, copyright 2018 Isaac Woods.
+use {pipeline}/program.omg;
+use {pipeline}/module_initialization.omg as init;
+use {pipeline}/linear_field_location.omg as linear;
+use {aml}/model.omg;
+use {aml}/field_model.omg;
+use {aml}/operation_regions.omg as regions;
+use {execution}/engine.omg;
+use {execution}/execution_model.omg as exec;
+use {execution}/field_request.omg as stores;
+use {integers}/integers.omg;
+use method_regions.omg as methods;
+use pci_addresses.omg as fixture;
+const TERMS: [u8; 87] = [
+    0x14, 0x2a, 0x52, 0x44, 0x57, 0x52, 0x01, 0x5b, 0x80, 0x4d, 0x45, 0x4d,
+    0x5f, 0x00, 0x68, 0x0b, 0x00, 0x10, 0x5b, 0x81, 0x0b, 0x4d, 0x45, 0x4d,
+    0x5f, 0x01, 0x44, 0x41, 0x54, 0x41, 0x08, 0x70, 0x0a, 0xa5, 0x44, 0x41,
+    0x54, 0x41, 0xa4, 0x44, 0x41, 0x54, 0x41, 0x14, 0x2b, 0x4d, 0x41, 0x49,
+    0x4e, 0x00, 0x70, 0x52, 0x44, 0x57, 0x52, 0x0c, 0x00, 0x00, 0x04, 0x00,
+    0x60, 0xa0, 0x08, 0x92, 0x93, 0x60, 0x0a, 0xa5, 0xa4, 0x01, 0x70, 0x52,
+    0x44, 0x57, 0x52, 0x0c, 0x00, 0x00, 0x05, 0x00, 0x60, 0xa4, 0x92, 0x93,
+    0x60, 0x0a, 0xa5
+];
+
+const PRIVATE_READ: [u8; 63] = [
+    0x14, 0x2d, 0x52, 0x45, 0x41, 0x44, 0x01, 0x5b, 0x80, 0x42, 0x41, 0x4e,
+    0x4b, 0x00, 0x68, 0x0a, 0x04, 0x5b, 0x81, 0x0d, 0x42, 0x41, 0x4e, 0x4b,
+    0x02, 0x00, 0x07, 0x44, 0x41, 0x54, 0x41, 0x08, 0x06, 0x44, 0x41, 0x54,
+    0x41, 0x41, 0x4c, 0x49, 0x41, 0xa4, 0x41, 0x4c, 0x49, 0x41, 0x14, 0x10,
+    0x4d, 0x41, 0x49, 0x4e, 0x00, 0xa4, 0x52, 0x45, 0x41, 0x44, 0x0c, 0x00,
+    0x00, 0x06, 0x00
+];
+const RDWR: u32 = 0x52574452;
+public machine check() -> bool {
+    width(|integers|::IntegerSize::FourBytes) && width(|integers|::IntegerSize::EightBytes)
+}
+machine width(size: |integers|::IntegerSize) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(@TERMS[..], size);
+    let names: u64 = loaded.program.store.space.count;
+    let one: bool = request(@mutable loaded.program, size, 0x40000);
+    let cleared: bool = loaded.program.store.space.count == names;
+    let two: bool = request(@mutable loaded.program, size, 0x50000);
+    mutable args: [|model|::Value; 7];
+    let limited: |engine|::ExecutionResult = |program|::run_program(@mutable loaded.program, |methods|::path(RDWR), @args, 1, size, 0);
+    loaded.outcome in |init|::InitializationOutcome::Loaded && one && cleared && two && loaded.program.store.space.count == names
+        && limited.outcome == |exec|::ExecutionOutcome::WorkLimit && limited.field_request in |stores|::Request::None && read_request(size)
+}
+machine request(state: @mutable |program|::Program, size: |integers|::IntegerSize, base: u64) -> bool {
+    mutable args: [|model|::Value; 7];
+    args[0] = |model|::Value::Integer { number: base };
+    let result: |engine|::ExecutionResult = |program|::run_program(state, |methods|::path(RDWR), @args, 1, size, 1024);
+    result.outcome == |exec|::ExecutionOutcome::UnresolvedRegion && !result.has_value && result.fault_offset == 38
+        && match result.field_request {
+            |stores|::Request::Normal { region, field, access } ->
+                region.space in |regions|::Space::SystemMemory && region.base == base && region.length == 4096
+                && region.scope.count == 1 && region.scope.segments[0] == RDWR && match access { |stores|::Access::Store { value } -> value == 0xa5, _ -> false }
+                && match |linear|::describe(region, |field_model|::DeclarationKind::Field, @field, size) {
+                    |linear|::Location::Located { region as mapped, first, last, geometry } ->
+                        first == base && last == base && geometry.count == 1 && geometry.width == 1 && geometry.chunks[0].mask == 255,
+                    _ -> false
+                },
+            _ -> false
+        }
+}
+
+machine read_request(size: |integers|::IntegerSize) -> bool {
+    mutable loaded: |init|::Initialized = |fixture|::load(@PRIVATE_READ[..], size);
+    let count: u64 = loaded.program.store.space.count;
+    let result: |engine|::ExecutionResult = |methods|::call(@mutable loaded.program, size, 0x4e49414d);
+    loaded.outcome in |init|::InitializationOutcome::Loaded && loaded.program.store.space.count == count
+        && result.outcome == |exec|::ExecutionOutcome::UnresolvedRegion && !result.has_value
+        && match result.field_request {
+            |stores|::Request::Normal { region, field, access } -> access in |stores|::Access::Read
+                && region.space in |regions|::Space::SystemMemory && region.base == 0x60000 && region.length == 4
+                && region.scope.count == 1 && region.scope.segments[0] == 0x44414552
+                && field.bit_offset == 7 && field.bit_length == 8,
+            _ -> false
+        }
+}

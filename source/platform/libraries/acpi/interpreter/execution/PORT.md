@@ -331,3 +331,11 @@ ACPICA and Cathedral agree on the values 7 and 17, the counter increment,
 and the errors for byte destinations and out-of-range package slots. The
 pinned Rust evaluator reports StoreToInvalidReferenceType for both stores.
 [Reference target fixture](../../../../../../tools/acpi-method-canary/indexed_references.omg)
+
+## Normal Field requests at the region boundary
+
+When a method reaches a direct named Store of an evaluated Integer into a normal Field, its `UnresolvedRegion` result carries the source Integer, Field metadata and declaring OperationRegion. An alias identifies the same Field. The snapshot is taken at the rejection, while the method's private namespace still exists. Reading the result performs no I/O. Bank, Index, computed targets and other region operations retain their existing unresolved results. A prior operand failure or work limit returns no Store request.
+
+The original `tests/operation_region.rs::test_region_in_method` declares a SystemMemory region inside RDWR from Arg0. The recording Rust handler writes and then reads 0xa5 at 0x40000, then at 0x50000 on the second call. Calling Cathedral's RDWR with each of those arguments returns a separate request for the same byte and value at the corresponding address. In both cases the named Field and OperationRegion have left the namespace when the caller receives the request. The original MAIN stops at its first Store, at TermList offset 0x26. [Native method and lifetime checks](../../../../../../tools/acpi-method-canary/field_requests.omg)
+
+When evaluation of a named Field operand requires a region read, the request identifies the same Field and OperationRegion with a Read operation. A separate DSDT declares a word field at bit 7 inside READ, then returns it through an alias. Its caller receives the 0x60000 address and eight-bit field after the private names retire. ACPICA returned zero from its initially empty simulated region.

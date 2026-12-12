@@ -362,3 +362,13 @@ upstream-method 32 '\B' --linear-field < test_narrow_access_store_and_load.aml
 ~~~
 
 [Reference tables and limits](../../../source/platform/libraries/acpi/pipeline/PORT.md#systemmemory-and-systemio-field-addresses)
+
+### Inspecting a method's unresolved Field access
+
+Use `--field-request` with a zero-argument method to inspect a named normal Field read or direct integer Store that stopped the method. The diagnostic includes the region address space, base, length and declaring scope. A Store also reports the evaluated Integer. SystemMemory and SystemIO also show the checked access geometry. The method retains its normal failure offset and the query exits with status 4.
+
+~~~sh
+upstream-method 32 '\MAIN' --field-request < test_region_in_method.aml
+~~~
+
+This original method reports a one-byte Store of 0xa5 at 0x40000, in the private scope `\RDWR`. [Original reference and scope lifetime](../../../source/platform/libraries/acpi/interpreter/execution/PORT.md#normal-field-requests-at-the-region-boundary)
