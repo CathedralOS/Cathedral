@@ -568,20 +568,33 @@ public machine create_buffer_field(
     start: u64,
     count: u64
 ) -> ByteResult {
+    create_field(input, length, unit, store, backing, start, count, false)
+}
+machine create_field(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    store: @mutable |model|::ObjectStore,
+    backing: u64,
+    start: u64,
+    count: u64,
+    variable: bool
+) -> ByteResult {
     let snapshot: ByteRead = read_bytes(input, length, unit, store, backing);
     transition snapshot.outcome == ByteOutcome::Success {
-        true -> bounds(store, snapshot, start, count),
+        true -> bounds(store, snapshot, start, count, variable),
         _ -> (ByteResult { outcome: snapshot.outcome, object: 0, length: 0, value: 0 })
     }
     machine bounds(
         store: @mutable |model|::ObjectStore,
         snapshot: ByteRead,
         start: u64,
-        count: u64
+        count: u64,
+        variable: bool
     ) -> ByteResult {
         let good: bool = bs_field_bounds(snapshot.length, start, count);
         transition good {
-            true -> reserve(store, snapshot.object, start, count),
+            true -> reserve(store, snapshot.object, start, count, variable),
             _ -> (ByteResult { outcome: ByteOutcome::Bounds, object: 0, length: 0, value: 0 })
         }
     }
@@ -589,11 +602,12 @@ public machine create_buffer_field(
         store: @mutable |model|::ObjectStore,
         backing: u64,
         start: u64,
-        count: u64
+        count: u64,
+        variable: bool
     ) -> ByteResult {
         let at: u64 = store.space.object_count;
         transition at < 64 {
-            true -> commit(store, at, backing, start, count),
+            true -> commit(store, at, backing, start, count, variable),
             _ -> (ByteResult { outcome: ByteOutcome::Capacity, object: 0, length: 0, value: 0 })
         }
     }
@@ -602,19 +616,24 @@ public machine create_buffer_field(
         at: u64,
         backing: u64,
         start: u64,
-        count: u64
+        count: u64,
+        variable: bool
     ) -> ByteResult
         requires at < 64
     {
-        store.space.objects[at] = |model|::Object {
-            value: |model|::Value::BufferField {
-                backing_object: backing,
-                bit_offset: start,
-                bit_length: count
-            },
-            has_next: false,
-            next: 0
+        let field: |model|::Value = match variable {
+            true -> |model|::Value::VariableBufferField {
+                    backing_object: backing,
+                    bit_offset: start,
+                    bit_length: count
+                },
+            false -> |model|::Value::BufferField {
+                    backing_object: backing,
+                    bit_offset: start,
+                    bit_length: count
+                }
         };
+        store.space.objects[at] = |model|::Object { value: field, has_next: false, next: 0 };
         store.space.object_count = at + 1;
         ByteResult {
             outcome: ByteOutcome::Success,
@@ -792,6 +811,8 @@ machine bs_field(
     ) -> FieldRead {
         transition value {
             |model|::Value::BufferField { backing_object, bit_offset, bit_length } ->
+                backing(input, length, unit, store, backing_object, bit_offset, bit_length),
+            |model|::Value::VariableBufferField { backing_object, bit_offset, bit_length } ->
                 backing(input, length, unit, store, backing_object, bit_offset, bit_length),
             _ ->
                 (FieldRead {

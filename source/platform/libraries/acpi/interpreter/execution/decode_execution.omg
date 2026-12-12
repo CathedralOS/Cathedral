@@ -16,6 +16,7 @@ use {integer_helpers}/integers.omg;
 use object_type_execution.omg;
 use namespace_locations.omg;
 use byte_literals.omg;
+use field_operands.omg;
 use package_literals.omg;
 public machine decode_target(
     input: @[u8; 1024],
@@ -126,9 +127,42 @@ public machine decode_stored_term(
 ) -> |execution_model|::ExecutionOutcome {
     let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
     transition {
-        token.outcome == |model|::Outcome::Success && (token.value == 0x0d || token.value == 0x11) -> |byte_literals|::contribute(input, store, unit, frame),
-        token.outcome == |model|::Outcome::Success && (token.value == 0x12 || token.value == 0x13) -> |package_literals|::contribute(input, store, unit, frame),
+        token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
+        token.value == 0x0d || token.value == 0x11 -> |byte_literals|::contribute(input, store, unit, frame),
+        token.value == 0x12 || token.value == 0x13 -> |package_literals|::contribute(input,store,unit,frame),
+        name_token(token.value) -> stored_name(input, store, frame),
         _ -> decode_read(input, store, frame, token)
+    }
+}
+machine name_token(
+    opcode: u64
+) -> bool {
+    |names|::lead_char(opcode) || opcode == 0x5c || opcode == 0x5e || opcode == 0x2e || opcode == 0x2f
+}
+machine stored_name(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame
+) -> |execution_model|::ExecutionOutcome {
+    let found: |execution_names|::NamedResult = |execution_names|::cached_named(input, @store.space, frame);
+    transition {
+        found.outcome != |execution_model|::ExecutionOutcome::Success -> found.outcome,
+        found.object_id >= store.space.object_count || found.object_id >= 64 -> |execution_model|::ExecutionOutcome::MissingObject,
+        _ -> {
+            let value: |model|::Value = store.space.objects[found.object_id].value;
+            let buffered: bool = match value {
+                |model|::Value::BufferField { backing_object, bit_offset, bit_length } -> bit_length > |integers|::integer_bits(frame.size),
+                |model|::Value::VariableBufferField { backing_object, bit_offset, bit_length } -> true,
+                _ -> false
+            };
+            transition buffered {
+                true -> {
+                    let read: |execution_model|::ExecutionOutcome = |field_operands|::buffer(input, store, frame, found.object_id);
+                    decode_commit_cursor(frame, found.next, read)
+                },
+                false -> named_operand(input, store, frame, found, value)
+            }
+        }
     }
 }
 
@@ -149,7 +183,7 @@ machine decode_read(
         frame: @mutable |execution_model|::Frame,
         token: |model|::Read
     ) -> |execution_model|::ExecutionOutcome {
-        let is_named: bool = |names|::lead_char(token.value) || token.value == 0x5c || token.value == 0x5e || token.value == 0x2e || token.value == 0x2f;
+        let is_named: bool = name_token(token.value);
         transition {
             is_named -> named(input, space, frame),
             token.value == 0 -> constant(frame, token.next, 0),
