@@ -671,6 +671,10 @@ Arithmetic targets also accept an Index into a Package, String or Buffer.
 Runtime Buffer size expressions share the same bounded TermArg evaluation as VarPackage.
 [Buffer construction and ACPICA observations](tools/acpi-method-canary/README.md#runtime-buffer-sizes)
 
+Nested Buffer and VarPackage sizes resolve named objects and aliases in their
+declaring scope. Region-backed sizes return a detached Field read request.
+[Named size inputs and outcomes](tools/acpi-method-canary/README.md#sizes-inside-nested-package-initializers)
+
 FromBCD and ToBCD run through the method executor with a null, named or
 local destination. All sixteen width/method combinations matched ACPICA on
 the value or rejection. [BCD source map and method results](source/platform/libraries/acpi/interpreter/bcd-methods.PORT.md)

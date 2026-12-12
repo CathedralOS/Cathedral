@@ -4,6 +4,9 @@ use {aml}/bytes.omg;
 use {aml}/values.omg;
 use execution_model.omg as execution;
 use execution_names.omg;
+use decode_execution.omg;
+use field_operands.omg;
+use named_field_store.omg;
 use generic_targets.omg;
 use generic_values.omg;
 use implicit_integer_operand.omg;
@@ -26,7 +29,7 @@ data Walk [copy] {
 machine read(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
-    frame: @|execution|::Frame,
+    frame: @mutable |execution|::Frame,
     base: |model|::Namespace,
     sized: bool,
     count: u64
@@ -67,7 +70,7 @@ machine read(
 machine walk(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
-    frame: @|execution|::Frame,
+    frame: @mutable |execution|::Frame,
     state: @mutable Walk,
     fuel: u64
 ) -> Parsed
@@ -152,7 +155,7 @@ machine walk(
 machine advance(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
-    frame: @|execution|::Frame,
+    frame: @mutable |execution|::Frame,
     cursor: @mutable Cursor,
     end: u64,
     complete: bool,
@@ -166,9 +169,11 @@ machine advance(
         token.value == 0x11 || token.value == 0x13 -> {
             let body: |model|::Envelope = |bytes|::envelope(input, end, token.next);
             let count: |model|::Read = |bytes|::read_le(input, body.end, body.body, 1);
-            transition body.outcome == |model|::Outcome::Success && count.outcome == |model|::Outcome::Success && count.value >= 0x60 && count.value <= 0x6e {
-                true -> register_size(input, store, frame, cursor, token.value, body, count),
-                false -> ordinary(input, cursor)
+            transition {
+                body.outcome != |model|::Outcome::Success || count.outcome != |model|::Outcome::Success -> ordinary(input, cursor),
+                count.value >= 0x60 && count.value <= 0x6e -> register_size(input, store, frame, cursor, token.value, body, count),
+                |decode_execution|::name_token(count.value) -> named_size(input, store, frame, cursor, token.value, body),
+                _ -> ordinary(input, cursor)
             }
         },
         _ -> ordinary(input, cursor)
@@ -208,52 +213,118 @@ machine register_size(
     let found: |execution|::OperandResult = |generic_targets|::read_generic_target(store, frame, target);
     transition found.outcome == |execution|::ExecutionOutcome::Success {
         false -> found.outcome,
-        true -> {
-            let valid: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, found.operand);
-            transition valid == |execution|::ExecutionOutcome::Success {
-                false -> valid,
+        true -> operand_size(input, store, frame, cursor, opcode, body, token.next, found.operand)
+    }
+}
+machine named_size(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    cursor: @mutable Cursor,
+    opcode: u64,
+    body: |model|::Envelope
+) -> |execution|::ExecutionOutcome {
+    let name: |execution_names|::NamedResult = |execution_names|::find_named(input, @store.space, frame.scope, body.end, body.body);
+    let id: u64 = name.object_id;
+    transition {
+        name.outcome != |execution|::ExecutionOutcome::Success -> name.outcome,
+        id >= 64 || id >= store.space.object_count -> |execution|::ExecutionOutcome::InvalidState,
+        store.space.objects[id].value in |model|::Value::Method -> |execution|::ExecutionOutcome::UnsupportedOpcode,
+        |named_field_store|::is_field(store, id) -> {
+            let size: |execution|::SlotResult = |field_operands|::integer(input, store, frame, id);
+            match size.outcome == |execution|::ExecutionOutcome::Success {
+                true -> apply_size(cursor, opcode, body, size.slot.number, name.next),
+                false -> size.outcome
+            }
+        },
+        _ -> {
+            let data: |model|::ReferenceState = |generic_values|::data_object(@store.space, id);
+            transition data.outcome == |model|::Outcome::Success {
+                false -> |execution_names|::decode_outcome(data.outcome),
                 true -> {
-                    let size: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                    let status: |execution|::ExecutionOutcome = operand_size(
                         input,
-                        frame.source_length,
-                        frame.body.unit,
                         store,
-                        frame.size,
-                        found.operand
+                        frame,
+                        cursor,
+                        opcode,
+                        body,
+                        name.next,
+                        |execution|::Operand::Object { object_id: data.object }
                     );
-                    transition size.outcome == |execution|::ExecutionOutcome::Success {
-                        false -> size.outcome,
+                    match status == |execution|::ExecutionOutcome::UnresolvedRegion {
                         true -> {
-                            let count: |model|::Read = |model|::Read {
-                                outcome: |model|::Outcome::Success,
-                                value: size.slot.number,
-                                next: token.next,
-                                offset: 0
-                            };
-                            let depth: u64 = cursor.value.depth;
-                            transition {
-                                opcode == 0x13 && depth < 8 -> {
-                                    cursor.value = |values|::open_package(cursor.value, body, count);
-                                    cursor.evaluated[depth] = true;
-                                    |execution|::ExecutionOutcome::Success
-                                },
-                                opcode == 0x11 -> {
-                                    let buffer: |model|::Value = |model|::Value::Buffer {
-                                        buffer_storage: |model|::BufferStorage::Source {
-                                            declared_size: count.value,
-                                            buffer_initializer: |model|::Span { unit: frame.body.unit, start: count.next, end: body.end }
-                                        }
-                                    };
-                                    cursor.value = |values|::store(cursor.value, buffer, body.end);
-                                    |execution|::ExecutionOutcome::Success
-                                },
-                                _ -> |execution|::ExecutionOutcome::Depth
-                            }
+                            frame.field_operand = |execution|::FieldOperand::Read { object: data.object };
+                        },
+                        false -> {
                         }
-                    }
+                    };
+                    status
                 }
             }
         }
+    }
+}
+machine operand_size(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    cursor: @mutable Cursor,
+    opcode: u64,
+    body: |model|::Envelope,
+    next: u64,
+    operand: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    let valid: |execution|::ExecutionOutcome = |generic_values|::validate_operand(input, frame.source_length, frame.body.unit, store, operand);
+    transition valid == |execution|::ExecutionOutcome::Success {
+        false -> valid,
+        true -> {
+            let size: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                frame.size,
+                operand
+            );
+            match size.outcome == |execution|::ExecutionOutcome::Success {
+                true -> apply_size(cursor, opcode, body, size.slot.number, next),
+                false -> size.outcome
+            }
+        }
+    }
+}
+machine apply_size(
+    cursor: @mutable Cursor,
+    opcode: u64,
+    body: |model|::Envelope,
+    size: u64,
+    next: u64
+) -> |execution|::ExecutionOutcome {
+    let depth: u64 = cursor.value.depth;
+    transition {
+        opcode == 0x13 && depth < 8 -> {
+            let count: |model|::Read = |model|::Read {
+                outcome: |model|::Outcome::Success,
+                value: size,
+                next: next,
+                offset: 0
+            };
+            cursor.value = |values|::open_package(cursor.value, body, count);
+            cursor.evaluated[depth] = true;
+            |execution|::ExecutionOutcome::Success
+        },
+        opcode == 0x11 -> {
+            let buffer: |model|::Value = |model|::Value::Buffer {
+                buffer_storage: |model|::BufferStorage::Source {
+                    declared_size: size,
+                    buffer_initializer: |model|::Span { unit: cursor.value.unit, start: next, end: body.end }
+                }
+            };
+            cursor.value = |values|::store(cursor.value, buffer, body.end);
+            |execution|::ExecutionOutcome::Success
+        },
+        _ -> |execution|::ExecutionOutcome::Depth
     }
 }
 machine result(
