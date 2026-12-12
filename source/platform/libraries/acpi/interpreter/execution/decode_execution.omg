@@ -57,7 +57,22 @@ machine simple_target(
         !allowed -> (|execution_model|::ExecutionOutcome::InvalidTarget),
         parsed.next <= frame.pc || parsed.next > frame.end -> (|execution_model|::ExecutionOutcome::Truncated),
         selected.outcome != |execution_model|::ExecutionOutcome::Success -> selected.outcome,
-        _ -> contribute(frame, selected)
+        _ -> {
+            // Preserve the real encoded target for grammar and read-side checks.
+            // A host without a debugger accepts a completed write as a discard.
+            let output: bool = operation.value_arity > 0 || (operation.opcode == 0x5b12 && !conditional_source);
+            let ignored: bool = space.debug_output == |model|::DebugOutput::NoDebugger && selected.target in |execution_model|::Target::Debug
+                && output;
+            let destination: |execution_model|::TargetResult = match ignored {
+                true -> |execution_model|::TargetResult {
+                        outcome: selected.outcome,
+                        target: |execution_model|::Target::Null,
+                        next: selected.next
+                    },
+                false -> selected
+            };
+            contribute(frame, destination)
+        }
     }
     machine contribute(
         frame: @mutable |execution_model|::Frame,
@@ -300,7 +315,7 @@ machine decode_read(
             token.value >= 0x68 && token.value <= 0x6e -> argument(input, space, frame, token.next, token.value - 0x68),
             token.value == 0x87 || token.value == 0x8e -> object_query(input, space, frame, token),
             token.value == 0xa0 || token.value == 0xa2 -> branch(input, frame, token),
-            token.value == 0xa3 -> noop(frame, token.next),
+            token.value == 0xa3 || (token.value == 0xcc && space.debug_output == |model|::DebugOutput::NoDebugger) -> noop(frame, token.next),
             token.value == 0xa5 || token.value == 0x9f -> loop_control(frame, token),
             token.value == 0xa1 -> (|execution_model|::ExecutionOutcome::BadEncoding),
             token.value == 0xcc || token.value == 0x86 || token.value == 0x5b23 || token.value == 0x5b24 || token.value == 0x5b25 || token.value == 0x5b26 || token.value == 0x5b27 || token.value == 0x5b31 || token.value == 0x5b32 || token.value == 0x5b33 ->
