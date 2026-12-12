@@ -50,9 +50,7 @@ translation/modification notices and exact upstream licenses remain preserved in
 THIRD_PARTY_NOTICES.md and licenses/rust-osdev/acpi. The pin formats raw u64
 Integers; this adapter normalizes to selected width first, an explicit policy
 difference. The pin accepts Rust UTF-8 Strings; this adapter retains the canonical
-bounded ASCII/NUL-free String profile. Entire do_to_dec_hex_string remains pending:
-argument evaluation, transparent operand references, target coercion/stores,
-context contribution and operation retirement are outside this component.
+bounded ASCII/NUL-free String profile. The data formatter has no frame or target.
 
 Verification distinguishes actual authored Omega checked-interpreter bodies,
 changed expected-body controls, representative constant proofs, and actual
@@ -98,3 +96,8 @@ python3 tools/ports/acpi/aml/object-numeric-strings/inventory.py --check
 ```
 
 The tool README lists the complete behavioral, constant and public replay commands.
+
+The method interpreter now performs explicit String conversion after source
+resolution, using this formatter and the staged byte-result writer.
+[Method fixtures](../../../../../tools/acpi-method-canary/README.md#explicit-numeric-string-conversion)
+cover scalar and object operands, target replacement and capacity refusal.

@@ -477,6 +477,10 @@ operands and checks named-target replacement and failed Package conversion.
 The [fixture and ACPICA results](tools/acpi-method-canary/README.md#explicit-buffer-conversion)
 record the bytes and retained target.
 
+The same interpreter runs `ToDecimalString` and `ToHexString` against the
+[pinned numeric formats and ACPICA fixtures](tools/acpi-method-canary/README.md#explicit-numeric-string-conversion),
+including bounded expansion and a named target.
+
 ACPI-005 native coverage includes the integer opcode dispatcher at 32 and 64 bits, divide-by-zero, width-limited shifts and BCD boundaries. See the [scalar cases](tools/acpi-operator-canary/scalar_checks.omg).
 The [native method canary](tools/acpi-method-canary/README.md) also loads and
 executes a 214-byte AML term list through the public program API. Native SizeOf

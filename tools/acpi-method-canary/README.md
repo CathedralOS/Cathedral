@@ -60,7 +60,7 @@ object store and a discarded literal.
 
 ## Explicit Buffer conversion
 
-A separate 117-byte AML payload exercises opcode 0x96 through the same public
+A 117-byte AML payload exercises opcode 0x96 through the same public
 program entry. Assemble this fixture with ACPICA 20250404 and `iasl -oa` to
 preserve the conversion instructions.
 
@@ -94,3 +94,31 @@ conversion helper.
 
 Two direct retirement checks reject a malformed parent operation and a full
 object store. Both preserve the integer target and the allocation count.
+
+## Explicit numeric String conversion
+
+The canary appends the following 130-byte AML payload to the explicit Buffer
+fixture. ACPICA 20250404 assembled the SSDT with `iasl -oa`.
+
+```asl
+DefinitionBlock ("", "SSDT", 2, "CATH", "NUMTEXT", 1) {
+    Name (TARG, One)
+    Name (BYTS, Buffer () { 0, 0x0A, 0xFF })
+    Method (DINT, 1) { Return (ToDecimalString (Arg0)) }
+    Method (HINT, 1) { Return (ToHexString (Arg0)) }
+    Method (DBUF, 0) { ToDecimalString (BYTS, Local0) Return (Local0) }
+    Method (HBUF, 0) { Return (ToHexString (BYTS)) }
+    Method (HTXT, 0) { ToHexString ("012x", TARG) Return (TARG) }
+    Name (BIGB, Buffer (65) {})
+    Method (HOVF, 0) { Return (ToHexString (BIGB, TARG)) }
+    Method (HGET, 0) { Return (TARG) }
+}
+```
+
+Both interpreters returned decimal `4294967338`, hexadecimal `0x2A`,
+byte lists `0,10,255` and `0x00,0x0A,0xFF`, and the original String
+`012x` through the named target. With 32-bit Integers the native canary
+returned `42` for DINT(0x10000002A).
+
+ACPICA returned 324 characters for HOVF. Cathedral’s 256-byte result limit
+rejects this expansion, and HGET confirms the original target survives.

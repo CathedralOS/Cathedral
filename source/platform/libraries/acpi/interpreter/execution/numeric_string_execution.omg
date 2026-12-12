@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 explicit numeric strings use per-byte Buffer formatting.
+use {aml}/model.omg;
+use {aml}/object_numeric_strings.omg as numeric;
+use {aml}/object_references.omg;
+use {integer_helpers}/string_numbers.omg;
+use execution_model.omg as execution;
+use byte_result.omg;
+use named_store.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    operand: |execution|::Operand,
+    target: |execution|::Target,
+    format: |string_numbers|::NumberFormat
+) -> |execution|::ExecutionOutcome {
+    transition operand {
+        |execution|::Operand::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+        |execution|::Operand::Integer { number } -> {
+            let result: |numeric|::NumericStringResult = |numeric|::from_integer(number, frame.size, format);
+            finish(input, store, frame, target, result)
+        },
+        |execution|::Operand::Object { object_id } -> {
+            let source: |model|::ReferenceState = |object_references|::unwrap_transparent(@store.space, object_id, 64);
+            transition source.outcome {
+                |model|::Outcome::Success -> {
+                    let result: |numeric|::NumericStringResult = |numeric|::convert(
+                        input,
+                        frame.source_length,
+                        frame.body.unit,
+                        store,
+                        source.object,
+                        frame.size,
+                        format
+                    );
+                    finish(input, store, frame, target, result)
+                },
+                |model|::Outcome::ReferenceCycle -> |execution|::ExecutionOutcome::ReferenceCycle,
+                |model|::Outcome::WorkLimit -> |execution|::ExecutionOutcome::WorkLimit,
+                _ -> |execution|::ExecutionOutcome::InvalidState
+            }
+        }
+    }
+}
+
+machine finish(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    target: |execution|::Target,
+    result: |numeric|::NumericStringResult
+) -> |execution|::ExecutionOutcome {
+    transition result {
+        |numeric|::NumericStringResult::String { length, bytes } -> |byte_result|::explicit(input, store, frame, target, true, length, bytes),
+        |numeric|::NumericStringResult::Failure { reason } -> |named_store|::conversion_outcome(reason)
+    }
+}
