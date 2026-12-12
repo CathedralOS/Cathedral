@@ -606,3 +606,17 @@ latest value. Invocation exit removes the binding. A truncated flags byte or
 a second field that exceeds the object limit leaves the declaration
 uninstalled. Actual indexed reads and banked writes stop at UnresolvedRegion
 in Cathedral. [Method fixture](indirect_method_fields.omg)
+
+## Device results from named package members
+
+DerefOf on a package Index resolves a NameString member using its declaration
+scope. A returned Device keeps its stable object ID. The result quota charges
+one object and zero logical bytes. The 122-byte test DSDT compares the returned
+ID with the declared device, checks the zero-object limit and exercises a
+separate field read that requires a region service. Changing the forward name
+to a missing name gives MissingObject.
+
+The original 195-byte TermList in the pinned Rust forward-reference test
+selects the later LATE device from another scope. GET0 returns Device, TYP0
+returns 6 and SIZ0 rejects the unsized operand.
+[Native checks](device_result.omg) · [Upstream runner](upstream/README.md#named-methods-in-pinned-fixtures)

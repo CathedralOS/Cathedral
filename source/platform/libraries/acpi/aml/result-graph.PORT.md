@@ -32,7 +32,8 @@ immutable source span are charged separately. String terminators and inactive
 arena bytes are excluded. These are graph quotas, not the size of a recursively
 serialized package expansion.
 
-Integer and Uninitialized payloads are structurally inert. Uninitialized Package
+Integer, Device and Uninitialized payloads are structurally inert. A Device
+contains its type tag and consumes one object and zero bytes of result quota. Uninitialized Package
 padding remains representable; this validation does not permit its use as an
 AML operand. Lexical NameReference descriptors retain validated bounded names
 and absolute declaration scopes without namespace lookup, so forward names stay

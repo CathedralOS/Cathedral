@@ -67,8 +67,8 @@ The sibling _HID method returned the eight String bytes for "ELAN0630".
 The 195-byte forward-reference fixture from `package_name_references.rs`
 declares its package before the target Device. From a different scope, both
 engines returned 6 (Device) for TYP0. Both rejected SizeOf on that Device.
-GET0 reached the returned Device boundary: Cathedral reported UnsupportedValue
-and ACPIExec’s debugger reported AE_TYPE. [Per-fixture results](../../../source/platform/libraries/acpi/test-scenarios.json)
+GET0 returns the Device object in Cathedral and the pinned Rust interpreter.
+ACPIExec’s debugger reported AE_TYPE for that return. [Per-fixture results](../../../source/platform/libraries/acpi/test-scenarios.json)
 
 ### Root MAIN methods
 

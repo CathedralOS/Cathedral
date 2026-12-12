@@ -37,11 +37,35 @@ public machine retire(
                     }
                 },
                 |model|::Value::Reference { kind, object_id } ->
-                    match kind == |model|::ReferenceKind::RefOf || kind == |model|::ReferenceKind::Index {
-                        true -> read(input, store, frame, object_id, kind == |model|::ReferenceKind::RefOf),
-                        false -> |execution|::ExecutionOutcome::UnsupportedValue
+                    match kind {
+                        |model|::ReferenceKind::RefOf -> read(input, store, frame, object_id, true),
+                        |model|::ReferenceKind::Index -> indexed(input, store, frame, object_id),
+                        _ -> |execution|::ExecutionOutcome::UnsupportedValue
                     },
                 _ -> |execution|::ExecutionOutcome::UnsupportedValue
+            }
+    }
+}
+// A NameString package member retains its declaration scope, even when a
+// method in another scope dereferences the Index result after table loading.
+machine indexed(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    id: u64
+) -> |execution|::ExecutionOutcome {
+    transition id < store.space.object_count && id < 64 {
+        false -> |execution|::ExecutionOutcome::InvalidState,
+        true ->
+            match store.space.objects[id].value {
+                |model|::Value::NameReference { name, scope } -> {
+                    let found: |model|::Lookup = |execution_names|::execution_lookup(@store.space, name, scope);
+                    transition found.outcome == |model|::Outcome::Success {
+                        true -> read(input, store, frame, found.object, false),
+                        false -> |execution_names|::decode_outcome(found.outcome)
+                    }
+                },
+                _ -> read(input, store, frame, id, false)
             }
     }
 }
