@@ -10894,8 +10894,16 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   channel at the same deadline. During concurrent builds, the parent cancelled
   an inner Matrix before its control handshake completed. On a dedicated CPU
   the pressure sequence passed at 427 ms from key to scanout and both private
-  colors survived cold boot. The cause of the cancellation under contention
-  remains open.
+  colors survived cold boot. A two-guest run pinned to the same CPU reproduced
+  the cancellation at launch stage 12. The parent expired the first owner reply
+  on a child capped at 20 ms per 100 ms. The parent now allows 1,500 ticks for
+  that child and 300 for uncapped children. The broker's subsequent handshake
+  receives its own window. With the revised Matrix, two contended runs each
+  reached seven owner-control openings without a stage-12 cancellation. One
+  later returned 422 at the Colors staged-paint probe. The other passed that
+  probe and reached storage stall mode 2 before the host capture timed out.
+  A dedicated-CPU fresh/cold pair verified nested focus, subtree recovery and
+  both saved colors (1,462 ms from key to verified scanout).
   The cursor and drawing fixtures also boot with an empty executable catalogue.
   Each reads Matrix and its rendering client from two installed objects, with
   storage withheld from the rendering client. On q35, cursor verified all 20
