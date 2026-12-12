@@ -178,8 +178,8 @@ defined by the [QEMU EDU specification](https://www.qemu.org/docs/master/specs/e
 
 ## Firmware BAR discovery
 
-The [UEFI probe](firmware/main.omg) scans function zero of all 32 bus-zero
-slots. It calls the boot platform's actual PCI configuration code before a
+The [UEFI probe](firmware/main.omg) scans all 32 bus-zero slots and each
+populated multifunction device. It calls the boot platform's actual PCI configuration code before a
 driver takes the device. The platform reads the BAR0 sizing mask with address
 decoding, bus mastering and INTx disabled, restores and reads back BAR0, and
 restores the original command word with bus mastering clear. Config writes
@@ -237,3 +237,16 @@ For the multifunction case, use `-device pci-testdev,addr=02.0,multifunction=on
 produce exit 39 and retain both sets of original configuration values. Status 35 means
 the guest observed a restoration mismatch. Userspace admission and interrupt
 waiter retirement still require the dedicated Cathedral guest profile.
+
+### Guest register transfers
+
+The EFI guest calls the [platform register interface](../../source/kernel/boot/uefi/interrupts/edu_mmio.omg)
+on the endpoint returned by PCI discovery. Each allowed transfer uses one
+aligned four-byte external access. The probe enables memory decoding, masks
+INTx and verifies that bus mastering stays clear. It reads the device ID,
+writes `0x396c08e1` to liveness, observes `0xc693f71e` and restores the
+previous value. It raises IRQ status bits `0x21`, acknowledges bit zero,
+observes `0x20` and clears the remaining status. Byte and unaligned writes,
+writes to the ID, reads from the raise register and writes to DMA control
+are refused. The guest restores and reads back the PCI command word before
+reporting success. These checks run at each single-device placement above.
