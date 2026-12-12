@@ -417,6 +417,10 @@ search predicate across namespace, interpreter and routing lookups.
 Three pinned numeric BufferField DerefOf tests now run at both widths with
 explicit-reference controls. [Reference and Integer operands](tools/acpi-method-canary/upstream/README.md#root-main-methods)
 
+If and While convert String and Buffer predicates at the DSDT integer width.
+Method and table-scope checks cover skipped Else arms and predicate reevaluation.
+[Branch results and pin differences](source/platform/libraries/acpi/interpreter/execution/PORT.md#integer-conversion-in-if-and-while-predicates)
+
 Two original uACPI local-reference examples now have permanent module and method
 checks, alongside direct-increment and double-dereference controls.
 [Cathedral, Rust and ACPICA results](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
