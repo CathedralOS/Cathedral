@@ -22,6 +22,7 @@ use field_operands.omg;
 use package_literals.omg;
 use match_execution.omg;
 use supername_operands.omg;
+use table_requests.omg;
 use region_declarations.omg;
 use scope_execution.omg;
 use name_declarations.omg;
@@ -161,6 +162,7 @@ public machine decode_term(
     transition {
         |match_execution|::expects_code(frame) -> |match_execution|::read_code(input, frame),
         |supername_operands|::expects_location(frame, token.value) -> |supername_operands|::location(input, space, frame, token),
+        |table_requests|::expects_name(frame) -> load_source(input, space, frame, token),
         _ -> decode_read(input, space, frame, token)
     }
 }
@@ -181,6 +183,7 @@ public machine decode_stored_term(
         |match_execution|::expects_code(frame) -> |match_execution|::read_code(input, frame),
         token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
         |supername_operands|::expects_location(frame, token.value) -> |supername_operands|::location(input, store, frame, token),
+        |table_requests|::expects_name(frame) -> load_source(input, store, frame, token),
         declaration && unit != frame.body.unit -> |execution_model|::ExecutionOutcome::SourceUnit,
         declaration && (frame.end > frame.source_length || frame.source_length > 1024 || store.space.count > 32 || store.space.object_count > 64) ->
             |execution_model|::ExecutionOutcome::InvalidState,
@@ -263,6 +266,32 @@ machine name_token(
     opcode: u64
 ) -> bool {
     |names|::lead_char(opcode) || opcode == 0x5c || opcode == 0x5e || opcode == 0x2e || opcode == 0x2f
+}
+// DefLoad takes a NameString, including an alias to a region. Keep its
+// identity without invoking methods or issuing field reads while parsing.
+machine load_source(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    token: |model|::Read
+) -> |execution_model|::ExecutionOutcome {
+    transition {
+        token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
+        !name_token(token.value) -> |execution_model|::ExecutionOutcome::BadEncoding,
+        _ -> {
+            let found: |execution_names|::NamedResult = |execution_names|::cached_named(input, @store.space, frame);
+            transition found.outcome == |execution_model|::ExecutionOutcome::Success {
+                true -> {
+                    let status: |execution_model|::ExecutionOutcome = |operands|::contribute_operand(
+                        frame,
+                        |execution_model|::Operand::Object { object_id: found.object_id }
+                    );
+                    decode_commit_cursor(frame, found.next, status)
+                },
+                false -> found.outcome
+            }
+        }
+    }
 }
 machine stored_name(
     input: @[u8; 1024],

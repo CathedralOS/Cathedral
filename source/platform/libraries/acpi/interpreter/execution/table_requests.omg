@@ -6,6 +6,8 @@ use {aml}/implicit_conversions.omg as conversions;
 use execution_model.omg as execution;
 use generic_values.omg;
 use named_store.omg;
+use operands.omg;
+use supername_operands.omg;
 
 public machine load_table(
     input: @[u8; 1024],
@@ -50,5 +52,36 @@ public machine load_table(
                 false -> parameter
             }
         }
+    }
+}
+
+public machine expects_name(
+    frame: @|execution|::Frame
+) -> bool {
+    let op: |execution|::Operation = |operands|::current_operation(frame);
+    op.opcode == 0x5b20 && op.count == 0
+}
+
+// ACPI 6.6 19.6.77. A live region needs an independently granted reader.
+// A Buffer has no hardware dependency but installing it during a method
+// requires the active Program's table installer.
+public machine load(
+    store: @|model|::ObjectStore,
+    source: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    let found: |execution|::ValueResult = |supername_operands|::object(store, source);
+    transition found.outcome == |execution|::ExecutionOutcome::Success {
+        false -> found.outcome,
+        true ->
+            match found.value {
+                |model|::Value::Buffer { buffer_storage } -> |execution|::ExecutionOutcome::UnresolvedService,
+                |model|::Value::FieldUnit { binding, declaration, field } -> |execution|::ExecutionOutcome::UnresolvedRegion,
+                |model|::Value::OperationRegion { space, base, length, scope } ->
+                    match space == 0 {
+                        true -> |execution|::ExecutionOutcome::UnresolvedRegion,
+                        false -> |execution|::ExecutionOutcome::UnsupportedValue
+                    },
+                _ -> |execution|::ExecutionOutcome::UnsupportedValue
+            }
     }
 }
