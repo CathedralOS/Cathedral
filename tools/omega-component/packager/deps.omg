@@ -463,10 +463,30 @@ ensures result <= s.length {
     }
 }
 
+machine hash_boundaries() -> bool {
+    // The 56-byte FIPS vector needs an extra block for the length field.
+    let padded: |sha|::DigestHex = |sha|::sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+    // Cross a block boundary mid-update, then finish exactly at 128 bytes.
+    let block: @[u8] = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    mutable st: |sha|::Sha256 = |sha|::sha256_init();
+    |sha|::sha256_update(@mutable st, "0123456789abcdef");
+    |sha|::sha256_update(@mutable st, block);
+    |sha|::sha256_update(@mutable st, "0123456789abcdef0123456789abcdef0123456789abcdef");
+    let split: |sha|::DigestHex = |sha|::sha256_finish_hex(@mutable st);
+    mutable aligned: |sha|::Sha256 = |sha|::sha256_init();
+    |sha|::sha256_update(@mutable aligned, block);
+    |sha|::sha256_update(@mutable aligned, block);
+    let direct: |sha|::DigestHex = |sha|::sha256_finish_hex(@mutable aligned);
+    padded.ok && split.ok && direct.ok && bytes_eq(@direct.hex[..], @split.hex[..])
+        && bytes_eq(@padded.hex[..], "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+        && bytes_eq(@split.hex[..], "b320e85978db05134003a2914eebddd8d3b8726818f2e2c679e1898c721562a9")
+}
+
 public machine run_self_tests() -> bool
 reaches none {
     let d1: |sha|::DigestHex = |sha|::sha256_hex("abc");
-    let ok1: bool = bytes_eq(@d1.hex[..], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    let ok1: bool = d1.ok && bytes_eq(@d1.hex[..], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        && hash_boundaries();
 
     mutable n1: PathBuf;
     let ok2a: bool = normalize_path("/repo/source/dist/app/../../platform/lib/", @mutable n1);
