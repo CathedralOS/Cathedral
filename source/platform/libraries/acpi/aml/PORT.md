@@ -327,6 +327,12 @@ inside PCI0 hid the outer interrupt-link Device. The q35 query rejected the
 incomplete eight-link namespace. Renaming only that field to ZFLD restored
 the routes for devices 1 and 2.
 
+The reader also recognizes CreateField with a named Buffer and literal bit
+offset and length. An 8,530-byte q35 DSDT variation containing this form
+preserved GSI 21 for device 1 and GSI 16 for device 25. The bounded loader
+rejects zero-length and out-of-range fields before publishing their names.
+[Variable field methods](../../../../../tools/acpi-method-canary/README.md#variable-width-buffer-fields)
+
 ### Alias source lookup
 
 The loader searches from the declaring scope for a bare source NameSeg. An

@@ -345,3 +345,18 @@ The narrow-width native control reads 0xffffffff for Ones. Full-store,
 truncated input, mismatched source unit and invalid parent checks preserve
 the cursor and store. A discarded valid literal consumes no object slots.
 Dynamic counts and executable element expressions remain open.
+
+## Variable-width buffer fields
+
+Cathedral and ACPIExec 20250404 ran the same ten methods with 32-bit and
+64-bit DSDT Integer widths. CreateField reads return a Buffer for fields of
+1, 12 and 72 bits. A fixed QWord field returns an eight-byte Buffer at the
+32-bit Integer width and 0x11F0DEBC9A785634 at the 64-bit width.
+[Method fixture](general_buffer_fields.omg)
+
+The 12-bit field starts at bit 4. It reads as 41 03, reports ObjectType 14
+and adds to One as 0x342. Storing 0x5432 returns 32 04 on the next read.
+The backing bytes begin 22 43 56, preserving neighboring bits. Two separate
+arithmetic controls produce 0x11 for One plus the String "10" and 0x1222
+for subtracting one Buffer from another. Zero width, an out-of-range end,
+a dynamic width and a truncated width operand all leave the namespace empty.
