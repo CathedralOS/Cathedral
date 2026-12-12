@@ -383,3 +383,24 @@ transparent-reference operands, the ACPI Table 19.31 descriptions, the
 configured integer width and transactional result storage. Firmware-provider
 field evaluation and the aggregate ACPI-005 port remain open.
 [Execution fixtures](../../../../../tools/acpi-method-canary/README.md#concatenate)
+
+## Arithmetic and logical methods
+
+The native method canary runs 32 original named AML methods at both DSDT
+integer widths. The two declaration lists were assembled without constant
+folding. Named operands 22 and 5 distinguish both Divide destinations. Other
+methods exercise all twelve binary arithmetic and bitwise operations, the
+three unary operations, all nine logical operations, a Local destination,
+integer wrap, a shift by 64, zero-bit search, and String and Buffer ordering.
+Each expected integer matched ACPICA 20250404 at both widths.
+
+The 64-bit interpreter from the pinned Rust source agreed on 24 of 32
+methods. Its Divide destinations held quotient then remainder. A left shift
+by 64 returned the original 22. The two bit searches, the zero search and
+bitwise Not returned an internal argument-type error. Comparing a one-byte
+buffer containing FF against a two-byte zero buffer returned false. Cathedral
+and ACPICA returned true for this comparison, stored remainder 2 before
+quotient 4, and returned zero for the over-width shift. The four unary
+results were 5, 2, 0 and the width-limited complement of 5.
+
+[Original AML and expected values](../../../../../tools/acpi-method-canary/pinned_operators.omg)
