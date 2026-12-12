@@ -116,3 +116,21 @@ value while preserving prior execution effects and diagnostics. The completed
 [ACPI-006 resource audit](resource-limits.PORT.md) records the precise bounded Program profile
 and low-level API boundary. No upstream source anchor is promoted by this
 original composition.
+
+## Optional named evaluation
+
+The caller supplies an absolute path, up to seven arguments and a method
+step budget. A name missing from an existing level returns `Absent`. A
+missing ancestor reports its first missing level. If a method exists, the
+caller receives the execution outcome, step count and fault offset, including
+a failure to resolve a different name in the method body. Ordinary named
+objects and aliases return an identity in the owning Program. This permits
+inspection of a FieldUnit descriptor without issuing a region read.
+
+A 132-byte original DSDT compared optional evaluation at the Rust pin for an
+integer, its alias, a one-argument method, a device, a region, a field, two
+missing leaves, a missing ancestor and a method that refers to a missing
+object. ACPICA 20250404 also returned 42 and 49 for the method and alias and
+reported AE_NOT_FOUND inside the failing method. The Cathedral suite checks
+both DSDT Integer widths. Native host methods require the firmware identity
+policy and an adapter. [Executable fixture](../../../../../tools/acpi-method-canary/optional_evaluation.omg)
