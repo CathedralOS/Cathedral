@@ -436,6 +436,9 @@ PCI_Config regions expose their scope-local AML address properties with individu
 Table initializers retain the unresolved Field request when a primary or secondary
 definition block rolls back, including nested AML Loads. [Request and rollback checks](source/platform/libraries/acpi/pipeline/PORT.md#field-requests-during-table-initialization)
 
+Notify retains its resolved receiver and event value, including private method
+names and failed definition blocks. [Receiver snapshots](source/platform/libraries/acpi/interpreter/execution/PORT.md#notification-receivers-at-the-service-boundary)
+
 Stall, Sleep and Fatal expose their evaluated requests to the caller after method
 or table-initializer failure. [Argument units and native checks](source/platform/libraries/acpi/interpreter/execution/PORT.md#arguments-at-the-timing-and-fatal-service-boundary)
 

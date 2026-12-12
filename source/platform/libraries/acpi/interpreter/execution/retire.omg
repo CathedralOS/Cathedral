@@ -1,3 +1,4 @@
+use {aml}/namespace.omg;
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Retire a completed scalar/control operation. Divide writes remainder then
 // quotient in AML grammar order. Namespace side effects are not rolled back.
@@ -140,15 +141,39 @@ public machine retire_operation(
     machine notify(
         input: @[u8; 1024],
         store: @|model|::ObjectStore,
-        frame: @|execution_model|::Frame,
+        frame: @mutable |execution_model|::Frame,
         op: |execution_model|::Operation
     ) -> |execution_model|::ExecutionOutcome {
         let target: |execution_model|::ValueResult = |supername_operands|::object(store, op.operands[0]);
         transition {
             target.outcome != |execution_model|::ExecutionOutcome::Success -> target.outcome,
-            target.value in |model|::Value::Device || target.value in |model|::Value::Processor || target.value in |model|::Value::ThermalZone ->
-                integer_service(input, store, frame, op.operands[1]),
+            target.value in |model|::Value::Device -> notice(input, store, frame, target.object, |model|::LevelKind::Device, op.operands[1]),
+            target.value in |model|::Value::Processor -> notice(input, store, frame, target.object, |model|::LevelKind::Processor, op.operands[1]),
+            target.value in |model|::Value::ThermalZone -> notice(input, store, frame, target.object, |model|::LevelKind::ThermalZone, op.operands[1]),
             _ -> |execution_model|::ExecutionOutcome::UnsupportedValue
+        }
+    }
+    machine notice(
+        input: @[u8; 1024],
+        store: @|model|::ObjectStore,
+        frame: @mutable |execution_model|::Frame,
+        object: u64,
+        kind: |model|::LevelKind,
+        operand: |execution_model|::Operand
+    ) -> |execution_model|::ExecutionOutcome {
+        let value: |execution_model|::SlotResult = scalar_operand(input, store, frame, operand);
+        transition value.outcome == |execution_model|::ExecutionOutcome::Success {
+            true -> {
+                let primary: |model|::Lookup = |namespace|::primary_name(@store.space, object, 0);
+                frame.host_request = |execution_model|::HostRequest::Notify {
+                    kind: kind,
+                    named: primary.outcome == |model|::Outcome::Success,
+                    path: primary.path,
+                    value: value.slot.number
+                };
+                |execution_model|::ExecutionOutcome::UnresolvedService
+            },
+            false -> value.outcome
         }
     }
     machine host_service(
@@ -197,19 +222,6 @@ public machine retire_operation(
                     _ -> |execution_model|::HostRequest::None
                 },
             _ -> |execution_model|::HostRequest::None
-        }
-    }
-    // Notify also requires a successfully evaluated Integer.
-    machine integer_service(
-        input: @[u8; 1024],
-        store: @|model|::ObjectStore,
-        frame: @|execution_model|::Frame,
-        operand: |execution_model|::Operand
-    ) -> |execution_model|::ExecutionOutcome {
-        let value: |execution_model|::SlotResult = scalar_operand(input, store, frame, operand);
-        match value.outcome == |execution_model|::ExecutionOutcome::Success {
-            true -> |execution_model|::ExecutionOutcome::UnresolvedService,
-            false -> value.outcome
         }
     }
     machine integer_conversion_retirement(
