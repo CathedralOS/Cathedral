@@ -11,11 +11,11 @@ build/tools/harness/omega-program --boot "$PWD" "$OMEGA_BIN" linux_x86_64 omega-
 
 The [profile](../../../../tools/boot-harness-rs/profiles/omega-apps.json)
 starts a [supervisor](../supervision/process/scenarios/apps.omg). The
-[Colors fixture](process/colors.omg) borrows only the Colors launch. The
-[Notes fixture](process/notes.omg) gets only Notes after the first subtree
+[Colors fixture](colors/main.omg) borrows only the Colors launch. The
+[Notes fixture](notes/main.omg) gets only Notes after the first subtree
 is collected. Both start the same native programs as the desktop.
 
-[Application admission](process/application.omg) installs the Matrix connector
+[Application admission](support/application.omg) installs the Matrix connector
 before spawn. The app receives zero startup endpoints, opens owner control
 and acquires interaction and storage through the runtime. The fixture owns
 synthetic storage, display and input. The guest kernel issues the native
@@ -26,7 +26,7 @@ gate and enforces task, memory and IPC authority.
 | [Colors](../../applications/colors/README.md) | Hold the save, accept the record and return an I/O error. Send Enter to reconcile. In a separate round, close owner control and reject the save. | The peer sees one MC01 mutation per round. Owner queries progress during the save. The screen stays blue with a red indicator until readback confirms amber. |
 | [Notes](../../applications/notes/README.md) | Load and edit a short record, repeat with owner disconnect, then edit a 239-byte document. | The published NTS1 bytes include the edit. A pending save preserves the dirty state. The fixture checks owner responses, image contents and wake behavior. |
 
-The [Colors storage fixture](process/colors/storage.omg) starts with blue
+The [Colors storage fixture](colors/storage.omg) starts with blue
 at revision 1. It checks the scoped publish request and all six MC01 bytes
 plus zero padding. In the first round it retains the submitted bytes as
 revision 2 even though the caller receives `IO_ERROR`. After another Enter,
@@ -48,3 +48,18 @@ reply endpoint closure and reconciliation. The supervised guest keeps
 the storage connection open and returns an explicit error. Use
 `desktop-colors`, `notes-test` and `notes-recovery-test` for cold
 persistence, live provider replacement and the desktop display.
+
+## Rebuilding one fixture
+
+The [Colors wrapper](native-colors/build.omg) selects the provider in
+[`colors/`](colors/build.omg) and the [Notes wrapper](native-notes/build.omg)
+selects the provider in [`notes/`](notes/build.omg). Both use
+[shared admission and test helpers](support/build.omg). The other six
+[lab providers](process/main.omg) can change independently of these apps.
+
+After a warm run, change a Colors assertion and repeat `omega-apps-test`.
+The harness should compile only the Colors fixture and still execute both
+apps. Check `inputs.tsv` and `receipt.json` under
+`build/omega-component/distribution/lab/omega-harnesses/native-notes/`.
+The inputs should include `notes/` and `support/`, and the receipt should
+keep its modification time. An edit under `support/` invalidates both fixtures.

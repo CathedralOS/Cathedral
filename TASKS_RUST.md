@@ -54,18 +54,26 @@ now accepts intervening Notes diagnostics and rejects missing, reversed
 or overlapping evidence. Both self-tests, formatting and source layout
 passed with 813 Omega edges and zero Rust edges.
 
-The [Colors storage fixture](source/distribution/lab/omega-harnesses/process/colors/storage.omg)
+The [Colors storage fixture](source/distribution/lab/omega-harnesses/colors/storage.omg)
 now retains the submitted MC01 bytes and returns `IO_ERROR` in the
 owner-connected case. Another Enter must bind, list and read without a
 second publish. Before readback, the owner still sees blue at revision 1
 and the error. Afterward it sees amber at revision 2 with the error cleared.
 A local stale-revision control returned `FAIL suite=3 step=39` even with
 the correct amber bytes. The owner-disconnect case still rejects the write.
-The restored suite passed twice with Omega `a2c7dfc721a` on QEMU TCG,
-taking 64.26 s with the fixture rebuild and 20.44 s warm. Both builds
-currently include all lab fixtures in their inputs. The four hosted
-suites passed with verified native builds. Formatting and source layout
-passed with 813 Omega edges and zero Rust edges.
+On #908 the restored suite passed twice with Omega `a2c7dfc721a` on
+QEMU TCG, taking 64.26 s with the fixture rebuild and 20.44 s warm.
+The four hosted suites passed with verified native builds.
+
+[Independent fixture packages](source/distribution/lab/omega-harnesses/README.md#rebuilding-one-fixture)
+reduced the same Colors rebuild and guest run to 43.44 s. The stale
+revision still failed at step 39. The Notes receipt stayed byte-identical
+with its original timestamp through both edits. In a disposable copy,
+changes to either app fixture were isolated, changes to the common
+helpers reached both apps and the peer, and an edit to the peer left
+both apps unchanged. The other six fixture libraries compiled for Linux
+x86-64. Their guest scenarios were not run. Format checks and source
+layout passed with 824 Omega edges and zero Rust edges.
 
 Hosted Colors and Notes also passed in Psi and native execution. The
 hosted scenarios below exercise a missing reply after commit by closing
