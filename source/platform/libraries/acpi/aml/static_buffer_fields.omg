@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 section 20.2.5.2. Load-time buffer fields with literal offsets.
+use model.omg;
+use names.omg;
+use namespace.omg;
+use values.omg;
+use byte_storage.omg;
+use loader.omg;
+
+public machine install(
+    input: @[u8; 1024],
+    load: @mutable |model|::LoadState,
+    op: |model|::Read
+) -> |model|::Outcome {
+    let raw: |model|::PathResult = |names|::namestring(input, load.end, op.next);
+    transition {
+        raw.outcome != |model|::Outcome::Success -> |loader|::fail(load, raw.outcome, raw.offset),
+        raw.value.count == 0 -> |loader|::fail(load, |model|::Outcome::InvalidName, op.next),
+        _ -> {
+            let found: |model|::Lookup = |namespace|::search(load.space, raw.value, load.scope);
+            transition found.outcome == |model|::Outcome::Success {
+                false -> |loader|::fail(load, found.outcome, op.next),
+                true -> bounds(input, load, op.value, found.object, raw.next)
+            }
+        }
+    }
+}
+
+machine bounds(
+    input: @[u8; 1024],
+    load: @mutable |model|::LoadState,
+    opcode: u64,
+    backing: u64,
+    at: u64
+) -> |model|::Outcome {
+    let offset: |model|::Read = |values|::integer(input, load.end, at);
+    transition offset.outcome == |model|::Outcome::Success {
+        false -> |loader|::fail(load, offset.outcome, offset.offset),
+        true ->
+            match opcode {
+                0x8d -> target (input, load, backing, offset.value, 1, offset.next),
+                _ ->
+                    match offset.value < 256 {
+                        true -> target (input, load, backing, offset.value * 8, fixed_width(opcode), offset.next),
+                        false -> |loader|::fail(load, |model|::Outcome::BadEncoding, at)
+                    }
+            }
+    }
+}
+machine fixed_width(
+    opcode: u64
+) -> u64 {
+    match opcode {
+        0x8a -> 32,
+        0x8b -> 16,
+        0x8c -> 8,
+        0x8f -> 64,
+        _ -> 0
+    }
+}
+machine target(
+    input: @[u8; 1024],
+    load: @mutable |model|::LoadState,
+    backing: u64,
+    start: u64,
+    width: u64,
+    at: u64
+) -> |model|::Outcome {
+    let name: |model|::PathResult = |loader|::declared_name(input, load.end, at, load.scope);
+    transition {
+        name.outcome != |model|::Outcome::Success -> |loader|::fail(load, name.outcome, name.offset),
+        backing >= load.space.object_count || backing >= 64 -> |loader|::fail(load, |model|::Outcome::InvalidState, at),
+        _ -> {
+            let object: |model|::Value = load.space.objects[backing].value;
+            match object {
+                |model|::Value::Buffer { buffer_storage } ->
+                    match buffer_storage {
+                        |model|::BufferStorage::Source { declared_size, buffer_initializer } -> publish(input, load, backing, start, width, name),
+                        _ -> |loader|::fail(load, |model|::Outcome::UnsupportedSyntax, at)
+                    },
+                _ -> |loader|::fail(load, |model|::Outcome::UnsupportedSyntax, at)
+            }
+        }
+    }
+}
+machine publish(
+    input: @[u8; 1024],
+    load: @mutable |model|::LoadState,
+    backing: u64,
+    start: u64,
+    width: u64,
+    name: |model|::PathResult
+) -> |model|::Outcome {
+    let declaration: u64 = load.at;
+    mutable staged: |model|::ObjectStore;
+    staged.space = load.space;
+    let result: |byte_storage|::ByteResult = |byte_storage|::create_buffer_field(input, load.end, load.unit, @mutable staged, backing, start, width);
+    transition result.outcome {
+        |byte_storage|::ByteOutcome::Success -> {
+            let bound: |model|::NamespaceResult = |namespace|::bind(staged.space, name.value, result.object);
+            |loader|::namespace_result(load, bound, name.next)
+        },
+        |byte_storage|::ByteOutcome::Bounds -> |loader|::fail(load, |model|::Outcome::BadEncoding, declaration),
+        |byte_storage|::ByteOutcome::Capacity -> |loader|::fail(load, |model|::Outcome::Capacity, declaration),
+        _ -> |loader|::fail(load, |model|::Outcome::InvalidState, declaration)
+    }
+}

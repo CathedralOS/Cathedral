@@ -416,6 +416,11 @@ The canonical loader retains iASL's constant-false External declarations as
 import metadata and the full-table scanner traverses the same blocks. A q35 DSDT with two externals preserved both routing packages and
 the local GSIF alias. [External declaration fixtures](source/platform/libraries/acpi/aml/PORT.md#external-declarations-in-full-tables).
 
+The bounded loader installs the five fixed-width Create*Field declarations
+from named source Buffers and literal offsets. The fixture exercises an alias,
+an enclosing-scope lookup and the final valid byte. Its six field values and
+two ObjectType results agree with ACPICA. [Buffer field declarations](source/platform/libraries/acpi/aml/PORT.md#fixed-width-buffer-field-declarations)
+
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
 External fixture provenance remains explicit; no firmware dumps or externally
