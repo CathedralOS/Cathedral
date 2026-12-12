@@ -545,7 +545,13 @@ With `--debugger`, `--service-request` prints the value of a pending write
 to Debug. Integer values appear in hexadecimal. Strings and Buffers have
 distinct labels followed by their bytes in hexadecimal. For example, a
 write of `Buffer(){0x11,0,0xfe,0x55}` prints `Debug Buffer 1100fe55`.
-A method that first needs a Timer or region read reports that earlier request.
+A Package prints its members in breadth-first order. Member indices, counts
+and the first child index are hexadecimal. Each String or Buffer displays
+its logical bytes. The original `complex_package` MAIN produces 51 members
+at both widths, including the deepest Integer 999 and nine uninitialized
+elements. The runner also retained all 10,240 bytes of a Package holding
+forty full-size Buffers. A method that first needs a Timer or region read reports that
+earlier request.
 
 To observe BreakPoint, pass `--debugger` before the table or width argument.
 For example, `upstream-method --debugger --tables 64 '\MAIN' --service-request`

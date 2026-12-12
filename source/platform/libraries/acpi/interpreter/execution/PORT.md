@@ -588,8 +588,19 @@ With a debugger service selected, execution first evaluates the source of a
 Debug write. The pending host request carries the width-normalized Integer
 or a snapshot of the String or Buffer, including its kind and logical length.
 Method-private objects can retire before the caller examines the request.
-Byte output uses the interpreter's existing 256-byte object limit. Package
-formatting and resuming execution after host delivery remain open.
+Each byte object uses the interpreter's existing 256-byte limit. A Package
+request contains up to 64 detached members in breadth-first order. For a
+Package member the first child and the count identify a contiguous range.
+Integers retain the DSDT width. Strings and Buffers retain their own logical
+bytes in a shared 16,384-byte snapshot. Empty packages and uninitialized
+members remain distinguishable. The capture
+publishes the complete tree only when every member fits and has a supported
+data value. Host delivery and continuation remain separate work.
+
+At both AML Integer widths, the native runner matched all 246 member records
+from 16 ACPICA evaluations. The fixtures cover a nested call, a method-local
+Package, missing members and a Package holding forty 256-byte Buffers. All
+10,240 Buffer bytes survived the final method return to the caller.
 
 The same path covers arithmetic output targets. For `Divide(17,5,...)`,
 the remainder target receives 2 and the quotient target receives 3.

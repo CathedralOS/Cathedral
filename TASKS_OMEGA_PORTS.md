@@ -519,7 +519,7 @@ Signal, Reset and immediately decidable Wait operations now run on the Program's
 Timer reads and BreakPoint statements expose their pending host operation.
 The hosted runner can explicitly select debugger-service mode. [Clock units and debugger profiles](source/platform/libraries/acpi/interpreter/execution/PORT.md#timer-reads-and-debugger-stops)
 
-The debugger-service profile retains the Integer, String or Buffer presented to Debug, including method-private bytes after their declaring frame retires. [Debug writes and interpreter comparisons](source/platform/libraries/acpi/interpreter/execution/PORT.md#values-written-to-debug)
+The debugger-service profile retains Integer, String, Buffer and nested Package values presented to Debug, including method-private bytes after their declaring frame retires. [Debug writes and interpreter comparisons](source/platform/libraries/acpi/interpreter/execution/PORT.md#values-written-to-debug)
 
 Shared mutex and Global Lock Acquire and Release expose a typed request
 while waiting for an external synchronization provider. [Receiver and timeout](source/platform/libraries/acpi/interpreter/execution/PORT.md#shared-mutex-requests)
