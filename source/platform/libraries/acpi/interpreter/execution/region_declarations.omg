@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Executable region declarations evaluate their operands into inert AML metadata.
 use {aml}/bytes.omg;
+use {aml}/byte_storage.omg;
+use {aml}/table_locations.omg as locations;
+use table_requests.omg;
 use {aml}/names.omg;
 use {aml}/model.omg;
 use {aml}/field_namespace.omg;
@@ -29,6 +32,7 @@ machine begin(
                     mutable op: |execution|::Operation;
                     op.opcode = token.value;
                     op.value_arity = 3;
+                    op.predicate = token.next;
                     let pushed: |execution|::ExecutionOutcome = |operands|::push_operation(frame, op);
                     match pushed == |execution|::ExecutionOutcome::Success {
                         true -> {
@@ -139,23 +143,7 @@ machine retire(
                     transition {
                         name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(name.outcome),
                         region_space.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(region_space.outcome),
-                        _ -> {
-                            let region: |model|::Value = |model|::Value::OperationRegion {
-                                space: (region_space.value & 255) as u8,
-                                base: base.slot.number,
-                                length: length.slot.number,
-                                scope: frame.scope
-                            };
-                            let bound: |model|::Outcome = |execution_names|::declare_value(@mutable store.space, frame, name.value, region);
-                            match bound == |model|::Outcome::Success {
-                                true -> {
-                                    frame.cache_count = 0;
-                                },
-                                false -> {
-                                }
-                            };
-                            |execution_names|::declaration_outcome(bound)
-                        }
+                        _ -> bind(store, frame, name.value, (region_space.value & 255) as u8, base.slot.number, length.slot.number)
                     }
                 }
             }
@@ -242,20 +230,68 @@ public machine retire_bank(
     }
 }
 
-// A matching ACPI table and its backing must be supplied by a separately
-// granted service. Evaluate the three String selectors before reaching it.
+machine bind(
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    name: |model|::Path,
+    space: u8,
+    base: u64,
+    length: u64
+) -> |execution|::ExecutionOutcome {
+    let region: |model|::Value = |model|::Value::OperationRegion { space: space, base: base, length: length, scope: frame.scope };
+    let bound: |model|::Outcome = |execution_names|::declare_value(@mutable store.space, frame, name, region);
+    match bound == |model|::Outcome::Success {
+        true -> {
+            frame.cache_count = 0;
+        },
+        false -> {
+        }
+    };
+    |execution_names|::declaration_outcome(bound)
+}
 machine table_region(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    mutable selectors: [|table_requests|::Selector; 3];
+    let valid: |execution|::ExecutionOutcome = read_selectors(input, store, frame, op, @mutable selectors, 0);
+    transition {
+        valid != |execution|::ExecutionOutcome::Success -> valid,
+        !store.table_locations.supplied -> |execution|::ExecutionOutcome::UnresolvedService,
+        store.table_locations.count > 16 -> |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let at: u64 = find(@store.table_locations, @selectors, 0);
+            match at < 16 && at < store.table_locations.count {
+                false -> |execution|::ExecutionOutcome::MissingObject,
+                true -> {
+                    let table: |locations|::Table = store.table_locations.tables[at];
+                    let name: |model|::PathResult = |names|::declared(@input[..], frame.end, op.predicate, frame.scope);
+                    transition {
+                        name.outcome != |model|::Outcome::Success -> |execution_names|::declaration_outcome(name.outcome),
+                        table.length < 36 || table.length > 4096 || !|locations|::contains (table.range, table.base, table.length) ->
+                            |execution|::ExecutionOutcome::Bounds,
+                        _ -> bind(store, frame, name.value, 0, table.base, table.length)
+                    }
+                }
+            }
+        }
+    }
+}
+machine read_selectors(
     input: @[u8; 1024],
     store: @|model|::ObjectStore,
     frame: @|execution|::Frame,
     op: |execution|::Operation,
+    selectors: @mutable [|table_requests|::Selector; 3],
     at: u64
 ) -> |execution|::ExecutionOutcome
     requires at <= 3
     terminates by 3 - at
 {
     transition at < 3 {
-        false -> |execution|::ExecutionOutcome::UnresolvedService,
+        false -> |execution|::ExecutionOutcome::Success,
         true -> {
             let value: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[at]);
             transition {
@@ -269,11 +305,45 @@ machine table_region(
                         store,
                         op.operands[at]
                     );
-                    match checked == |execution|::ExecutionOutcome::Success {
-                        true -> table_region(input, store, frame, op, at + 1),
-                        false -> checked
+                    transition {
+                        checked != |execution|::ExecutionOutcome::Success -> checked,
+                        !store.table_locations.supplied -> read_selectors(input, store, frame, op, selectors, at + 1),
+                        _ -> {
+                            let result: |byte_storage|::ByteRead = |generic_values|::byte_snapshot(input, frame.source_length, frame.body.unit, store, value);
+                            transition result.outcome == |byte_storage|::ByteOutcome::Success {
+                                false -> |generic_values|::bytes_outcome(result.outcome),
+                                true -> {
+                                    selectors[at] = |table_requests|::Selector { bytes: result.bytes, length: result.length };
+                                    read_selectors(input, store, frame, op, selectors, at + 1)
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
+    }
+}
+machine find(
+    tables: @|locations|::Locations,
+    selectors: @[|table_requests|::Selector; 3],
+    at: u64
+) -> u64
+    requires at <= 16
+    terminates by 16 - at
+{
+    transition {
+        at >= tables.count || at == 16 -> 16,
+        _ -> {
+            let row: |locations|::Table = tables.tables[at];
+            transition |locations|::matches(@selectors[0].bytes, selectors[0].length, @row.identity[0..4], false) && |locations|::matches(
+                    @selectors[1].bytes,
+                    selectors[1].length,
+                    @row.identity[10..16],
+                    true
+                ) && |locations|::matches(@selectors[2].bytes, selectors[2].length, @row.identity[16..24], true) {
+                true -> at,
+                false -> find(tables, selectors, at + 1)
             }
         }
     }

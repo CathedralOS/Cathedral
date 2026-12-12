@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Detached ACPI memory-map and SDT-header facts. None grants region access.
+public data MemoryKind [copy] {
+    case Other;
+    case AddressRangeReserved;
+    case AddressRangeNVS;
+}
+public data MemoryRange [copy] {
+    base: u64;
+    length: u64;
+    kind: MemoryKind;
+}
+public data Table [copy] {
+    base: u64;
+    length: u64;
+    range: MemoryRange;
+    identity: [u8; 24];
+}
+public data Locations [copy] {
+    supplied: bool;
+    count: u64;
+    tables: [Table; 16];
+}
+
+public machine contains(
+    range: MemoryRange,
+    base: u64,
+    length: u64
+) -> bool {
+    transition {
+        range.kind == MemoryKind::Other || length == 0 || range.length == 0 || base < range.base -> false,
+        range.length > 0xffffffffffffffff - range.base || length > 0xffffffffffffffff - base -> false,
+        _ -> (base + length <= range.base + range.length)
+    }
+}
+public machine matches(
+    selector: @[u8; 256],
+    length: u64,
+    field: @[u8],
+    wildcard: bool
+) -> bool {
+    transition {
+        field.length > 8 || length > field.length -> false,
+        wildcard && length == 0 -> true,
+        !wildcard && length != field.length -> false,
+        _ -> compare(selector, length, field, 0)
+    }
+}
+machine compare(
+    selector: @[u8; 256],
+    length: u64,
+    field: @[u8],
+    at: u64
+) -> bool
+    requires at <= field.length && field.length <= 8
+    terminates by field.length - at
+{
+    transition {
+        at == field.length -> true,
+        at < length && field[at] != selector[at] -> false,
+        at >= length && field[at] != 0 -> false,
+        _ -> compare(selector, length, field, at + 1)
+    }
+}
