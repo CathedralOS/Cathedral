@@ -23,45 +23,69 @@ data BootInformation {
     framebuffer: [u64; 6];
     bundle: [u64; 4];
     bytes: [u8; 65536];
+    uc_mmio: [u64; 32];
 }
 
 const BOOT_HANDOFF_MAGIC: u64 = 0x43415448424F4F54;
-const BOOT_HANDOFF_VERSION: u64 = 3;
+const BOOT_HANDOFF_VERSION: u64 = 4;
 
-
-machine publish(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, bytes: @[u8; 65536],
-                             map_size: u64, descriptor_size: u64,
-                             image_base: u64, image_size: u64, retained_start: u64,
-                             framebuffer: @[u64; 6], bundle: @[u64; 4]) -> bool
-requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
+machine publish(
+    storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
+    bytes: @[u8; 65536],
+    map_size: u64,
+    descriptor_size: u64,
+    image_base: u64,
+    image_size: u64,
+    retained_start: u64,
+    framebuffer: @[u64; 6],
+    bundle: @[u64; 4],
+    uc_mmio: @[u64; 32]
+) -> bool
+    requires address::Bound == 18446744073709551616
+    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
-    transition map_size > 0 && map_size <= 65536 &&
-               descriptor_size >= 40 && descriptor_size <= map_size &&
-               descriptor_size % 8 == 0 && map_size % descriptor_size == 0 &&
-               storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
-        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start, framebuffer, bundle),
+    transition map_size > 0 && map_size <= 65536 && descriptor_size >= 40 && descriptor_size <= map_size && descriptor_size % 8 == 0 && map_size % descriptor_size == 0
+            && storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
+        true -> open(storage, bytes, map_size, descriptor_size, image_base, image_size, retained_start, framebuffer, bundle, uc_mmio),
         _ -> false
     }
 
-    machine open(storage: @mutable |extent|::Extent in |extent|::Extent::Granted, bytes: @[u8; 65536],
-               map_size: u64, descriptor_size: u64,
-               image_base: u64, image_size: u64, retained_start: u64,
-               framebuffer: @[u64; 6], bundle: @[u64; 4]) -> bool
-    requires address::Bound == 18446744073709551616 && map_size <= 65536
+    machine open(
+        storage: @mutable |extent|::Extent in |extent|::Extent::Granted,
+        bytes: @[u8; 65536],
+        map_size: u64,
+        descriptor_size: u64,
+        image_base: u64,
+        image_size: u64,
+        retained_start: u64,
+        framebuffer: @[u64; 6],
+        bundle: @[u64; 4],
+        uc_mmio: @[u64; 32]
+    ) -> bool
+        requires address::Bound == 18446744073709551616 && map_size <= 65536
     {
         let base: u64 = |address_geometry|::offset_of(storage.base);
         transition |access|::view_extent_mut::<|handoff_access|::BootHandoffView, |profile|::BootMemory>(storage) {
-            |layout|::AccessOutcome::Ready { view } -> header(view, bytes, map_size, descriptor_size,
-                image_base, image_size, retained_start, base, framebuffer, bundle),
+            |layout|::AccessOutcome::Ready { view } ->
+                header(view, bytes, map_size, descriptor_size, image_base, image_size, retained_start, base, framebuffer, bundle, uc_mmio),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         }
     }
 
-    machine header(view: @mutable |handoff_access|::BootHandoffView, bytes: @[u8; 65536],
-                 map_size: u64, descriptor_size: u64, image_base: u64, image_size: u64,
-                 retained_start: u64, storage_base: u64, framebuffer: @[u64; 6], bundle: @[u64; 4]) -> bool
-    requires map_size <= 65536
+    machine header(
+        view: @mutable |handoff_access|::BootHandoffView,
+        bytes: @[u8; 65536],
+        map_size: u64,
+        descriptor_size: u64,
+        image_base: u64,
+        image_size: u64,
+        retained_start: u64,
+        storage_base: u64,
+        framebuffer: @[u64; 6],
+        bundle: @[u64; 4],
+        uc_mmio: @[u64; 32]
+    ) -> bool
+        requires map_size <= 65536
     {
         // Clear completion first and publish it last. A partial packet must
         // not become an accepted handoff even if its numeric header fits.
@@ -93,25 +117,23 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         view.bundle[1] = b1;
         view.bundle[2] = b2;
         view.bundle[3] = b3;
-        let meta_sum: u64 in |numeric_policy|::Wrapping =
-            (f0 as u64 + |numeric_policy|::Wrapping)
-            + (f1 as u64 + |numeric_policy|::Wrapping)
-            + (f2 as u64 + |numeric_policy|::Wrapping)
-            + (f3 as u64 + |numeric_policy|::Wrapping)
-            + (f4 as u64 + |numeric_policy|::Wrapping)
-            + (f5 as u64 + |numeric_policy|::Wrapping)
-            + (b0 as u64 + |numeric_policy|::Wrapping)
-            + (b1 as u64 + |numeric_policy|::Wrapping)
-            + (b2 as u64 + |numeric_policy|::Wrapping)
-            + (b3 as u64 + |numeric_policy|::Wrapping);
-        transition { _ -> copy(view, bytes, map_size, 0, meta_sum) }
+        let meta_sum: u64 in |numeric_policy|::Wrapping = (f0 as u64 + |numeric_policy|::Wrapping) + (f1 as u64 + |numeric_policy|::Wrapping) + (f2 as u64 + |numeric_policy|::Wrapping) + (f3 as u64 + |numeric_policy|::Wrapping) + (f4 as u64 + |numeric_policy|::Wrapping) + (f5 as u64 + |numeric_policy|::Wrapping) + (b0 as u64 + |numeric_policy|::Wrapping) + (b1 as u64 + |numeric_policy|::Wrapping) + (b2 as u64 + |numeric_policy|::Wrapping) + (b3 as u64 + |numeric_policy|::Wrapping);
+        let accumulated: u64 = write_spans(view, uc_mmio, 0, meta_sum as - |numeric_policy|::Wrapping);
+        let checksum: u64 in |numeric_policy|::Wrapping = accumulated as + |numeric_policy|::Wrapping;
+        transition {
+            _ -> copy(view, bytes, map_size, 0, checksum)
+        }
     }
 
-    machine copy(view: @mutable |handoff_access|::BootHandoffView,
-               bytes: @[u8; 65536], map_size: u64, next: u64,
-               checksum: u64 in |numeric_policy|::Wrapping) -> bool
-    requires map_size <= 65536 && next <= map_size
-    terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
+    machine copy(
+        view: @mutable |handoff_access|::BootHandoffView,
+        bytes: @[u8; 65536],
+        map_size: u64,
+        next: u64,
+        checksum: u64 in |numeric_policy|::Wrapping
+    ) -> bool
+        requires map_size <= 65536 && next <= map_size
+        terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
     {
         transition next < map_size {
             true -> write_byte(view, bytes, map_size, next, checksum),
@@ -119,20 +141,28 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         }
     }
 
-    machine write_byte(view: @mutable |handoff_access|::BootHandoffView,
-                     bytes: @[u8; 65536], map_size: u64, next: u64,
-                     checksum: u64 in |numeric_policy|::Wrapping) -> bool
-    requires map_size <= 65536 && next < map_size
-    terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
+    machine write_byte(
+        view: @mutable |handoff_access|::BootHandoffView,
+        bytes: @[u8; 65536],
+        map_size: u64,
+        next: u64,
+        checksum: u64 in |numeric_policy|::Wrapping
+    ) -> bool
+        requires map_size <= 65536 && next < map_size
+        terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
     {
         let byte: u8 = bytes[next];
         view.bytes[next] = byte;
         let summed: u64 in |numeric_policy|::Wrapping = checksum + (byte as u64 + |numeric_policy|::Wrapping);
-        transition { _ -> copy(view, bytes, map_size, next + 1, summed) }
+        transition {
+            _ -> copy(view, bytes, map_size, next + 1, summed)
+        }
     }
 
-    machine complete(view: @mutable |handoff_access|::BootHandoffView,
-                   checksum: u64 in |numeric_policy|::Wrapping) -> bool {
+    machine complete(
+        view: @mutable |handoff_access|::BootHandoffView,
+        checksum: u64 in |numeric_policy|::Wrapping
+    ) -> bool {
         // This copy-integrity checksum is not authentication or memory authority.
         view.header[8] = checksum as - |numeric_policy|::Wrapping;
         view.header[0] = BOOT_HANDOFF_MAGIC;
@@ -140,9 +170,12 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
     }
 }
 
-machine receive(storage: @|extent|::Extent in |extent|::Extent::Granted, information: @mutable BootInformation) -> bool
-requires address::Bound == 18446744073709551616
-reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
+machine receive(
+    storage: @|extent|::Extent in |extent|::Extent::Granted,
+    information: @mutable BootInformation
+) -> bool
+    requires address::Bound == 18446744073709551616
+    reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
 {
     let base: u64 = |address_geometry|::offset_of(storage.base);
     transition storage.length >= |handoff_storage|::BOOT_HANDOFF_BYTES {
@@ -150,32 +183,41 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         _ -> false
     }
 
-    machine open(storage: @|extent|::Extent in |extent|::Extent::Granted, information: @mutable BootInformation, base: u64) -> bool {
+    machine open(
+        storage: @|extent|::Extent in |extent|::Extent::Granted,
+        information: @mutable BootInformation,
+        base: u64
+    ) -> bool {
         transition |access|::view_extent::<|handoff_access|::BootHandoffView, |profile|::BootMemory>(storage) {
             |layout|::AccessOutcome::Ready { view } -> header(view, information, base),
             |layout|::AccessOutcome::Rejected { returned, reason } -> false
         }
     }
 
-    machine header(view: @|handoff_access|::BootHandoffView,
-                 information: @mutable BootInformation, base: u64) -> bool {
+    machine header(
+        view: @|handoff_access|::BootHandoffView,
+        information: @mutable BootInformation,
+        base: u64
+    ) -> bool {
         let magic: u64 = view.header[0];
         let version: u64 = view.header[1];
         let map_size: u64 = view.header[2];
         let descriptor_size: u64 = view.header[3];
         let storage_base: u64 = view.header[7];
-        transition magic == BOOT_HANDOFF_MAGIC && version == BOOT_HANDOFF_VERSION && storage_base == base &&
-                   map_size > 0 && map_size <= 65536 &&
-                   descriptor_size >= 40 && descriptor_size <= map_size &&
-                   descriptor_size % 8 == 0 && map_size % descriptor_size == 0 {
+        transition magic == BOOT_HANDOFF_MAGIC && version == BOOT_HANDOFF_VERSION && storage_base == base && map_size > 0 && map_size <= 65536
+                && descriptor_size >= 40 && descriptor_size <= map_size && descriptor_size % 8 == 0 && map_size % descriptor_size == 0 {
             true -> metadata(view, information, map_size, descriptor_size),
             _ -> false
         }
     }
 
-    machine metadata(view: @|handoff_access|::BootHandoffView,
-                   information: @mutable BootInformation, map_size: u64, descriptor_size: u64) -> bool
-    requires map_size <= 65536
+    machine metadata(
+        view: @|handoff_access|::BootHandoffView,
+        information: @mutable BootInformation,
+        map_size: u64,
+        descriptor_size: u64
+    ) -> bool
+        requires map_size <= 65536
     {
         information.map_size = map_size;
         information.descriptor_size = descriptor_size;
@@ -202,25 +244,23 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         information.bundle[1] = b1;
         information.bundle[2] = b2;
         information.bundle[3] = b3;
-        let meta_sum: u64 in |numeric_policy|::Wrapping =
-            (f0 as u64 + |numeric_policy|::Wrapping)
-            + (f1 as u64 + |numeric_policy|::Wrapping)
-            + (f2 as u64 + |numeric_policy|::Wrapping)
-            + (f3 as u64 + |numeric_policy|::Wrapping)
-            + (f4 as u64 + |numeric_policy|::Wrapping)
-            + (f5 as u64 + |numeric_policy|::Wrapping)
-            + (b0 as u64 + |numeric_policy|::Wrapping)
-            + (b1 as u64 + |numeric_policy|::Wrapping)
-            + (b2 as u64 + |numeric_policy|::Wrapping)
-            + (b3 as u64 + |numeric_policy|::Wrapping);
-        transition { _ -> copy(view, information, map_size, 0, meta_sum) }
+        let meta_sum: u64 in |numeric_policy|::Wrapping = (f0 as u64 + |numeric_policy|::Wrapping) + (f1 as u64 + |numeric_policy|::Wrapping) + (f2 as u64 + |numeric_policy|::Wrapping) + (f3 as u64 + |numeric_policy|::Wrapping) + (f4 as u64 + |numeric_policy|::Wrapping) + (f5 as u64 + |numeric_policy|::Wrapping) + (b0 as u64 + |numeric_policy|::Wrapping) + (b1 as u64 + |numeric_policy|::Wrapping) + (b2 as u64 + |numeric_policy|::Wrapping) + (b3 as u64 + |numeric_policy|::Wrapping);
+        let accumulated: u64 = read_spans(view, information, 0, meta_sum as - |numeric_policy|::Wrapping);
+        let checksum: u64 in |numeric_policy|::Wrapping = accumulated as + |numeric_policy|::Wrapping;
+        transition {
+            _ -> copy(view, information, map_size, 0, checksum)
+        }
     }
 
-    machine copy(view: @|handoff_access|::BootHandoffView,
-               information: @mutable BootInformation, map_size: u64, next: u64,
-               checksum: u64 in |numeric_policy|::Wrapping) -> bool
-    requires map_size <= 65536 && next <= map_size
-    terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
+    machine copy(
+        view: @|handoff_access|::BootHandoffView,
+        information: @mutable BootInformation,
+        map_size: u64,
+        next: u64,
+        checksum: u64 in |numeric_policy|::Wrapping
+    ) -> bool
+        requires map_size <= 65536 && next <= map_size
+        terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
     {
         transition next < map_size {
             true -> read_byte(view, information, map_size, next, checksum),
@@ -228,21 +268,66 @@ reaches |layout|::ResourceProfileSupply<|profile|::BootMemory>
         }
     }
 
-    machine complete(view: @|handoff_access|::BootHandoffView,
-                   checksum: u64 in |numeric_policy|::Wrapping) -> bool {
+    machine complete(
+        view: @|handoff_access|::BootHandoffView,
+        checksum: u64 in |numeric_policy|::Wrapping
+    ) -> bool {
         let expected: u64 = view.header[8];
         (checksum as - |numeric_policy|::Wrapping) == expected
     }
 
-    machine read_byte(view: @|handoff_access|::BootHandoffView,
-                    information: @mutable BootInformation, map_size: u64, next: u64,
-                    checksum: u64 in |numeric_policy|::Wrapping) -> bool
-    requires map_size <= 65536 && next < map_size
-    terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
+    machine read_byte(
+        view: @|handoff_access|::BootHandoffView,
+        information: @mutable BootInformation,
+        map_size: u64,
+        next: u64,
+        checksum: u64 in |numeric_policy|::Wrapping
+    ) -> bool
+        requires map_size <= 65536 && next < map_size
+        terminates by next -> |nat|::Nat::IncreasingTo(65536u64)
     {
         let byte: u8 = view.bytes[next];
         information.bytes[next] = byte;
         let summed: u64 in |numeric_policy|::Wrapping = checksum + (byte as u64 + |numeric_policy|::Wrapping);
-        transition { _ -> copy(view, information, map_size, next + 1, summed) }
+        transition {
+            _ -> copy(view, information, map_size, next + 1, summed)
+        }
+    }
+}
+
+machine write_spans(
+    view: @mutable |handoff_access|::BootHandoffView,
+    spans: @[u64; 32],
+    i: u64,
+    sum: u64
+) -> u64
+    requires i <= 32
+    terminates by 32 - i
+{
+    transition i < 32 {
+        true -> {
+            let word: u64 = spans[i];
+            view.uc_mmio[i] = word;
+            write_spans(view, spans, i + 1, sum +% word)
+        },
+        false -> sum
+    }
+}
+machine read_spans(
+    view: @|handoff_access|::BootHandoffView,
+    info: @mutable BootInformation,
+    i: u64,
+    sum: u64
+) -> u64
+    requires i <= 32
+    terminates by 32 - i
+{
+    transition i < 32 {
+        true -> {
+            let word: u64 = view.uc_mmio[i];
+            info.uc_mmio[i] = word;
+            read_spans(view, info, i + 1, sum +% word)
+        },
+        false -> sum
     }
 }

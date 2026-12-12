@@ -10962,6 +10962,9 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   identity-mapped, writable, supervisor-only, execute-disabled register page
   under its active CR3. The dedicated IPC profile requires both witnesses.
   [Guest translation checks](tools/edu-register-canary/README.md#kernel-translation-of-the-selected-register-page).
+  The version 4 boot record also carries the firmware's UC MMIO intervals.
+  After switching CR3 the kernel requires an interval covering the entire
+  selected register page in the EDU test. [Boot record](source/kernel/boot/uefi/handoff/README.md).
   The ring-3 driver still needs a live register lease, a routed interrupt
   waiter, retirement and a fresh lease on relaunch.
   The borrowed-RAM implementation of the installed work callback is blocked
