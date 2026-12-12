@@ -6,6 +6,7 @@ use {aml}/name_text.omg;
 use {aml}/byte_storage.omg;
 use {pipeline}/program.omg;
 use {pipeline}/pci_region_address.omg;
+use {pipeline}/pci_field_location.omg;
 use {pipeline}/module_initialization.omg;
 use {pipeline}/secondary_tables.omg;
 use {execution}/engine.omg;
@@ -21,12 +22,13 @@ use {system}/filesystem.omg as fs;
 use report.omg;
 use package_query.omg;
 
+data PciQuery [copy] {case None; case Address; case Field;}
 data Query [copy] {
     width: u64;
     path: |model|::Path;
     named: bool;
     tables: bool;
-    pci_address: bool;
+    pci_query: PciQuery;
     indices: |package_query|::Indices;
 }
 
@@ -42,7 +44,7 @@ public machine entry()
             blocks? read(@mutable table, 0, query)
         },
         false -> {
-            |console|::Console::write_line("usage: upstream-method [--tables] <32|64> [absolute-object-path [package-index ... | --pci-address]] < table.aml");
+            |console|::Console::write_line("usage: upstream-method [--tables] <32|64> [absolute-object-path [package-index ... | --pci-address | --pci-field]] < table.aml");
             2
         }
     };
@@ -83,8 +85,8 @@ machine arguments(
         |args|::ArgumentRead::Ok { length } -> {
             let path: |model|::PathResult = |name_text|::parse(@arg, length);
             let option: |args|::ArgumentRead = |args|::ProcessArgumentReader::read_argument(method_index + 1, @mutable arg[..]);
-            query.pci_address = is_pci_option(option, @arg);
-            let indexed: bool = match query.pci_address {
+            query.pci_query = pci_option(option, @arg);
+            let indexed: bool = match query.pci_query != PciQuery::None {
                 true -> |args|::ProcessArgumentReader::read_argument(method_index + 2, @mutable arg[..]) in |args|::ArgumentRead::End,
                 false -> |package_query|::arguments(@mutable query.indices, 0, method_index + 1)
             };
@@ -105,10 +107,14 @@ machine arguments(
     query
 }
 
-machine is_pci_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> bool {
+machine pci_option(option: |args|::ArgumentRead, arg: @[u8; 256]) -> PciQuery {
     transition option {
-        |args|::ArgumentRead::Ok { length } -> argument_matches(arg, length, "--pci-address", 0),
-        _ -> false
+        |args|::ArgumentRead::Ok { length } -> match {
+            argument_matches(arg, length, "--pci-address", 0) -> PciQuery::Address,
+            argument_matches(arg, length, "--pci-field", 0) -> PciQuery::Field,
+            _ -> PciQuery::None
+        },
+        _ -> PciQuery::None
     }
 }
 machine argument_matches(arg: @[u8; 256], length: u64, expected: @[u8], at: u64) -> bool
@@ -231,8 +237,9 @@ machine evaluate(
     let named: bool = query.named && found.outcome == |model|::Outcome::Success && id < 64 && id < state.store.space.object_count
             && found.index < 32 && found.index < state.store.space.count && state.store.space.entries[found.index].has_object;
     transition {
-        query.pci_address && !named -> { |report|::label(query.path, true); |console|::Console::write_line("MissingObject"); 4 },
-        query.pci_address -> pci(state, query.path, id),
+        query.pci_query != PciQuery::None && !named -> { |report|::label(query.path, true); |console|::Console::write_line("MissingObject"); 4 },
+        query.pci_query == PciQuery::Address -> show_address(query.path, |pci_region_address|::identify(state, id, 1024)),
+        query.pci_query == PciQuery::Field -> pci_field(state, query.path, id),
         named -> {
             let selected: |model|::ReferenceState = |package_query|::select(@state.store.space, id, @query.indices, 0);
             transition selected.outcome == |model|::Outcome::Success && selected.object < state.store.space.object_count && selected.object < 64 {
@@ -243,8 +250,33 @@ machine evaluate(
         _ -> match query.indices.count > 0 { true -> { |console|::Console::write_line("package unavailable"); 4 }, false -> method(state, query, size) }
     }
 }
-machine pci(state: @mutable |program|::Program, region: |model|::Path, id: u64) -> i32 reaches |proc_auth|::StandardOutput {
-    let result: |pci_region_address|::Observation = |pci_region_address|::identify(state, id, 1024);
+machine pci_field(state: @mutable |program|::Program, path: |model|::Path, id: u64) -> i32 reaches |proc_auth|::StandardOutput {
+    let field: |pci_field_location|::Location = |pci_field_location|::locate(state, id, 1024);
+    transition field {
+        |pci_field_location|::Location::Located { base, geometry, address } -> {
+            let code: i32 = show_address(path, address);
+            |console|::Console::write("first configuration byte "); |report|::hex(base +% geometry.start);
+            |console|::Console::write("exclusive end "); |report|::hex(base +% geometry.end);
+            |console|::Console::write("access width "); |report|::hex(geometry.width);
+            |console|::Console::write("access count "); |report|::hex(geometry.count);
+            code
+        },
+        |pci_field_location|::Location::AddressFailure { observation } -> show_address(path, observation),
+        _ -> {
+            |report|::label(path, true);
+            match field {
+                |pci_field_location|::Location::UnsupportedField -> |console|::Console::write_line("UnsupportedField"),
+                |pci_field_location|::Location::InvalidState -> |console|::Console::write_line("InvalidState"),
+                |pci_field_location|::Location::Geometry { error } -> |console|::Console::write_line("InvalidFieldGeometry"),
+                |pci_field_location|::Location::UnsupportedWidth -> |console|::Console::write_line("UnsupportedWidth"),
+                |pci_field_location|::Location::OutsideFunction -> |console|::Console::write_line("OutsideFunction"),
+                _ -> |console|::Console::write_line("Unaligned")
+            };
+            4
+        }
+    }
+}
+machine show_address(region: |model|::Path, result: |pci_region_address|::Observation) -> i32 reaches |proc_auth|::StandardOutput {
     transition result.outcome {
         |pci_region_address|::Address::Declared { address, has_segment, has_bus, has_adr } -> {
             |report|::label(region, true);

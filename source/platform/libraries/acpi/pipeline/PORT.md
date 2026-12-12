@@ -269,3 +269,23 @@ read at configuration offset 0x50. The Cathedral metadata query returns
 access. The second fixture verifies the order of three methods, defaulted
 properties, narrowing failures and a single shared turn limit.
 [Native checks](../../../../../tools/acpi-method-canary/pci_addresses.omg)
+
+## PCI configuration field locations
+
+For a normal Field bound to PCI_Config, `pci_field_location::locate` returns
+the region base, declared PCI address and complete Field plan. The plan retains
+per-unit offsets, masks, update rule and Global Lock requirement. It checks
+the full field against the declared region and all native units against the
+4 KiB configuration space before it evaluates any address methods. PCI config
+units can be one, two or four bytes and must be naturally aligned.
+
+In the pinned PCI fixture, TEST.DATA uses one byte at 0x50 on 0004:03:02.1.
+The Rust recording handler observes that offset for both the write and the
+read. Cathedral reports the same address, offset and width. The method's
+actual field access continues to return UnresolvedRegion.
+
+The second fixture has a 12-bit locked field spanning the final two words of
+a function. Its masks are 0xf000 and 0x00ff. Invalid alignment, a field that
+extends past the function, a base of Ones, QWordAcc and SystemMemory all
+leave the address method's invocation counter at zero.
+[Native fixtures](../../../../../tools/acpi-method-canary/pci_fields.omg)

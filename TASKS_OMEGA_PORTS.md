@@ -1186,6 +1186,8 @@ A running AML method can load a Buffer-backed SSDT and call its methods in the s
 
 The Field planner now uses the pinned alignment helper across its 64-bit domain. The native canary also checks the resulting first chunk at all four native access widths. [Source and verification](source/platform/libraries/acpi/field_access/PORT.md#alignment-verification)
 
+Normal PCI_Config fields expose their complete, bounded native configuration byte interval and address through the detached Program query. [Pinned field and end-of-function cases](source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-field-locations)
+
 ## Phase 5 — only after the corpus above is healthy
 
 - [ ] Port selected pure pieces and tests from APIC, xHCI, USB, PS/2, VGA, and

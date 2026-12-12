@@ -310,3 +310,11 @@ in bits 31–16, the bus in 15–8, the device in 7–3 and the function in 2–
 The runner lists any absent properties that defaulted to zero. This mode
 also accepts a table set via the existing leading `--tables` option.
 [Evaluation semantics](../../../source/platform/libraries/acpi/pipeline/PORT.md#pci-configuration-region-address-metadata)
+
+Use `--pci-field` with an absolute normal Field path to inspect the declared
+function, first configuration byte, exclusive end, native width and count.
+With the same pinned table, the following query reports one byte at 0x50.
+
+~~~sh
+upstream-method 32 '\TEST.DATA' --pci-field < test_region_in_pci_device.aml
+~~~
