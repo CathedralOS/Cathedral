@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Public namespace cases from pinned tests/namespace_paths.rs.
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {aml}/namespace.omg;
+use {aml}/namespace_levels.omg as levels;
+use {aml}/namespace_removal.omg as removal;
+use namespace_checks.omg as checks;
+
+const DEV0: u32 = 0x30564544;
+const STA: u32 = 0x4154535f;
+const SB: u32 = 0x5f42535f;
+const BUS0: u32 = 0x30535542;
+machine relative(seg: u32) -> |model|::Path {
+    mutable path: |model|::Path;
+    path.count = 1;
+    path.segments[0] = seg;
+    path
+}
+public machine run() -> bool {
+    let root: |model|::Path = |names|::root();
+    let dev: |model|::Path = |namespace|::child(root, DEV0).value;
+    let sta: |model|::Path = relative(STA);
+    let local: |model|::Path = relative(DEV0);
+    let stored: |model|::NamespaceResult = |namespace|::insert(|namespace|::empty(), dev, |model|::Value::Integer { number: 7 });
+    let got: |model|::Lookup = |namespace|::get(stored.space, dev);
+    let parent: |model|::Path = |namespace|::child(|namespace|::child(root, SB).value, DEV0).value;
+    let absolute: |model|::Path = |namespace|::child(parent, STA).value;
+    let resolved: |model|::PathResult = |names|::resolve(sta, parent);
+    let not_abs: |model|::Outcome = |model|::Outcome::NotAbsolute;
+    mutable space: |model|::Namespace = stored.space;
+    let rejected: bool = |namespace|::add_level(space, sta, |model|::LevelKind::Scope).outcome == not_abs
+        && |removal|::remove_level(@mutable space, sta) == not_abs
+        && |namespace|::insert(space, sta, |model|::Value::Integer { number: 0 }).outcome == not_abs
+        && |namespace|::alias(space, dev, sta).outcome == not_abs && |namespace|::get(space, sta).outcome == not_abs;
+    let searches: bool = |namespace|::search(space, sta, local).outcome == not_abs && |levels|::search_for_level(@space, sta, local).outcome == not_abs;
+    let invalid_scope: bool = |names|::resolve(sta, local).outcome == not_abs && |names|::resolve(absolute, local).outcome == not_abs;
+    stored.outcome == |model|::Outcome::Success && got.outcome == |model|::Outcome::Success && |checks|::integer_at(space, got.object, 7)
+        && rejected && searches && invalid_scope && resolved.outcome == |model|::Outcome::Success && |names|::path_equal(resolved.value, absolute) && ancestors()
+}
+machine ancestors() -> bool {
+    let root: |model|::Path = |names|::root();
+    let dev: |model|::Path = |namespace|::child(root, DEV0).value;
+    let bus: |model|::Path = |namespace|::child(root, BUS0).value;
+    let shadow: |model|::Path = |namespace|::child(bus, DEV0).value;
+    let first: |model|::NamespaceResult = |namespace|::add_level(|namespace|::empty(), dev, |model|::LevelKind::Scope);
+    let child: |model|::NamespaceResult = |namespace|::add_level(first.space, bus, |model|::LevelKind::Scope);
+    let last: |model|::NamespaceResult = |namespace|::insert(child.space, shadow, |model|::Value::Integer { number: 12 });
+    let found: |model|::PathResult = |levels|::search_for_level(@last.space, relative(DEV0), bus);
+    let missing: |model|::PathResult = |levels|::search_for_level(@last.space, relative(STA), bus);
+    mutable explicit: |model|::Path = relative(STA);
+    explicit.parents = 1;
+    let unchanged: |model|::PathResult = |levels|::search_for_level(@last.space, explicit, bus);
+    let near: |model|::NamespaceResult = |namespace|::add_level(last.space, shadow, |model|::LevelKind::Scope);
+    let nearest: |model|::PathResult = |levels|::search_for_level(@near.space, relative(DEV0), bus);
+    mutable removed: |model|::Namespace = near.space;
+    let status: |model|::Outcome = |removal|::remove_level(@mutable removed, bus);
+    let preserved: |model|::Lookup = |namespace|::locate(removed, dev);
+    let gone: |model|::Lookup = |namespace|::locate(removed, shadow);
+    status == |model|::Outcome::Success && preserved.outcome == |model|::Outcome::Success && gone.outcome != |model|::Outcome::Success
+        && found.outcome == |model|::Outcome::Success && |names|::path_equal(found.value, dev) && missing.outcome == |model|::Outcome::MissingLevel
+        && unchanged.outcome == |model|::Outcome::Success && |names|::path_equal(unchanged.value, explicit)
+        && nearest.outcome == |model|::Outcome::Success && |names|::path_equal(nearest.value, shadow)
+}

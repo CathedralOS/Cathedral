@@ -406,3 +406,23 @@ the root and device scopes returned ObjectType 14 in both interpreters.
 An offset at the end, Ones as a byte index, a Local used as an offset, and
 a truncated declaration all left the initial namespace intact.
 [Method fixture](../../../../../tools/acpi-method-canary/static_buffer_fields.omg)
+
+## Pinned object and path tests
+
+All five object tests from the pinned Rust crate run through the same public
+integer and bit-copy helpers used by the executor. They cover the exact
+five-byte copy result, little-endian buffer conversion, and a 36-bit field
+truncated to 32 bits or retained at 64 bits. [Object fixtures](../../../../../tools/acpi-operator-canary/pinned_objects.omg)
+
+The four cases in upstream `tests/namespace_paths.rs` exercise relative
+inputs to insert, get, alias, level creation, level removal, resolution and
+search. The positive case stores seven under an absolute path and resolves a
+relative `_STA` under `\_SB.DEV0`. Extra controls search for a level past a
+plain object with the same name, select the nearest level when it exists, and
+check lookup after level removal. [Namespace fixtures](../../../../../tools/acpi-operator-canary/pinned_paths.omg)
+
+`namespace_levels.search_for_level` validates the starting scope and bounded
+path representation. A single relative segment searches ancestor levels.
+Other well-formed names pass through as in the source pin. The static loader
+shares the ancestor walk and retains its existing ability to reopen an entry
+or create a local scope.
