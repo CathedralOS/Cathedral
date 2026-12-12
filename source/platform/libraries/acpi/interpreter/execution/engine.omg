@@ -22,7 +22,9 @@ use decode_execution.omg;
 use retire.omg;
 use control.omg;
 use {integer_helpers}/integers.omg;
+use field_request.omg;
 public data ExecutionResult [copy] {
+    field_request: |field_request|::Request;
     outcome: |execution_model|::ExecutionOutcome;
     value: |execution_model|::Slot;
     has_value: bool;
@@ -361,6 +363,11 @@ public machine finish_method(
     runtime: @|runtime_model|::Runtime,
     size: |integers|::IntegerSize
 ) -> ExecutionResult {
+    let count: u64 = runtime.count;
+    let request: |field_request|::Request = match runtime.outcome == |execution_model|::ExecutionOutcome::UnresolvedRegion && count > 0 && count <= 4 {
+        true -> |field_request|::snapshot(@space.space, runtime.frames[count - 1].field_operand),
+        false -> |field_request|::Request::None
+    };
     |namespace|::retire_created(@mutable space.space, runtime.frames[0].namespace_base);
     let status: |execution_model|::ExecutionOutcome = match !runtime.finished && runtime.outcome == |execution_model|::ExecutionOutcome::Success {
         true -> |execution_model|::ExecutionOutcome::WorkLimit,
@@ -373,7 +380,8 @@ public machine finish_method(
         has_value: runtime.has_result,
         operand: runtime.result,
         steps: runtime.steps,
-        fault_offset: runtime.fault_offset
+        fault_offset: runtime.fault_offset,
+        field_request: request
     }
 }
 public machine execution_run_scan(
@@ -573,7 +581,31 @@ machine execution_turn(
                     |table_buffer|::DefinitionBlock::Failure { reason } -> reason
                 }
             },
-            _ -> |retire|::retire_operation(input, space, @mutable runtime.frames[index], operation)
+            _ -> {
+                let status: |execution_model|::ExecutionOutcome = |retire|::retire_operation(input, space, @mutable runtime.frames[index], operation);
+                match status == |execution_model|::ExecutionOutcome::UnresolvedRegion && operation.opcode == 0x70 {
+                    true -> {
+                        match operation.first_target {
+                            |execution_model|::Target::Named { object_id } ->
+                                match operation.operands[0] {
+                                    |execution_model|::Operand::Integer { number } -> {
+                                        runtime.frames[index].field_operand = |execution_model|::FieldOperand::Store {
+                                            object: object_id,
+                                            value: number & |integers|::integer_mask(runtime.frames[index].size)
+                                        };
+                                    },
+                                    _ -> {
+                                    }
+                                },
+                            _ -> {
+                            }
+                        };
+                    },
+                    false -> {
+                    }
+                };
+                status
+            }
         }
     }
 }

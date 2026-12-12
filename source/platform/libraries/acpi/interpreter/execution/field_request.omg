@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Snapshot the failing Field before method-private namespace entries retire.
+use {aml}/model.omg;
+use {aml}/field_model.omg;
+use {aml}/operation_regions.omg as regions;
+use execution_model.omg as exec;
+
+public data Access [copy] {
+    case Read;
+    case Store(value: u64);
+}
+public data Request [copy] {
+    case None;
+    case Normal(region: |regions|::Descriptor, field: |field_model|::Field, access: Access);
+}
+machine snapshot(
+    space: @|model|::Namespace,
+    pending: |exec|::FieldOperand
+) -> Request {
+    transition pending {
+        |exec|::FieldOperand::Read { object } -> field(space, object, Access::Read),
+        |exec|::FieldOperand::Store { object, value } -> field(space, object, Access::Store { value: value }),
+        _ -> Request::None
+    }
+}
+machine field(
+    space: @|model|::Namespace,
+    id: u64,
+    access: Access
+) -> Request {
+    transition space.object_count <= 64 && id < space.object_count && id < 64 {
+        false -> Request::None,
+        true ->
+            match space.objects[id].value {
+                |model|::Value::FieldUnit { binding, declaration, field } ->
+                    match binding {
+                        |model|::FieldBinding::Region { region_object } ->
+                            match |regions|::at(space, region_object) {
+                                |regions|::Description::Region { descriptor } ->
+                                    match declaration.kind == |field_model|::DeclarationKind::Field {
+                                        true -> Request::Normal { region: descriptor, field: field, access: access },
+                                        false -> Request::None
+                                    },
+                                _ -> Request::None
+                            },
+                        _ -> Request::None
+                    },
+                _ -> Request::None
+            }
+    }
+}
