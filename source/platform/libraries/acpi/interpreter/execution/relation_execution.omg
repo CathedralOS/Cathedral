@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 section 19.3.5.4 selects the conversion from the first operand.
+use {aml}/model.omg;
+use {aml}/object_comparison.omg as comparisons;
+use {aml}/implicit_conversions.omg as conversions;
+use {aml}/object_logic.omg as logic;
+use {integer_helpers}/integers.omg;
+use execution_model.omg as execution;
+use generic_values.omg;
+use operands.omg;
+use named_store.omg;
+
+public machine retire(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation,
+    relation: |integers|::Logical
+) -> |execution|::ExecutionOutcome {
+    let left: |execution|::ValueResult = |generic_values|::read_value(store, op.operands[0]);
+    transition left.outcome {
+        |execution|::ExecutionOutcome::Success ->
+            match left.value {
+                |model|::Value::Integer { number } -> compare(input, store, frame, left, op.operands[1], |conversions|::ConversionTarget::Integer, relation),
+                |model|::Value::Buffer { buffer_storage } ->
+                    compare(input, store, frame, left, op.operands[1], |conversions|::ConversionTarget::Buffer, relation),
+                |model|::Value::String { string_storage } ->
+                    compare(input, store, frame, left, op.operands[1], |conversions|::ConversionTarget::String, relation),
+                |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+                |model|::Value::FieldUnit { binding, declaration, field } -> |execution|::ExecutionOutcome::UnresolvedRegion,
+                |model|::Value::OperationRegion { space, base, length, scope } -> |execution|::ExecutionOutcome::UnresolvedRegion,
+                _ -> |execution|::ExecutionOutcome::UnsupportedValue
+            },
+        _ -> left.outcome
+    }
+}
+machine compare(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    left: |execution|::ValueResult,
+    other: |execution|::Operand,
+    target: |conversions|::ConversionTarget,
+    relation: |integers|::Logical
+) -> |execution|::ExecutionOutcome {
+    let first: |conversions|::ImplicitResult = convert(input, store, frame, left, target);
+    transition first {
+        |conversions|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+        _ -> {
+            let right: |execution|::ValueResult = |generic_values|::read_value(store, other);
+            transition {
+                right.outcome != |execution|::ExecutionOutcome::Success -> right.outcome,
+                right.value in |model|::Value::Uninitialized -> |execution|::ExecutionOutcome::Uninitialized,
+                right.value in |model|::Value::FieldUnit || right.value in |model|::Value::OperationRegion -> |execution|::ExecutionOutcome::UnresolvedRegion,
+                _ -> {
+                    let second: |conversions|::ImplicitResult = convert(input, store, frame, right, target);
+                    transition second {
+                        |conversions|::ImplicitResult::Failure { reason } -> |named_store|::conversion_outcome(reason),
+                        _ -> {
+                            let ordered: |comparisons|::ObjectComparison = |comparisons|::compare_converted(first, second);
+                            match |logic|::test_relation(ordered, frame.size, relation) {
+                                |logic|::LogicalResult::Integer { number } -> |operands|::contribute_integer(frame, number),
+                                |logic|::LogicalResult::Failure { reason } -> |named_store|::conversion_outcome(reason)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+machine convert(
+    input: @[u8; 1024],
+    store: @|model|::ObjectStore,
+    frame: @|execution|::Frame,
+    value: |execution|::ValueResult,
+    target: |conversions|::ConversionTarget
+) -> |conversions|::ImplicitResult {
+    match value.value {
+        |model|::Value::Integer { number } -> |conversions|::from_integer(frame.size, number, target),
+        _ -> |conversions|::convert(input, frame.source_length, frame.body.unit, store, value.object, frame.size, target)
+    }
+}

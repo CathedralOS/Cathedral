@@ -965,6 +965,9 @@ bit preservation, the original expression result and a rejected Package.
 The runtime also constructs inline literal Package graphs with stable member
 identities, nested data, omitted elements and constant VarPackage counts.
 [Runtime package checks](tools/acpi-method-canary/README.md#inline-package-operands)
+Relational method opcodes now apply the first operand's comparison type to
+the second operand, using the canonical Integer, Buffer and String conversions.
+[Comparison methods](tools/acpi-method-canary/README.md#relational-operands)
 
 RefOf (0x71) now retains named, Local and Arg locations across subsequent
 stores. The native run and ACPICA agree on aliasing and on writes to an
