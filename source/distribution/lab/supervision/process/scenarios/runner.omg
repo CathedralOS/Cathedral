@@ -1,0 +1,246 @@
+// Run one isolated scenario. The caller selects the executable, grants and
+// expected outcome. No scenario may transfer a live child to the next case.
+use {runtime}/kernel.omg;
+use {runtime}/task/main.omg as task;
+use {runtime}/ipc/main.omg as ipc;
+use {runtime}/time.omg;
+use helpers.omg;
+
+public data Scenario {
+    launch: u64;
+    argument: u64;
+    loans: [u64; 14];
+    count: u64;
+    ticks: u64;
+}
+
+public data Result [copy] {
+    case Returned(status: u64);
+    case TimedOut;
+    case Failed(code: u64);
+}
+
+data Budget {
+    resources: [u64; 8];
+    notifications: [u64; 8];
+}
+
+machine read_budget(
+    gate: @|kernel|::Gate,
+    budget: @mutable Budget
+) -> bool
+    reaches none
+{
+    let resources: u64 = |kernel|::Kernel::resource_budget(gate, @mutable budget.resources);
+    let notifications: u64 = |kernel|::Kernel::notification_budget(gate, @mutable budget.notifications);
+    resources == 0u64 && notifications == 0u64
+}
+
+machine balanced(
+    before: @Budget,
+    after: @Budget
+) -> bool
+    reaches none
+{
+    let pages: bool = before.resources[0] == after.resources[0] && before.resources[1] == after.resources[1] && before.resources[2] == after.resources[2];
+    let usage: bool = before.resources[3] == after.resources[3] && before.resources[4] == after.resources[4] && before.resources[5] == after.resources[5];
+    let bells: bool = before.notifications[0] == after.notifications[0] && before.notifications[1] == after.notifications[1];
+    let rights: bool = before.notifications[2] == after.notifications[2] && before.notifications[3] == after.notifications[3];
+    pages && usage && bells && rights
+}
+
+public machine run(
+    gate: @|kernel|::Gate,
+    scenario: @Scenario
+) -> Result
+    reaches none
+    blocks?
+{
+    mutable before: Budget;
+    let measured: bool = read_budget(gate, @mutable before);
+    transition {
+        !measured -> (Result::Failed { code: 6001u64 }),
+        scenario.count > 14u64 || scenario.ticks == 0u64 || scenario.ticks > |helpers|::MAX_INTERVAL -> (Result::Failed { code: 6002u64 }),
+        _ -> blocks? launch(gate, scenario, @before)
+    }
+    machine launch(
+        gate: @|kernel|::Gate,
+        scenario: @Scenario,
+        before: @Budget
+    ) -> Result
+        requires scenario.count <= 14u64
+        reaches none
+        blocks?
+    {
+        let empty: [u64; 5];
+        let ticket: u64 = blocks? |task|::spawn(gate, scenario.launch, scenario.argument, @empty, 0u64, @scenario.loans, scenario.count);
+        transition ticket < |kernel|::ERROR_BASE {
+            true -> blocks? supervise(gate, scenario, ticket, before),
+            _ -> (Result::Failed { code: 6003u64 })
+        }
+    }
+    machine supervise(
+        gate: @|kernel|::Gate,
+        scenario: @Scenario,
+        ticket: u64,
+        before: @Budget
+    ) -> Result
+        reaches none
+        blocks?
+    {
+        let control: |task|::Control = |task|::control(gate, scenario.launch);
+        let outcome: Result = blocks? observe(gate, scenario, ticket, control);
+        mutable after: Budget;
+        let measured: bool = read_budget(gate, @mutable after);
+        transition measured && balanced(before, @after) {
+            true -> (outcome),
+            _ -> (Result::Failed { code: 6005u64 })
+        }
+    }
+}
+
+machine observe(
+    gate: @|kernel|::Gate,
+    scenario: @Scenario,
+    ticket: u64,
+    control: |task|::Control
+) -> Result
+    reaches none
+    blocks?
+{
+    transition control {
+        |task|::Control::Ready { channel } -> blocks? connected(gate, scenario, ticket, channel),
+        _ -> blocks? abort_case(gate, ticket, 6004u64)
+    }
+    machine connected(
+        gate: @|kernel|::Gate,
+        scenario: @Scenario,
+        ticket: u64,
+        channel: |ipc|::Channel
+    ) -> Result
+        reaches none
+        blocks?
+    {
+        let exclusive: bool = blocks? loan_held(gate, scenario);
+        let outcome: Result = blocks? wait_case(gate, ticket, scenario.ticks, exclusive);
+        let closed: u64 = |ipc|::close(gate, channel);
+        transition closed == 0u64 {
+            true -> (outcome),
+            _ -> (Result::Failed { code: 6006u64 })
+        }
+    }
+}
+
+// The first lent launch must be unavailable while its borrower owns it.
+machine loan_held(
+    gate: @|kernel|::Gate,
+    scenario: @Scenario
+) -> bool
+    reaches none
+    blocks?
+{
+    transition scenario.count == 0u64 {
+        true -> (true),
+        _ -> blocks? probe(gate, scenario.loans[0])
+    }
+    machine probe(
+        gate: @|kernel|::Gate,
+        loan: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        let empty: [u64; 5];
+        let loans: [u64; 14];
+        let child: u64 = blocks? |task|::spawn(gate, loan, 0u64, @empty, 0u64, @loans, 0u64);
+        transition child < |kernel|::ERROR_BASE {
+            true -> blocks? unexpected(gate, child),
+            _ -> (true)
+        }
+    }
+    machine unexpected(
+        gate: @|kernel|::Gate,
+        child: u64
+    ) -> bool
+        reaches none
+        blocks?
+    {
+        _ = blocks? |task|::cancel(gate, child);
+        _ = blocks? |task|::wait(gate, child);
+        false
+    }
+}
+
+machine wait_case(
+    gate: @|kernel|::Gate,
+    ticket: u64,
+    ticks: u64,
+    exclusive: bool
+) -> Result
+    reaches none
+    blocks?
+{
+    let deadline: |time|::Tick = |helpers|::after_checked(gate, ticks);
+    transition exclusive {
+        true -> blocks? timed(gate, ticket, deadline),
+        _ -> blocks? abort_case(gate, ticket, 6007u64)
+    }
+    machine timed(
+        gate: @|kernel|::Gate,
+        ticket: u64,
+        deadline: |time|::Tick
+    ) -> Result
+        reaches none
+        blocks?
+    {
+        transition deadline {
+            |time|::Tick::Read { value } -> blocks? collect(gate, ticket, value),
+            _ -> blocks? abort_case(gate, ticket, 6008u64)
+        }
+    }
+    machine collect(
+        gate: @|kernel|::Gate,
+        ticket: u64,
+        deadline: u64
+    ) -> Result
+        reaches none
+        blocks?
+    {
+        let exit: |task|::Exit = blocks? |helpers|::wait_until(gate, ticket, deadline);
+        transition exit {
+            |task|::Exit::Returned { status } -> (Result::Returned { status: status }),
+            |task|::Exit::Failed { code } -> blocks? abort_case(gate, ticket, code),
+            _ -> (Result::Failed { code: 6009u64 })
+        }
+    }
+}
+
+// A rejected wait leaves the ticket collectible. Only a confirmed cancellation
+// after a deadline counts as a timeout. A racing exit cannot pass this check.
+machine abort_case(
+    gate: @|kernel|::Gate,
+    ticket: u64,
+    reason: u64
+) -> Result
+    reaches none
+    blocks?
+{
+    let stopped: u64 = blocks? |task|::cancel(gate, ticket);
+    let exit: |task|::Exit = blocks? |task|::wait(gate, ticket);
+    transition exit {
+        |task|::Exit::Cancelled -> cancelled(stopped, reason),
+        _ -> (Result::Failed { code: 6010u64 })
+    }
+    machine cancelled(
+        stopped: u64,
+        reason: u64
+    ) -> Result
+        reaches none
+    {
+        transition {
+            stopped != 0u64 -> (Result::Failed { code: 6010u64 }),
+            reason == |kernel|::TIMED_OUT -> (Result::TimedOut),
+            _ -> (Result::Failed { code: reason })
+        }
+    }
+}

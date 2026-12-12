@@ -1,10 +1,32 @@
 # Supervision proof
 
-Start at [process/main.omg](process/main.omg) for role selection. The x86 smoke boot builds
-this standalone pure-Omega ELF via [native/main.omg](native/main.omg) and exercises every
-role in [the supervision lab](../../../../source-rs/kernel/boot/uefi/lab/supervision/supervision.rs).
-Boot supplies initial grants and verifies task outcomes and exact heap and frame cleanup;
-userspace decides when to launch, communicate, cancel, and collect children.
+Start at [process/main.omg](process/main.omg) for the individual supervision
+roles built through [native/main.omg](native/main.omg). Boot supplies grants.
+Userspace decides when to launch, communicate, cancel and collect children.
+
+## One boot for several scenarios
+
+The [upstream profile](../../../../tools/boot-harness-rs/profiles/omega-matrix-upstream.json)
+boots [a separate supervisor](matrix/build.omg). Its [Matrix suite](process/scenarios/matrix.omg)
+selects the launch and loans for each case, sends the selector as the second
+startup word and checks the fixture's completion value. The supervisor and
+the tested programs share only the installed process and service protocols.
+Each case gets its own address spaces, grants and connections.
+
+The [runner](process/scenarios/runner.omg) starts one fixture under ordinary
+owner control. It lends up to fourteen launch handles, checks that the first
+loan cannot be used by the lender, then waits with a deadline. A timeout
+requires cancellation and collection. The runner closes both control ends
+and checks resource and notification counters before reporting the result.
+The deadline covers waiting for the scenario. The outer harness timeout
+still bounds boot, admission and kernel reclamation.
+
+To add a case, choose its launch, loans, argument and wait interval in the
+suite and check a distinct outcome before advancing. Keep service behavior
+in the fixture. A fresh guest is still necessary when the test changes
+firmware, initial grants or kernel startup.
+
+## Individual supervision roles
 
 The [restart entrance](process/restarts/main.omg) sends a shared command, waits for the
 child fault, then collects the pending client reply. Its [client](process/restarts/client.omg)

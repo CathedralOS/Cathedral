@@ -81,8 +81,9 @@ exercise the service protocol separately.
 
 Keep the supervising process alive. Launch the subtree, run one scenario,
 retire it and check the grants and budget before the next launch. The
-[upstream test](../../../source/distribution/lab/matrix-composition/driver/process/nested.omg)
-does this twice per boot. Choose a fresh QEMU boot for firmware, initial
+[upstream test](../../../source/distribution/lab/supervision/process/scenarios/matrix.omg)
+runs standard, restricted and restored environments in one boot.
+Choose a fresh QEMU boot for firmware, initial
 hardware grants, kernel startup or recovery from disk. Check real device
 behavior on the target hardware.
 
