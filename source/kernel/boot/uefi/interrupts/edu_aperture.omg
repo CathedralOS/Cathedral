@@ -1,0 +1,156 @@
+// Mediated EDU accesses share one supervisor mapping. The view describes
+// exactly five registers. Its last byte precedes the DMA register group.
+use {omega}/language/core/memory/access.omg;
+use {omega}/language/core/memory/extent.omg;
+use {omega}/language/core/memory/layout.omg;
+use {omega}/language/core/memory/c_layout.omg;
+use {omega}/language/core/types/reflect.omg;
+use {facts}/qemu_edu.omg as edu;
+
+public const BYTES: u64 = 0x68;
+
+public data Registers {
+    identification: u32;
+    liveness: u32;
+    reserved0: [u32; 7];
+    status: u32;
+    reserved1: [u32; 14];
+    raise_irq: u32;
+    acknowledge: u32;
+}
+public domain Registers::Mediated access Policy;
+Policy satisfies |layout|::AccessPolicy {
+    machine plan(
+        schema: |reflect|::TypeSchema
+    ) -> |layout|::AccessPlan
+        reaches none
+    {
+        mutable plan: |layout|::AccessPlan = |access|::new_plan(@schema, |layout|::Issuance::Unrestricted);
+        |access|::observe(@mutable plan, |reflect|::field(Registers::identification), field(true, false));
+        |access|::observe(@mutable plan, |reflect|::field(Registers::liveness), field(true, true));
+        |access|::observe(@mutable plan, |reflect|::field(Registers::status), field(true, false));
+        |access|::observe(@mutable plan, |reflect|::field(Registers::raise_irq), field(false, true));
+        |access|::observe(@mutable plan, |reflect|::field(Registers::acknowledge), field(false, true));
+        plan
+    }
+}
+machine field(
+    readable: bool,
+    writable: bool
+) -> |layout|::FieldAccess {
+    |layout|::FieldAccess::External {
+        read: match readable {
+            true -> |layout|::ExternalRead::Read,
+            false -> |layout|::ExternalRead::None
+        },
+        write: writable,
+        exposure: |layout|::Exposure::Exported
+    }
+}
+
+public data Role {}
+public Profile satisfies |layout|::ResourceProfileSupply<Role> {
+    machine profile(
+        storage: @|extent|::Extent in |extent|::Extent::Granted
+    ) -> |layout|::ResourceProfile
+        reaches none
+    {
+        mutable regions: [|layout|::ResourceRegion; 32];
+        regions[0] = region(|edu|::IDENTIFICATION, true, false);
+        regions[1] = region(|edu|::LIVENESS, true, true);
+        regions[2] = region(|edu|::INTERRUPT_STATUS, true, false);
+        regions[3] = region(|edu|::INTERRUPT_RAISE, false, true);
+        regions[4] = region(|edu|::INTERRUPT_ACKNOWLEDGE, false, true);
+        |layout|::ResourceProfile {
+            regions: regions,
+            region_count: match storage.length == BYTES {
+                true -> 5,
+                false -> 0
+            }
+        }
+    }
+}
+machine region(
+    offset: u64,
+    readable: bool,
+    writable: bool
+) -> |layout|::ResourceRegion {
+    mutable rules: [|layout|::TransferRule; 16];
+    rules[0] = |layout|::TransferRule { width_bits: 32, alignment_bytes: 4 };
+    let services: [u64; 32];
+    |layout|::ResourceRegion {
+        range: |layout|::RelativeRange { offset: offset, length: 4 },
+        peer: |layout|::PeerWritability::HostileShared,
+        stable: |layout|::StableCapability::None,
+        external: |layout|::ExternalCapability::Access {
+            read: match readable {
+                true -> |layout|::ExternalReadBehavior::Repeatable,
+                false -> |layout|::ExternalReadBehavior::None
+            },
+            write: writable,
+            transfers: |layout|::TransferRules { entries: rules, rule_count: 1 }
+        },
+        atomic: |layout|::AtomicCapability::None,
+        reach: |layout|::BoundaryReach { services: services, service_count: 0 }
+    }
+}
+
+public data Read [copy] {
+    case Unavailable;
+    case Value(bits: u32);
+}
+
+public machine read(
+    view: @|c_layout|::CLayout<Registers> in Mediated,
+    offset: u64,
+    width: u64
+) -> Read
+    reaches none
+{
+    transition {
+        width != 4 -> Read::Unavailable,
+        offset == |edu|::IDENTIFICATION -> Read::Value {
+                bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.identification)
+            },
+        offset == |edu|::LIVENESS -> Read::Value {
+                bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.liveness)
+            },
+        offset == |edu|::INTERRUPT_STATUS -> Read::Value {
+                bits: |layout|::read::<|layout|::Accessor<u32>, u32>(@view.status)
+            },
+        _ -> Read::Unavailable
+    }
+}
+public machine write(
+    view: @mutable |c_layout|::CLayout<Registers> in Mediated,
+    offset: u64,
+    width: u64,
+    bits: u32
+) -> bool
+    reaches none
+{
+    transition {
+        width != 4 -> false,
+        offset == |edu|::LIVENESS -> {
+            |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.liveness, bits);
+            true
+        },
+        offset == |edu|::INTERRUPT_RAISE -> {
+            |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.raise_irq, bits);
+            true
+        },
+        offset == |edu|::INTERRUPT_ACKNOWLEDGE -> {
+            |layout|::write::<|layout|::Accessor<u32>, u32>(@mutable view.acknowledge, bits);
+            true
+        },
+        _ -> false
+    }
+}
+public machine open<'a>(
+    storage: @'a mutable |extent|::Extent in |extent|::Extent::Granted
+) -> |layout|::AccessOutcome<@'a mutable |c_layout|::CLayout<Registers> in Mediated, |layout|::AccessBorrowReturn, |layout|::AccessInitializationFailure>
+    reaches none
+    invokes |layout|::ResourceProfileSupply<Role>
+{
+    |access|::view_extent_mut::<|c_layout|::CLayout<Registers> in Mediated, Role>(storage)
+}

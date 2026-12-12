@@ -1,8 +1,8 @@
 // Exercise the platform register operations on the actual BAR with INTx
 // delivery masked. The register status and PCI command are restored on exit.
 use {hardware}/edu_discovery.omg as discovery;
-use {hardware}/edu_mmio.omg as mmio;
-use {hardware}/mmio_word.omg;
+use {hardware}/edu_aperture.omg as mmio;
+use {omega}/language/core/memory/c_layout.omg;
 use {hardware}/pci_config.omg as config;
 use {arch}/board/pci/pci.omg;
 use {omega}/language/core/hardware/assembly.omg;
@@ -13,8 +13,7 @@ public machine exercise(endpoint: |discovery|::Endpoint, device: u8, function: u
 requires address::Bound == 18446744073709551616 && device < 32 && function < 8
 reaches |assembly|::PortIo + |extent|::ExtentRootProvider
 invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|mmio_word|::ReadRole>
-invokes |layout|::ResourceProfileSupply<|mmio_word|::WriteRole>
+invokes |layout|::ResourceProfileSupply<|mmio|::Role>
 crashes? Trap crashes? Abort {
     let masked: u16 = command | |pci|::CMD_MEMORY_SPACE | |pci|::CMD_INTERRUPT_DISABLE;
     |config|::write16(0, device, function, |pci|::REG_COMMAND_STATUS, masked);
@@ -27,23 +26,40 @@ crashes? Trap crashes? Abort {
 machine check(endpoint: |discovery|::Endpoint) -> bool
 requires address::Bound == 18446744073709551616
 invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|mmio_word|::ReadRole>
-invokes |layout|::ResourceProfileSupply<|mmio_word|::WriteRole>
+invokes |layout|::ResourceProfileSupply<|mmio|::Role>
 crashes? Trap crashes? Abort {
-    let id: |mmio_word|::Read = |mmio|::read(endpoint, 0, 4);
-    let alive: |mmio_word|::Read = |mmio|::read(endpoint, 4, 4);
-    let ready: bool = match id { |mmio_word|::Read::Value { bits } -> (bits & 0xffff) == 0xed, _ -> false };
-    transition ready && equal(|mmio|::read(endpoint, 0x24, 4), 0) {
+    transition endpoint {
+        |discovery|::Endpoint::Found {device, function, base, pin} -> match base != 0 && (base & 0xfffff) == 0 {
+            true -> {
+                mutable grant: |extent|::Extent in |extent|::Extent::Granted = |extent|::ExtentRootProvider::grant(|extent|::Extent {base: base as address, length: |mmio|::BYTES}) as + |extent|::Extent::Granted;
+                let checked: bool = match |mmio|::open(@mutable grant) {
+                    |layout|::AccessOutcome::Ready {view} -> registers(view),
+                    _ -> false
+                };
+                let raw: |extent|::Extent = grant as - |extent|::Extent::Granted;
+                let {base as start, length} = raw;
+                checked
+            },
+            false -> false
+        },
+        _ -> false
+    }
+}
+machine registers(view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated) -> bool reaches none {
+    let id: |mmio|::Read = |mmio|::read(view, 0, 4);
+    let alive: |mmio|::Read = |mmio|::read(view, 4, 4);
+    let ready: bool = match id { |mmio|::Read::Value { bits } -> (bits & 0xffff) == 0xed, _ -> false };
+    transition ready && equal(|mmio|::read(view, 0x24, 4), 0) {
         true -> match alive {
-            |mmio_word|::Read::Value { bits } -> {
-                let written: bool = |mmio|::write(endpoint, 4, 4, 0x396c08e1);
-                let inverted: bool = equal(|mmio|::read(endpoint, 4, 4), 0xc693f71e);
-                let restored: bool = |mmio|::write(endpoint, 4, 4, bits ^ 0xffffffff);
-                let original: bool = equal(|mmio|::read(endpoint, 4, 4), bits);
-                let refused: bool = !|mmio|::write(endpoint, 0x98, 4, 1) && !|mmio|::write(endpoint, 0x60, 1, 1)
-                    && !|mmio|::write(endpoint, 5, 4, 1) && !|mmio|::write(endpoint, 0, 4, 1)
-                    && (|mmio|::read(endpoint, 0x60, 4) in |mmio_word|::Read::Unavailable);
-                written && inverted && restored && original && refused && interrupt(endpoint)
+            |mmio|::Read::Value { bits } -> {
+                let written: bool = |mmio|::write(view, 4, 4, 0x396c08e1);
+                let inverted: bool = equal(|mmio|::read(view, 4, 4), 0xc693f71e);
+                let restored: bool = |mmio|::write(view, 4, 4, bits ^ 0xffffffff);
+                let original: bool = equal(|mmio|::read(view, 4, 4), bits);
+                let refused: bool = !|mmio|::write(view, 0x98, 4, 1) && !|mmio|::write(view, 0x60, 1, 1)
+                    && !|mmio|::write(view, 5, 4, 1) && !|mmio|::write(view, 0, 4, 1)
+                    && (|mmio|::read(view, 0x60, 4) in |mmio|::Read::Unavailable);
+                written && inverted && restored && original && refused && interrupt(view)
             },
             _ -> false
         },
@@ -51,20 +67,15 @@ crashes? Trap crashes? Abort {
     }
 }
 
-machine interrupt(endpoint: |discovery|::Endpoint) -> bool
-requires address::Bound == 18446744073709551616
-invokes |extent|::ExtentRootProvider
-invokes |layout|::ResourceProfileSupply<|mmio_word|::ReadRole>
-invokes |layout|::ResourceProfileSupply<|mmio_word|::WriteRole>
-crashes? Trap crashes? Abort {
-    let raised: bool = |mmio|::write(endpoint, 0x60, 4, 0x21);
-    let both: bool = equal(|mmio|::read(endpoint, 0x24, 4), 0x21);
-    let ack: bool = |mmio|::write(endpoint, 0x64, 4, 1);
-    let remaining: bool = equal(|mmio|::read(endpoint, 0x24, 4), 0x20);
-    let cleared: bool = |mmio|::write(endpoint, 0x64, 4, 0x21);
-    raised && both && ack && remaining && cleared && equal(|mmio|::read(endpoint, 0x24, 4), 0)
+machine interrupt(view: @mutable |c_layout|::CLayout<|mmio|::Registers> in |mmio|::Mediated) -> bool reaches none {
+    let raised: bool = |mmio|::write(view, 0x60, 4, 0x21);
+    let both: bool = equal(|mmio|::read(view, 0x24, 4), 0x21);
+    let ack: bool = |mmio|::write(view, 0x64, 4, 1);
+    let remaining: bool = equal(|mmio|::read(view, 0x24, 4), 0x20);
+    let cleared: bool = |mmio|::write(view, 0x64, 4, 0x21);
+    raised && both && ack && remaining && cleared && equal(|mmio|::read(view, 0x24, 4), 0)
 }
 
-machine equal(read: |mmio_word|::Read, expected: u32) -> bool {
-    match read { |mmio_word|::Read::Value { bits } -> bits == expected, _ -> false }
+machine equal(read: |mmio|::Read, expected: u32) -> bool {
+    match read { |mmio|::Read::Value { bits } -> bits == expected, _ -> false }
 }
