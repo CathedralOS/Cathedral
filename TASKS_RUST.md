@@ -10946,7 +10946,11 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   now resolves the enumerated device and interrupt pin through the selected
   APIC routing package and the link's current resource. Slots 01.0, 02.0,
   03.0, 19.0 and 02.1 emitted GSIs 21, 22, 23, 16 and 22 respectively.
-  Absent and duplicate configurations emitted no GSI. All 128 host-side
+  Absent and duplicate configurations emitted no GSI. A
+  [post-switch CPU snapshot](tools/edu-register-canary/README.md#cache-type-of-the-kernels-edu-register-page)
+  shows the first EDU page has effective UC type in the q35/Haswell guest.
+  The stock EFI backend still needs an architectural footprint for reading
+  MTRRs to check the same state in the kernel. All 128 host-side
   slot/pin queries matched ACPICA. A ring-3 driver still
   needs a supervisor-only BAR mapping after the page-table switch, a routed
   interrupt waiter, retirement and a fresh lease on relaunch.

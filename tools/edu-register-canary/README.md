@@ -358,3 +358,49 @@ keeps the callback registration and uses a state with an owned `u64` and a
 monomorphic worker. The completion condition for the borrowed form is for the
 program above to compile and return zero with the static registration intact.
 Firmware register and routing tests can run independently.
+
+## Cache type of the kernel’s EDU register page
+
+A QEMU 8.2.2 q35/Haswell guest with 256 MiB RAM and EDU at 19.0 finished
+the shared IPC suite. After the final kernel CR3 switch, QMP reported
+BAR0 at 0x81000000. The active CR3 was 0x0178A000 and its 2 MiB
+identity leaf was 0x810000E3. PWT, PCD and huge-page PAT were all zero.
+The stopped CPU's migration stream supplied the following architectural values.
+
+| CPU state | Value |
+| --- | --- |
+| IA32_PAT | `0x0007040600070406`, entry zero is WB |
+| IA32_MTRR_DEF_TYPE | `0xC06`, MTRRs enabled with WB as the default |
+| Variable pair 0, base and mask | `0x80000000`, `0xFF80000800` |
+| Variable pair 1, base and mask | `0x800000000`, `0xF800000800` |
+| Variable pairs 2 through 7 | All zero |
+
+Pair zero selects UC from 0x80000000 through 0xFFFFFFFF. The Intel SDM
+volume 3A memory-type combination table gives UC for MTRR UC and PAT WB.
+The [native memory-type check](cache_checks.omg) replays the real variable
+ranges, checks ordinary RAM at the kernel root and disables pair zero to
+check the result changes. It also covers disabled MTRRs, the default type,
+overlapping valid ranges and page bounds. This qualifies the captured guest
+configuration. Runtime admission on a different CPU needs its own evidence.
+
+To repeat the observation, stage the kernel and the startup bundle on a raw
+FAT volume. Boot with EDU at 19.0, wait for the initial task to return zero,
+then stop the CPU through QMP. Use `query-pci` for BAR0 and the monitor's
+`info registers`, `xp /1gx` and `gva2gpa` to walk the translation. Migrate
+the stopped machine to a local stream and decode it with QEMU 8.2.2's
+`scripts/analyze-migration.py -f <stream>`. In the `cpu` section inspect
+`env.pat`, `env.mtrr_deftype` and `env.mtrr_var`. QEMU rejects a writable
+virtual FAT directory as a migration source, so the raw FAT volume matters
+for this check.
+
+The stock Omega EFI backend at `f9741def776` can read IA32_PAT. A minimal
+physical entry that returns the result of the following read fails with
+`MSR read selector has no target-defined architectural footprint`.
+
+```omega
+let selector: u32 = 0x2ff;
+mutable bits: u64 = 0;
+asm { rdmsr bits, selector }
+```
+
+Changing only the selector to `0x277` produced an EFI image.
