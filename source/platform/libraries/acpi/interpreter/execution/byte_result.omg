@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Extracted from the Mid composition adapted from rust-osdev/acpi
+// 257aa561aa190f1cfe2de5d1a4f0af9d09ff1db5. Copyright 2018 Isaac Woods.
+// Commit a detached AML byte result only after target validation, allocation,
+// target assignment and parent operand contribution all succeed.
+use {aml}/model.omg;
+use execution_model.omg;
+use generic_target_bridge.omg;
+use generic_targets.omg;
+use generic_target_values.omg;
+use generic_target_model.omg;
+use operands.omg;
+// Preparation contains detached bytes. All mutation below is staged until
+// allocation, target conversion and parent contribution have succeeded.
+public data Prepared [copy] {
+    outcome: |execution_model|::ExecutionOutcome;
+    string: bool;
+    length: u64;
+    bytes: [u8; 256];
+}
+data Stage [copy] {
+    store: |model|::ObjectStore;
+    frame: |execution_model|::Frame;
+}
+public machine commit(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    prepared: Prepared,
+    target: |execution_model|::Target,
+    replace_type: bool
+) -> |execution_model|::ExecutionOutcome {
+    let admitted: |execution_model|::ExecutionOutcome = original_target(store, frame, target, replace_type);
+    transition admitted == |execution_model|::ExecutionOutcome::Success {
+        true -> stage(input, store, frame, prepared, target, replace_type),
+        _ -> (admitted)
+    }
+}
+machine stage(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    prepared: Prepared,
+    target: |execution_model|::Target,
+    replace_type: bool
+) -> |execution_model|::ExecutionOutcome {
+    mutable staged: Stage = Stage { store: store, frame: frame };
+    let result: |execution_model|::ExecutionOutcome = apply(input, @mutable staged, prepared, target, replace_type);
+    transition result == |execution_model|::ExecutionOutcome::Success {
+        true -> publish(store, frame, staged),
+        _ -> (result)
+    }
+}
+machine publish(
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution_model|::Frame,
+    staged: Stage
+) -> |execution_model|::ExecutionOutcome {
+    $store = staged.store;
+    $frame = staged.frame;
+    |execution_model|::ExecutionOutcome::Success
+}
+machine original_target(
+    store: @|model|::ObjectStore,
+    frame: @|execution_model|::Frame,
+    target: |execution_model|::Target,
+    replace_type: bool
+) -> |execution_model|::ExecutionOutcome {
+    let selected: |generic_target_model|::TargetSelection = |generic_targets|::select_target(frame, target);
+    let action: |generic_target_model|::TargetAction = |generic_target_values|::classify_target(
+        store,
+        selected,
+        |execution_model|::Operand::Uninitialized,
+        replace_type
+    );
+    transition action {
+        |generic_target_model|::TargetAction::Failure { outcome } -> (outcome),
+        |generic_target_model|::TargetAction::CopyTo { object_id, result_binding } -> existing(store, object_id),
+        |generic_target_model|::TargetAction::StoreNamed { object_id } -> existing(store, object_id),
+        |generic_target_model|::TargetAction::Replace { binding } -> check_binding(store, binding),
+        |generic_target_model|::TargetAction::NoWrite -> (|execution_model|::ExecutionOutcome::Success)
+    }
+    machine check_binding(
+        store: @|model|::ObjectStore,
+        binding: |execution_model|::Binding
+    ) -> |execution_model|::ExecutionOutcome {
+        transition binding {
+            |execution_model|::Binding::Cell { cell_id } -> existing(store, cell_id),
+            _ -> (|execution_model|::ExecutionOutcome::Success)
+        }
+    }
+    machine existing(
+        store: @|model|::ObjectStore,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let count: u64 = store.space.object_count;
+        transition count <= 64 && id < count && id < 64 {
+            true -> (|execution_model|::ExecutionOutcome::Success),
+            _ -> (|execution_model|::ExecutionOutcome::MissingObject)
+        }
+    }
+}
+machine apply(
+    input: @[u8; 1024],
+    staged: @mutable Stage,
+    prepared: Prepared,
+    target: |execution_model|::Target,
+    replace_type: bool
+) -> |execution_model|::ExecutionOutcome {
+    let id: u64 = staged.store.space.object_count;
+    transition id < 64 && staged.store.space.count <= 32 && prepared.length <= 256 {
+        true -> allocate(input, staged, prepared, target, replace_type, id),
+        _ -> (|execution_model|::ExecutionOutcome::Capacity)
+    }
+    machine allocate(
+        input: @[u8; 1024],
+        staged: @mutable Stage,
+        prepared: Prepared,
+        target: |execution_model|::Target,
+        replace_type: bool,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome
+        requires id < 64
+    {
+        let value: |model|::Value = byte_value(prepared.string, id);
+        staged.store.space.objects[id] = |model|::Object { value: value, has_next: false, next: 0 };
+        staged.store.bytes.blocks[id] = |model|::ByteBlock {
+            initialized: true,
+            length: prepared.length,
+            bytes: prepared.bytes
+        };
+        staged.store.space.object_count = id + 1;
+        let written: |execution_model|::ExecutionOutcome = |generic_target_bridge|::write_generic_target(
+            input,
+            @mutable staged.store,
+            @mutable staged.frame,
+            target,
+            |execution_model|::Operand::Object { object_id: id },
+            replace_type
+        );
+        transition written == |execution_model|::ExecutionOutcome::Success {
+            true -> contribute(staged, id),
+            _ -> (written)
+        }
+    }
+    machine contribute(
+        staged: @mutable Stage,
+        id: u64
+    ) -> |execution_model|::ExecutionOutcome {
+        let result: |execution_model|::ExecutionOutcome = |operands|::contribute_operand(
+            @mutable staged.frame,
+            |execution_model|::Operand::Object { object_id: id }
+        );
+        result
+    }
+}
+machine byte_value(
+    string: bool,
+    id: u64
+) -> |model|::Value {
+    transition string {
+        true -> (|model|::Value::String { string_storage: |model|::StringStorage::Owned { string_owner: id } }),
+        _ -> (|model|::Value::Buffer { buffer_storage: |model|::BufferStorage::Owned { buffer_owner: id } })
+    }
+}
