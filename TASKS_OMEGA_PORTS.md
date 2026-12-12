@@ -442,6 +442,8 @@ operand expressions and retain the resulting names. [Backing and bit-range check
 
 DefLoadTable now evaluates its six inputs in order before requesting an external table catalog. [Method and module checks](source/platform/libraries/acpi/pipeline/resource-limits.PORT.md#requests-for-secondary-tables)
 
+Stall and Sleep evaluate their durations before deferring to the timing service. [Operand order, conversions and module failures](source/platform/libraries/acpi/interpreter/PORT.md#timing-operands)
+
 ACPI-005 now evaluates computed BankField selectors during table initialization.
 The top-level and conditional fixtures retain each field across later methods.
 [Bank selector metadata and upstream comparison](source/platform/libraries/acpi/aml/field-indirect.PORT.md#computed-bank-selectors-during-table-initialization)
