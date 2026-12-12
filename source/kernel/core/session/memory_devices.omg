@@ -318,7 +318,7 @@ machine dev_act(
 
 data LaunchDeviceInfo [copy] {
     case None;
-    case Found(index: u64, device_id: u64, disk: bool, has_fb: bool);
+    case Found(index: u64, disk: bool, has_fb: bool);
 }
 
 machine find_child_grant(
@@ -355,7 +355,7 @@ machine find_child_grant(
         {
             let launch: |sess|::LaunchState = s.launches[launch_index];
             transition launch.model.child == slot {
-                true -> (LaunchDeviceInfo::Found { index: launch_index, device_id: launch.device_id, disk: launch.disk, has_fb: launch.has_framebuffer }),
+                true -> (LaunchDeviceInfo::Found { index: launch_index, disk: launch.disk, has_fb: launch.has_framebuffer }),
                 _ -> scan(s, slot, launch_index + 1u64, launch_count)
             }
         }
@@ -487,41 +487,10 @@ public machine session_device_op(
         {
             transition |devices|::devices_check(@s.devices, slot, name) {
                 |devices|::DeviceStatus::Err { code } -> dev_done(|sess|::syscall_err(code)),
-                |devices|::DeviceStatus::Ok -> route_dev(s, slot, number, name, second, third)
-            }
-        }
-        machine route_dev(
-            s: @mutable |sess|::Session,
-            slot: u64,
-            number: u64,
-            name: u64,
-            second: u64,
-            third: u64
-        ) -> DeviceSyscallOutcome
-            requires slot < |sess|::MAX_TASKS
-            reaches none
-        {
-            transition find_child_grant(s, slot) {
-                LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::BAD_HANDLE)),
-                LaunchDeviceInfo::Found { index, device_id, disk, has_fb } -> check_has_dev(s, slot, number, name, second, third, index, device_id)
-            }
-        }
-        machine check_has_dev(
-            s: @mutable |sess|::Session,
-            slot: u64,
-            number: u64,
-            name: u64,
-            second: u64,
-            third: u64,
-            index: u64,
-            dev_id: u64
-        ) -> DeviceSyscallOutcome
-            requires slot < |sess|::MAX_TASKS
-            reaches none
-        {
-            transition index < |sess|::MAX_LAUNCHES {
-                true -> run_dev(s, slot, number, name, second, third, index, dev_id),
-                _ -> dev_done(|sess|::syscall_err(|user|::BAD_HANDLE))
+                |devices|::DeviceStatus::Ok -> {
+                    let dev_id: u64 = s.devices.grants[slot].device_id;
+                    run_dev(s, slot, number, name, second, third, dev_id)
+                }
             }
         }
         machine run_dev(
@@ -531,14 +500,12 @@ public machine session_device_op(
             name: u64,
             second: u64,
             third: u64,
-            index: u64,
             dev_id: u64
         ) -> DeviceSyscallOutcome
-            requires slot < |sess|::MAX_TASKS && index < |sess|::MAX_LAUNCHES
+            requires slot < |sess|::MAX_TASKS
             reaches none
         {
             transition {
-                !s.launches[index].has_device -> dev_done(|sess|::syscall_err(|user|::BAD_HANDLE)),
                 number == |user|::DEVICE_READ8 || number == |user|::DEVICE_WRITE8 -> do_rw(s, slot, number, name, second, third, dev_id),
                 number == |user|::DEVICE_IRQ_WAIT -> do_irq_wait(s, slot, name, second, third),
                 number == |user|::DEVICE_IRQ_ARM -> do_irq_arm(s, slot, name, second, third, dev_id),
@@ -793,7 +760,7 @@ public machine session_device_op(
         reaches none
     {
         transition find_child_grant(s, slot) {
-            LaunchDeviceInfo::Found { index, device_id, disk, has_fb } -> check_disk(number, first, second, third, disk, has_disk_hw, ok_buf),
+            LaunchDeviceInfo::Found { index, disk, has_fb } -> check_disk(number, first, second, third, disk, has_disk_hw, ok_buf),
             LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::DENIED))
         }
         machine check_disk(
@@ -826,7 +793,7 @@ public machine session_device_op(
         reaches none
     {
         transition find_child_grant(s, slot) {
-            LaunchDeviceInfo::Found { index, device_id, disk, has_fb } -> check_fb(s, index, has_fb, length, ok_dst),
+            LaunchDeviceInfo::Found { index, disk, has_fb } -> check_fb(s, index, has_fb, length, ok_dst),
             LaunchDeviceInfo::None -> dev_done(|sess|::syscall_err(|user|::DENIED))
         }
         machine check_fb(

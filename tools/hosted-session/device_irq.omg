@@ -37,6 +37,26 @@ machine exercise(s: @mutable |session|::Session) -> bool {
     let new_grant: bool = |devices|::devices_install(@mutable s.devices, 1, 102, 8, 0);
     let fresh: bool = s.tasks[1].report.device_interrupts == 1 && !s.devices.grants[1].armed && !s.devices.grants[1].pending && !s.devices.grants[1].waiting
         && |devices|::devices_check(@s.devices, 1, 102) in |devices|::DeviceStatus::Ok;
-    armed && parked && isolated && woke && closed && new_grant && fresh && waiting in |devices|::DeviceBoolOutcome::Ok && ack in |devices|::DeviceBoolOutcome::Ok
+    let routed: bool = register_route(s);
+    armed && parked && isolated && woke && closed && new_grant && fresh && routed && waiting in |devices|::DeviceBoolOutcome::Ok && ack in |devices|::DeviceBoolOutcome::Ok
         && match stale { |devices|::DeviceStatus::Err {code} -> code == |user|::BAD_HANDLE, _ -> false }
+}
+
+// Live names are the authority even if a former launch record still names
+// another device. A foreign name cannot reach a register or alter the lease.
+machine register_route(s: @mutable |session|::Session) -> bool {
+    s.launches_count = 1;
+    s.launches[0] = |session|::empty_launch_state(1);
+    s.launches[0].has_device = true;
+    s.launches[0].device_id = 2;
+    let read: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_READ8, 100, 3, 0, false, false, false, 10);
+    let wrong: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_RELEASE, 102, 0, 0, false, false, false, 10);
+    let write: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 1, |user|::DEVICE_WRITE8, 102, 7, 165, false, false, false, 10);
+    let release: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_RELEASE, 100, 0, 0, false, false, false, 10);
+    let stale: |memory_devices|::DeviceSyscallOutcome = |memory_devices|::session_device_op(s, 0, |user|::DEVICE_READ8, 100, 3, 0, false, false, false, 10);
+    read.outcome.ok && match read.action {|memory_devices|::DeviceAction::ReadReg {device_id, offset} -> device_id == 2 && offset == 3, _ -> false}
+        && !wrong.outcome.ok && wrong.outcome.value == |user|::BAD_HANDLE && wrong.action in |memory_devices|::DeviceAction::None
+        && write.outcome.ok && match write.action {|memory_devices|::DeviceAction::WriteReg {device_id, offset, value} -> device_id == 0 && offset == 7 && value == 165, _ -> false}
+        && release.outcome.ok && match release.action {|memory_devices|::DeviceAction::ResetDevice {device_id} -> device_id == 2, _ -> false}
+        && !stale.outcome.ok && stale.outcome.value == |user|::BAD_HANDLE && stale.action in |memory_devices|::DeviceAction::None
 }
