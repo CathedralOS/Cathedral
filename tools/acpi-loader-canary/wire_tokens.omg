@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Success masks observed by calling MethodContext::opcode on all one-byte
+// streams, then on all 0x5b and 0x92 prefixes with a second byte.
+use {aml}/wire_tokens.omg as wire;
+use {aml}/model.omg;
+const SINGLE: [u32; 8] = [0x003f7d43, 0x03ffc000, 0xd7fffffe, 0xffff7fff, 0xf3ffffff, 0x0000003f, 0x00001000, 0x80000000];
+const EXTENDED: [u32; 8] = [0x800c0006, 0x000f03ff, 0, 0, 0x000001ff, 0, 0, 0];
+public machine check() -> bool {
+    let empty: [u8; 2] = [0, 0];
+    let prefix: [u8; 2] = [0, 0x5b];
+    let end: |model|::Read = |wire|::read(@prefix[..], 2, 1);
+    |wire|::read(@empty[..], 0, 0).outcome == |model|::Outcome::Truncated && end.outcome == |model|::Outcome::Truncated && end.offset == 2 && sweep(0)
+}
+machine sweep(byte: u64) -> bool
+    requires byte <= 256
+    terminates by 256 - byte
+{
+    transition byte < 256 {
+        true -> {
+            let single: [u8; 2] = [0, byte as u8];
+            let extended: [u8; 3] = [0, 0x5b, byte as u8];
+            let logical: [u8; 3] = [0, 0x92, byte as u8];
+            let one: |model|::Read = |wire|::read(@single[..], 2, 1);
+            let two: |model|::Read = |wire|::read(@extended[..], 3, 1);
+            let negated: |model|::Read = |wire|::read(@logical[..], 3, 1);
+            let bit: u32 = (1 as u32) << (byte % 32);
+            let single_ok: bool = match byte == 0x5b {
+                true -> one.outcome == |model|::Outcome::Truncated && one.offset == 2,
+                false -> observation(one, byte, 2, SINGLE[byte / 32] & bit != 0)
+            };
+            let composite: bool = byte >= 0x93 && byte <= 0x95;
+            let code: u64 = match composite { true -> 0x9200 + byte, false -> 0x92 };
+            let next: u64 = match composite { true -> 3, false -> 2 };
+            let valid: bool = single_ok && observation(two, 0x5b00 + byte, 3, EXTENDED[byte / 32] & bit != 0)
+                && observation(negated, code, next, true);
+            transition valid { true -> sweep(byte + 1), false -> false }
+        },
+        false -> true
+    }
+}
+machine observation(read: |model|::Read, expected: u64, next: u64, known: bool) -> bool {
+    let category: bool = match |wire|::classify(expected) {
+        |wire|::Token::Digit { character } -> expected >= 0x30 && expected <= 0x39 && character as u64 == expected,
+        |wire|::Token::NameChar { character } -> ((expected >= 0x41 && expected <= 0x5a) || expected == 0x5f) && character as u64 == expected,
+        |wire|::Token::Local { index } -> expected >= 0x60 && expected <= 0x67 && (index as u64) + 0x60 == expected,
+        |wire|::Token::Argument { index } -> expected >= 0x68 && expected <= 0x6e && (index as u64) + 0x68 == expected,
+        |wire|::Token::Reserved { code } -> !known && code == expected,
+        |wire|::Token::Fixed { code } -> known && code == expected && (expected < 0x30 || expected > 0x39) && (expected < 0x41 || expected > 0x5a) && expected != 0x5f && (expected < 0x60 || expected > 0x6e)
+    };
+    let outcome: bool = match known {
+        true -> read.outcome == |model|::Outcome::Success,
+        false -> read.outcome == |model|::Outcome::UnsupportedSyntax && read.offset == 1
+    };
+    category && outcome && read.value == expected && read.next == next
+}
