@@ -12,7 +12,6 @@ use operands.omg;
 use byte_literals.omg;
 use {aml}/buffer_field_values.omg as fields;
 use field_operands.omg;
-use implicit_integer_operand.omg;
 
 public machine contribute(
     input: @[u8; 1024],
@@ -41,50 +40,16 @@ machine base_namespace(
         false -> store.space
     }
 }
-machine variable(
+machine sized(
     input: @[u8; 1024],
     store: @mutable |model|::ObjectStore,
     frame: @mutable |execution|::Frame,
-    op: |execution|::Operation
+    count: u64,
+    start: u64
 ) -> |execution|::ExecutionOutcome {
-    transition {
-        frame.end != op.body_end || frame.pc > frame.end || op.predicate >= frame.pc || op.parent_end < frame.end || op.parent_end > frame.source_length ->
-            |execution|::ExecutionOutcome::InvalidState,
-        _ -> {
-            let converted: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
-                input,
-                frame.source_length,
-                frame.body.unit,
-                store,
-                frame.size,
-                op.operands[0]
-            );
-            transition converted.outcome {
-                |execution|::ExecutionOutcome::Success -> {
-                    let base: |model|::Namespace = base_namespace(store, frame);
-                    let parsed: |model|::ValueState = |values|::parse_package_members(
-                        input,
-                        frame.end,
-                        frame.pc,
-                        frame.body.unit,
-                        frame.scope,
-                        base,
-                        converted.slot.number,
-                        128
-                    );
-                    let status: |execution|::ExecutionOutcome = publish(input, store, frame, parsed, base.object_count, op.predicate);
-                    transition status {
-                        |execution|::ExecutionOutcome::Success -> {
-                            frame.end = op.parent_end;
-                            status
-                        },
-                        _ -> status
-                    }
-                },
-                _ -> converted.outcome
-            }
-        }
-    }
+    let base: |model|::Namespace = base_namespace(store, frame);
+    let parsed: |model|::ValueState = |values|::parse_package_members(input, frame.end, frame.pc, frame.body.unit, frame.scope, base, count, 128);
+    publish(input, store, frame, parsed, base.object_count, start)
 }
 machine publish(
     input: @[u8; 1024],
