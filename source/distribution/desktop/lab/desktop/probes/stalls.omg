@@ -15,7 +15,8 @@ use {runtime}/kernel.omg;
 use {runtime}/task/main.omg as task;
 use {runtime}/time.omg;
 
-data Source {
+public data Source {
+    admitted: bool;
     peer: |conn|::Peer;
 }
 
@@ -78,7 +79,7 @@ machine source_request(
     }
 }
 
-machine open_source(
+public machine open_source(
     gate: @|kernel|::Gate,
     session: @mutable |admission|::Session,
     src: @mutable Source
@@ -87,9 +88,20 @@ machine open_source(
     blocks?
     terminates?
 {
-    transition session.has_source {
-        true -> blocks? do_open(gate, session, src),
-        _ -> (false)
+    transition {
+        src.admitted -> true,
+        session.has_source -> {
+            let accepted: bool = blocks? do_open(gate, session, src);
+            src.admitted = accepted;
+            transition accepted {
+                true -> true,
+                false -> {
+                    |protocol|::write_line(gate, "Stall probe: source admission failed\n");
+                    false
+                }
+            }
+        },
+        _ -> false
     }
 
     machine do_open(
@@ -101,16 +113,18 @@ machine open_source(
         blocks?
         terminates?
     {
-        let send: u64 = session.source_send;
-        let recv: u64 = session.source_recv;
-        session.has_source = false;
-        session.source_send = 0u64;
-        session.source_recv = 0u64;
-        |control|::reset_peer(@mutable src.peer);
         let tick: |time|::Tick = |time|::read(gate, session.clock);
         transition tick {
-            |time|::Tick::Read { value } -> blocks? connect_and_probe(gate, session.clock, src, send, recv, |time|::after(value, 300u64)),
-            |time|::Tick::Failed { code } -> (false)
+            |time|::Tick::Read { value } -> {
+                let send: u64 = session.source_send;
+                let recv: u64 = session.source_recv;
+                session.has_source = false;
+                session.source_send = 0u64;
+                session.source_recv = 0u64;
+                |control|::reset_peer(@mutable src.peer);
+                blocks? connect_and_probe(gate, session.clock, src, send, recv, |time|::after(value, 300u64))
+            },
+            |time|::Tick::Failed { code } -> false
         }
     }
 
@@ -127,12 +141,20 @@ machine open_source(
         terminates?
     {
         let st: u64 = blocks? |conn|::connect(gate, @mutable src.peer, send, recv, deadline);
-        let d1: bool = blocks? expect_denied(gate, src, clock, |matrix|::SPAWN);
-        let d2: bool = blocks? expect_denied(gate, src, clock, |matrix|::READ_PIXEL);
-        let d3: bool = blocks? expect_denied(gate, src, clock, |matrix|::BIND);
-        transition st == 0u64 && d1 && d2 && d3 {
-            true -> announce(gate),
-            _ -> (false)
+        transition st == 0 {
+            false -> false,
+            true -> {
+                let spawn_denied: bool = blocks? expect_denied(gate, src, clock, |matrix|::SPAWN);
+                let capture_denied: bool = blocks? expect_denied(gate, src, clock, |matrix|::READ_PIXEL);
+                let bind_denied: bool = blocks? expect_denied(gate, src, clock, |matrix|::BIND);
+                transition spawn_denied && capture_denied && bind_denied {
+                    true -> announce(gate),
+                    false -> {
+                        let ignored: u64 = blocks? |conn|::close(gate, @mutable src.peer);
+                        false
+                    }
+                }
+            }
         }
     }
 
@@ -367,26 +389,41 @@ machine replace_writer(
     }
 }
 
+public machine close_source(
+    gate: @|kernel|::Gate,
+    src: @mutable Source
+)
+    reaches none
+    blocks?
+    terminates?
+{
+    transition src.admitted {
+        true -> {
+            let ignored: u64 = blocks? |conn|::close(gate, @mutable src.peer);
+            src.admitted = false;
+        },
+        false -> {
+        }
+    }
+}
+
 public machine exercise(
     gate: @|kernel|::Gate,
     session: @mutable |admission|::Session,
+    src: @mutable Source,
     cfg: @|protocol|::LabConfig
 ) -> bool
     reaches none
     blocks?
     terminates?
 {
-    mutable src: Source;
-    let opened: bool = blocks? open_source(gate, session, @mutable src);
     let sp: bool = blocks? |setup|::stalls_peer_start(gate, @mutable session.matrix, session.clock, session.pressure);
-    let m0: bool = blocks? run_mode(gate, session, @mutable src, 0u64);
-    let m1: bool = blocks? run_mode(gate, session, @mutable src, 1u64);
-    let m2: bool = blocks? run_mode(gate, session, @mutable src, 2u64);
-    let rw: bool = blocks? replace_writer(gate, session, @mutable src, cfg);
+    let m0: bool = blocks? run_mode(gate, session, src, 0u64);
+    let m1: bool = blocks? run_mode(gate, session, src, 1u64);
+    let m2: bool = blocks? run_mode(gate, session, src, 2u64);
+    let rw: bool = blocks? replace_writer(gate, session, src, cfg);
     let stp: bool = blocks? |setup|::stalls_peer_stop(gate, session);
-    let ignored: u64 = blocks? |conn|::close(gate, @mutable src.peer);
     transition {
-        !opened -> failure(gate, "Stall probe: source admission failed\n"),
         !sp -> failure(gate, "Stall probe: peer setup failed\n"),
         !m0 -> failure(gate, "Stall probe: released save failed\n"),
         !m1 -> failure(gate, "Stall probe: timeout recovery failed\n"),

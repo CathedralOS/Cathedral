@@ -69,7 +69,15 @@ machine run_desktop_probes(
         mutable session: |admission|::Session;
         let ok0: bool = blocks? |setup|::setup_before_inner(gate, clock, @cfg, @mutable session);
         transition ok0 {
-            true -> blocks? maybe_funding(gate, clock, @cfg, @mutable session),
+            true -> {
+                mutable source: |stalls|::Source;
+                let result: u64 = blocks? maybe_funding(gate, clock, @cfg, @mutable session, @mutable source);
+                blocks? |stalls|::close_source(gate, @mutable source);
+                transition result == 0 {
+                    true -> blocks? after_setup(gate, clock, @cfg, @mutable session),
+                    false -> result
+                }
+            },
             _ -> (2u64)
         }
     }
@@ -78,7 +86,8 @@ machine run_desktop_probes(
         gate: @|kernel|::Gate,
         clock: u64,
         cfg: @|protocol|::LabConfig,
-        session: @mutable |admission|::Session
+        session: @mutable |admission|::Session,
+        source: @mutable |stalls|::Source
     ) -> u64
         reaches none
         blocks?
@@ -86,8 +95,8 @@ machine run_desktop_probes(
     {
         let saved: bool = blocks? |setup|::sibling_saved(gate, @mutable session.matrix, clock);
         transition saved {
-            true -> blocks? admit_inner_and_probes(gate, clock, cfg, session),
-            _ -> blocks? do_funding(gate, clock, cfg, session)
+            true -> blocks? admit_inner_and_probes(gate, clock, cfg, session, source),
+            _ -> blocks? do_funding(gate, clock, cfg, session, source)
         }
     }
 
@@ -95,7 +104,8 @@ machine run_desktop_probes(
         gate: @|kernel|::Gate,
         clock: u64,
         cfg: @|protocol|::LabConfig,
-        session: @mutable |admission|::Session
+        session: @mutable |admission|::Session,
+        source: @mutable |stalls|::Source
     ) -> u64
         reaches none
         blocks?
@@ -103,7 +113,13 @@ machine run_desktop_probes(
     {
         let ok: bool = blocks? |funding|::exercise(gate, @mutable session.matrix, clock, cfg, session.pressure);
         transition ok {
-            true -> blocks? admit_inner_and_probes(gate, clock, cfg, session),
+            true -> {
+                let opened: bool = blocks? |stalls|::open_source(gate, session, source);
+                transition opened {
+                    true -> blocks? admit_inner_and_probes(gate, clock, cfg, session, source),
+                    false -> 5u64
+                }
+            },
             _ -> (3u64)
         }
     }
@@ -112,7 +128,8 @@ machine run_desktop_probes(
         gate: @|kernel|::Gate,
         clock: u64,
         cfg: @|protocol|::LabConfig,
-        session: @mutable |admission|::Session
+        session: @mutable |admission|::Session,
+        source: @mutable |stalls|::Source
     ) -> u64
         reaches none
         blocks?
@@ -122,7 +139,7 @@ machine run_desktop_probes(
         let st_res: u64 = blocks? |probes|::startup(gate, @mutable session.matrix, clock, cfg, session.pressure);
         transition {
             !inn -> (4u64),
-            st_res <= 1u64 -> blocks? maybe_stalls(gate, clock, cfg, session),
+            st_res <= 1u64 -> blocks? maybe_stalls(gate, clock, cfg, session, source),
             _ -> (st_res)
         }
     }
@@ -131,7 +148,8 @@ machine run_desktop_probes(
         gate: @|kernel|::Gate,
         clock: u64,
         cfg: @|protocol|::LabConfig,
-        session: @mutable |admission|::Session
+        session: @mutable |admission|::Session,
+        source: @mutable |stalls|::Source
     ) -> u64
         reaches none
         blocks?
@@ -139,8 +157,8 @@ machine run_desktop_probes(
     {
         let saved: bool = blocks? |setup|::sibling_saved(gate, @mutable session.matrix, clock);
         transition saved {
-            true -> blocks? after_setup(gate, clock, cfg, session),
-            _ -> blocks? do_stalls(gate, clock, cfg, session)
+            true -> 0u64,
+            _ -> blocks? do_stalls(gate, clock, cfg, session, source)
         }
     }
 
@@ -148,15 +166,20 @@ machine run_desktop_probes(
         gate: @|kernel|::Gate,
         clock: u64,
         cfg: @|protocol|::LabConfig,
-        session: @mutable |admission|::Session
+        session: @mutable |admission|::Session,
+        source: @mutable |stalls|::Source
     ) -> u64
         reaches none
         blocks?
         terminates?
     {
-        let ok: bool = blocks? |stalls|::exercise(gate, session, cfg);
+        let opened: bool = blocks? |stalls|::open_source(gate, session, source);
+        let ok: bool = match opened {
+            true -> blocks? |stalls|::exercise(gate, session, source, cfg),
+            false -> false
+        };
         transition ok {
-            true -> blocks? after_setup(gate, clock, cfg, session),
+            true -> 0u64,
             _ -> (5u64)
         }
     }
