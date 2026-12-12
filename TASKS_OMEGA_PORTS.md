@@ -419,6 +419,8 @@ prefixes. [Source and bounded cases](source/platform/libraries/acpi/aml/name-tex
 
 Name and entry construction now shares the same segment and alias representation in the loader and field parser. [Source coverage and remaining host policy](source/platform/libraries/acpi/aml/PORT.md#constructing-namespace-names-and-entries)
 
+Device initialization runs the root and system-bus methods before the device walk and preserves children of functioning bridges. [Ordering, status rules and reference traces](source/platform/libraries/acpi/pipeline/PORT.md#device-initialization)
+
 Named evaluation now distinguishes an absent object from a method that fails during execution. [Program outcomes and comparisons](source/platform/libraries/acpi/pipeline/PORT.md#optional-named-evaluation)
 
 The namespace cursor traverses levels in NameSeg byte order and supports

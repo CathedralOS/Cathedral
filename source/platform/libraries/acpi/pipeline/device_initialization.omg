@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI device initialization adapted from rust-osdev/acpi 257aa561, copyright 2018 Isaac Woods.
+use program.omg;
+use evaluation.omg;
+use {aml}/model.omg;
+use {aml}/names.omg;
+use {aml}/namespace.omg;
+use {aml}/namespace_walk.omg as walk;
+use {aml}/object_metadata.omg as metadata;
+use {execution}/execution_model.omg as exec;
+use {integer_helpers}/integers.omg;
+
+const INI: u32 = 0x494e495f;
+const STA: u32 = 0x4154535f;
+const SB: u32 = 0x5f42535f;
+public data Outcome [copy] {
+    case Complete;
+    case AlreadyStarted;
+    case NamespaceFailure(reason: |model|::Outcome);
+    case MethodFailure(reason: |exec|::ExecutionOutcome);
+}
+public data Progress [copy] {
+    outcome: Outcome;
+    path: |model|::Path;
+    fault_offset: u64;
+    visited: u64;
+    initialized_devices: u64;
+    steps: u64;
+}
+// All methods, including the two root initializers, draw from one budget.
+// Each visit belongs to the namespace snapshot taken after the root initializers.
+public machine initialize(
+    state: @mutable |program|::Program,
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> Progress {
+    mutable progress: Progress;
+    progress.path = |names|::root();
+    transition {
+        state.device_initialization_started -> {
+            progress.outcome = Outcome::AlreadyStarted;
+            progress
+        },
+        !state.loaded || (state.initialized_for_width && state.initial_size != size) -> {
+            progress.outcome = Outcome::NamespaceFailure { reason: |model|::Outcome::InvalidState };
+            progress
+        },
+        budget > 1024 || state.length > 1024 -> {
+            progress.outcome = Outcome::NamespaceFailure { reason: |model|::Outcome::Capacity };
+            progress
+        },
+        _ -> {
+            state.device_initialization_started = true;
+            start(state, size, budget)
+        }
+    }
+}
+machine start(
+    state: @mutable |program|::Program,
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> Progress {
+    let root: |model|::Path = |names|::root();
+    let bus: |model|::Path = |names|::resolve(|names|::from_name_seg(SB), root).value;
+    mutable progress: Progress;
+    progress.outcome = Outcome::Complete;
+    _ = run_named(state, root, INI, size, budget, @mutable progress);
+    transition progress.outcome {
+        Outcome::Complete -> {
+            let scope: |model|::Lookup = |namespace|::level(state.store.space, bus);
+            match scope.outcome == |model|::Outcome::Success {
+                true -> {
+                    _ = run_named(state, bus, INI, size, budget, @mutable progress);
+                },
+                false -> {
+                }
+            };
+            let snapshot: |model|::Namespace = state.store.space;
+            let first: |walk|::Visit = |walk|::begin(@snapshot);
+            visit(state, @snapshot, first, size, budget, @mutable progress, 0);
+            progress
+        },
+        _ -> progress
+    }
+}
+machine visit(
+    state: @mutable |program|::Program,
+    snapshot: @|model|::Namespace,
+    cursor: |walk|::Visit,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    progress: @mutable Progress,
+    count: u64
+)
+    requires count <= 32
+    terminates by 32 - count
+{
+    transition progress.outcome in Outcome::Complete {
+        false -> {
+        },
+        true ->
+            match cursor {
+                |walk|::Visit::End -> {
+                },
+                |walk|::Visit::Failure { reason } -> {
+                    progress.outcome = Outcome::NamespaceFailure { reason: reason };
+                },
+                |walk|::Visit::Level { index, path } -> {
+                    transition count < 32 && index < 32 {
+                        false -> {
+                            progress.outcome = Outcome::NamespaceFailure { reason: |model|::Outcome::Capacity };
+                            progress.path = path;
+                        },
+                        true -> {
+                            let kind: |model|::LevelKind = snapshot.entries[index].level;
+                            // PowerResource._STA describes its power state, not device presence.
+                            let device: bool = kind == |model|::LevelKind::Device || kind == |model|::LevelKind::Processor || kind == |model|::LevelKind::ThermalZone;
+                            progress.visited = count + 1;
+                            let descend: bool = match device && !(path.count == 1 && path.segments[0] == SB) {
+                                true -> process_device(state, path, size, budget, progress),
+                                false -> true
+                            };
+                            let next: |walk|::Visit = |walk|::advance(snapshot, cursor, descend);
+                            visit(state, snapshot, next, size, budget, progress, count + 1)
+                        }
+                    }
+                }
+            }
+    }
+}
+machine process_device(
+    state: @mutable |program|::Program,
+    scope: |model|::Path,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    progress: @mutable Progress
+) -> bool {
+    let status: u64 = run_named(state, scope, STA, size, budget, progress);
+    let flags: |metadata|::StatusFacts = |metadata|::device_status(status);
+    transition progress.outcome in Outcome::Complete && flags.present {
+        true -> {
+            _ = run_named(state, scope, INI, size, budget, progress);
+            match progress.outcome in Outcome::Complete {
+                true -> {
+                    progress.initialized_devices = progress.initialized_devices +% 1;
+                },
+                false -> {
+                }
+            };
+            true
+        },
+        false -> flags.functioning
+    }
+}
+// A missing _STA means present. Only _STA consumes the result as an Integer.
+machine run_named(
+    state: @mutable |program|::Program,
+    scope: |model|::Path,
+    name: u32,
+    size: |integers|::IntegerSize,
+    budget: u64,
+    progress: @mutable Progress
+) -> u64 {
+    let child: |model|::PathResult = |names|::resolve(|names|::from_name_seg(name), scope);
+    progress.path = scope;
+    transition {
+        child.outcome != |model|::Outcome::Success -> {
+            progress.outcome = Outcome::NamespaceFailure { reason: child.outcome };
+            0
+        },
+        progress.steps > budget -> {
+            progress.outcome = Outcome::NamespaceFailure { reason: |model|::Outcome::Capacity };
+            0
+        },
+        _ -> {
+            progress.path = child.value;
+            let remaining: u64 = budget - progress.steps;
+            mutable args: [|model|::Value; 7];
+            let evaluated: |evaluation|::Evaluation = |evaluation|::evaluate_if_present(state, child.value, @args, 0, size, remaining);
+            transition evaluated {
+                |evaluation|::Evaluation::Absent -> 15,
+                |evaluation|::Evaluation::LookupFailure { reason, path } -> {
+                    progress.outcome = Outcome::NamespaceFailure { reason: reason };
+                    progress.path = path;
+                    0
+                },
+                |evaluation|::Evaluation::Object { object_id } ->
+                    match name == STA {
+                        false -> 0,
+                        true ->
+                            match |namespace|::object_at(state.store.space, object_id).value {
+                                |model|::Value::Integer { number } -> number,
+                                _ -> {
+                                    progress.outcome = Outcome::MethodFailure { reason: |exec|::ExecutionOutcome::UnsupportedValue };
+                                    0
+                                }
+                            }
+                    },
+                |evaluation|::Evaluation::Method { result } -> {
+                    transition result.steps <= remaining {
+                        false -> {
+                            progress.outcome = Outcome::MethodFailure { reason: |exec|::ExecutionOutcome::InvalidState };
+                            0
+                        },
+                        true -> {
+                            progress.steps = progress.steps +% result.steps;
+                            transition {
+                                result.outcome != |exec|::ExecutionOutcome::Success -> {
+                                    progress.outcome = Outcome::MethodFailure { reason: result.outcome };
+                                    progress.fault_offset = result.fault_offset;
+                                    0
+                                },
+                                name != STA -> 0,
+                                result.has_value && result.value.initialized -> result.value.number,
+                                _ -> {
+                                    progress.outcome = Outcome::MethodFailure { reason: |exec|::ExecutionOutcome::UnsupportedValue };
+                                    0
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
