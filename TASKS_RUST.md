@@ -11290,6 +11290,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   post-exit PCI discovery. Five full-kernel IPC boots covered GSI 16 at 19.0,
   GSI 20 at 18.0 and 18.1, absence and duplicate devices.
   [Full kernel route checks](tools/edu-register-canary/README.md#interrupt-route-after-exitbootservices).
+  The firmware probe also checks the endpoint's conventional configuration for
+  enabled MSI or MSI-X before preparing a pin route. Live QEMU configuration
+  snapshots distinguish message delivery from both masked and unmasked INTx.
+  [Interrupt mode evidence](tools/edu-register-canary/README.md#interrupt-mode-before-preparing-a-pin-route).
   The ring-3 driver still needs a live register lease, a routed interrupt
   waiter, retirement and a fresh lease on relaunch.
   Omega `2bc3a70c706` builds and runs lifetime-qualified static callbacks
