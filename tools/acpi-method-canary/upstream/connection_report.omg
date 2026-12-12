@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 // Render only the descriptor selected from a fully checked connection Buffer.
 use {aml}/operation_regions.omg as regions;
+use {aml}/field_model.omg as fields;
+use {pipeline}/gpio_field.omg;
 use {resources}/field_connection.omg;
 use {resources}/resource_model.omg as model;
 use {resources}/resource_connections.omg;
@@ -8,7 +10,8 @@ use {omega}/language/core/authority/process_authority.omg as proc_auth;
 use {system}/console.omg;
 use report.omg;
 
-machine show(space: |regions|::Space, bytes: @[u8; 256], length: u64) reaches |proc_auth|::StandardOutput {
+machine show(region: |regions|::Descriptor, field: @|fields|::Field, bytes: @[u8; 256], length: u64) reaches |proc_auth|::StandardOutput {
+    let space: |regions|::Space = region.space;
     transition length <= 256 && (space in |regions|::Space::GeneralPurposeIo || space in |regions|::Space::GenericSerialBus) {
         false -> {},
         true -> {
@@ -22,7 +25,13 @@ machine show(space: |regions|::Space, bytes: @[u8; 256], length: u64) reaches |p
                 |model|::Resource::GpioResource { gpio } -> {
                     |console|::Console::write_line("GPIO I/O");
                     controller(bytes, length, gpio.source);
-                    pins(@source, length, gpio.pins, gpio.pin_count, 0);
+                    pins(@source, length, gpio.pins, gpio.pin_count, 0, false);
+                    match |gpio_field|::select(region, field, gpio.pin_count) {
+                        |gpio_field|::Pins::Range { first, end } -> match first <= end {
+                            true -> pins(@source, length, gpio.pins, end, first, true), false -> {}
+                        },
+                        |gpio_field|::Pins::Invalid -> |console|::Console::write_line("Invalid GPIO field range")
+                    };
                 },
                 |model|::Resource::I2cResource { i2c } -> {
                     |console|::Console::write_line("I2C");
@@ -60,13 +69,13 @@ machine controller(bytes: @[u8; 256], length: u64, source: |model|::Source) reac
 machine printable(text: @[u8], at: u64) -> bool requires at <= text.length terminates by text.length - at {
     transition { at == text.length -> true, text[at] < 32 || text[at] > 126 -> false, _ -> printable(text, at + 1) }
 }
-machine pins(bytes: @[u8; 4096], length: u64, span: |model|::Span, count: u64, at: u64) reaches |proc_auth|::StandardOutput
+machine pins(bytes: @[u8; 4096], length: u64, span: |model|::Span, count: u64, at: u64, selected: bool) reaches |proc_auth|::StandardOutput
     requires at <= count terminates by count - at {
     transition at < count {
         true -> {
             let pin: |model|::NumberResult = |resource_connections|::pin_at(bytes, length, span, at);
             match pin.outcome == |model|::Outcome::Success {
-                true -> { |console|::Console::write("pin "); |report|::hex(pin.value); pins(bytes, length, span, count, at + 1) },
+                true -> { match selected { true -> |console|::Console::write("field pin "), false -> |console|::Console::write("pin ") }; |report|::hex(pin.value); pins(bytes, length, span, count, at + 1, selected) },
                 false -> {}
             }
         },

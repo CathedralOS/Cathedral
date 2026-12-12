@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// ACPI 6.6 section 5.5.2.4.6.1. Pin indices restart at each Connection.
+use {aml}/field_model.omg as fields;
+use {aml}/operation_regions.omg as regions;
+
+public data Pins [copy] {
+    case Invalid;
+    case Range(first: u64, end: u64);
+}
+
+public machine select(
+    region: |regions|::Descriptor,
+    field: @|fields|::Field,
+    pin_count: u64
+) -> Pins {
+    transition region.space in |regions|::Space::GeneralPurposeIo && field.access.kind == |fields|::AccessType::Byte {
+        true ->
+            match field.connection {
+                |fields|::Connection::Name { connection_name, bits } -> range(bits, field.bit_offset, field.bit_length, pin_count, region.length),
+                |fields|::Connection::Buffer { buffer_encoding, size_known, declared_size, initializer, bits } ->
+                    range(bits, field.bit_offset, field.bit_length, pin_count, region.length),
+                |fields|::Connection::None -> Pins::Invalid
+            },
+        false -> Pins::Invalid
+    }
+}
+machine range(
+    bits: |fields|::ConnectionBits,
+    offset: u64,
+    width: u64,
+    count: u64,
+    region_bytes: u64
+) -> Pins {
+    transition {
+        bits.end <= bits.start || offset < bits.start || offset >= bits.end || width == 0 -> Pins::Invalid,
+        count != bits.end - bits.start || width > bits.end - offset || (bits.end - 1) / 8 >= region_bytes -> Pins::Invalid,
+        _ -> Pins::Range { first: offset - bits.start, end: offset + width - bits.start }
+    }
+}
