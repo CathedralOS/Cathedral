@@ -33,7 +33,8 @@ Omega's `source/library` if it lives outside the sibling Omega checkout.
 | [session](../hosted-session/README.md) | Kernel waits, deadlines, channel closure and endpoint transfer |
 | [colors](../hosted-colors/README.md) | Process driver, storage, owner queries and display submissions |
 | [notes](../hosted-notes/README.md) | Short note recovery and nested Matrix close decisions |
-| `all` | The four suites above in order, stopping on the first failure |
+| [chooser](../hosted-chooser/README.md) | Picker acquisition, catalogue validation, continuation, selection and launch receipt |
+| `all` | The five suites above in order, stopping on the first failure |
 
 ```sh
 build/tools/harness/omega-program --hosted "$PWD" "$OMEGA_BIN" colors both

@@ -30,6 +30,10 @@ Fixture-only probe wrappers live under `probes/{recovery,launcher-startup-fault,
 
 ## Verification
 
+Run [`--hosted ... chooser both`](../../../../tools/hosted-chooser/README.md)
+for fast feedback on page validation, continuation and launch selection in
+Psi and native Omega. The host stops at the first surface request.
+
 Run [`omega-chooser-test`](../../lab/omega-harnesses/README.md#chooser-catalogue)
 for six installed picker runs with controlled providers. The fixture checks
 catalogue continuation, malformed pages, launch selection, owner replies,

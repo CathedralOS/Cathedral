@@ -14,7 +14,7 @@ Current work: **Milestone C complete — 100% pure-Omega Cathedral OS and host t
 ### Hosted session replay
 
 Use [`--hosted`](tools/boot-harness-rs/README.md#choosing-a-hosted-check)
-for policy, session, Colors or Notes checks on Linux x86-64. The
+for policy, session, Colors, Notes or Chooser checks on Linux x86-64. The
 [host and guest comparison](tools/boot-harness-rs/hosted-measurements.md)
 records the tool versions, warm ranges and guest evidence. With Omega
 [a2c7dfc721a](https://github.com/CathedralOS/Omega/pull/13498), the kernel
@@ -70,6 +70,16 @@ planning and a missing `/main.omg` suffix failed at entry planning. Both
 stopped before QEMU launched. The restored `omega-chooser-test` passed.
 All 34 checked-in boot profiles passed both planning commands. The harness
 and resource planner self-tests passed with Omega `a2c7dfc721a`.
+
+[`--hosted ... chooser both`](tools/hosted-chooser/README.md) drives the
+shipping picker and row validator with the same data as the installed
+suite. Both Psi and native passed, as did QEMU TCG with OVMF. Temporarily
+repairing the wrong cursor triggered the named host failure and guest
+suite 2 step 41 in round 5. The cached build repeated the failure. The
+[warm comparison](tools/boot-harness-rs/hosted-measurements.md#chooser-catalogue-replay)
+records 1.578 s median on the host and 16.167 s for one guest run.
+All five cached suites, format, layout (833 Omega edges, zero Rust),
+boundary and harness self-tests passed with Omega `a2c7dfc721a`.
 
 [Background](source/distribution/lab/omega-harnesses/background/main.omg)
 receives interaction alone. The runtime refuses storage, and the app
