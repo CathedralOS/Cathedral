@@ -11294,6 +11294,10 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   enabled MSI or MSI-X before preparing a pin route. Live QEMU configuration
   snapshots distinguish message delivery from both masked and unmasked INTx.
   [Interrupt mode evidence](tools/edu-register-canary/README.md#interrupt-mode-before-preparing-a-pin-route).
+  The full kernel now checks pin delivery both before and after ExitBootServices.
+  Four IPC guests varied the actual EDU MSI enable bit at those boundaries.
+  Only the guest using INTx throughout reported GSI 16.
+  [PCI mode changes during boot](tools/edu-register-canary/README.md#pci-mode-changes-during-boot).
   The ring-3 driver still needs a live register lease, a routed interrupt
   waiter, retirement and a fresh lease on relaunch.
   Omega `2bc3a70c706` builds and runs lifetime-qualified static callbacks
