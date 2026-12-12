@@ -414,6 +414,9 @@ ACPI-004 normalizes ordered AML name components and shares the one-segment
 search predicate across namespace, interpreter and routing lookups.
 [242 pinned Rust path results](source/platform/libraries/acpi/aml/PORT.md#component-path-normalization)
 
+Three pinned numeric BufferField DerefOf tests now run at both widths with
+explicit-reference controls. [Reference and Integer operands](tools/acpi-method-canary/upstream/README.md#root-main-methods)
+
 Two original uACPI local-reference examples now have permanent module and method
 checks, alongside direct-increment and double-dereference controls.
 [Cathedral, Rust and ACPICA results](source/platform/libraries/acpi/PORT.md#uacpi-readme-examples)
