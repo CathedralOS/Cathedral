@@ -23,8 +23,17 @@ gate and enforces task, memory and IPC authority.
 
 | Program | Scenario | Required observations |
 | --- | --- | --- |
-| [Colors](../../applications/colors/README.md) | Hold the save, query the owner interface and send an I/O error. Repeat with owner control closed before the reply. | The peer sees one MC01 mutation. Owner queries progress during the save. Image backing, idle and wake behavior and the retained color are checked. |
+| [Colors](../../applications/colors/README.md) | Hold the save, accept the record and return an I/O error. Send Enter to reconcile. In a separate round, close owner control and reject the save. | The peer sees one MC01 mutation per round. Owner queries progress during the save. The screen stays blue with a red indicator until readback confirms amber. |
 | [Notes](../../applications/notes/README.md) | Load and edit a short record, repeat with owner disconnect, then edit a 239-byte document. | The published NTS1 bytes include the edit. A pending save preserves the dirty state. The fixture checks owner responses, image contents and wake behavior. |
+
+The [Colors storage fixture](process/colors/storage.omg) starts with blue
+at revision 1. It checks the scoped publish request and all six MC01 bytes
+plus zero padding. In the first round it retains the submitted bytes as
+revision 2 even though the caller receives `IO_ERROR`. After another Enter,
+Colors must bind, list and read again. With the read still outstanding,
+HEALTH must report blue at revision 1 and LOSS must still report the error.
+Only after the reply can the indicator clear and HEALTH report amber at
+revision 2. The fixture refuses any second publish.
 
 Each fixture cancels the live app, collects it and compares resource, physical
 memory and notification budgets after each case. The supervisor requires
@@ -35,6 +44,7 @@ the two pass lines.
 
 Use [hosted Colors](../../../../tools/hosted-colors/README.md) and
 [hosted Notes](../../../../tools/hosted-notes/README.md) for deterministic
-lost replies and reconciliation. The guest cases above reject a pending
-save explicitly. Use `desktop-colors` and `notes-test` for cold persistence
-and the desktop display.
+reply endpoint closure and reconciliation. The supervised guest keeps
+the storage connection open and returns an explicit error. Use
+`desktop-colors`, `notes-test` and `notes-recovery-test` for cold
+persistence, live provider replacement and the desktop display.

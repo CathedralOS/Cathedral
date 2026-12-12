@@ -51,9 +51,11 @@ currently supplies zero for the HEALTH CPU counter. Colors uses rectangles
 and sealed images directly.
 
 Build the independent process with [tools/omega-user](../../../../tools/omega-user/README.md).
-[`omega-apps-test`](../../lab/omega-harnesses/README.md) holds and rejects a real save, requires concurrent owner replies,
-checks confirmed pixels and image backing, retires the owner independently and
-checks resource refunds after cancellation. It also verifies idle parking and
+[`omega-apps-test`](../../lab/omega-harnesses/README.md) holds a save,
+checks owner replies and returns an I/O error after recording the write.
+The next Enter must recover amber at revision 2 without another write.
+A second case retires the owner and rejects the save. Both check the submitted
+colors, image backing and resource refunds. The fixture also verifies idle parking and
 draining multiple queued batches after one wake, with owner progress between
 batches. The desktop harness additionally
 checks successful saves and cold reopen; nested testing checks that inner and

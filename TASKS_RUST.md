@@ -54,9 +54,22 @@ now accepts intervening Notes diagnostics and rejects missing, reversed
 or overlapping evidence. Both self-tests, formatting and source layout
 passed with 813 Omega edges and zero Rust edges.
 
+The [Colors storage fixture](source/distribution/lab/omega-harnesses/process/colors/storage.omg)
+now retains the submitted MC01 bytes and returns `IO_ERROR` in the
+owner-connected case. Another Enter must bind, list and read without a
+second publish. Before readback, the owner still sees blue at revision 1
+and the error. Afterward it sees amber at revision 2 with the error cleared.
+A local stale-revision control returned `FAIL suite=3 step=39` even with
+the correct amber bytes. The owner-disconnect case still rejects the write.
+The restored suite passed twice with Omega `a2c7dfc721a` on QEMU TCG,
+taking 64.26 s with the fixture rebuild and 20.44 s warm. Both builds
+currently include all lab fixtures in their inputs. The four hosted
+suites passed with verified native builds. Formatting and source layout
+passed with 813 Omega edges and zero Rust edges.
+
 Hosted Colors and Notes also passed in Psi and native execution. The
-guest fixtures inject an explicit storage rejection. The hosted scenarios
-below exercise a missing reply after commit. Neither checks persistence
+hosted scenarios below exercise a missing reply after commit by closing
+the endpoint. Neither the hosted nor the one-boot suite checks persistence
 through a reboot. The three-boot `desktop-colors` suite passed on #903
 with blue on both reopen checks and intact disk guards. `notes-test` and
 `notes-recovery-test` then passed with the updated harness, including
