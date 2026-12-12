@@ -3,6 +3,7 @@
 // nested calls and loops share it. No synchronization or external handler exists.
 use {omega}/language/core/math/nat.omg;
 use {aml}/model.omg;
+use {aml}/bytes.omg;
 use {aml}/namespace.omg;
 use {aml}/names.omg;
 use execution_model.omg;
@@ -673,5 +674,123 @@ machine execution_admit_argument(
     {
         let result: |execution_model|::ExecutionOutcome = |generic_values|::validate_operand(input, length, unit, store, arguments[index]);
         result
+    }
+}
+
+// Evaluate one module statement through the ordinary operand and method stack.
+// The next declaration stays unread. Locals persist between statements in a table.
+public data ModuleTerm [copy] {
+    outcome: |execution_model|::ExecutionOutcome;
+    next: u64;
+    offset: u64;
+    steps: u64;
+}
+public machine module_opcode(
+    opcode: u64
+) -> bool {
+    opcode == 0x70 || opcode == 0x75 || opcode == 0x76
+}
+public machine run_module_term(
+    input: @[u8; 1024],
+    length: u64,
+    unit: u64,
+    space: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    scope: |model|::Path,
+    at: u64,
+    end: u64,
+    locals: @mutable [|execution_model|::Binding; 8],
+    size: |integers|::IntegerSize,
+    budget: u64
+) -> ModuleTerm {
+    mutable runtime: |runtime_model|::Runtime;
+    let token: |model|::Read = |bytes|::opcode(input, end, at);
+    transition {
+        end > length || length > 1024 || at >= end || budget > 1024 || !scope.absolute || scope.parents != 0 || !|names|::path_valid(scope) || space.space.count > 32 || space.space.object_count > 64 ->
+            ModuleTerm {
+                outcome: |execution_model|::ExecutionOutcome::InvalidState,
+                next: at,
+                offset: at,
+                steps: 0
+            },
+        token.outcome != |model|::Outcome::Success || !module_opcode(token.value) ->
+            ModuleTerm {
+                outcome: |execution_model|::ExecutionOutcome::UnsupportedOpcode,
+                next: at,
+                offset: at,
+                steps: 0
+            },
+        _ -> {
+            runtime.length = length;
+            runtime.unit = unit;
+            runtime.count = 1;
+            let entries: u64 = space.space.count;
+            runtime.frames[0].namespace_base = entries;
+            runtime.frames[0].locals = $locals;
+            runtime.frames[0].scope = scope;
+            runtime.frames[0].body = |model|::Span { unit: unit, start: at, end: end };
+            runtime.frames[0].source_length = length;
+            runtime.frames[0].size = size;
+            runtime.frames[0].pc = at;
+            runtime.frames[0].end = end;
+            let result: ModuleTerm = module_scan(input, space, definitions, @mutable runtime, at, end, budget);
+            |namespace|::retire_created(@mutable space.space, entries);
+            match result.outcome == |execution_model|::ExecutionOutcome::Success {
+                true -> {
+                    $locals = runtime.frames[0].locals;
+                },
+                false -> {
+                }
+            };
+            result
+        }
+    }
+}
+machine module_scan(
+    input: @[u8; 1024],
+    space: @mutable |model|::ObjectStore,
+    definitions: @[|model|::MethodDefinition; 64],
+    runtime: @mutable |runtime_model|::Runtime,
+    at: u64,
+    end: u64,
+    remaining: u64
+) -> ModuleTerm
+    terminates by remaining
+{
+    let pc: u64 = runtime.frames[0].pc;
+    let fault: u64 = runtime.fault_offset;
+    transition {
+        runtime.outcome != |execution_model|::ExecutionOutcome::Success ->
+            ModuleTerm {
+                outcome: runtime.outcome,
+                next: at,
+                offset: fault,
+                steps: runtime.steps
+            },
+        runtime.finished || runtime.count == 0 || runtime.frames[0].returned || pc > end ->
+            ModuleTerm {
+                outcome: |execution_model|::ExecutionOutcome::BadEncoding,
+                next: at,
+                offset: fault,
+                steps: runtime.steps
+            },
+        runtime.count == 1 && pc > at && runtime.frames[0].operation_count == 0 && runtime.frames[0].block_count == 0 ->
+            ModuleTerm {
+                outcome: |execution_model|::ExecutionOutcome::Success,
+                next: pc,
+                offset: pc,
+                steps: runtime.steps
+            },
+        remaining == 0 || runtime.steps >= 1024 ->
+            ModuleTerm {
+                outcome: |execution_model|::ExecutionOutcome::WorkLimit,
+                next: at,
+                offset: pc,
+                steps: runtime.steps
+            },
+        _ -> {
+            let result: |execution_model|::ExecutionOutcome = execution_run_turn(input, space, definitions, runtime, 0, 1);
+            module_scan(input, space, definitions, runtime, at, end, remaining - 1)
+        }
     }
 }

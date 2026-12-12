@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Table initialization interleaves namespace declarations with bounded AML
+// statements. The caller supplies the system DSDT Integer width.
+use {aml}/bytes.omg;
+use {aml}/loader.omg;
+use {aml}/model.omg;
+use {aml}/namespace.omg;
+use {execution}/engine.omg;
+use {execution}/execution_model.omg as execution;
+use {integer_helpers}/integers.omg;
+use package_field_initializers.omg as members;
+use program.omg;
+
+public data InitializationOutcome [copy] {
+    case Loaded;
+    case NamespaceFailure(reason: |model|::Outcome);
+    case ExecutionFailure(reason: |execution|::ExecutionOutcome);
+}
+public data Initialized {
+    outcome: InitializationOutcome;
+    offset: u64;
+    steps: u64;
+    program: |program|::Program;
+}
+data Cursor {
+    load: |model|::LoadState;
+    locals: [|execution|::Binding; 8];
+    work: u64;
+    execution: |execution|::ExecutionOutcome;
+}
+public machine prepare(
+    input: [u8; 1024],
+    length: u64,
+    unit: u64,
+    size: |integers|::IntegerSize,
+    term_budget: u64,
+    value_budget: u64
+) -> Initialized {
+    mutable result: Initialized;
+    transition {
+        length > 1024 || term_budget > 1024 || value_budget > 1024 -> {
+            result.outcome = InitializationOutcome::NamespaceFailure { reason: |model|::Outcome::InvalidState };
+            result
+        },
+        _ -> {
+            mutable cursor: Cursor;
+            let initial: |model|::Namespace = |namespace|::empty();
+            cursor.load = |loader|::start_state(length, unit, initial, value_budget);
+            result.program.source = input;
+            result.program.unit = unit;
+            result.program.length = length;
+            result.program.store.space = initial;
+            result.program.initialized_for_width = true;
+            result.program.initial_size = size;
+            let status: |model|::Outcome = scan(@input, @mutable result.program, @mutable cursor, term_budget, term_budget);
+            result.steps = cursor.work;
+            result.offset = cursor.load.offset;
+            result.outcome = match {
+                cursor.execution != |execution|::ExecutionOutcome::Success -> InitializationOutcome::ExecutionFailure { reason: cursor.execution },
+                status != |model|::Outcome::Success -> InitializationOutcome::NamespaceFailure { reason: status },
+                _ -> InitializationOutcome::Loaded
+            };
+            transition result.outcome in InitializationOutcome::Loaded {
+                true -> {
+                    result.program.loaded = true;
+                    result
+                },
+                false -> {
+                    mutable empty: |program|::Program;
+                    result.program = empty;
+                    result
+                }
+            }
+        }
+    }
+}
+
+machine scan(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    budget: u64,
+    remaining: u64
+) -> |model|::Outcome
+    terminates by remaining
+{
+    transition {
+        cursor.load.done -> capture(input, state),
+        remaining == 0 || cursor.work >= budget -> {
+            cursor.load.offset = cursor.load.at;
+            |model|::Outcome::WorkLimit
+        },
+        _ -> {
+            let available: u64 = budget - cursor.work;
+            let token: |model|::Read = |bytes|::opcode(input, cursor.load.end, cursor.load.at);
+            let executing: bool = cursor.load.at < cursor.load.end && !cursor.load.scanning_externals && token.outcome == |model|::Outcome::Success
+                && |engine|::module_opcode(token.value);
+            let status: |model|::Outcome = match executing {
+                true -> execute(input, state, cursor, available),
+                false -> declare(input, state, cursor)
+            };
+            transition {
+                status != |model|::Outcome::Success || cursor.execution != |execution|::ExecutionOutcome::Success -> status,
+                _ -> scan(input, state, cursor, budget, remaining - 1)
+            }
+        }
+    }
+}
+
+machine declare(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor
+) -> |model|::Outcome {
+    cursor.load.space = state.store.space;
+    let status: |model|::Outcome = |loader|::load_step(input, @mutable cursor.load, @mutable state.definitions);
+    state.store.space = cursor.load.space;
+    cursor.work = cursor.work +% 1;
+    status
+}
+machine execute(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program,
+    cursor: @mutable Cursor,
+    remaining: u64
+) -> |model|::Outcome {
+    let initialized: |model|::Outcome = capture(input, state);
+    transition initialized == |model|::Outcome::Success {
+        false -> initialized,
+        true -> {
+            let term: |engine|::ModuleTerm = |engine|::run_module_term(
+                input,
+                state.length,
+                state.unit,
+                @mutable state.store,
+                @state.definitions.entries,
+                cursor.load.scope,
+                cursor.load.at,
+                cursor.load.end,
+                @mutable cursor.locals,
+                state.initial_size,
+                remaining
+            );
+            cursor.execution = term.outcome;
+            cursor.load.at = term.next;
+            cursor.load.offset = term.offset;
+            cursor.work = cursor.work +% term.steps;
+            |model|::Outcome::Success
+        }
+    }
+}
+machine capture(
+    input: @[u8; 1024],
+    state: @mutable |program|::Program
+) -> |model|::Outcome {
+    let end: u64 = state.store.space.object_count;
+    let captured: |model|::Outcome = |members|::capture(input, state.length, state.unit, @mutable state.store, @mutable state.wide_members, 0, end);
+    transition captured == |model|::Outcome::Success {
+        false -> captured,
+        true -> {
+            let selected: |model|::Outcome = |members|::select(@mutable state.store, @state.wide_members, state.initial_size, 0);
+            state.wide_members.count = 0;
+            selected
+        }
+    }
+}
