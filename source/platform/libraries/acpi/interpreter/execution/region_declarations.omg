@@ -5,6 +5,9 @@ use {aml}/names.omg;
 use {aml}/model.omg;
 use {aml}/namespace.omg;
 use {aml}/field_namespace.omg;
+use {aml}/field_declarations.omg;
+use {aml}/field_model.omg;
+use {integer_helpers}/integers.omg;
 use execution_model.omg as execution;
 use execution_names.omg;
 use operands.omg;
@@ -46,23 +49,38 @@ machine begin(
             }
         },
         _ -> {
-            let fields: |model|::Read = |field_namespace|::declare_fields(
+            mutable parsed: |field_model|::DeclarationResult = |field_declarations|::parse_declaration(
                 input,
                 frame.end,
                 frame.pc,
                 frame.body.unit,
                 frame.scope,
-                128,
-                @mutable store.space,
-                |field_namespace|::FieldNames::Method { first_entry: frame.namespace_base }
+                18446744073709551615,
+                128
             );
-            transition fields.outcome == |model|::Outcome::Success {
-                true -> {
-                    frame.cache_count = 0;
-                    frame.pc = fields.next;
-                    |execution|::ExecutionOutcome::Success
+            transition parsed.pending {
+                |field_model|::Pending::BankTermArgRemainder { unparsed } -> {
+                    mutable op: |execution|::Operation;
+                    op.opcode = token.value;
+                    op.value_arity = 1;
+                    op.predicate = frame.pc;
+                    op.body_end = unparsed.end;
+                    op.parent_end = frame.end;
+                    let status: |execution|::ExecutionOutcome = |operands|::push_operation(frame, op);
+                    match status == |execution|::ExecutionOutcome::Success {
+                        true -> {
+                            frame.pc = unparsed.start;
+                            frame.end = unparsed.end;
+                        },
+                        false -> {
+                        }
+                    };
+                    status
                 },
-                false -> |execution_names|::declaration_outcome(fields.outcome)
+                _ -> {
+                    parsed.declaration.bank_value = parsed.declaration.bank_value & |integers|::integer_mask(frame.size);
+                    install(store, frame, parsed)
+                }
             }
         }
     }
@@ -125,6 +143,74 @@ machine retire(
                             |execution_names|::declaration_outcome(bound)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+machine install(
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    parsed: |field_model|::DeclarationResult
+) -> |execution|::ExecutionOutcome {
+    let fields: |model|::Read = |field_namespace|::install_parsed(
+        @mutable store.space,
+        parsed,
+        parsed.declaration.source.start,
+        |field_namespace|::FieldNames::Method { first_entry: frame.namespace_base }
+    );
+    match fields.outcome == |model|::Outcome::Success {
+        true -> {
+            frame.cache_count = 0;
+            frame.pc = fields.next;
+        },
+        false -> {
+        }
+    };
+    |execution_names|::declaration_outcome(fields.outcome)
+}
+
+public machine retire_bank(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @mutable |execution|::Frame,
+    op: |execution|::Operation
+) -> |execution|::ExecutionOutcome {
+    transition {
+        op.body_end != frame.end || op.body_end > op.parent_end || op.parent_end > frame.source_length || frame.source_length > 1024 ->
+            |execution|::ExecutionOutcome::InvalidState,
+        _ -> {
+            let value: |execution|::SlotResult = |implicit_integer_operand|::convert_operand(
+                input,
+                frame.source_length,
+                frame.body.unit,
+                store,
+                frame.size,
+                op.operands[0]
+            );
+            transition value.outcome == |execution|::ExecutionOutcome::Success {
+                false -> value.outcome,
+                true -> {
+                    let header: |field_model|::DeclarationResult = |field_declarations|::parse_declaration(
+                        input,
+                        op.parent_end,
+                        op.predicate,
+                        frame.body.unit,
+                        frame.scope,
+                        18446744073709551615,
+                        128
+                    );
+                    let parsed: |field_model|::DeclarationResult = |field_declarations|::finish_bank(
+                        input,
+                        header,
+                        frame.pc,
+                        value.slot.number,
+                        18446744073709551615,
+                        128
+                    );
+                    frame.end = op.parent_end;
+                    install(store, frame, parsed)
                 }
             }
         }

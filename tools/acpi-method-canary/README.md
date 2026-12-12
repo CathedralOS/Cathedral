@@ -590,3 +590,19 @@ The native fixture edits the captured Buffer, reads its updated value at
 64 bits, and replaces the member. A previously returned Buffer still holds
 the edited bytes. Preparation that exhausts the object arena while capturing
 members returns Capacity and exposes an empty, unloaded Program.
+
+### Method-local IndexField and BankField
+
+The 432-byte iASL fixture declares indexed and banked fields inside methods.
+META returns 0x505 for two FieldUnit types, and MAIN repeats the declarations
+in independent calls and returns zero. DYNA calls a method to compute the
+bank selector once. LOOP runs the same declaration twice and the counter
+reaches two. ACPIExec 20250404 returned the same four integers. A divide by
+zero in the selector aborts both engines before the field name is installed.
+
+The native checks run at both DSDT Integer widths. During a repeated
+declaration the field retains its object ID and its selector changes to the
+latest value. Invocation exit removes the binding. A truncated flags byte or
+a second field that exceeds the object limit leaves the declaration
+uninstalled. Actual indexed reads and banked writes stop at UnresolvedRegion
+in Cathedral. [Method fixture](indirect_method_fields.omg)

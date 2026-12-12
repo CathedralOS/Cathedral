@@ -1564,38 +1564,38 @@ public machine parse_declaration(
             _ -> (declaration_result)
         }
     }
-    machine fields(
-        input: @[u8; 1024],
-        value: |field_model|::DeclarationResult,
-        bit_limit: u64,
-        budget: u64
-    ) -> |field_model|::DeclarationResult {
-        let parsed: |field_model|::ListState = |field_elements|::parse_list(
-            input,
-            value.declaration.source.end,
-            value.next,
-            value.declaration.source.unit,
-            value.declaration.scope,
-            value.declaration.flags,
-            bit_limit,
-            budget
-        );
-        mutable declaration_result: |field_model|::DeclarationResult = value;
-        declaration_result.list = parsed;
-        declaration_result.outcome = parsed.outcome;
-        declaration_result.offset = parsed.offset;
-        transition parsed.outcome == |model|::Outcome::Success {
-            true -> complete(declaration_result),
-            _ -> (declaration_result)
-        }
+}
+machine fields(
+    input: @[u8; 1024],
+    value: |field_model|::DeclarationResult,
+    bit_limit: u64,
+    budget: u64
+) -> |field_model|::DeclarationResult {
+    let parsed: |field_model|::ListState = |field_elements|::parse_list(
+        input,
+        value.declaration.source.end,
+        value.next,
+        value.declaration.source.unit,
+        value.declaration.scope,
+        value.declaration.flags,
+        bit_limit,
+        budget
+    );
+    mutable declaration_result: |field_model|::DeclarationResult = value;
+    declaration_result.list = parsed;
+    declaration_result.outcome = parsed.outcome;
+    declaration_result.offset = parsed.offset;
+    transition parsed.outcome == |model|::Outcome::Success {
+        true -> complete(declaration_result),
+        _ -> (declaration_result)
     }
-    machine complete(
-        value: |field_model|::DeclarationResult
-    ) -> |field_model|::DeclarationResult {
-        mutable declaration_result: |field_model|::DeclarationResult = value;
-        declaration_result.next = declaration_result.declaration.source.end;
-        declaration_result
-    }
+}
+machine complete(
+    value: |field_model|::DeclarationResult
+) -> |field_model|::DeclarationResult {
+    mutable declaration_result: |field_model|::DeclarationResult = value;
+    declaration_result.next = declaration_result.declaration.source.end;
+    declaration_result
 }
 machine declaration_header(
     input: @[u8; 1024],
@@ -1740,27 +1740,62 @@ machine declaration_header(
         };
         |model|::Outcome::UnsupportedSyntax
     }
-    machine flags(
-        input: @[u8; 1024],
-        declaration_result: @mutable |field_model|::DeclarationResult
-    ) -> |model|::Outcome {
-        let flags: |model|::Read = |bytes|::read_le(input, declaration_result.declaration.source.end, declaration_result.next, 1);
-        transition flags.outcome == |model|::Outcome::Success {
-            true -> flags_store(declaration_result, flags),
-            _ -> (flags.outcome)
-        }
+}
+machine flags(
+    input: @[u8; 1024],
+    declaration_result: @mutable |field_model|::DeclarationResult
+) -> |model|::Outcome {
+    let flags: |model|::Read = |bytes|::read_le(input, declaration_result.declaration.source.end, declaration_result.next, 1);
+    transition flags.outcome == |model|::Outcome::Success {
+        true -> flags_store(declaration_result, flags),
+        _ -> (flags.outcome)
     }
-    machine flags_store(
-        declaration_result: @mutable |field_model|::DeclarationResult,
-        flags: |model|::Read
-    ) -> |model|::Outcome {
-        declaration_result.declaration.flags = (flags.value & 255) as u8;
-        declaration_result.next = flags.next;
-        declaration_result.declaration.field_list = |model|::Span {
-            unit: declaration_result.declaration.source.unit,
-            start: flags.next,
-            end: declaration_result.declaration.source.end
-        };
-        |model|::Outcome::Success
+}
+machine flags_store(
+    declaration_result: @mutable |field_model|::DeclarationResult,
+    flags: |model|::Read
+) -> |model|::Outcome {
+    declaration_result.declaration.flags = (flags.value & 255) as u8;
+    declaration_result.next = flags.next;
+    declaration_result.declaration.field_list = |model|::Span {
+        unit: declaration_result.declaration.source.unit,
+        start: flags.next,
+        end: declaration_result.declaration.source.end
+    };
+    |model|::Outcome::Success
+}
+
+// Resume a method BankField after its BankValue TermArg was consumed.
+public machine finish_bank(
+    input: @[u8; 1024],
+    header: |field_model|::DeclarationResult,
+    at: u64,
+    number: u64,
+    bit_limit: u64,
+    budget: u64
+) -> |field_model|::DeclarationResult {
+    mutable result: |field_model|::DeclarationResult = header;
+    let valid: bool = match header.pending {
+        |field_model|::Pending::BankTermArgRemainder { unparsed } ->
+            header.outcome == |model|::Outcome::UnsupportedSyntax && header.declaration.kind == |field_model|::DeclarationKind::Bank && unparsed.unit == header.declaration.source.unit
+                && unparsed.start == header.next && unparsed.start < at && at <= unparsed.end && unparsed.end == header.declaration.source.end
+                && unparsed.end <= 1024 && budget <= 1024,
+        _ -> false
+    };
+    result.offset = at;
+    result.outcome = |model|::Outcome::InvalidState;
+    transition valid {
+        false -> result,
+        true -> {
+            result.next = at;
+            result.declaration.bank_value = number;
+            result.pending = |field_model|::Pending::None;
+            let status: |model|::Outcome = flags(input, @mutable result);
+            result.outcome = status;
+            transition status == |model|::Outcome::Success {
+                true -> fields(input, result, bit_limit, budget),
+                false -> result
+            }
+        }
     }
 }
