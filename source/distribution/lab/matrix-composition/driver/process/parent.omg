@@ -18,6 +18,7 @@ use {world}/surfaces.omg;
 use util.omg;
 use behavior.omg;
 use restart.omg;
+use stall.omg;
 
 public data Parent {
     world: |level|::World;
@@ -30,7 +31,7 @@ public data Parent {
 
 public machine run(
     gate: @|kernel|::Gate,
-    compact: bool
+    scenario: u64
 ) -> u64
     reaches none
     blocks?
@@ -40,14 +41,14 @@ public machine run(
     mutable before: [u64; 8];
     let initial_budget_status: u64 = |kernel|::Kernel::resource_budget(gate, @mutable before);
     transition clock < |kernel|::ERROR_BASE && initial_budget_status == 0u64 {
-        true -> blocks? initialized(gate, clock, @before, compact),
+        true -> blocks? initialized(gate, clock, @before, scenario),
         _ -> (|util|::fail(gate, 7001u64))
     }
     machine initialized(
         gate: @|kernel|::Gate,
         clock: u64,
         before: @[u64; 8],
-        compact: bool
+        scenario: u64
     ) -> u64
         reaches none
         blocks?
@@ -55,14 +56,15 @@ public machine run(
     {
         mutable p: Parent;
         p.clock = clock;
-        p.compact = compact;
+        p.compact = scenario == 1u64;
         p.world.slots = 2u64;
         |level|::inherit(@mutable p.world, |geometry|::Grant { epoch: 1u64, width: 800u64, height: 800u64, keys: |main|::KEY_MASK });
         |surfaces|::capacity(@mutable p.world, 8u64);
         let started: u64 = blocks? start_child(gate, @mutable p);
-        transition started == 0u64 {
-            true -> blocks? rounds(gate, @mutable p, before, 0u64),
-            _ -> (started)
+        transition {
+            started != 0u64 -> (started),
+            scenario == 2u64 -> blocks? |stall|::after_startup(gate, @mutable p),
+            _ -> blocks? rounds(gate, @mutable p, before, 0u64)
         }
     }
 }

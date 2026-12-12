@@ -82,7 +82,9 @@ exercise the service protocol separately.
 Keep the supervising process alive. Launch the subtree, run one scenario,
 retire it and check the grants and budget before the next launch. The
 [upstream test](../../../source/distribution/lab/supervision/process/scenarios/matrix.omg)
-runs standard, restricted and restored environments in one boot.
+runs standard, restricted, stalled and restored environments in one boot.
+It waits for a live peer to answer before testing cancellation, so a
+startup failure cannot pass for a successful recovery.
 Choose a fresh QEMU boot for firmware, initial
 hardware grants, kernel startup or recovery from disk. Check real device
 behavior on the target hardware.

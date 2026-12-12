@@ -26,12 +26,12 @@ machine next(
     gate: @|kernel|::Gate,
     index: u64
 ) -> u64
-    requires index <= 3u64
+    requires index <= 4u64
     reaches none
     blocks?
     terminates?
 {
-    transition index < 3u64 {
+    transition index < 4u64 {
         true -> blocks? start(gate, index),
         _ -> (0u64)
     }
@@ -39,7 +39,7 @@ machine next(
         gate: @|kernel|::Gate,
         index: u64
     ) -> u64
-        requires index < 3u64
+        requires index < 4u64
         reaches none
         blocks?
         terminates?
@@ -48,16 +48,33 @@ machine next(
         scenario.launch = |task|::launch(gate, 0u64);
         scenario.argument = argument(index);
         scenario.count = 4u64;
-        scenario.ticks = 30000u64;
+        configure_timing(@mutable scenario, index);
         scenario.loans[0] = |task|::launch(gate, 1u64);
         scenario.loans[1] = |task|::launch(gate, 2u64);
         scenario.loans[2] = |task|::launch(gate, 3u64);
         scenario.loans[3] = |task|::launch(gate, 4u64);
         let result: |runner|::Result = blocks? |runner|::run(gate, @scenario);
         transition result {
-            |runner|::Result::Returned { status } -> blocks? verify(gate, index, status),
-            |runner|::Result::TimedOut -> (6011u64),
+            |runner|::Result::Returned { status } -> blocks? verify(gate, index, status, false),
+            |runner|::Result::TimedOut -> blocks? verify(gate, index, 0u64, true),
             |runner|::Result::Failed { code } -> (code)
+        }
+    }
+    machine configure_timing(
+        scenario: @mutable |runner|::Scenario,
+        index: u64
+    )
+        reaches none
+    {
+        transition index == 2u64 {
+            true -> {
+                scenario.ready_word = 0x4d410002u64;
+                scenario.ready_ticks = 30000u64;
+                scenario.ticks = 5u64;
+            },
+            _ -> {
+                scenario.ticks = 30000u64;
+            }
         }
     }
     machine argument(
@@ -65,23 +82,26 @@ machine next(
     ) -> u64
         reaches none
     {
-        transition index == 1u64 {
-            true -> (1u64),
+        transition index {
+            1u64 -> (1u64),
+            2u64 -> (2u64),
             _ -> (0u64)
         }
     }
     machine verify(
         gate: @|kernel|::Gate,
         index: u64,
-        status: u64
+        status: u64,
+        timed_out: bool
     ) -> u64
-        requires index < 3u64
+        requires index < 4u64
         reaches none
         blocks?
         terminates?
     {
         transition {
-            status != 0x4d410000u64 +% argument(index) -> (6012u64),
+            timed_out != (index == 2u64) -> (6011u64),
+            !timed_out && status != 0x4d410000u64 +% argument(index) -> (6012u64),
             !report(gate, index) -> (6013u64),
             _ -> blocks? next(gate, index + 1u64)
         }
@@ -94,10 +114,12 @@ machine next(
     {
         let standard: [u8; 38] = "Scenario 1: standard Matrix reclaimed\n";
         let compact: [u8; 50] = "Scenario 2: compact Matrix without keys reclaimed\n";
-        let restored: [u8; 38] = "Scenario 3: restored Matrix reclaimed\n";
+        let stalled: [u8; 52] = "Scenario 3: stalled subtree cancelled and reclaimed\n";
+        let restored: [u8; 38] = "Scenario 4: restored Matrix reclaimed\n";
         transition index {
             0u64 -> |helpers|::write_marker(gate, @standard[..]),
             1u64 -> |helpers|::write_marker(gate, @compact[..]),
+            2u64 -> |helpers|::write_marker(gate, @stalled[..]),
             _ -> |helpers|::write_marker(gate, @restored[..])
         }
     }

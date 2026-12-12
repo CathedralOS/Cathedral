@@ -314,6 +314,26 @@ reaches none {
 }
 
 // Evaluate `serial.log` contents for `--protocol` mode.
+// If a protocol ends at the clean exit, no later output can repair a wrong
+// status or missing preceding evidence. Wait for the whole exit line because
+// serial reads can split even the decimal status.
+machine finished_without_marker(text: @[u8], marker: @[u8]) -> bool reaches none {
+    let end: @[u8] = "initial program stopped: Returned(0)";
+    transition marker.length >= end.length {
+        true -> match match_at(marker, marker.length - end.length, end) {
+            true -> complete_exit(text, find_bytes(text, 0, "Cathedral kernel: initial program stopped: ")),
+            false -> false
+        },
+        false -> false
+    }
+    machine complete_exit(text: @[u8], start: u64) -> bool reaches none {
+        transition start != NOT_FOUND {
+            true -> (find_bytes(text, start, "\n") != NOT_FOUND),
+            false -> false
+        }
+    }
+}
+
 public machine evaluate_protocol_serial(text: @[u8], marker: @[u8], witness: @[u8]) -> SerialVerdict
 reaches none {
     let exit_fail: bool = !contains(marker, "initial program stopped")
@@ -328,6 +348,7 @@ reaches none {
         contains(text, marker) -> match witness.length == 0 || contains(text, witness) {
             true -> SerialVerdict::Ready, false -> SerialVerdict::Failed
         },
+        finished_without_marker(text, marker) -> SerialVerdict::Failed,
         _ -> SerialVerdict::Pending
     }
 }
@@ -397,7 +418,13 @@ reaches none {
     let ok_strip: bool = bytes_eq(cleaned, "Cathedral matrix desktop: ready");
 
     // 4. Protocol and capture serial evaluators (positive and negative twins).
-    let ok_proto: bool = (evaluate_protocol_serial("proof\nboot\nPASS_MARK", "PASS_MARK", "proof") in SerialVerdict::Ready)
+    let expected: @[u8] = "reclaimed\nCathedral kernel: initial program stopped: Returned(0)";
+    let exits: bool = (evaluate_protocol_serial("reclaimed\nCathedral kernel: initial program stopped: Returned(", expected, "") in SerialVerdict::Pending)
+        && (evaluate_protocol_serial("reclaimed\nCathedral kernel: initial program stopped: Returned(0)\r\n", expected, "") in SerialVerdict::Ready)
+        && (evaluate_protocol_serial("Cathedral kernel: initial program stopped: Returned(0)\n", expected, "") in SerialVerdict::Failed)
+        && (evaluate_protocol_serial("Cathedral kernel: initial program stopped: Returned(6003)\r\n", expected, "") in SerialVerdict::Failed)
+        && (evaluate_protocol_serial("Cathedral kernel: initial program stopped: Returned(0)\n", "initial program stopped: Returned(0)\nmore", "") in SerialVerdict::Pending);
+    let ok_proto: bool = exits && (evaluate_protocol_serial("proof\nboot\nPASS_MARK", "PASS_MARK", "proof") in SerialVerdict::Ready)
         && (evaluate_protocol_serial("boot\nPASS_MARK", "PASS_MARK", "proof") in SerialVerdict::Failed)
         && match evaluate_protocol_serial("boot\nPASS_MARK\n", "PASS_MARK", "") {
         SerialVerdict::Ready -> true,

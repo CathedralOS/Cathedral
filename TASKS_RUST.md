@@ -34,16 +34,23 @@ zero Rust edges. The [design chapter](wiki/design/part_8_developer/02_testing_an
 records how to reuse a boot and which experiments need separate designs.
 
 The [supervisor](source/distribution/lab/supervision/README.md#one-boot-for-several-scenarios)
-now runs three successive parents in `omega-matrix-upstream-test`. A compact
+runs four successive parents in `omega-matrix-upstream-test`. A compact
 Matrix with no keyboard grant and a one-surface limit runs between two
-standard cases. Nine replacements exercise 45 stale handle refusals in
-one boot. The first run exposed a mismatch with the old harness, which
-rejected even a clean exit. The updated harness checks all three collection
-messages in order followed by `Returned(0)`. With Omega `a2c7dfc721a`, QEMU
-TCG and OVMF the upstream and top-level guests passed. Harness self-test,
-format checks and source layout passed with 811 Omega edges and zero Rust
-edges. The runner's deadline covers the wait after launch. The successful
-cases do not exercise timeout cancellation.
+standard cases. Before the final standard case, the [stall fixture](source/distribution/lab/matrix-composition/driver/process/stall.omg)
+waits for its last peer's view and sends the supervisor a readiness word.
+Only then can a five-tick timeout, confirmed cancellation and collection
+pass. A local wrong-word control failed with `Returned(6014)` before the
+outer timeout. A duplicate loan during development correctly failed spawn
+with `Returned(6003)` and was corrected. The protocol runner now rejects
+incomplete evidence once the full terminal exit line arrives.
+
+Nine replacements still exercise 45 stale handle refusals in one boot.
+The harness checks four collection messages in order followed by
+`Returned(0)`. Both the four-case upstream and top-level profiles passed
+on QEMU TCG with OVMF and Omega `a2c7dfc721a`. The upstream run took
+12.70 seconds after QEMU launch. Both harness and runner self-tests,
+format checks and source layout passed with 811 Omega package edges and
+zero Rust edges. The runner's deadline covers the wait after launch.
 
 Before adding the compact case, the [nested guest test](source/distribution/lab/matrix-composition/README.md#testing-in-one-boot)
 retried five retired handles after each of six replacements per boot. The
