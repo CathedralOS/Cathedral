@@ -15,46 +15,9 @@ public machine retire(
     byte_field: bool,
     source: |execution|::Operand
 ) -> |execution|::ExecutionOutcome {
-    let count: u64 = store.space.object_count;
-    transition count <= 64 && reference < count && reference < 64 {
-        false -> |execution|::ExecutionOutcome::InvalidState,
-        true -> {
-            let stored_reference: |model|::Value = store.space.objects[reference].value;
-            match stored_reference {
-                |model|::Value::Reference { kind, object_id } ->
-                    match (kind == |model|::ReferenceKind::RefOf || kind == |model|::ReferenceKind::Index) && object_id < count && object_id < 64 {
-                        true -> stage(input, store, frame, object_id, byte_field, source),
-                        false -> |execution|::ExecutionOutcome::InvalidTarget
-                    },
-                _ -> |execution|::ExecutionOutcome::InvalidTarget
-            }
-        }
-    }
-}
-machine stage(
-    input: @[u8; 1024],
-    store: @mutable |model|::ObjectStore,
-    frame: @mutable |execution|::Frame,
-    destination: u64,
-    byte_field: bool,
-    source: |execution|::Operand
-) -> |execution|::ExecutionOutcome
-    requires destination < 64
-{
     mutable staged: |model|::ObjectStore = $store;
     mutable next: |execution|::Frame = $frame;
-    let status: |execution|::ExecutionOutcome = match byte_field {
-        true ->
-            match staged.space.objects[destination].value {
-                |model|::Value::BufferField { backing_object, bit_offset, bit_length } ->
-                    match bit_length == 8 {
-                        true -> write_byte(input, @mutable staged, frame, destination, source),
-                        false -> |execution|::ExecutionOutcome::InvalidTarget
-                    },
-                _ -> |execution|::ExecutionOutcome::InvalidTarget
-            },
-        false -> |generic_values|::copy_into(input, frame.source_length, frame.body.unit, @mutable staged, destination, source)
-    };
+    let status: |execution|::ExecutionOutcome = write(input, @mutable staged, frame, reference, byte_field, source);
     let result: |execution|::ExecutionOutcome = match status == |execution|::ExecutionOutcome::Success {
         true -> |operands|::contribute_operand(@mutable next, source),
         false -> status
@@ -66,6 +29,69 @@ machine stage(
             result
         },
         false -> result
+    }
+}
+machine selected(
+    store: @|model|::ObjectStore,
+    reference: u64,
+    byte_field: bool
+) -> |execution|::OperandResult {
+    let count: u64 = store.space.object_count;
+    transition {
+        count > 64 || reference >= count || reference >= 64 -> failure(|execution|::ExecutionOutcome::InvalidState),
+        _ ->
+            match store.space.objects[reference].value {
+                |model|::Value::Reference { kind, object_id } ->
+                    match {
+                        (kind != |model|::ReferenceKind::RefOf && kind != |model|::ReferenceKind::Index) || object_id >= count || object_id >= 64 ->
+                            failure(|execution|::ExecutionOutcome::InvalidTarget),
+                        byte_field ->
+                            match store.space.objects[object_id].value {
+                                |model|::Value::BufferField { backing_object, bit_offset, bit_length } ->
+                                    match bit_length == 8 {
+                                        true -> object(object_id),
+                                        false -> failure(|execution|::ExecutionOutcome::InvalidTarget)
+                                    },
+                                _ -> failure(|execution|::ExecutionOutcome::InvalidTarget)
+                            },
+                        _ -> object(object_id)
+                    },
+                _ -> failure(|execution|::ExecutionOutcome::InvalidTarget)
+            }
+    }
+    machine failure(
+        status: |execution|::ExecutionOutcome
+    ) -> |execution|::OperandResult {
+        |execution|::OperandResult {
+            outcome: status,
+            operand: |execution|::Operand::Uninitialized
+        }
+    }
+    machine object(
+        id: u64
+    ) -> |execution|::OperandResult {
+        |execution|::OperandResult {
+            outcome: |execution|::ExecutionOutcome::Success,
+            operand: |execution|::Operand::Object { object_id: id }
+        }
+    }
+}
+machine write(
+    input: @[u8; 1024],
+    store: @mutable |model|::ObjectStore,
+    frame: @|execution|::Frame,
+    reference: u64,
+    byte_field: bool,
+    source: |execution|::Operand
+) -> |execution|::ExecutionOutcome {
+    let dest: |execution|::OperandResult = selected(store, reference, byte_field);
+    match dest.operand {
+        |execution|::Operand::Object { object_id } ->
+            match byte_field {
+                true -> write_byte(input, store, frame, object_id, source),
+                false -> |generic_values|::copy_into(input, frame.source_length, frame.body.unit, store, object_id, source)
+            },
+        _ -> dest.outcome
     }
 }
 machine write_byte(

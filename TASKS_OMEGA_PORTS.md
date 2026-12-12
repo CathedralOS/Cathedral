@@ -515,6 +515,8 @@ work budget covers surplus initializer validation. [Runtime count cases](tools/a
 
 Arithmetic writes now update named BufferField backing, including both Divide destinations.
 [Increment, Decrement and arithmetic target cases](tools/acpi-method-canary/README.md#arithmetic-writes-to-named-fields)
+Arithmetic targets also accept an Index into a Package, String or Buffer.
+[Index target readbacks](tools/acpi-method-canary/README.md#arithmetic-writes-through-index)
 
 Runtime Buffer size expressions share the same bounded TermArg evaluation as VarPackage.
 [Buffer construction and ACPICA observations](tools/acpi-method-canary/README.md#runtime-buffer-sizes)

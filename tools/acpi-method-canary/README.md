@@ -360,7 +360,24 @@ Return(Store(...)) preserves the full Integer 0x4321, the one-byte Buffer
 fails in both interpreters. The following method still reads 0x5958, the
 value written by "XY" before the failed call.
 
-### Arithmetic writes to named fields
+### Arithmetic writes through Index
+
+An Index used as an arithmetic destination writes through to the selected
+Package member or byte of a Buffer or String. As a value operand the same
+Index still produces a reference. Increment and Decrement on a Package
+member use its implicit Integer value and replace the member with the result.
+A byte Index alone has BufferField type and fails as the Integer source of
+Increment or Decrement. An explicit DerefOf reads that byte.
+
+The native interpreter and ACPIExec 20250404 agreed on 18 evaluations at
+each DSDT width. Increment changed a String package member `"10"` to the
+Integer 17. Adding one to a dereferenced byte containing 255 returned
+256 and wrote zero. Divide wrote remainder 3 and quotient 4 into separate
+bytes, and left the quotient when both destinations selected the same
+package member. An out-of-range second destination preserved the first.
+[Arithmetic Index methods](index_arithmetic.omg)
+
+## Arithmetic writes to named fields
 
 Integer operations write through their named field destinations. Increment
 and Decrement read at the active DSDT Integer width, including the implicit
