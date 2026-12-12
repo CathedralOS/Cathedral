@@ -72,3 +72,13 @@ The Rust harness and its custom handlers have separate execution status.
   boundary. ACPIExec returned zero with its simulated handler in all thirteen.
   The method-local OperationRegion fixture declares the region from Arg0 and
   installs its Field. Cathedral stops at the first Store at TermList offset 38.
+
+### Embedded String Store examples
+
+The runner also executed two original `const ASL` tables from
+`tests/uacpi_examples.rs` at the same pin, each with a 32-bit DSDT.
+In `implicit_case_semantics`, storing an Integer to a named String made
+MAIN return 0xFFFFFFFF in both Cathedral and ACPIExec. In
+`buffer_size_mutability`, two String stores grew their destinations and
+both engines returned zero. These are engine observations. The inventory
+retains the Rust test status and the external source-origin review.

@@ -442,6 +442,10 @@ Nested Package initializers now evaluate register-sized Buffer and VarPackage
 members. The pinned complex_package method builds its eight-level package and
 reaches the Debug service. [Corpus run and control](tools/acpi-method-canary/upstream/README.md)
 
+The interpreter can now execute method-local Name declarations. Returned
+data survives namespace retirement. Two unmodified embedded String Store
+examples match ACPIExec. [Name declaration checks](tools/acpi-method-canary/README.md#name-declarations-inside-methods)
+
 ACPI-000 evidence: [partitioned inventory](source/platform/libraries/acpi/PORT.md)
 classifies 52 Rust files, 1,581 anchors, 66 Rust tests and 19 ASL/AML assets.
 External fixture provenance remains explicit; no firmware dumps or externally

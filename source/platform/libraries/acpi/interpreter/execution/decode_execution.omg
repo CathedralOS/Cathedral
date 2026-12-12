@@ -21,6 +21,7 @@ use field_operands.omg;
 use package_literals.omg;
 use match_execution.omg;
 use region_declarations.omg;
+use name_declarations.omg;
 public machine decode_target(
     input: @[u8; 1024],
     space: @|model|::ObjectStore,
@@ -44,13 +45,18 @@ machine simple_target(
         true -> conditional_location(input, space, frame),
         false -> |execution_names|::parse_target(input, @space.space, frame)
     };
-    let allowed: bool = target_allowed(operation.opcode, parsed.target);
+    let selected: |execution_model|::TargetResult = match operation.opcode != 0x71 && !conditional_source && parsed.outcome == |execution_model|::ExecutionOutcome::Success {
+        true -> data_target(@space.space, parsed),
+        false -> parsed
+    };
+    let allowed: bool = target_allowed(operation.opcode, selected.target);
     transition {
         parsed.outcome != |execution_model|::ExecutionOutcome::Success -> parsed.outcome,
         conditional_source && parsed.target in |execution_model|::Target::Null -> |execution_model|::ExecutionOutcome::InvalidTarget,
         !allowed -> (|execution_model|::ExecutionOutcome::InvalidTarget),
         parsed.next <= frame.pc || parsed.next > frame.end -> (|execution_model|::ExecutionOutcome::Truncated),
-        _ -> contribute(frame, parsed)
+        selected.outcome != |execution_model|::ExecutionOutcome::Success -> selected.outcome,
+        _ -> contribute(frame, selected)
     }
     machine contribute(
         frame: @mutable |execution_model|::Frame,
@@ -59,6 +65,22 @@ machine simple_target(
         let result: |execution_model|::ExecutionOutcome = |operands|::contribute_target(frame, parsed.target);
         let committed: |execution_model|::ExecutionOutcome = decode_commit_cursor(frame, parsed.next, result);
         committed
+    }
+}
+machine data_target(
+    space: @|model|::Namespace,
+    location: |execution_model|::TargetResult
+) -> |execution_model|::TargetResult {
+    transition location.target {
+        |execution_model|::Target::Named { object_id } -> {
+            let data: |model|::ReferenceState = |generic_values|::data_object(space, object_id);
+            |execution_model|::TargetResult {
+                outcome: |execution_names|::decode_outcome(data.outcome),
+                target: |execution_model|::Target::Named { object_id: data.object },
+                next: location.next
+            }
+        },
+        _ -> location
     }
 }
 // Existence also includes namespace levels with no data object. A nearer
@@ -132,9 +154,14 @@ public machine decode_stored_term(
     frame: @mutable |execution_model|::Frame
 ) -> |execution_model|::ExecutionOutcome {
     let token: |model|::Read = |bytes|::opcode(input, frame.end, frame.pc);
+    let declaration: bool = token.value == 0x08 || token.value == 0x5b80 || token.value == 0x5b81;
     transition {
         |match_execution|::expects_code(frame) -> |match_execution|::read_code(input, frame),
         token.outcome != |model|::Outcome::Success -> |execution_names|::decode_outcome(token.outcome),
+        declaration && unit != frame.body.unit -> |execution_model|::ExecutionOutcome::SourceUnit,
+        declaration && (frame.end > frame.source_length || frame.source_length > 1024 || store.space.count > 32 || store.space.object_count > 64) ->
+            |execution_model|::ExecutionOutcome::InvalidState,
+        token.value == 0x08 -> |name_declarations|::declare(input, store, frame, token.next),
         token.value == 0x5b80 || token.value == 0x5b81 -> |region_declarations|::begin(input, store, frame, token),
         token.value == 0x0d -> |byte_literals|::contribute(input, store, unit, frame),
         token.value == 0x11 || token.value == 0x13 -> sized_object(input, store, unit, frame, token),
@@ -514,14 +541,15 @@ machine named_operand(
         frame: @mutable |execution_model|::Frame,
         found: |execution_names|::NamedResult
     ) -> |execution_model|::ExecutionOutcome {
+        let data: |model|::ReferenceState = |generic_values|::data_object(@store.space, found.object_id);
         let result: |execution_model|::ExecutionOutcome = decode_generic_value(
             input,
             store,
             frame,
             found.next,
             |execution_model|::OperandResult {
-                outcome: |execution_model|::ExecutionOutcome::Success,
-                operand: |execution_model|::Operand::Object { object_id: found.object_id }
+                outcome: |execution_names|::decode_outcome(data.outcome),
+                operand: |execution_model|::Operand::Object { object_id: data.object }
             }
         );
         result

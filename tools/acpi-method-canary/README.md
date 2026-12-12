@@ -504,6 +504,22 @@ A Package source fails. Cathedral checks the selected range at declaration,
 including an unused bit field starting at Ones that ACPICA allowed in the
 fixture. All declarations use the bounded in-memory Buffer store.
 
+## Name declarations inside methods
+
+Name binds an Integer, String, Buffer or Package in the method’s namespace.
+The name and its data have separate identities. Returning a String, Buffer
+or Package preserves the data after the method exits. The next call can
+declare the same name again. An explicit reference uses the method’s binding
+while that invocation is live. [Method and rollback checks](method_names.omg)
+
+The two-width suite compares nested lookup, arithmetic writes, conversion,
+CopyObject, register-sized Buffers and packages containing named members.
+ACPIExec and Cathedral return 0x13 after Add and Increment, 0x8A after a
+nested call shadows a root name, and four after replacing an Integer with
+the String "four" via CopyObject. Both reject a second Name at the same path
+within one invocation. A duplicate, a source-unit mismatch, and a one-slot
+shortfall leave the new binding unpublished.
+
 ## OperationRegion and Field inside methods
 
 OperationRegion evaluates its base and length in the active method. Field
