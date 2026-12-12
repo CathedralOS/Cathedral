@@ -11049,6 +11049,13 @@ to hierarchy metadata; extensions are conventions, not authoritative types.
   Linux controls. The lifetime-qualified static callback and the split-state
   helper still fail, and the owned-mapping kernel experiment stops at the same
   backing-path check. [Five-case qualification](tools/edu-register-canary/README.md#callback-qualification-on-omega-9ab265bbc6f)
+  Omega `1281ed2164d` checked the current stock kernel. Its Linux controls
+  reproduced both outstanding diagnostics. The UEFI experiment reached the
+  same backing-path failure with both a moved mapping and a borrowed mapping.
+  Keeping the grants in a record and opening the window before borrowing RAM
+  reaches the callback contract. Opening requests ResourceProfileSupply there,
+  and the bootstrap installer also reports unresolved helper accesses.
+  [Compiler and guest results](tools/edu-register-canary/README.md#callback-qualification-on-omega-1281ed2164d)
 
 The ATA PIO driver now samples the clock before alternate status. A q35
 guest forced a 56-tick pause after observing BSY during WRITE completion.

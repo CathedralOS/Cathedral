@@ -488,6 +488,39 @@ The guest milestone still needs a callback that retains register access and
 scheduler state across syscalls, followed by delivery, acknowledgment,
 retirement and regrant to a replacement driver.
 
+### Callback qualification on Omega 1281ed2164d
+
+A release build of Omega and its matching library at
+`1281ed2164d253ab221e1ec72cda90745d6519b6` checked the 269 source files of
+the Cathedral kernel at `7ef1a16d9953`. The five Linux controls above gave
+the same build and execution outcomes as the previous pin. The borrowed
+callback still needed an exact named machine and its static arguments.
+The paired RAM/sibling-field control reached the backing-path diagnostic
+in `write_both`.
+
+Two UEFI variants kept the mediated register grant alongside scheduler
+RAM. Moving the mapping into `drive` and borrowing that owned mapping in
+place both stopped before code generation. The checker reported
+“memory access backing path is unresolved” in `drive` in each case.
+
+Opening the view before borrowing the RAM slice exposed two other limits.
+A shared continuation after the open reported differing logical claim
+frontiers. Returning separately from each branch instead reached the check on
+moving the exclusive callback state into a local and replacing it with Entered.
+
+A record then kept both grants in place in the installed callback state.
+Each branch borrowed the scheduler slice only after selecting its window.
+This version reached the entry contract. Opening the window needs a synchronous
+`ResourceProfileSupply` invocation, while the installed callback admits none.
+The checker also reported unresolved helper accesses in
+`install_bootstrap_interrupts`. A live run still needs an already-open,
+bounded register view that can cross installation with its backing lifetime.
+
+The regular Cathedral EFI image at `e42e4b4329b2` passed the QEMU 8.2.2
+smoke verifier with W^X, syscall and fault handling, and eight timer wakes.
+The EDU callback still needs its own live driver interrupt, acknowledgement,
+retirement and relaunch witness.
+
 ## Cache type of the kernel’s EDU register page
 
 A QEMU 8.2.2 q35/Haswell guest with 256 MiB RAM and EDU at 19.0 finished
