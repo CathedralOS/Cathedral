@@ -90,7 +90,7 @@ remembers your last choice. Only **Keep changes on saved disk** opens
 | --- | --- |
 | Desktop · QEMU · Fresh disk every run | Opens the desktop with a new test disk. The next fresh launch replaces that test disk. |
 | Desktop · QEMU · Keep changes on saved disk | Creates the saved disk if missing, updates installed programs and keeps users and changes across boots. |
-| Hosted · Run locally · No guest disk | Runs Colors, Notes, Chooser, policy, session or all five with controlled inputs. Results appear in the terminal. |
+| Hosted tests · Terminal only · No guest disk | Runs Colors, Notes, Chooser, policy, session or all five with controlled inputs. No GUI opens. |
 | QEMU · Kernel smoke test · No data disk | Boots the kernel, checks entry into userspace and exits. |
 | QEMU · Choose a test · Saved disk untouched | Automates a guest scenario. Tests that need storage recreate their own disk and can reuse it across reboots within the run. |
 | Tools · Run self-tests · No VM | Checks the host tools. |
