@@ -1,0 +1,49 @@
+use {aml}/static_aliases.omg as aliases;
+use {aml}/static_declarations.omg as declarations;
+use {aml}/static_data.omg;
+use {aml}/bytes.omg;
+use {aml}/names.omg;
+use {aml}/model.omg;
+
+// ACPICA 20250404 unoptimized SSDT TermList.
+const TERMS: [u8; 89] = [
+    0x08, 0x54, 0x4f, 0x50, 0x56, 0x0a, 0x11, 0x5b, 0x82, 0x40, 0x05, 0x4f,
+    0x55, 0x54, 0x52, 0x08, 0x5f, 0x48, 0x49, 0x44, 0x0d, 0x43, 0x41, 0x54,
+    0x48, 0x30, 0x30, 0x30, 0x31, 0x00, 0x08, 0x54, 0x4f, 0x50, 0x56, 0x0a,
+    0x22, 0x5b, 0x82, 0x32, 0x49, 0x4e, 0x4e, 0x52, 0x08, 0x5f, 0x48, 0x49,
+    0x44, 0x0d, 0x43, 0x41, 0x54, 0x48, 0x30, 0x30, 0x30, 0x32, 0x00, 0x06,
+    0x54, 0x4f, 0x50, 0x56, 0x5c, 0x52, 0x4f, 0x4f, 0x54, 0x06, 0x5c, 0x54,
+    0x4f, 0x50, 0x56, 0x48, 0x45, 0x52, 0x45, 0x06, 0x5e, 0x54, 0x4f, 0x50,
+    0x56, 0x50, 0x52, 0x4e, 0x54
+];
+
+machine check() -> bool {
+    mutable root: |model|::Path = |names|::root();
+    root.count = 1;
+    root.segments[0] = 0x544f4f52;
+    let raw: |model|::Envelope = |declarations|::declaration(@TERMS[..], 0, TERMS.length, root, |declarations|::DeclarationKind::Alias, 128);
+    let local_value: bool = value(root, 0x22);
+    mutable inner: |model|::Path = root;
+    inner.count=3; inner.segments[0]=0x5254554f;inner.segments[1]=0x524e4e49;inner.segments[2]=0x45524548;
+    let absolute_value: bool = value(inner, 0x11);
+    inner.segments[2]=0x544e5250;
+    let explicit_parent: bool=value(inner,0x22);
+    // Two declarations that refer back to one another exhaust a single budget.
+    let cycle: [u8;18] = [6,66,66,66,66,65,65,65,65,6,65,65,65,65,66,66,66,66];
+    root.segments[0]=0x41414141;
+    let circular: |aliases|::Binding = |aliases|::resolve(@cycle[..],0,18,root,12);
+    let truncated: |aliases|::Binding = |aliases|::resolve(@cycle[..],0,17,root,64);
+    let no_source: |aliases|::Binding = |aliases|::resolve(@cycle[..],0,9,root,64);
+    raw.outcome == |model|::Outcome::Success && raw.body < TERMS.length && TERMS[raw.body] == 6
+        && local_value && absolute_value && explicit_parent && circular.span.outcome == |model|::Outcome::WorkLimit
+        && truncated.span.outcome != |model|::Outcome::Success && no_source.span.outcome == |model|::Outcome::MissingObject
+}
+machine value(path: |model|::Path, expected: u64) -> bool {
+    let resolved: |aliases|::Binding = |aliases|::resolve(@TERMS[..], 0, TERMS.length, path, 128);
+    let span: |model|::Envelope = resolved.span;
+    let tag: |model|::Read = |bytes|::opcode_slice(@TERMS[..],span.end,span.body);
+    let name: |model|::PathResult = |names|::namestring_slice(@TERMS[..],span.end,tag.next);
+    let number: |model|::Read = |static_data|::integer(@TERMS[..],span.end,name.next);
+    span.outcome == |model|::Outcome::Success && tag.value == 8 && number.outcome == |model|::Outcome::Success
+        && number.next == span.end && number.value == expected
+}

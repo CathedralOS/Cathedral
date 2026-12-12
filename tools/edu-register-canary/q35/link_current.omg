@@ -1,3 +1,5 @@
+use {aml}/static_aliases.omg;
+use {aml}/opcodes.omg;
 // Resolve a selected Q35 APIC interrupt link against its captured Device and
 // _HID, then decode the complete static _CRS Buffer using the platform decoder.
 use {aml}/bytes.omg;
@@ -42,15 +44,18 @@ machine checked_device(
     path: |model|::Path,
     index: u32
 ) -> Current {
-    let device: |model|::Envelope = |declarations|::declaration(input, 36, input.length, path, |declarations|::DeclarationKind::Device, 512);
-    transition input.length > 8 && device.outcome == |model|::Outcome::Success && path.absolute && path.count > 0 && path.count < 16 {
+    let device: |static_aliases|::Binding = |static_aliases|::resolve(input, 36, input.length, path, 4096);
+    let tag: |model|::Read = |bytes|::opcode_slice(input, device.span.end, device.span.body);
+    let location: |model|::Path = device.path;
+    transition input.length > 8 && device.span.outcome == |model|::Outcome::Success && tag.outcome == |model|::Outcome::Success
+         && tag.value == |opcodes|::OP_Device as u64 && location.absolute && location.count > 0 && location.count < 16 {
         true -> {
-            mutable child: |model|::Path = path;
-            child.count = path.count + 1;
-            child.segments[path.count] = 0x4449485f; // _HID
+            mutable child: |model|::Path = location;
+            child.count = location.count + 1;
+            child.segments[location.count] = 0x4449485f; // _HID
             let hid: |model|::Envelope = |declarations|::find_name(input, 36, input.length, child, 512);
             let id: |model|::Read = |static_data|::integer_sized(input, hid.end, hid.body, |integers|::from_revision(input[8]));
-            child.segments[path.count] = 0x5352435f; // _CRS
+            child.segments[location.count] = 0x5352435f; // _CRS
             let crs: |model|::Envelope = |declarations|::find_name(input, 36, input.length, child, 512);
             transition hid.outcome == |model|::Outcome::Success && id.outcome == |model|::Outcome::Success && id.next == hid.end && id.value == 0x0f0cd041 && crs.outcome == |model|::Outcome::Success {
                 true -> buffer(input, crs, index, |integers|::from_revision(input[8])),
